@@ -18,8 +18,20 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+mod extras;
 mod manage;
 mod reports;
+
+/// The tables, the extras' too.
+pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+    c.execute_batch(SCHEMA)?;
+    c.execute_batch(extras::SCHEMA)
+}
+
+/// Splits and tags of entries that are gone.
+fn tidy(c: &rusqlite::Connection) {
+    let _ = c.execute_batch("DELETE FROM fin_splits WHERE entry_id NOT IN (SELECT id FROM fin_entries); DELETE FROM fin_entry_tags WHERE entry_id NOT IN (SELECT id FROM fin_entries);");
+}
 
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS fin_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, subtype TEXT, currency TEXT NOT NULL,
@@ -44,6 +56,7 @@ const VALUATION_KINDS: &[&str] = &["opening_anchor", "reconciliation", "current_
 pub fn routes() -> Router<App> {
     manage::routes()
         .merge(reports::routes())
+        .merge(extras::routes())
         .route("/api/finance/accounts", get(accounts))
         .route("/api/finance/summary", get(summary))
         .route("/api/finance/meta", get(meta))
@@ -247,6 +260,7 @@ pub fn import(c: &mut rusqlite::Connection, d: &Value) -> anyhow::Result<Value> 
         *n.entry("rules").or_default() += 1;
     }
     tx.commit()?;
+    tidy(c);
     Ok(json!(n))
 }
 
@@ -480,7 +494,9 @@ pub fn transfer_kind(to_kind: &str) -> &'static str {
 }
 
 const ENTRY_COLS: &str = "e.id, e.date, e.name, e.amount, e.kind, e.account_id, a.name, a.kind, e.category_id, e.notes, e.transfer_id, e.excluded,
-    (SELECT oa.name FROM fin_entries o JOIN fin_accounts oa ON oa.id=o.account_id WHERE e.transfer_id IS NOT NULL AND o.transfer_id=e.transfer_id AND o.id<>e.id)";
+    (SELECT oa.name FROM fin_entries o JOIN fin_accounts oa ON oa.id=o.account_id WHERE e.transfer_id IS NOT NULL AND o.transfer_id=e.transfer_id AND o.id<>e.id),
+    (SELECT json_group_array(t.name) FROM fin_entry_tags et JOIN fin_tags t ON t.id=et.tag_id WHERE et.entry_id=e.id),
+    (SELECT count(*) FROM fin_splits sp WHERE sp.entry_id=e.id)";
 fn entry_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
     let kind: String = r.get(4)?;
     Ok(json!({
@@ -489,6 +505,7 @@ fn entry_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
         "account_id": r.get::<_, String>(5)?, "account": r.get::<_, String>(6)?, "account_kind": r.get::<_, String>(7)?,
         "category_id": r.get::<_, Option<String>>(8)?, "notes": r.get::<_, Option<String>>(9)?,
         "transfer_id": r.get::<_, Option<String>>(10)?, "excluded": r.get::<_, bool>(11)?, "transfer_with": r.get::<_, Option<String>>(12)?,
+        "tags": r.get::<_, Option<String>>(13)?.and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(json!([])), "splits": r.get::<_, i64>(14)?,
     }))
 }
 
@@ -499,6 +516,10 @@ struct ListQ {
     q: Option<String>,
     /// "transactions" (default), "valuations" or "all".
     show: Option<String>,
+    /// YYYY-MM-DD, inclusive.
+    from: Option<String>,
+    to: Option<String>,
+    tag: Option<String>,
     limit: Option<u32>,
     offset: Option<u32>,
 }
@@ -526,6 +547,18 @@ async fn list_entries(State(app): State<App>, Query(q): Query<ListQ>) -> R<Json<
                     wh.push(format!("e.category_id=?{}", args.len()));
                 }
                 _ => {}
+            }
+            if let Some(f) = q.from.as_deref().and_then(date) {
+                args.push(f.to_string());
+                wh.push(format!("e.date >= ?{}", args.len()));
+            }
+            if let Some(t) = q.to.as_deref().and_then(date) {
+                args.push(t.to_string());
+                wh.push(format!("e.date <= ?{}", args.len()));
+            }
+            if let Some(t) = q.tag.filter(|x| !x.is_empty()) {
+                args.push(t);
+                wh.push(format!("EXISTS (SELECT 1 FROM fin_entry_tags et WHERE et.entry_id=e.id AND et.tag_id=?{})", args.len()));
             }
             for w in q.q.unwrap_or_default().split_whitespace().take(6) {
                 args.push(format!("%{}%", w.replace(['%', '_'], "")));
@@ -668,6 +701,7 @@ async fn delete_entry(State(app): State<App>, Path(id): Path<String>) -> R<Json<
                 None => tx.execute("DELETE FROM fin_entries WHERE id=?1", [&id])?,
             };
             tx.commit()?;
+            tidy(c);
             Ok(n)
         })
         .await?;
@@ -754,10 +788,9 @@ pub fn month_bounds(m: &str) -> Option<(NaiveDate, NaiveDate)> {
 /// Net per category over [from, to] for the kinds a budget counts: (category, net). Positive is
 /// money out (spending, refunds already taken off), negative money in.
 fn net_by_category(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate) -> rusqlite::Result<Vec<(Option<String>, i64, i64)>> {
-    let kinds = BUDGET_KINDS.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(",");
     let mut st = c.prepare(&format!(
         "SELECT category_id, SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END)
-         FROM fin_entries WHERE date >= ?1 AND date <= ?2 AND kind IN ({kinds}) AND excluded = 0 GROUP BY category_id"
+         FROM {} WHERE date >= ?1 AND date <= ?2 GROUP BY category_id", extras::counted_sql()
     ))?;
     let v = st.query_map(params![from.to_string(), to.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect();
     v
@@ -950,7 +983,7 @@ mod tests {
     #[test]
     fn a_budget_counts_spending_net_of_refunds_and_not_transfers() {
         let mut c = rusqlite::Connection::open_in_memory().unwrap();
-        c.execute_batch(SCHEMA).unwrap();
+        migrate(&c).unwrap();
         c.execute_batch("INSERT INTO fin_accounts (id, name, kind, currency, created_at) VALUES ('a','Checking','Depository','USD',0), ('l','Car loan','Loan','USD',0);
             INSERT INTO fin_categories (id, name, kind) VALUES ('food','Food','expense'), ('pay','Payroll','income'), ('loan','Loan Payments','expense');").unwrap();
         let add = |c: &rusqlite::Connection, id: &str, date: &str, amt: &str, kind: &str, cat: Option<&str>| {
@@ -1062,7 +1095,7 @@ mod tests {
         let Ok(path) = std::env::var("AGENTUM_SURE_EXPORT") else { return };
         let dump: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let mut c = rusqlite::Connection::open_in_memory().unwrap();
-        c.execute_batch(SCHEMA).unwrap();
+        migrate(&c).unwrap();
         println!("imported {}", import(&mut c, &dump).unwrap());
         let r = check(&c, &dump, chrono::Local::now().date_naive()).unwrap();
         for a in r["accounts"].as_array().unwrap() {
@@ -1074,7 +1107,7 @@ mod tests {
     #[test]
     fn an_import_round_trips_and_checks() {
         let mut c = rusqlite::Connection::open_in_memory().unwrap();
-        c.execute_batch(SCHEMA).unwrap();
+        migrate(&c).unwrap();
         let dump = json!({
             "source": "sure",
             "accounts": [{"id": "a1", "name": "Checking", "accountable_type": "Depository", "currency": "USD", "balance": "850.0000", "created_at": "2026-01-01T00:00:00"}],

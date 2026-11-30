@@ -41,11 +41,8 @@ pub fn report(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate, today: N
         .query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))))?
         .collect::<Result<_, _>>()?;
     // Net per (month, category): out minus in.
-    let kinds = BUDGET_KINDS.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(",");
     let mut net: BTreeMap<(usize, Option<String>), (i64, i64)> = BTreeMap::new();
-    let mut st = c.prepare(&format!(
-        "SELECT date, category_id, amount FROM fin_entries WHERE date >= ?1 AND date <= ?2 AND kind IN ({kinds}) AND excluded = 0"
-    ))?;
+    let mut st = c.prepare(&format!("SELECT date, category_id, amount FROM {} WHERE date >= ?1 AND date <= ?2", super::extras::counted_sql()))?;
     for row in st.query_map(params![from.to_string(), end.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?)))? {
         let (d, cat, amt) = row?;
         let Some(i) = idx(&d) else { continue };
@@ -132,7 +129,7 @@ mod tests {
     #[test]
     fn a_report_counts_like_the_budget_month_by_month() {
         let c = rusqlite::Connection::open_in_memory().unwrap();
-        c.execute_batch(SCHEMA).unwrap();
+        super::super::migrate(&c).unwrap();
         c.execute_batch("INSERT INTO fin_accounts (id, name, kind, currency, created_at) VALUES ('a','Checking','Depository','USD',0), ('cc','Card','CreditCard','USD',0);
             INSERT INTO fin_categories (id, name, kind) VALUES ('food','Food','expense'), ('pay','Payroll','income');
             INSERT INTO fin_entries (id, account_id, date, amount, currency, name, kind, category_id, created_at) VALUES

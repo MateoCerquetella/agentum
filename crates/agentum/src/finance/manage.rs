@@ -124,6 +124,7 @@ async fn delete_account(State(app): State<App>, Path(id): Path<String>) -> R<Jso
             let n = tx.execute("DELETE FROM fin_entries WHERE account_id=?1", [&id])?;
             let a = tx.execute("DELETE FROM fin_accounts WHERE id=?1", [&id])?;
             tx.commit()?;
+            tidy(c);
             Ok(if a == 0 { None } else { Some(n) })
         })
         .await?
@@ -321,6 +322,7 @@ async fn bulk(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
                 }
             }
             tx.commit()?;
+            tidy(c);
             Ok(n)
         })
         .await?;
@@ -490,7 +492,7 @@ mod tests {
 
     fn db() -> rusqlite::Connection {
         let c = rusqlite::Connection::open_in_memory().unwrap();
-        c.execute_batch(SCHEMA).unwrap();
+        migrate(&c).unwrap();
         c.execute_batch("INSERT INTO fin_accounts (id, name, kind, currency, created_at) VALUES ('a','Checking','Depository','USD',0);
             INSERT INTO fin_categories (id, name, kind) VALUES ('food','Food','expense'), ('rent','Rent','expense');
             INSERT INTO fin_entries (id, account_id, date, amount, currency, name, kind, created_at) VALUES
