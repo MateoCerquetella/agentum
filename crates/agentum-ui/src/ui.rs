@@ -89,7 +89,8 @@ pub fn toast_bad(text: impl Into<String>) {
 }
 
 /// A haptic tick (index.html's window.agentumHaptic): light, medium, heavy, selection, success or
-/// error. iOS only plays it inside a tap; Android always does.
+/// error. Android plays it; iOS 26.5+ only plays a real tap on the page's switch overlay, so a
+/// programmatic call (a toast) is silent there.
 pub fn haptic(pattern: &str) {
     use wasm_bindgen::JsCast;
     let Some(w) = web_sys::window() else { return };
