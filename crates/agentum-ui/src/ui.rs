@@ -79,11 +79,23 @@ fn push(text: String, bad: bool, on_click: Option<Callback<()>>) {
 
 /// A short message at the bottom of the screen.
 pub fn toast(text: impl Into<String>) {
+    haptic("success");
     push(text.into(), false, None);
 }
 /// The same, in red (an error).
 pub fn toast_bad(text: impl Into<String>) {
+    haptic("error");
     push(text.into(), true, None);
+}
+
+/// A haptic tick (index.html's window.agentumHaptic): light, medium, heavy, selection, success or
+/// error. iOS only plays it inside a tap; Android always does.
+pub fn haptic(pattern: &str) {
+    use wasm_bindgen::JsCast;
+    let Some(w) = web_sys::window() else { return };
+    if let Ok(f) = js_sys::Reflect::get(&w, &"agentumHaptic".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) {
+        let _ = f.call1(&w, &pattern.into());
+    }
 }
 /// A toast you can click (it does `f`).
 pub fn toast_action(text: impl Into<String>, f: impl Fn() + Send + Sync + 'static) {
