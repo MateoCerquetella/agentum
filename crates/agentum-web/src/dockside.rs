@@ -682,17 +682,9 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
         })
     };
     view! {
-        <Show when=move || !collapsed.get() fallback=move || view! {
-            <button class="nav" title="New thread · drag to a side of the window" draggable="true" on:dragstart=move |e| agentum_ui::dnd::start(&e, "code", &[("thread", "")]) on:click=move |_| navigate("code", Where::Replace, &[("thread", "")])><Icon name="plus"/></button>
-        }>
+        // (New thread and Go to…: the sidebar's top row, app.rs.)
+        <Show when=move || !collapsed.get()>
             <div class="dk">
-                <div class="dk-top">
-                    <button class="dk-new" title="New thread · drag to a side of the window" draggable="true" on:dragstart=move |e| agentum_ui::dnd::start(&e, "code", &[("thread", "")]) on:click=move |_| navigate("code", Where::Replace, &[("thread", "")])>
-                        <Icon name="plus-circle" size=16/><span>"New thread"</span>
-                    </button>
-                    <span class="dk-machines" title="Machines online">{move || ov.with(|o| o.as_ref().map(|o| format!("{}/{}", o.machines.iter().filter(|m| m.online).count(), o.machines.len())).unwrap_or_default())}</span>
-                    <button class="icon-btn" title="Go to… a thread, what was said, a page (⌘K)" on:click=move |_| crate::palette::shown().set(true)><Icon name="search" size=15/></button>
-                </div>
                 // Mail open beside a thread: its folders here too (one sidebar, whichever side).
                 <Show when=move || mail_open.get()>
                     <div class="dk-mail">
@@ -700,8 +692,9 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                         <crate::pages::mail::side::Folders/>
                     </div>
                 </Show>
-                <div class="dk-head"><Icon name="folder" size=13/><span>{move || if dock_on() { "Projects" } else { "Threads" }}</span>
+                <div class="dk-head"><span>{move || if dock_on() { "Projects" } else { "Threads" }}</span>
                     <span class="dk-count">{move || ov.with(|o| o.as_ref().map(|o| group(&o.threads, now.get(), "").projects.len()).unwrap_or(0))}</span>
+                    <span class="dk-machines" title="Machines online">{move || ov.with(|o| o.as_ref().map(|o| format!("{}/{} machines", o.machines.iter().filter(|m| m.online).count(), o.machines.len())).unwrap_or_default())}</span>
                 </div>
                 <div class="dk-scroll"
                     on:pointerdown=move |e| press.set_value((e.button() == 0).then(|| hit_thread(&e).map(|id| (id, e.client_x(), e.client_y()))).flatten())

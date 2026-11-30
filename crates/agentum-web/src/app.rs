@@ -24,7 +24,7 @@ pub fn App() -> impl IntoView {
         {move || match me.get() {
             None => ().into_any(),
             Some(None) => view! { <Login on_done=Callback::new(move |u| me.set(Some(Some(u))))/> }.into_any(),
-            Some(Some(_)) => view! { <Shell/> }.into_any(),
+            Some(Some(m)) => view! { <Shell user=m["user"].as_str().unwrap_or_default().to_string()/> }.into_any(),
         }}
         <UiLayer/>
         {crate::plugins::overlays()}
@@ -49,7 +49,7 @@ fn side_of(p: &str) -> Option<Side> {
 }
 
 #[component]
-fn Shell() -> impl IntoView {
+fn Shell(user: String) -> impl IntoView {
     let (l0, r0) = read_url();
     let left = RwSignal::new(l0);
     let right = RwSignal::new(r0);
@@ -353,13 +353,27 @@ fn Shell() -> impl IntoView {
                     <div class="side-resize" role="separator" aria-orientation="vertical" title="Drag to resize · double-click to reset"
                         on:pointerdown=drag_side on:dblclick=move |_| { side_w.set(0); store::remove("agentum.sidebar.w") }/>
                 </Show>
+                // The factory's brand row: the mark and the name; the fold button shows on hover.
                 <div class="brand">
-                    <button class="icon-btn" aria-label=move || if mobile_open.get() { "Close the sidebar" } else { "Narrow the sidebar" } on:click=move |_| {
+                    <Show when=move || !collapsed.get()><img src="/icon-192.png" alt=""/><span class="brand-name">{move || brand.get()}</span></Show>
+                    <button class="icon-btn side-fold" aria-label=move || if mobile_open.get() { "Close the sidebar" } else if collapsed.get() { "Widen the sidebar" } else { "Narrow the sidebar" } on:click=move |_| {
                         if mobile_open.get_untracked() { mobile_open.set(false); return; }
                         collapsed.update(|c| *c = !*c);
                         store::set("agentum.sidebar", if collapsed.get_untracked() { "collapsed" } else { "" })
-                    }><Icon name=Signal::derive(move || if mobile_open.get() { "x".to_string() } else { "menu".to_string() })/></button>
-                    <Show when=move || !collapsed.get()><img src="/icon-192.png" alt=""/>" "{move || brand.get()}</Show>
+                    }><Icon name=Signal::derive(move || if mobile_open.get() { "x".to_string() } else { "sidebar".to_string() })/></button>
+                </div>
+                // Go to… and New on one row, on both sides (the factory's search and + New ticket).
+                <div class="side-find">
+                    <button class="nav nav-search" title="Go to… (⌘K)" on:click=move |_| palette.set(true)>
+                        <Icon name="search"/>
+                        <Show when=move || !collapsed.get()><span>"Go to…"</span><span class="kbd" style="margin-left:auto">"⌘K"</span></Show>
+                    </button>
+                    <button class="side-new" title=move || if side.get() == Side::Work { "New thread · drag to a side of the window" } else { "New private chat" }
+                        draggable=move || (side.get() == Side::Work).to_string()
+                        on:dragstart=move |e| if side.get_untracked() == Side::Work { agentum_ui::dnd::start(&e, "code", &[("thread", "")]) }
+                        on:click=move |_| if side.get_untracked() == Side::Work { navigate("code", Where::Replace, &[("thread", "")]) } else { navigate("chat", Where::Replace, &[("chat", "")]) }>
+                        <Icon name="plus" size=16/>
+                    </button>
                 </div>
                 <crate::side::SideSwitch side=side collapsed=collapsed on_set=Callback::new(move |s: Side| {
                     side.set(s);
@@ -369,20 +383,13 @@ fn Shell() -> impl IntoView {
                         open(&last, Where::Replace, BTreeMap::new());
                     }
                 })/>
-                // Coding has it beside New thread (Dockside's top row).
-                <Show when=move || side.get() == Side::Life>
-                    <button class="nav nav-search" title="Go to… (⌘K)" on:click=move |_| palette.set(true)>
-                        <Icon name="search"/>
-                        <Show when=move || !collapsed.get()><span>"Go to…"</span><span class="kbd" style="margin-left:auto">"⌘K"</span></Show>
-                    </button>
-                </Show>
                 {move || match side.get() {
                     Side::Life => view! { <crate::side::Personal left=left right=right collapsed=collapsed hidden=hidden counts=counts prefs=ui_prefs/> }.into_any(),
                     Side::Work => view! { <crate::dockside::Dockside collapsed=collapsed mail_open=Signal::derive(move || !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail")))/> }.into_any(),
                     // (Dockside off: the same component draws a plain list.)
                 }}
                 <div class="grow"/>
-                <crate::side::SideFoot collapsed=collapsed settings_on=Signal::derive(move || left.get() == "settings" || right.get().as_deref() == Some("settings"))/>
+                <crate::side::SideFoot user=user.clone() collapsed=collapsed settings_on=Signal::derive(move || left.get() == "settings" || right.get().as_deref() == Some("settings"))/>
             </nav>
             <Show when=move || palette.get()>
                 <crate::palette::Palette on_close=Callback::new(move |_| palette.set(false))/>

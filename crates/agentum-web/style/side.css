@@ -4,7 +4,6 @@
 .side-bot-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
 .side-bot-text b { font-size: 14px; font-weight: 600; color: var(--hi); }
 .side-bot-text span { font-size: 12px; color: var(--subdue); }
-.side-bot-plus { flex: none; }
 .side-group + .side-group { margin-top: 4px; }
 .side-group-asks .count { background: color-mix(in srgb, var(--warm) 22%, transparent); color: var(--warm); }
 .side-group-working .count { background: color-mix(in srgb, var(--primary) 18%, transparent); color: var(--primary); }
@@ -63,7 +62,6 @@ html[data-theme="studio"] .sidebar { --dock-cut: var(--frame); }
 .dock-shelf-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 4px 8px; border: 0; background: transparent; box-shadow: none; color: var(--subdue); font-size: 11.5px; }
 .dock-rule { flex: 1; height: 1px; background: var(--border); }
 .dock-foot { display: flex; align-items: center; gap: 6px; padding: 8px 2px 0; border-top: 1px solid var(--border); }
-.dock-foot .mode-switch { margin: 0 !important; }
 .dock-meter { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--subdue); font-variant-numeric: tabular-nums; }
 .dock-meter-bar { display: block; width: 22px; height: 4px; border-radius: 99px; background: var(--hl); overflow: hidden; }
 .dock-meter-bar i { display: block; height: 100%; }
@@ -172,9 +170,6 @@ html[data-theme="studio"] .ucard-bar { background: var(--muted); }
 html[data-theme="studio"] .side-mail-acct { color: var(--muted-foreground); }
 html[data-theme="studio"] .side-mail-acct:hover, html[data-theme="studio"] .side-mail-acct.here { color: var(--foreground); }
 .dk-mail { margin: 4px 0 6px; }
-/* More than three accounts' meters: they get the footer's first row, the buttons the next. */
-.dock-foot:not(.collapsed):has(.dock-meter:nth-child(4)) { flex-wrap: wrap; row-gap: 4px; }
-.dock-foot:not(.collapsed):has(.dock-meter:nth-child(4)) .dock-meters { order: -1; flex: 1 0 100%; justify-content: flex-start; gap: 2px 10px; }
 /* Option C: one meter per agent; a badge on the mark when it has several accounts (click: the next). */
 .dock-mark { position: relative; display: inline-flex; }
 .dock-acc { position: absolute; top: -6px; right: -7px; min-width: 12px; height: 12px; padding: 0 3px; border-radius: 6px; background: var(--hi); color: var(--bg); font: 700 8.5px/12px system-ui, sans-serif; text-align: center; cursor: pointer; }
@@ -183,15 +178,96 @@ html[data-theme="studio"] .side-mail-acct:hover, html[data-theme="studio"] .side
 .ucard-accs { display: flex; gap: 4px; padding: 6px 6px 2px; }
 .ucard-accs button { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--subdue); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .ucard-accs button.on { background: var(--hl); color: var(--hi); border-color: var(--border-strong); }
-/* Option C fits one line: mark + percent, tight. */
-.dock-foot:not(.collapsed) .dock-meters { flex-wrap: nowrap; gap: 0 2px; }
 .dock-foot .dock-meter { gap: 5px; padding: 3px 5px; font-size: 11.5px; }
 .ucard-accs button { padding: 3px 8px; font-size: 11.5px; }
 
 /* A short window: the thread list keeps some rows and the sidebar scrolls, instead of squeezing it away. */
 .dk-scroll { min-height: 140px; }
-/* A narrow footer wraps (the meters to a row of their own) instead of sliding over the buttons. */
-.dock-foot:not(.collapsed) { flex-wrap: wrap; row-gap: 4px; }
-.dock-foot:not(.collapsed) .dock-meters { flex: none; }
 /* Room for the accounts badge, so it doesn't sit on the percent. */
 .dock-mark:has(.dock-acc) { margin-right: 5px; }
+/* ── The sidebar as Empirical Factory's (ui/src/components/sidebar.tsx) ─────────────────────────
+   Brand row, then Go to… and + on one row, the Personal / Coding rows, labels in sentence case,
+   flat rows that rise when picked, and you at the bottom with the look beside you. */
+.sidebar .brand { min-height: 36px; }
+.brand-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-fold { flex: none; margin-left: auto; width: 28px !important; height: 28px !important; opacity: 0; transition: opacity .15s; }
+.sidebar:hover .side-fold, .side-fold:focus-visible, .sidebar.collapsed .side-fold { opacity: 1; }
+@media (hover: none) { .side-fold { opacity: 1; } }
+.sidebar.collapsed .brand { justify-content: center; padding-left: 0; padding-right: 0; }
+.sidebar.collapsed .side-fold { margin: 0; }
+.side-find { display: flex; align-items: center; gap: 6px; margin: 8px 0 4px; }
+.side-find .nav-search { flex: 1; min-width: 0; margin: 0 !important; }
+.side-new { flex: none; display: grid; place-items: center; width: 34px; height: 32px; padding: 0; border: 0; border-radius: 12px; background: var(--primary); color: var(--on-primary, #fff); box-shadow: none; transition: transform .15s; }
+.side-new:hover { transform: scale(1.02); }
+.side-new:active { transform: scale(.95); }
+.sidebar.collapsed .side-find { flex-direction: column; gap: 2px; }
+.sidebar.collapsed .side-find .nav-search { justify-content: center; }
+.sidebar.collapsed .side-new { width: 36px; }
+.dk-machines { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; }
+
+/* The Secretary: a bot row (avatar, name, one muted line), not a card. */
+.side-bot-face { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 99px; background: color-mix(in oklch, var(--primary) 14%, transparent); color: var(--primary); transition: transform .3s ease-out; }
+.side-bot-main:hover .side-bot-face { transform: translateY(-2px) scale(1.06); }
+
+/* The footer: the meters, then you (Settings) and the look. */
+.dock-foot { flex-direction: column; align-items: stretch; gap: 4px; }
+.dock-usage { display: flex; align-items: center; gap: 2px; }
+.dock-usage .dock-meters { flex: 1; justify-content: flex-start; flex-wrap: wrap; gap: 2px; }
+.side-me { display: flex; align-items: center; gap: 4px; }
+.side-person { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 0; border-radius: 12px; background: transparent; box-shadow: none; text-align: left; color: var(--text); }
+.side-person:hover, .side-person.on { background: var(--hl); }
+.side-avatar { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 99px; color: #fff; font-size: 13px; font-weight: 600; text-transform: uppercase; user-select: none; }
+.side-person-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
+.side-person-text b { font-size: 14px; font-weight: 500; color: var(--hi); }
+.side-person-text span { font-size: 12px; color: var(--subdue); }
+.side-me .mode-switch { flex: none; align-self: center; margin: 0; }
+.dock-foot.collapsed .side-me { flex-direction: column; }
+.dock-foot.collapsed .side-person { flex: none; padding: 6px; }
+
+/* Studio: the factory's measures (Tailwind's), element by element. */
+html[data-theme="studio"] .sidebar .brand { gap: 8px; padding: 0 8px; }
+html[data-theme="studio"] .sidebar .brand img { width: 24px; height: 24px; border-radius: 8px; }
+html[data-theme="studio"] .nav-search { font-weight: 400; }
+html[data-theme="studio"] .side-new { background: var(--primary); color: var(--primary-foreground); }
+/* Personal and Coding: two rows like Inbox and Board, the picked one raised. */
+html[data-theme="studio"] .side-switch { flex-direction: column; gap: 2px; margin: 0; padding: 0; border-radius: 0; background: transparent; }
+html[data-theme="studio"] .side-switch button { justify-content: flex-start; gap: 10px; height: auto; padding: 6px 10px; border-radius: 12px; font-size: 14px; line-height: 20px; font-weight: 500; transition: background-color .15s, color .15s; }
+html[data-theme="studio"] .side-switch button svg { width: 18px; height: 18px; }
+html[data-theme="studio"] .side-switch button:not([aria-checked="true"]):hover { background: color-mix(in oklch, var(--foreground) 5%, transparent); }
+html[data-theme="studio"] .side-badge { position: static; margin-left: auto; height: 20px; min-width: 20px; padding: 0 6px; background: var(--foreground); color: var(--background); font-size: 11px; font-weight: 500; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums; }
+html[data-theme="studio"] .sidebar.collapsed .side-switch button { justify-content: center; padding: 8px 0; }
+html[data-theme="studio"] .sidebar.collapsed .side-badge { position: absolute; top: 1px; right: 4px; height: 16px; min-width: 16px; padding: 0 4px; font-size: 10px; line-height: 16px; }
+/* Section labels: "Bots" in the factory, 13px, sentence case. */
+html[data-theme="studio"] :is(.dk-head, .dock-chats-head) { margin: 16px 0 4px; padding: 0 10px; height: auto; font-size: 13px; line-height: 19.5px; font-weight: 500; letter-spacing: inherit; text-transform: none; color: var(--muted-foreground); }
+html[data-theme="studio"] .dk-shelf-h { padding: 2px 10px 4px; font-size: 13px; color: var(--muted-foreground); }
+html[data-theme="studio"] :is(.dk-count, .dock-chats-head .dock-count) { display: inline-grid; place-items: center; height: 20px; min-width: 20px; padding: 0 6px; border-radius: 99px; background: color-mix(in oklch, var(--foreground) 8%, transparent); color: var(--muted-foreground); font-size: 11px; font-weight: 500; opacity: 1; }
+html[data-theme="studio"] .dk-machines { padding: 0; font-size: 12px; color: var(--muted-foreground); }
+html[data-theme="studio"] .dk-scroll { padding: 0 0 10px; }
+/* Projects and threads: the factory's rows (rounded-xl, 14px over 13px), raised when picked. */
+html[data-theme="studio"] .dk-proj-btn { height: 34px; gap: 10px; padding: 0 10px; border-radius: 12px; color: var(--foreground); }
+html[data-theme="studio"] .dk-proj-btn:hover, html[data-theme="studio"] :is(.dk-card, .dk-slim):not(.on):hover { background: color-mix(in oklch, var(--foreground) 5%, transparent); }
+html[data-theme="studio"] .dk-proj-name { font-size: 14px; font-weight: 500; color: var(--foreground); }
+html[data-theme="studio"] :is(.dk-card, .dk-slim) { border-radius: 12px; transition: background-color .15s, box-shadow .2s; }
+html[data-theme="studio"] .dk-card { gap: 10px; padding: 8px 10px; }
+html[data-theme="studio"] :is(.dk-card, .dk-slim).on { background: var(--background); box-shadow: var(--elevation-raised); }
+html[data-theme="studio"] .dk-title { font-size: 14px; line-height: 20px; color: var(--muted-foreground); }
+html[data-theme="studio"] :is(.dk-card.on, .dk-card.unread) .dk-title { color: var(--foreground); }
+html[data-theme="studio"] .dk-l2 { height: 19px; font-size: 13px; color: var(--muted-foreground); }
+html[data-theme="studio"] .dk-branch { font-size: 12px; }
+html[data-theme="studio"] .dk-status { font-size: 12px; color: var(--muted-foreground); }
+html[data-theme="studio"] .dk-kids { border-left-color: var(--hairline); }
+/* The Secretary's row: flat, raised when its chat is open. */
+html[data-theme="studio"] .side-bot { margin: 0 0 2px; padding: 0; border-radius: 12px; background: transparent; box-shadow: none; }
+html[data-theme="studio"] .side-bot-main { gap: 12px; padding: 8px 10px; border-radius: 12px; transition: background-color .2s, box-shadow .2s; }
+html[data-theme="studio"] .side-bot:not(.on) .side-bot-main:hover { background: color-mix(in oklch, var(--foreground) 5%, transparent); }
+html[data-theme="studio"] .side-bot.on .side-bot-main { background: var(--background); box-shadow: var(--elevation-raised); }
+html[data-theme="studio"] .side-bot-text b { font-size: 15px; line-height: 22.5px; font-weight: 500; }
+html[data-theme="studio"] .side-bot-text span { font-size: 13px; line-height: 19.5px; }
+/* The footer: no rule above it; you, then System / Light / Dark. */
+html[data-theme="studio"] .dock-foot { padding-top: 12px; border-top: 0; }
+html[data-theme="studio"] .side-person:hover { background: color-mix(in oklch, var(--foreground) 5%, transparent); }
+html[data-theme="studio"] .side-person.on { background: var(--background); box-shadow: var(--elevation-raised); }
+html[data-theme="studio"] .side-person-text b { color: var(--foreground); }
+html[data-theme="studio"] .side-person-text span { color: var(--muted-foreground); }
+html[data-theme="studio"] .side-me .mode-switch { padding: 2px; border-radius: 8px; }
+html[data-theme="studio"] .side-me .mode-switch button { width: 24px; height: 24px; border-radius: 6px; }
