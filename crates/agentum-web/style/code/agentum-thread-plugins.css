@@ -20,6 +20,15 @@
 .msg-meta .ts-time { font-variant-numeric: tabular-nums; }
 .msg-meta .ts-cost { font-variant-numeric: tabular-nums; color: var(--base); }
 
+/* Sticky prompt (thread_header): a strip under the thread's header. */
+.code-thread .sticky-strip { flex: none; margin-top: -8px; display: flex; align-items: flex-start; gap: 4px; min-width: 0; padding: 3px 8px 3px 12px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--hl) 45%, var(--bg)); font-size: 12.5px; }
+.sticky-go { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 7px; padding: 4px 0; border: 0; background: none; box-shadow: none; color: var(--text); text-align: left; cursor: pointer; }
+.sticky-go svg { flex: none; margin-top: 2px; color: var(--subdue); }
+.sticky-go:hover .sticky-text { color: var(--hi); }
+.sticky-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.45; }
+.sticky-strip.open .sticky-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9.5em; overflow-y: auto; }
+.sticky-fold { flex: none; width: 24px; height: 24px; }
+
 /* Nudger (composer_actions): a refresh icon next to Send, opening upward. */
 .nudger { position: relative; display: inline-flex; }
 .cbox-bar .nudger .nudger-btn { color: var(--subdue); }
@@ -65,5 +74,6 @@
 .draft-note { font-size: 11.5px; color: var(--subdue); opacity: 0; transition: opacity .3s; white-space: nowrap; }
 .draft-note.on { opacity: 1; }
 
+html[data-theme="studio"] .code-thread .sticky-strip { border-color: var(--hairline); background: color-mix(in oklch, var(--foreground) 3%, var(--background)); }
 html[data-theme="studio"] :is(.sc-hint, .sc-note, .sc-empty, .sc-sub, .draft-note, .nudger-btn.off, .nudger-field) { color: var(--muted-foreground); }
 html[data-theme="studio"] .sc-row:hover { background: color-mix(in oklch, var(--foreground) 6%, transparent); }

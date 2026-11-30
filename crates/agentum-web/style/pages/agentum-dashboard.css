@@ -246,7 +246,7 @@ html[data-scheme="light"] .dw-day-sky { background: linear-gradient(0deg, transp
 @media (prefers-reduced-motion: reduce) { .bw-rib .ev, .bw-rib .now { animation: none; transition: none; } }
 .dw .td-mts .tx small { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-/* The chart a market row opens , full screen. */
+/* The chart a market row opens, full screen. */
 .agentum-chart { position: fixed; inset: 0; z-index: 150; display: flex; flex-direction: column; background: var(--bg); color: var(--text); animation: cc-in .18s cubic-bezier(.25, 1, .5, 1); }
 @keyframes cc-in { from { opacity: 0; transform: translateY(8px); } }
 .cc-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px 8px; }
