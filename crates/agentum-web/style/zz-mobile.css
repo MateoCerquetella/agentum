@@ -23,6 +23,9 @@ html, body { overscroll-behavior-y: none; }
   html[data-theme] .pane-head { box-sizing: content-box; padding-top: var(--sat); }
   /* A fixed box from the page's top to its bottom: no strip of scrim above or below. */
   html[data-theme] .sidebar { top: 0; bottom: 0; height: auto; padding-top: calc(10px + var(--sat)); padding-bottom: calc(8px + var(--sab)); padding-left: calc(8px + var(--sal)); }
+  /* A phone is all page: white in light and dark in dark, not the frame's off-white/grey. */
+  html[data-theme="studio"] body,
+  html[data-theme="studio"] .sidebar { background: var(--background); }
   /* What sits at the bottom of a page clears the home bar. */
   .code-composer, .compose-home { padding-bottom: calc(10px + var(--sab)); }
   .pane-body { scroll-padding-bottom: var(--sab); }
@@ -50,5 +53,5 @@ html, body { overscroll-behavior-y: none; }
 /* The drawer is the screen on a phone: the scrim takes its colour too, so no grey band peeks
    above or below it while it is open. */
 @media (max-width: 480px) {
-  .scrim { background: var(--sidebar); }
+  .scrim { background: var(--background); }
 }
