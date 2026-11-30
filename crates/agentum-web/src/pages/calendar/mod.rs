@@ -378,7 +378,9 @@ struct Sum {
 fn CalendarPage(pane: Pane) -> impl IntoView {
     let p_view = use_param("view");
     let p_date = use_param("date");
-    let view = Memo::new(move |_| p_view.get().and_then(|v| CalView::parse(&v)).unwrap_or(CalView::Week));
+    // A phone shows a week as squeezed columns: it opens on the day instead (a link's ?view= still wins).
+    let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
+    let view = Memo::new(move |_| p_view.get().and_then(|v| CalView::parse(&v)).unwrap_or(if narrow { CalView::Day } else { CalView::Week }));
     let date = Memo::new(move |_| p_date.get().filter(|d| is_ymd(d)).unwrap_or_else(today_str));
     let sunday = SUNDAY.with(|s| *s);
     if sunday.get_untracked().is_none() {
