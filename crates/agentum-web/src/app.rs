@@ -24,7 +24,7 @@ pub fn App() -> impl IntoView {
         {move || match me.get() {
             None => ().into_any(),
             Some(None) => view! { <Login on_done=Callback::new(move |u| me.set(Some(Some(u))))/> }.into_any(),
-            Some(Some(m)) => view! { <Shell user=m["user"].as_str().unwrap_or_default().to_string()/> }.into_any(),
+            Some(Some(_)) => view! { <Shell/> }.into_any(),
         }}
         <UiLayer/>
         {crate::plugins::overlays()}
@@ -49,7 +49,7 @@ fn side_of(p: &str) -> Option<Side> {
 }
 
 #[component]
-fn Shell(user: String) -> impl IntoView {
+fn Shell() -> impl IntoView {
     let (l0, r0) = read_url();
     let left = RwSignal::new(l0);
     let right = RwSignal::new(r0);
@@ -389,7 +389,7 @@ fn Shell(user: String) -> impl IntoView {
                     // (Dockside off: the same component draws a plain list.)
                 }}
                 <div class="grow"/>
-                <crate::side::SideFoot user=user.clone() collapsed=collapsed settings_on=Signal::derive(move || left.get() == "settings" || right.get().as_deref() == Some("settings"))/>
+                <crate::side::SideFoot collapsed=collapsed settings_on=Signal::derive(move || left.get() == "settings" || right.get().as_deref() == Some("settings"))/>
             </nav>
             <Show when=move || palette.get()>
                 <crate::palette::Palette on_close=Callback::new(move |_| palette.set(false))/>

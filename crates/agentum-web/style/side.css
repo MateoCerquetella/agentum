@@ -210,12 +210,9 @@ html[data-theme="studio"] .side-mail-acct:hover, html[data-theme="studio"] .side
 .side-bot-face { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 99px; background: color-mix(in oklch, var(--primary) 14%, transparent); color: var(--primary); transition: transform .3s ease-out; }
 .side-bot-main:hover .side-bot-face { transform: translateY(-2px) scale(1.06); }
 
-/* The footer, one line: you (Settings), each account's limits and their refresh, the look. */
+/* The footer, one line: each account's limits and their refresh, then Settings and the look. */
 .dock-foot { flex-wrap: nowrap; gap: 4px; }
 .dock-foot:not(.collapsed) .dock-meters { flex: 1; min-width: 0; flex-wrap: nowrap; justify-content: flex-start; gap: 0; }
-.side-person { flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 99px; background: transparent; box-shadow: none; cursor: pointer; }
-.side-person:hover .side-avatar, .side-person.on .side-avatar { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px color-mix(in oklch, var(--hi) 25%, transparent); }
-.side-avatar { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 99px; color: #fff; font-size: 12px; font-weight: 600; text-transform: uppercase; user-select: none; transition: box-shadow .15s; }
 
 /* Studio: the factory's measures (Tailwind's), element by element. */
 html[data-theme="studio"] .sidebar .brand { gap: 8px; padding: 0 8px; }

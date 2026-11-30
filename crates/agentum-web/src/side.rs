@@ -291,13 +291,9 @@ pub fn UsageW() -> impl IntoView {
     }
 }
 
-/// Each account's limits (a meter opens its card) and their refresh, then you (Settings) and the look.
+/// Each account's limits (a meter opens its card) and their refresh, then Settings and the look.
 #[component]
-pub fn SideFoot(user: String, collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl IntoView {
-    let initial = user.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
-    // The factory's PersonAvatar: a stable hue per name.
-    let hue = user.to_lowercase().chars().fold(0u32, |h, c| (h * 31 + c as u32) % 360);
-    let who = if user.is_empty() { "Signed in".to_string() } else { format!("Signed in as {user}") };
+pub fn SideFoot(collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl IntoView {
     let ov = overview();
     // Which account each agent's meter shows (an agent can have several: a work machine's Claude may be
     // another organization). Remembered; the meter's badge switches it.
@@ -370,12 +366,8 @@ pub fn SideFoot(user: String, collapsed: RwSignal<bool>, settings_on: Signal<boo
         shown.set(Some((agent, key, r.left().min(vw - 330.0).max(8.0), vh - r.top() + 8.0)));
     };
     view! {
-        // One line, as the factory's footer: you (Settings), each account's limits, the look.
+        // One line: each account's limits, then Settings and the look.
         <div class=move || if collapsed.get() { "dock-foot collapsed" } else { "dock-foot" }>
-            <button class=move || if settings_on.get() { "side-person on" } else { "side-person" } title=format!("{who} · Settings") aria-label="Settings"
-                on:click=move |_| navigate("settings", Where::Replace, &[])>
-                <span class="side-avatar" style=format!("background:oklch(0.55 0.12 {hue})")>{initial}</span>
-            </button>
             <Show when=move || !collapsed.get()>
                 <span class="dock-meters">
                     {move || meters().into_iter().map(|(agent, key, n, who, win, pct)| {
@@ -398,6 +390,8 @@ pub fn SideFoot(user: String, collapsed: RwSignal<bool>, settings_on: Signal<boo
                     <RefreshUsage size=14/>
                 </span>
             </Show>
+            <button class=move || if settings_on.get() { "icon-btn on" } else { "icon-btn" } title="Settings" aria-label="Settings"
+                on:click=move |_| navigate("settings", Where::Replace, &[])><Icon name="settings" size=16/></button>
             <ModeSwitch compact=true/>
             {move || shown.get().map(|(agent, key, left, bottom)| view! {
                 <leptos::portal::Portal>
