@@ -18,6 +18,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+mod manage;
+mod reports;
+
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS fin_accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, subtype TEXT, currency TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'active', institution TEXT, notes TEXT, position INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
@@ -39,7 +42,8 @@ const TX_KINDS: &[&str] = &["standard", "funds_movement", "cc_payment", "loan_pa
 const VALUATION_KINDS: &[&str] = &["opening_anchor", "reconciliation", "current_anchor"];
 
 pub fn routes() -> Router<App> {
-    Router::new()
+    manage::routes()
+        .merge(reports::routes())
         .route("/api/finance/accounts", get(accounts))
         .route("/api/finance/summary", get(summary))
         .route("/api/finance/meta", get(meta))
@@ -389,18 +393,23 @@ async fn summary(State(app): State<App>) -> R<Json<Value>> {
         .call(move |c| {
             let mut accounts = vec![];
             let mut all = vec![];
+            let archived: std::collections::BTreeSet<String> = c.prepare("SELECT id FROM fin_accounts WHERE status='disabled'")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
             for (id, name, kind, currency, flows) in load_flows(c)? {
                 let s = daily_balances(&kind, &flows, today);
                 let bal = s.last().map(|x| x.1).unwrap_or(0);
                 let (order, label) = group(&kind);
+                let off = archived.contains(&id);
                 accounts.push(json!({"id": id, "name": name, "kind": kind, "currency": currency, "liability": is_liability(&kind),
-                    "group": label, "group_order": order, "balance_e4": bal, "entries": flows.len()}));
-                all.push((kind, s));
+                    "group": label, "group_order": order, "balance_e4": bal, "entries": flows.len(), "archived": off}));
+                // Archived accounts are out of net worth, as in Sure.
+                if !off {
+                    all.push((kind, s));
+                }
             }
             Ok((accounts, net_worth_series(&all, today, 7)))
         })
         .await?;
-    let sum = |liab: bool| accounts.iter().filter(|a| a["liability"] == liab).map(|a| a["balance_e4"].as_i64().unwrap_or(0)).sum::<i64>();
+    let sum = |liab: bool| accounts.iter().filter(|a| a["liability"] == liab && a["archived"] != true).map(|a| a["balance_e4"].as_i64().unwrap_or(0)).sum::<i64>();
     let (assets, debts) = (sum(false), sum(true));
     let currency = accounts.first().map(|a| s(a, "currency")).unwrap_or_else(|| "USD".into());
     let import = app.db.kv_get("finance.import").await?.map(|r| {
@@ -423,7 +432,7 @@ fn new_id() -> String {
 
 /// A rule from Sure: conditions (all must hold) and actions. Only what Sure's manual rules use:
 /// a transaction's name or amount, then setting its category.
-pub fn rule_category(rules: &[(Value, Value)], name: &str, amount: i64) -> Option<String> {
+pub fn rule_category(rules: &[(Value, Value)], name: &str, amount: i64, account: &str) -> Option<String> {
     let lname = name.to_lowercase();
     for (conds, actions) in rules {
         let conds = conds.as_array().map(Vec::as_slice).unwrap_or(&[]);
@@ -435,6 +444,7 @@ pub fn rule_category(rules: &[(Value, Value)], name: &str, amount: i64) -> Optio
             match (s(c, "condition_type").as_str(), s(c, "operator").as_str()) {
                 ("transaction_name", "like") => !v.is_empty() && lname.contains(&v.to_lowercase()),
                 ("transaction_name", "=") => lname == v.to_lowercase(),
+                ("transaction_account", "=") => account == v,
                 ("transaction_amount", op) => parse_money(&v).is_some_and(|x| {
                     let a = amount.abs();
                     match op { ">" => a > x, ">=" => a >= x, "<" => a < x, "<=" => a <= x, "=" => a == x, _ => false }
@@ -549,7 +559,7 @@ async fn meta(State(app): State<App>) -> R<Json<Value>> {
                 .prepare("SELECT id, name, color, kind FROM fin_categories ORDER BY name COLLATE NOCASE")?
                 .query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "color": r.get::<_, Option<String>>(2)?, "kind": r.get::<_, String>(3)?})))?
                 .collect::<Result<_, _>>()?;
-            Ok(json!({"accounts": accounts, "categories": categories}))
+            Ok(json!({"accounts": accounts, "categories": categories, "kinds": manage::ACCOUNT_KINDS.iter().map(|(k, l)| json!({"kind": k, "label": l, "liability": is_liability(k)})).collect::<Vec<_>>()}))
         })
         .await?;
     Ok(Json(v))
@@ -589,7 +599,7 @@ async fn create_entry(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Va
             }
             let mut category = opt(&b, "category_id");
             if category.is_none() && !valuation {
-                category = rule_category(&active_rules(c)?, &name, amount);
+                category = rule_category(&active_rules(c)?, &name, amount, &account);
             }
             let id = new_id();
             c.execute(
@@ -924,9 +934,9 @@ mod tests {
             (json!([{"condition_type": "transaction_amount", "operator": ">", "value": "1000"}]), json!([{"action_type": "set_transaction_category", "value": "big"}])),
             (json!([]), json!([{"action_type": "bayes_categorize"}])),
         ];
-        assert_eq!(rule_category(&rules, "Pago ALQUILER marzo", 5_000_000).as_deref(), Some("rent"));
-        assert_eq!(rule_category(&rules, "TV", 20_000_000).as_deref(), Some("big"));
-        assert_eq!(rule_category(&rules, "Coffee", 50_000), None);
+        assert_eq!(rule_category(&rules, "Pago ALQUILER marzo", 5_000_000, "a").as_deref(), Some("rent"));
+        assert_eq!(rule_category(&rules, "TV", 20_000_000, "a").as_deref(), Some("big"));
+        assert_eq!(rule_category(&rules, "Coffee", 50_000, "a"), None);
     }
 
     #[test]
