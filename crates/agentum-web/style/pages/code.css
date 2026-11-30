@@ -1,4 +1,4 @@
-/* The Dispatcher's page (Code.tsx): chat.css's layout, BB's threads in the list. */
+/* The Dispatcher's page (Code.tsx): chat.css's layout, the threads in the list. */
 .code-filter { width: 100%; margin-top: 8px; }
 .code-group { margin: 14px 8px 4px; font-size: 11px; font-weight: 600; color: var(--subdue); }
 .code-item { display: flex; align-items: flex-start; gap: 8px; width: 100%; border: 0; border-radius: var(--radius); background: transparent; padding: 7px 8px; text-align: left; color: var(--text); }
@@ -22,7 +22,7 @@ a.code-fact:hover, button.code-fact:hover { border-color: var(--border-strong); 
 .approval pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 8px; border-radius: var(--radius); background: var(--sidebar); font-size: 12px; }
 .code-queued .bubble { opacity: .7; border: 1px dashed var(--border-strong); }
 
-/* A thread's tabs, its changes (code/Review.tsx), terminals (code/Terminals.tsx) and BB's setup (code/Setup.tsx) */
+/* A thread's tabs, its changes (code/Review.tsx), terminals (code/Terminals.tsx) and the setup (code/Setup.tsx) */
 .code-tabs { flex: none; display: flex; align-items: center; gap: 2px; padding: 4px max(12px, calc((100% - 760px) / 2)); border-bottom: 1px solid var(--border); }
 .code-tabs [role="tab"] { border: 0; background: transparent; padding: 6px 10px; border-radius: var(--radius); color: var(--base); box-shadow: none; }
 .code-tabs [role="tab"]:hover { color: var(--hi); }
@@ -152,7 +152,7 @@ html[data-theme="studio"] :is(.bits-note, .hover-facts, .usage-head, .msg-time) 
 .nudger-bars i { flex: 1; min-height: 2px; border-radius: 2px; background: color-mix(in srgb, var(--primary) 70%, transparent); }
 .code-tabs .seg { display: flex; gap: 2px; }
 
-/* A turn's work, folded as in BB: "Worked for 1m 32s · 18 steps", open for each step. */
+/* A turn's work, folded: "Worked for 1m 32s · 18 steps", open for each step. */
 .code-turn { align-self: stretch; margin: 2px 0; }
 .code-turn-head { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; padding: 3px 0; font-size: 12.5px; color: var(--subdue); cursor: pointer; }
 .code-turn-head:hover { color: var(--hi); }
@@ -171,7 +171,7 @@ html[data-theme="studio"] .code-steps { border-color: var(--hairline); }
 html[data-theme="studio"] :is(.code-turn-head, .code-step > svg, .code-step details summary) { color: var(--muted-foreground); }
 html[data-theme="studio"] .code-step code { background: var(--muted); }
 
-/* BB's composer (code/Composer.tsx): the + for pictures, videos and files, what is attached, a drop target. */
+/* The composer (code/Composer.tsx): the + for pictures, videos and files, what is attached, a drop target. */
 .comp.dropping { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 6%, var(--widget)); }
 .comp .chat-composer-actions { align-items: center; }
 .comp-attach { flex: none; width: 32px; height: 32px; border-radius: 99px; border: 1px solid var(--border); color: var(--base); }
@@ -190,7 +190,7 @@ html[data-theme="studio"] .code-step code { background: var(--muted); }
 .msg-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; max-width: 85%; margin-bottom: 4px; }
 .msg-files img, .msg-files video { max-height: 180px; max-width: 280px; border-radius: 10px; border: 1px solid var(--border); display: block; }
 
-/* The new task, as BB's new thread: a question, the box, and under it the project, machine and workspace. */
+/* The new task: a question, the box, and under it the project, machine and workspace. */
 .bbnew { width: min(720px, 100%); gap: 14px; padding: 8vh 0 24px; }
 .bbnew-title { margin: 0; font-size: 22px; font-weight: 500; color: var(--hi); letter-spacing: -.01em; }
 .bbnew-title b { font-weight: 600; }

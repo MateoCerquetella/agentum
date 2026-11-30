@@ -1,4 +1,4 @@
-//! The background mail sync (cerq-mail's runner/run_once): per usable account
+//! The background mail sync (the old mail agent's runner/run_once): per usable account
 //! folder roles, Sent → INBOX → Junk incremental sync, body facts, categories,
 //! rules; then push for new mail. Accounts sync in parallel (a few at a time),
 //! each on one IMAP connection; fetches go in chunks of 100 headers.
@@ -27,7 +27,7 @@ pub fn start(app: App) {
         loop {
             let _ = run_once(&app).await;
             super::message::expire_uploads(&app).await;
-            let secs = app.setting("CERQ_MAIL_INTERVAL").parse::<u64>().unwrap_or(60).max(30);
+            let secs = app.setting("AGENTUM_MAIL_INTERVAL").parse::<u64>().unwrap_or(60).max(30);
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(secs)) => {}
                 _ = KICK.notified() => {}
@@ -36,7 +36,7 @@ pub fn start(app: App) {
     });
 }
 
-/// Read recent bills and invites again for due dates and times (cerq-mail
+/// Read recent bills and invites again for due dates and times (the old mail agent
 /// did this once, at enrich_v 3).
 async fn migrate(app: &App) {
     if state::get(app).await.enrich_v >= 3 { return; }
@@ -155,7 +155,7 @@ async fn enrich(app: &App, s: &mut Session, a: &Account) -> anyhow::Result<usize
     if todo.is_empty() { return Ok(0); }
     imap::examine(s, "INBOX").await?;
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
-    let month_first = app.setting("CERQ_DATE_ORDER") == "Month first";
+    let month_first = app.setting("AGENTUM_DATE_ORDER") == "Month first";
     let uids: Vec<u32> = todo.iter().map(|m| m.uid as u32).collect();
     let mut facts: Vec<(i64, String)> = vec![];
     imap::uid_fetch(s, &imap::set(&uids), "(UID BODY.PEEK[]<0.120000>)", |f| {
@@ -297,13 +297,13 @@ async fn push_new(app: &App) -> anyhow::Result<()> {
     let sent = if new.len() > 3 {
         let mut names: Vec<String> = vec![];
         for m in new.iter().rev() { let w = who(m); if !names.contains(&w) { names.push(w); } }
-        crate::push::send_all(app, json!({"title": format!("{} new emails", new.len()), "body": names.join(", ").chars().take(180).collect::<String>(), "tag": "cerq-mail-batch", "url": "/?open=mail"})).await
+        crate::push::send_all(app, json!({"title": format!("{} new emails", new.len()), "body": names.join(", ").chars().take(180).collect::<String>(), "tag": "agentum-mail-batch", "url": "/?open=mail"})).await
     } else {
         let mut sent = 0;
         for m in &new {
             let subj = m["subject"].as_str().filter(|s| !s.is_empty()).unwrap_or("(no subject)");
             let tag = match m["msgid"].as_str() { Some(id) if !id.is_empty() => id.to_string(), _ => m["uid"].to_string() };
-            sent += crate::push::send_all(app, json!({"title": who(m), "body": format!("{subj}\n{}", m["account_name"].as_str().unwrap_or("")), "tag": format!("cerq-{tag}"),
+            sent += crate::push::send_all(app, json!({"title": who(m), "body": format!("{subj}\n{}", m["account_name"].as_str().unwrap_or("")), "tag": format!("agentum-{tag}"),
                 "url": format!("/?open=mail&msg={}:{}&folder=INBOX", m["account"].as_str().unwrap_or(""), m["uid"])})).await;
         }
         sent

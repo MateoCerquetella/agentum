@@ -51,7 +51,7 @@ async fn summary(State(app): State<App>) -> R<Json<Value>> { Ok(Json(views::summ
 
 async fn accounts(State(app): State<App>) -> R<Json<Value>> {
     let accts: Vec<Value> = account::accounts(&app).await?.iter().map(|a| a.public()).collect();
-    Ok(Json(json!({"accounts": accts, "llm": llm::configured(&app), "interval": app.setting("CERQ_MAIL_INTERVAL").parse::<i64>().unwrap_or(60), "last_run": sync::LAST_RUN.load(std::sync::atomic::Ordering::SeqCst)})))
+    Ok(Json(json!({"accounts": accts, "llm": llm::configured(&app), "interval": app.setting("AGENTUM_MAIL_INTERVAL").parse::<i64>().unwrap_or(60), "last_run": sync::LAST_RUN.load(std::sync::atomic::Ordering::SeqCst)})))
 }
 
 async fn inbox(State(app): State<App>, Query(p): Q) -> R<Json<Value>> {
@@ -222,7 +222,7 @@ async fn block(State(app): State<App>, Json(d): Json<Value>) -> R<Json<Value>> {
 /// Writing tools: NDJSON chunk… done | error.
 async fn write(State(app): State<App>, Json(d): Json<Value>) -> R<Response> {
     if !llm::configured(&app) { return Err(bad("No model is set up yet. Pick one in Settings → Your model.")); }
-    let (msgs, budget) = writer::messages(&d, &app.setting("CERQ_MY_NAME"), &app.setting("CERQ_WRITE_LANG2")).map_err(bad)?;
+    let (msgs, budget) = writer::messages(&d, &app.setting("AGENTUM_MY_NAME"), &app.setting("AGENTUM_WRITE_LANG2")).map_err(bad)?;
     let body = Body::from_stream(futures::StreamExt::map(writer::frames(app, msgs, budget), Ok::<_, std::convert::Infallible>));
     Ok(([(header::CONTENT_TYPE, "application/x-ndjson; charset=utf-8"), (header::CACHE_CONTROL, "no-store"), (header::HeaderName::from_static("x-accel-buffering"), "no")], body).into_response())
 }

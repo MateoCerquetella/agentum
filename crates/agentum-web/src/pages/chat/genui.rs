@@ -112,7 +112,7 @@ pub fn inline(s: &str) -> AnyView {
 fn source_icon(s: &str) -> &'static str {
     match s {
         "github" => "github",
-        "bb" | "code" => "bot",
+        "code" => "bot",
         "calendar" => "calendar",
         "mail" => "mail",
         "todo" => "check",

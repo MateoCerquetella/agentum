@@ -1,5 +1,5 @@
 //! Notes as floatnote's files (a small desktop notes app:
-//! plain Markdown files in CERQ_NOTES_DIR (default
+//! plain Markdown files in AGENTUM_NOTES_DIR (default
 //! <data>/notes), kept in step with the desktop's ~/Documents/Notes by
 //! Syncthing. Same rules as floatnote: the id is the file name without .md,
 //! a new note is named after the local time, the title is the first line with
@@ -20,7 +20,7 @@ pub fn routes() -> Router<App> {
 }
 
 pub fn dir(app: &App) -> PathBuf {
-    std::env::var("CERQ_NOTES_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(&app.cfg.data_dir).join("notes"))
+    std::env::var("AGENTUM_NOTES_DIR").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(&app.cfg.data_dir).join("notes"))
 }
 
 /// floatnote's id rule: letters, digits, dot, underscore, space, dash; not hidden.
@@ -213,7 +213,7 @@ mod tests {
 
     #[test]
     fn floatnote_rules() {
-        let d = std::env::temp_dir().join(format!("cerq-notes-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("agentum-notes-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         assert_eq!(title_of("\n## Groceries\n- [ ] milk"), "Groceries");
         assert_eq!(title_of("- [x] **done** thing"), "done thing");

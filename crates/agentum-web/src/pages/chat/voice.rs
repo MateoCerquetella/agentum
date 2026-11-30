@@ -214,7 +214,7 @@ pub fn speakable(md: &str) -> String {
             fence = !fence;
             continue;
         }
-        if fence || t.starts_with("> cerq:") || t.starts_with("> agentum:") {
+        if fence || t.starts_with("> agentum:") {
             continue;
         }
         let mut l = t;

@@ -21,8 +21,12 @@
     <link rel="preload" href="/assets/{{WASM}}" as="fetch" type="application/wasm" crossorigin />
     <title>Agentum</title>
     <script>
+      // Once: this browser's preferences under the app's earlier name move to agentum.* / agentum-*.
+      try { for (var ks = [], i = 0; i < localStorage.length; i++) ks.push(localStorage.key(i));
+        ks.forEach(function (k) { if (!/^cerq[.-]/.test(k)) return; var n = 'agentum' + k.slice(4);
+          if (localStorage.getItem(n) === null) localStorage.setItem(n, localStorage.getItem(k)); localStorage.removeItem(k); }); } catch (e) {}
       // The look before the app loads, so the first paint has the right colours.
-      try { var t = localStorage.getItem('cerq.theme') || 'studio', m = localStorage.getItem('cerq.mode') || 'system';
+      try { var t = localStorage.getItem('agentum.theme') || 'studio', m = localStorage.getItem('agentum.mode') || 'system';
         var d = m === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : m;
         document.documentElement.dataset.theme = t === 'factory' ? 'studio' : t; document.documentElement.dataset.scheme = d; } catch (e) {}
     </script>

@@ -302,7 +302,7 @@ pub enum WsOut {
     TermData { machine: String, term: String, data: String },
     TermExit { machine: String, term: String, code: Option<i32> },
     Plugin { plugin: String, payload: Value },
-    /// A personal-space event (mail arrived, calendar changed…), as CERQ sent them.
+    /// A personal-space event (mail arrived, calendar changed…), as the hub sends them.
     App { payload: Value },
     Pong,
 }

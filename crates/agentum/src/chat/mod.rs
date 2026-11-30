@@ -1,4 +1,4 @@
-//! Ask CERQ: chat with your model. Tools read mail, calendar, to-dos, notes
+//! Ask Agentum: chat with your model. Tools read mail, calendar, to-dos, notes
 //! and the web on their own; anything that changes data (calendar writes,
 //! sending mail) pauses the turn with an approval card. The reply streams as
 //! SSE; tool results are shown as they really happened ("receipts").
@@ -130,9 +130,9 @@ async fn system_prompt(app: &App, access: Access) -> String {
     if access == Access::Private {
         return "You are Agentum in Nobody chat. Answer in the user's language. Base the answer on the conversation and your own knowledge. You have no tools or access to the user's workspace or the web.".into();
     }
-    let brand = app.db.kv_get("brand").await.ok().flatten().and_then(|v| v.as_str().map(String::from)).filter(|b| !b.eq_ignore_ascii_case("cerq")).unwrap_or_else(|| "Agentum".into());
+    let brand = app.db.kv_get("brand").await.ok().flatten().and_then(|v| v.as_str().map(String::from)).unwrap_or_else(|| "Agentum".into());
     let now = chrono::Utc::now().with_timezone(&app.tz());
-    let name = app.setting("CERQ_MY_NAME");
+    let name = app.setting("AGENTUM_MY_NAME");
     let web = if access == Access::Web {
         " Use web_search for current public facts or when the user asks to look something up online. Send only public search terms, leaving out private details and workspace data. Include links to sources you use."
     } else { " Web search and page fetching are off for this reply." };
@@ -390,7 +390,7 @@ async fn run_turn(app: &App, session: Option<String>, mut msgs: Vec<Value>, mut 
     // Receipts: say plainly when the reply claims a change no tool confirmed.
     let wrote = events.iter().any(|e| tools::needs_approval(&s(e, "name")) && e["status"] == "completed" || matches!(s(e, "name").as_str(), "todo_add" | "todo_done" | "note_add" | "memory_add" | "memory_forget") && e["status"] == "completed");
     if CLAIM.is_match(&text) && !wrote {
-        let note = "\n\n> cerq: no change was confirmed by a tool in this reply.";
+        let note = "\n\n> agentum: no change was confirmed by a tool in this reply.";
         text.push_str(note);
         let _ = tx.send(json!({"type": "delta", "text": note})).await;
     }

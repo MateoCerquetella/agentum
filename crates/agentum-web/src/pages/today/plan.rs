@@ -137,7 +137,7 @@ pub fn keep(n: &Value) -> bool {
     ms.is_some_and(|ms| !ms.is_nan() && ymd(&js_sys::Date::new(&JsValue::from_f64(ms))) == today_str())
 }
 /// A to-do being dragged (onto a day, the Inbox).
-pub const DRAG: &str = "text/cerq-todo";
+pub const DRAG: &str = "text/agentum-todo";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Due {

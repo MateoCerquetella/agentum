@@ -1,7 +1,8 @@
 //! Outlook.com calendars over Microsoft Graph (no CalDAV there), as
-//! cerq_calendar.GraphClient: calendars, calendarView for the window
+//! the old calendar's GraphClient: calendars, calendarView for the window
 //! (recurring meetings come as their occurrences), and write-back. Events
-//! made in CERQ carry their CERQ uid in an extended property.
+//! made in Agentum carry their uid in an extended property (named CerqUid, as events
+//! already made carry it).
 use super::{dav::RemoteCal, ics::Event};
 use anyhow::bail;
 use chrono::{Duration, NaiveDateTime};
@@ -87,7 +88,7 @@ pub async fn events(token: &str, cal_url: &str, start: NaiveDateTime, end: Naive
     Ok(out)
 }
 
-/// cerq_calendar.from_ical: a row as a Graph body (times in UTC).
+/// the old calendar's from_ical: a row as a Graph body (times in UTC).
 fn body(e: &Event) -> Value {
     let f = |t: NaiveDateTime| json!({"dateTime": t.format("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": "UTC"});
     json!({"subject": e.summary, "isAllDay": e.all_day, "start": f(e.dtstart), "end": f(e.dtend),
@@ -116,9 +117,9 @@ mod tests {
     fn graph_all_day_and_uid() {
         let ev = serde_json::json!({"id": "AB", "subject": "Feriado", "isAllDay": true,
             "start": {"dateTime": "2026-11-23T03:00:00.0000000"}, "end": {"dateTime": "2026-11-24T03:00:00.0000000"},
-            "singleValueExtendedProperties": [{"id": super::UID_PROP, "value": "cerq-1"}]});
+            "singleValueExtendedProperties": [{"id": super::UID_PROP, "value": "agentum-1"}]});
         let (e, href, _) = super::to_event(&ev);
-        assert_eq!((e.uid.as_str(), e.all_day, e.is_utc), ("cerq-1", true, false));
+        assert_eq!((e.uid.as_str(), e.all_day, e.is_utc), ("agentum-1", true, false));
         assert_eq!(e.dtstart.format("%F %R").to_string(), "2026-11-23 00:00");
         assert_eq!(e.dtend.format("%F").to_string(), "2026-11-24");
         assert!(href.ends_with("/me/events/AB"));

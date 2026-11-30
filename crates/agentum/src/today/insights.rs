@@ -1,4 +1,4 @@
-//! Today's extra cards from what CERQ already has, no model (insights.py):
+//! Today's extra cards from what Agentum already has, no model (insights.py):
 //! this month's money from mail, parcels on their way, the hub's health.
 use super::{i18n::{self as L, Lang}, now, s};
 use crate::state::App;
@@ -16,7 +16,7 @@ fn iso_ts(v: &Value) -> i64 {
 }
 
 pub fn health() -> Value {
-    let path = std::env::var("CERQ_HEALTH_FILE").unwrap_or_else(|_| "/var/lib/cerq-health/health.json".into());
+    let path = std::env::var("AGENTUM_HEALTH_FILE").unwrap_or_else(|_| "/var/lib/agentum-health/health.json".into());
     let Some(mut v) = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).filter(|v| v.is_object()) else { return json!({"tracking": false}) };
     health_of(&mut v, crate::util::now_ts());
     v

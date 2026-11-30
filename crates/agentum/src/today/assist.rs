@@ -151,10 +151,10 @@ async fn gaps(app: &App, b: &Value, open: &[Value]) -> Vec<Value> {
 // ---- travel (Nominatim + OSRM)
 static ONLINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)https?://|zoom|meet\.google|teams|webex|online|virtual|discord|slack|phone|tel[eé]fono|llamada").unwrap());
 static TRAVEL: LazyLock<Mutex<()>> = LazyLock::new(Default::default);
-const UA: &str = "cerq-homelab/1.0 (self-hosted dashboard)";
+const UA: &str = "agentum/1.0 (self-hosted dashboard)";
 
 fn home(app: &App) -> Option<(f64, f64)> {
-    match (num(app, "CERQ_HOME_LAT"), num(app, "CERQ_HOME_LON")) { (Some(a), Some(b)) => Some((a, b)), _ => brief::place(app) }
+    match (num(app, "AGENTUM_HOME_LAT"), num(app, "AGENTUM_HOME_LON")) { (Some(a), Some(b)) => Some((a, b)), _ => brief::place(app) }
 }
 
 /// Minutes from home to a place by your mode (car ×1.3 for traffic) plus
@@ -163,8 +163,8 @@ async fn travel_minutes(app: &App, place: &str) -> Option<i64> {
     let key = place.trim().to_lowercase();
     let (hlat, hlon) = home(app)?;
     if key.is_empty() || ONLINE.is_match(&key) { return None; }
-    let mode = app.setting("CERQ_TRAVEL_MODE");
-    let buffer = num(app, "CERQ_TRAVEL_BUFFER").unwrap_or(10.0) as i64;
+    let mode = app.setting("AGENTUM_TRAVEL_MODE");
+    let buffer = num(app, "AGENTUM_TRAVEL_BUFFER").unwrap_or(10.0) as i64;
     let key = format!("{}:{buffer}:{key}", mode.to_lowercase());
     let _g = TRAVEL.lock().await;
     let mut cache = app.db.kv_get("today.travel").await.ok().flatten().unwrap_or(json!({}));
@@ -272,7 +272,7 @@ async fn wrapup(app: &App, b: &Value, open: &[Value], done_today: &[Value]) -> V
 }
 
 fn owner(app: &App) -> String {
-    let n = std::env::var("CERQ_OWNER_NAME").ok().filter(|x| !x.trim().is_empty()).unwrap_or_else(|| app.setting("CERQ_MY_NAME"));
+    let n = std::env::var("AGENTUM_OWNER_NAME").ok().filter(|x| !x.trim().is_empty()).unwrap_or_else(|| app.setting("AGENTUM_MY_NAME"));
     n.trim().to_lowercase().split(' ').next().unwrap_or("").to_string()
 }
 
@@ -299,7 +299,7 @@ async fn week(app: &App) -> Value {
 }
 
 fn week_day(app: &App) -> u32 {
-    ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].iter().position(|d| *d == app.setting("CERQ_WEEK_DAY").to_lowercase()).unwrap_or(6) as u32
+    ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].iter().position(|d| *d == app.setting("AGENTUM_WEEK_DAY").to_lowercase()).unwrap_or(6) as u32
 }
 
 static CACHE: LazyLock<Mutex<Option<(i64, Value)>>> = LazyLock::new(Default::default);
@@ -334,7 +334,7 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
     let mins = (t.hour() * 60 + t.minute()) as i64;
     let day = t.date_naive().to_string();
     let push = |p: Value| async move { crate::push::send_all(app, p).await };
-    let wrap = hm_env(app, "CERQ_WRAPUP_AT", "21:00");
+    let wrap = hm_env(app, "AGENTUM_WRAPUP_AT", "21:00");
     if (wrap..wrap + 120).contains(&mins) && once(app, &format!("wrapup:{day}")).await {
         let v = get(app, true).await;
         let w = if v["wrapup"].is_object() { v["wrapup"].clone() } else { let (o, d) = todos(app).await; wrapup(app, &brief::get(app).await, &o, &d).await };
@@ -342,28 +342,28 @@ pub async fn tick(app: &App) -> anyhow::Result<()> {
         let sl = w["slipped"].as_array().map(|a| a.len()).unwrap_or(0);
         if sl > 0 { bits.push(L::t(l, "push_slipped", &[("n", &sl.to_string())])); }
         if w["tomorrow"].is_object() { bits.push(L::t(l, "push_tomorrow", &[("t", &s(&w["tomorrow"], "time")), ("title", &s(&w["tomorrow"], "title"))])); }
-        push(json!({"title": format!("{} · {}", L::t0(l, "push_tonight"), bits.join(" · ").chars().take(80).collect::<String>()), "body": s(&w, "prepare").chars().take(240).collect::<String>(), "tag": "cerq-wrapup", "url": "/?open=morning"})).await;
+        push(json!({"title": format!("{} · {}", L::t0(l, "push_tonight"), bits.join(" · ").chars().take(80).collect::<String>()), "body": s(&w, "prepare").chars().take(240).collect::<String>(), "tag": "agentum-wrapup", "url": "/?open=morning"})).await;
     }
-    let at = hm_env(app, "CERQ_BRIEF_AT", "07:00");
+    let at = hm_env(app, "AGENTUM_BRIEF_AT", "07:00");
     if (at + 5..(at / 60 + 3) * 60).contains(&mins) && s(&brief::get(app).await, "day") == day && once(app, &format!("plan:{day}")).await {
         let plan: Vec<Value> = get(app, true).await["gaps"].as_array().cloned().unwrap_or_default().into_iter().filter(|g| g["todo"].is_object()).collect();
         if !plan.is_empty() {
             let list = plan.iter().take(3).map(|g| format!("{} {}", s(g, "from"), s(&g["todo"], "title"))).collect::<Vec<_>>().join(" · ");
-            push(json!({"title": format!("{}: {}", L::t0(l, "push_plan"), list.chars().take(90).collect::<String>()), "body": L::t0(l, "push_plan_body"), "tag": "cerq-plan", "url": "/?open=morning"})).await;
+            push(json!({"title": format!("{}: {}", L::t0(l, "push_plan"), list.chars().take(90).collect::<String>()), "body": L::t0(l, "push_plan_body"), "tag": "agentum-plan", "url": "/?open=morning"})).await;
         }
     }
-    let wk = hm_env(app, "CERQ_WEEK_AT", "19:00");
+    let wk = hm_env(app, "AGENTUM_WEEK_AT", "19:00");
     if t.weekday().num_days_from_monday() == week_day(app) && (wk..(wk / 60 + 3) * 60).contains(&mins) && once(app, &format!("week:{day}")).await {
         let w = week(app).await;
         let body = if s(&w, "text").is_empty() { w["days"].as_array().map(|a| a.iter().map(|d| format!("{} {}", s(d, "dow"), d["n"])).collect::<Vec<_>>().join(", ")).unwrap_or_default() } else { s(&w, "text") };
-        push(json!({"title": L::t0(l, "push_week"), "body": body.chars().take(240).collect::<String>(), "tag": "cerq-week", "url": "/?open=morning"})).await;
+        push(json!({"title": L::t0(l, "push_week"), "body": body.chars().take(240).collect::<String>(), "tag": "agentum-week", "url": "/?open=morning"})).await;
     }
     let b = brief::get(app).await;
     for x in leave(app, &b).await {
         let left = m(&s(&x, "leave")) - mins;
         if (0..=5).contains(&left) && once(app, &format!("leave:{day}:{}:{}", s(&x, "time"), s(&x, "title"))).await {
             let body = L::t(l, "push_leave_body", &[("t", &s(&x, "time")), ("place", &s(&x, "location")), ("m", &x["travel"].to_string())]) + &if x["rain"].as_bool().unwrap_or(false) { L::t0(l, "push_rain") } else { String::new() };
-            push(json!({"title": L::t(l, "push_leave", &[("t", &s(&x, "leave")), ("title", &s(&x, "title"))]), "body": body, "tag": "cerq-leave", "url": "/?open=morning"})).await;
+            push(json!({"title": L::t(l, "push_leave", &[("t", &s(&x, "leave")), ("title", &s(&x, "title"))]), "body": body, "tag": "agentum-leave", "url": "/?open=morning"})).await;
         }
     }
     Ok(())

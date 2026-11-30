@@ -1,6 +1,6 @@
 //! The Agentum plugin API.
 //!
-//! A plugin is a crate under `plugins/<id>/` with up to two parts, like a BB plugin:
+//! A plugin is a crate under `plugins/<id>/` with up to two parts:
 //!
 //! - a **hub part** (feature `hub`): a [`hub::HubPlugin`] that answers RPC calls from its web
 //!   part, reacts to thread events and may run background work. It reaches machines, threads,

@@ -1,4 +1,4 @@
-/* Today (morning.html's look on CERQ's tokens). Narrow panes via container queries. */
+/* Today (morning.html's look on Agentum's tokens). Narrow panes via container queries. */
 .td { container-type: inline-size; min-height: 100%; font-size: 14px; line-height: 1.55; color: var(--base); }
 .td-hero { position: relative; height: min(52vh, 460px); min-height: 300px; overflow: hidden; transition: background 1.2s; }
 .td-hero canvas { position: absolute; inset: 0; width: 100%; height: 100%; transition: opacity .35s ease; }

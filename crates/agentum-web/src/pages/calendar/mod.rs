@@ -24,7 +24,7 @@ use util::*;
 use wasm_bindgen::JsCast;
 
 /// The to-do panel docks beside the calendar on wide panes (remembered here); narrower ones get a sheet.
-const PANEL: &str = "cerq.calTodos";
+const PANEL: &str = "agentum.calTodos";
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
@@ -385,7 +385,7 @@ fn CalendarPage(pane: Pane) -> impl IntoView {
     let sunday = SUNDAY.with(|s| *s);
     if sunday.get_untracked().is_none() {
         spawn_local(async move {
-            let v = api_get::<Value>("/settings").await.ok().and_then(|s| s["fields"].as_array().map(|f| f.iter().any(|f| f["key"] == "CERQ_WEEK_START" && f["value"] == "Sunday")));
+            let v = api_get::<Value>("/settings").await.ok().and_then(|s| s["fields"].as_array().map(|f| f.iter().any(|f| f["key"] == "AGENTUM_WEEK_START" && f["value"] == "Sunday")));
             sunday.set(Some(v.unwrap_or(false)));
         });
     }

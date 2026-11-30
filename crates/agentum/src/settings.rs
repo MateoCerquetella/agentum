@@ -1,4 +1,4 @@
-//! CERQ settings (the old cerq-mail Settings page): the same CERQ_* keys,
+//! The hub's settings (the old mail agent's Settings page): the same AGENTUM_* keys,
 //! stored in kv "settings" as {env:{KEY: value}, ui:{...}}. Unlike the old
 //! agent nothing restarts: every reader asks `app.setting(KEY)` live.
 use crate::{state::App, util::*};
@@ -12,40 +12,40 @@ pub fn fields() -> Value {
     let sel = |key: &str, section: &str, label: &str, default: &str, opts: &[&str]| json!({"key": key, "section": section, "label": label, "type": "select", "default": default, "options": opts});
     let num = |key: &str, section: &str, label: &str, default: &str, min: f64, max: f64, unit: &str| json!({"key": key, "section": section, "label": label, "type": "number", "default": default, "min": min, "max": max, "unit": unit});
     json!([
-      f("CERQ_MY_NAME", "you", "Your name", "text", ""),
-      sel("CERQ_BRIEF_LANG", "you", "Language", "English", &["English", "Spanish"]),
-      f("CERQ_BRIEF_AT", "today", "Morning brief at", "time", "07:00"),
-      f("CERQ_WRAPUP_AT", "today", "Evening wrap-up at", "time", "21:00"),
-      sel("CERQ_WEEK_DAY", "today", "Week ahead on", "Sunday", &["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]),
-      f("CERQ_WEEK_AT", "today", "Week ahead at", "time", "19:00"),
-      f("CERQ_DAY_START", "today", "Your day starts", "time", "08:00"),
-      f("CERQ_DAY_END", "today", "Your day ends", "time", "22:00"),
-      f("CERQ_DEFAULT_CALENDAR", "calendar", "New events go to", "calendar", ""),
-      f("CERQ_WORK_CALENDARS", "calendar", "Work accounts", "accounts", ""),
-      sel("CERQ_WEEK_START", "calendar", "Weeks start on", "Monday", &["Monday", "Sunday"]),
-      f("CERQ_BRIEF_PLACE", "place", "Place", "place", ""),
-      num("CERQ_BRIEF_LAT", "place", "Latitude", "", -90.0, 90.0, ""),
-      num("CERQ_BRIEF_LON", "place", "Longitude", "", -180.0, 180.0, ""),
-      f("CERQ_TZ", "place", "Time zone", "text", "UTC"),
-      sel("CERQ_UNITS", "place", "Units", "Celsius", &["Celsius", "Fahrenheit"]),
-      num("CERQ_HOT", "place", "Hot from", "", -50.0, 150.0, "°"),
-      num("CERQ_COLD", "place", "Cold below", "", -60.0, 120.0, "°"),
-      num("CERQ_HOME_LAT", "travel", "Home latitude", "", -90.0, 90.0, ""),
-      num("CERQ_HOME_LON", "travel", "Home longitude", "", -180.0, 180.0, ""),
-      sel("CERQ_TRAVEL_MODE", "travel", "You get around by", "Car", &["Car", "Bike", "Walking"]),
-      num("CERQ_TRAVEL_BUFFER", "travel", "Extra minutes", "10", 0.0, 60.0, "min"),
-      num("CERQ_MAIL_INTERVAL", "mail", "Check mail every", "60", 30.0, 3600.0, "s"),
-      f("CERQ_MAIL_NOTIFY", "mail", "Notify me about", "kinds", "personal,to_reply,receipt,calendar,notification,otp"),
-      sel("CERQ_DATE_ORDER", "mail", "Dates in mail", "Day first", &["Day first", "Month first"]),
-      sel("CERQ_WRITE_LANG2", "writing", "Second language", "Spanish", &["Spanish","Spanish (Argentina)","Spanish (Spain)","Spanish (Mexico)","Portuguese (Brazil)","Portuguese","French","German","Italian","Dutch","English"]),
-      f("CERQ_MAIL_LLM_URL", "model", "Model server", "url", "http://127.0.0.1:11434/v1"),
-      f("CERQ_MAIL_LLM_MODEL", "model", "Model", "model", ""),
-      sel("CERQ_VOICE_LANG", "voice", "You speak", "Auto-detect", &["Auto-detect", "Spanish", "English"]),
-      f("CERQ_VOICE_URL", "voice", "Speech server", "text", "http://127.0.0.1:8800/v1"),
-      f("CERQ_VOICE_STT", "voice", "Speech to text model", "text", "Systran/faster-whisper-small"),
-      f("CERQ_VOICE_TTS", "voice", "Text to speech model", "text", "speaches-ai/Kokoro-82M-v1.0-ONNX"),
-      f("CERQ_VOICE_EN", "voice", "English voice", "text", "af_heart"),
-      f("CERQ_VOICE_ES", "voice", "Spanish voice", "text", "ef_dora"),
+      f("AGENTUM_MY_NAME", "you", "Your name", "text", ""),
+      sel("AGENTUM_BRIEF_LANG", "you", "Language", "English", &["English", "Spanish"]),
+      f("AGENTUM_BRIEF_AT", "today", "Morning brief at", "time", "07:00"),
+      f("AGENTUM_WRAPUP_AT", "today", "Evening wrap-up at", "time", "21:00"),
+      sel("AGENTUM_WEEK_DAY", "today", "Week ahead on", "Sunday", &["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]),
+      f("AGENTUM_WEEK_AT", "today", "Week ahead at", "time", "19:00"),
+      f("AGENTUM_DAY_START", "today", "Your day starts", "time", "08:00"),
+      f("AGENTUM_DAY_END", "today", "Your day ends", "time", "22:00"),
+      f("AGENTUM_DEFAULT_CALENDAR", "calendar", "New events go to", "calendar", ""),
+      f("AGENTUM_WORK_CALENDARS", "calendar", "Work accounts", "accounts", ""),
+      sel("AGENTUM_WEEK_START", "calendar", "Weeks start on", "Monday", &["Monday", "Sunday"]),
+      f("AGENTUM_BRIEF_PLACE", "place", "Place", "place", ""),
+      num("AGENTUM_BRIEF_LAT", "place", "Latitude", "", -90.0, 90.0, ""),
+      num("AGENTUM_BRIEF_LON", "place", "Longitude", "", -180.0, 180.0, ""),
+      f("AGENTUM_TZ", "place", "Time zone", "text", "UTC"),
+      sel("AGENTUM_UNITS", "place", "Units", "Celsius", &["Celsius", "Fahrenheit"]),
+      num("AGENTUM_HOT", "place", "Hot from", "", -50.0, 150.0, "°"),
+      num("AGENTUM_COLD", "place", "Cold below", "", -60.0, 120.0, "°"),
+      num("AGENTUM_HOME_LAT", "travel", "Home latitude", "", -90.0, 90.0, ""),
+      num("AGENTUM_HOME_LON", "travel", "Home longitude", "", -180.0, 180.0, ""),
+      sel("AGENTUM_TRAVEL_MODE", "travel", "You get around by", "Car", &["Car", "Bike", "Walking"]),
+      num("AGENTUM_TRAVEL_BUFFER", "travel", "Extra minutes", "10", 0.0, 60.0, "min"),
+      num("AGENTUM_MAIL_INTERVAL", "mail", "Check mail every", "60", 30.0, 3600.0, "s"),
+      f("AGENTUM_MAIL_NOTIFY", "mail", "Notify me about", "kinds", "personal,to_reply,receipt,calendar,notification,otp"),
+      sel("AGENTUM_DATE_ORDER", "mail", "Dates in mail", "Day first", &["Day first", "Month first"]),
+      sel("AGENTUM_WRITE_LANG2", "writing", "Second language", "Spanish", &["Spanish","Spanish (Argentina)","Spanish (Spain)","Spanish (Mexico)","Portuguese (Brazil)","Portuguese","French","German","Italian","Dutch","English"]),
+      f("AGENTUM_MAIL_LLM_URL", "model", "Model server", "url", "http://127.0.0.1:11434/v1"),
+      f("AGENTUM_MAIL_LLM_MODEL", "model", "Model", "model", ""),
+      sel("AGENTUM_VOICE_LANG", "voice", "You speak", "Auto-detect", &["Auto-detect", "Spanish", "English"]),
+      f("AGENTUM_VOICE_URL", "voice", "Speech server", "text", "http://127.0.0.1:8800/v1"),
+      f("AGENTUM_VOICE_STT", "voice", "Speech to text model", "text", "Systran/faster-whisper-small"),
+      f("AGENTUM_VOICE_TTS", "voice", "Text to speech model", "text", "speaches-ai/Kokoro-82M-v1.0-ONNX"),
+      f("AGENTUM_VOICE_EN", "voice", "English voice", "text", "af_heart"),
+      f("AGENTUM_VOICE_ES", "voice", "Spanish voice", "text", "ef_dora"),
     ])
 }
 
@@ -59,8 +59,8 @@ impl App {
         if let Some(v) = self.settings.read().unwrap().get(key) { return v.clone(); }
         std::env::var(key).unwrap_or_else(|_| default_of(key))
     }
-    pub fn tz(&self) -> chrono_tz::Tz { self.setting("CERQ_TZ").parse().unwrap_or(chrono_tz::UTC) }
-    pub fn lang_es(&self) -> bool { self.setting("CERQ_BRIEF_LANG").to_lowercase().starts_with("span") || self.setting("CERQ_BRIEF_LANG").to_lowercase().starts_with("esp") }
+    pub fn tz(&self) -> chrono_tz::Tz { self.setting("AGENTUM_TZ").parse().unwrap_or(chrono_tz::UTC) }
+    pub fn lang_es(&self) -> bool { self.setting("AGENTUM_BRIEF_LANG").to_lowercase().starts_with("span") || self.setting("AGENTUM_BRIEF_LANG").to_lowercase().starts_with("esp") }
 }
 
 pub async fn load(app: &App) -> anyhow::Result<()> {
@@ -82,7 +82,7 @@ fn validate(f: &Value, v: &str) -> Result<String, String> {
         "number" => { let n: f64 = v.parse().map_err(|_| "not a number")?; let (lo, hi) = (f["min"].as_f64().unwrap_or(f64::MIN), f["max"].as_f64().unwrap_or(f64::MAX)); if n < lo || n > hi { Err(format!("between {lo} and {hi}")) } else { Ok(v.into()) } }
         "select" => if f["options"].as_array().unwrap().iter().any(|o| o == v) { Ok(v.into()) } else { Err("not an option".into()) },
         "url" => if v.starts_with("http://") || v.starts_with("https://") { Ok(v.trim_end_matches('/').into()) } else { Err("must start with http(s)://".into()) },
-        _ => if s(f, "key") == "CERQ_TZ" && v.parse::<chrono_tz::Tz>().is_err() { Err("unknown time zone".into()) }
+        _ => if s(f, "key") == "AGENTUM_TZ" && v.parse::<chrono_tz::Tz>().is_err() { Err("unknown time zone".into()) }
              else if v.len() > 400 || v.contains('\n') || v.contains('<') || v.contains('>') { Err("too long or has odd characters".into()) } else { Ok(v.into()) },
     }
 }
@@ -98,7 +98,7 @@ pub async fn get(State(app): State<App>) -> R<Json<Value>> {
     }).collect();
     let cals = crate::calendar::calendars(&app).await.unwrap_or_default();
     let accounts = crate::mail::accounts_brief(&app).await.unwrap_or_default();
-    Ok(Json(json!({"fields": fs, "ui": st.get("ui").cloned().unwrap_or(json!({})), "calendars": cals, "accounts": accounts, "brand": app.db.kv_get("brand").await?.unwrap_or(json!("CERQ"))})))
+    Ok(Json(json!({"fields": fs, "ui": st.get("ui").cloned().unwrap_or(json!({})), "calendars": cals, "accounts": accounts, "brand": app.db.kv_get("brand").await?.unwrap_or(json!("Agentum"))})))
 }
 
 pub async fn post(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {
@@ -157,7 +157,7 @@ pub async fn look(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Val
 pub async fn geocode(State(app): State<App>, Query(q): Query<Q>) -> R<Json<Value>> {
     if q.q.len() < 2 || q.q.len() > 80 { return Err(bad("2–80 characters")); }
     let r: Value = app.http.get("https://geocoding-api.open-meteo.com/v1/search").query(&[("name", q.q.as_str()), ("count", "6"), ("format", "json")])
-        .header("User-Agent", "cerq/1.0").send().await?.json().await?;
+        .header("User-Agent", "agentum/1.0").send().await?.json().await?;
     let places: Vec<Value> = r["results"].as_array().cloned().unwrap_or_default().iter().map(|p| json!({
         "name": p["name"], "region": p["admin1"], "country": p["country"], "lat": p["latitude"], "lon": p["longitude"], "tz": p["timezone"]})).collect();
     Ok(Json(json!({"places": places})))
@@ -165,7 +165,7 @@ pub async fn geocode(State(app): State<App>, Query(q): Query<Q>) -> R<Json<Value
 
 pub async fn test_model(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     let url = s(&b, "url");
-    let url = if url.is_empty() { app.setting("CERQ_MAIL_LLM_URL") } else { url };
+    let url = if url.is_empty() { app.setting("AGENTUM_MAIL_LLM_URL") } else { url };
     Ok(Json(match crate::llm::list_models(&app, &url).await {
         Ok(m) => json!({"ok": true, "models": m}),
         Err(e) => json!({"ok": false, "error": e.to_string()}),

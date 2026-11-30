@@ -73,7 +73,7 @@ fn provider_of(id: &str) -> Option<&str> {
     id.split_once('/').map(|(p, _)| p).filter(|p| !p.is_empty())
 }
 
-/// BB's model picker: the agents as tabs (their marks), the agent's models (the first few, then
+/// The model picker: the agents as tabs (their marks), the agent's models (the first few, then
 /// "More models"), searchable, and a Reasoning row. One chip: mark · model · effort.
 #[component]
 fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSignal<Option<String>>, effort: RwSignal<Option<String>>, #[prop(optional)] lock_agent: bool, #[prop(optional)] up: bool) -> impl IntoView {
@@ -190,7 +190,7 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
                                     let id = m.id.clone();
                                     view! {
                                         <button type="button" class="pk-item" title=format!("{}{}", m.id, m.context_window.map(|c| format!(" · {}k context", c / 1000)).unwrap_or_default()) on:click=move |_| pick(Some(id.clone()))>
-                                            // As BB: the provider after the name (two "DeepSeek V4 Pro" differ by it).
+                                            // The provider after the name (two "DeepSeek V4 Pro" differ by it).
                                             <span class="pk-label">{m.label.clone()}{provider_of(&m.id).map(|p| view! { <span class="mp-prov">{p.to_string()}</span> })}</span>
                                             {on.then(|| view! { <Icon name="check" size=13 class="pk-check"/> })}
                                         </button>
@@ -231,7 +231,7 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
     }
 }
 
-/// BB's new thread: one composer box (the model chip inside it), and under it the project, the
+/// The new thread: one composer box (the model chip inside it), and under it the project, the
 /// machine (here or in a new worktree) and the permission.
 #[component]
 fn NewThreadPage() -> impl IntoView {
@@ -241,15 +241,15 @@ fn NewThreadPage() -> impl IntoView {
     let at = here();
     let machine = RwSignal::new(String::new());
     let project = RwSignal::new(String::new());
-    // No project (as BB's): the thread works in the machine's home folder.
+    // No project: the thread works in the machine's home folder.
     let bare = RwSignal::new(agentum_ui::store::flag("agentum.bare"));
     let agent = RwSignal::new(agentum_ui::store::get("agentum.agent").and_then(|a| AgentKind::parse(&a)).unwrap_or(AgentKind::ClaudeCode));
     let model = RwSignal::new(agentum_ui::store::get("agentum.model").filter(|m| !m.is_empty()));
     let effort = RwSignal::new(agentum_ui::store::get("agentum.effort").filter(|m| !m.is_empty()));
-    // Full access by default, as BB's; a pick is remembered.
+    // Full access by default; a pick is remembered.
     let permission = RwSignal::new(agentum_ui::store::get("agentum.permission").and_then(|p| PERMS.into_iter().find(|x| perm_id(*x) == p)).unwrap_or(Permission::Full));
     let worktree = RwSignal::new(agentum_ui::store::flag("agentum.worktree"));
-    // The worktree chip (as BB's): a new worktree from `base` (None: the default branch), or an
+    // The worktree chip: a new worktree from `base` (None: the default branch), or an
     // existing worktree of the project (`reuse`, at `existing`).
     let base = RwSignal::new(None::<String>);
     let reuse = RwSignal::new(false);
@@ -313,7 +313,7 @@ fn NewThreadPage() -> impl IntoView {
             project.set(last.filter(|l| projects.iter().any(|p| &p.path == l)).or_else(|| projects.first().map(|p| p.path.clone())).unwrap_or_default());
         }
     });
-    // Projects as BB lists them: once each by name, whichever machines have them.
+    // Projects once each by name, whichever machines have them.
     let has = move |m: &str, name: &str| projects_of(m).into_iter().find(|p| p.name == name).map(|p| p.path);
     let project_label = move || {
         if bare.get() {
@@ -902,7 +902,7 @@ fn apply(events: RwSignal<Vec<EventView>>, partial: RwSignal<BTreeMap<String, Pa
     }
 }
 
-/// BB's composer: one box, the text, and a bar with the plugins' buttons, the model chip and send.
+/// The composer: one box, the text, and a bar with the plugins' buttons, the model chip and send.
 #[component]
 fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView {
     let key = format!("agentum.draft.{id}");
@@ -986,7 +986,7 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
                     {crate::plugins::composer_actions(cx.clone())}
                     <span class="grow pk-dim">{move || summary.get().map(|s| if s.queued > 0 { format!("{} queued", s.queued) } else { String::new() })}</span>
                     <ModelChip machine=machine agent=agent model=model effort=effort lock_agent=true up=true/>
-                    // While the agent works and there's nothing to send, the button stops the turn (as BB's).
+                    // While the agent works and there's nothing to send, the button stops the turn.
                     {move || if busy() && empty() {
                         view! {
                             <button class="send-btn stop" title="Stop the turn (Esc)" aria-label="Stop the turn" on:click=move |_| stop.run(())>

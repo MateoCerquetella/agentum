@@ -8,7 +8,7 @@
 //! (`cursor/ask_question`, `cursor/create_plan`) reach the person; Plan is Cursor's own read-only
 //! mode; the model switches live (`session/set_config_option`); `session/cancel` ends a turn
 //! cleanly; `session/load` resumes; images go in the prompt; tool calls carry their diffs; todos
-//! arrive as `plan` updates and `cursor/update_todos`. BB drives Cursor the same way.
+//! arrive as `plan` updates and `cursor/update_todos`.
 //!
 //! What ACP doesn't give (Cursor 2026.11): a turn's tokens (print mode's `result` has them; the
 //! context comes as `usage_update` when Cursor sends it), steering (messages queue), reasoning
@@ -823,7 +823,7 @@ pub fn account_of(status: &Value) -> Option<AgentAccount> {
 }
 
 /// The dashboard's answers → windows: the plan's share of the billing month, and the on-demand
-/// spend against its limit (as BB's usage tracker reads them).
+/// spend against its limit (as a usage tracker reads them).
 pub fn dashboard_limits(usage: &Value) -> Vec<RateLimit> {
     let int = |v: Option<&Value>| v.and_then(|x| x.as_u64().or_else(|| x.as_str().and_then(|s| s.parse().ok())));
     let resets_at = int(usage.get("billingCycleEnd")).map(|t| t as i64);
@@ -1098,7 +1098,7 @@ mod tests {
         let st = json!({"isAuthenticated": true, "userInfo": {"email": "me@example.com", "userId": 7}});
         assert_eq!(account_of(&st), Some(AgentAccount { id: "7".into(), label: "me@example.com".into() }));
         assert_eq!(account_of(&json!({"isAuthenticated": false})), None);
-        // The dashboard's shape, as BB's usage tracker parses it.
+        // The dashboard's shape.
         let u = json!({"billingCycleEnd": "1798761600000", "planUsage": {"totalPercentUsed": 42.5}, "spendLimitUsage": {"individualLimit": 2000, "individualUsed": "500"}});
         let w = dashboard_limits(&u);
         assert_eq!(w.iter().map(|w| w.window.as_str()).collect::<Vec<_>>(), ["plan", "on-demand"]);

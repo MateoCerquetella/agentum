@@ -1,4 +1,4 @@
-//! Dockside: the project-first Coding sidebar, after the author's BB plugin. Projects stay put,
+//! Dockside: the project-first Coding sidebar, after the author's plugin. Projects stay put,
 //! threads keep their creation order (pinned first), status lives inside each row, and two verbs
 //! clear the list: snooze (until tomorrow 09:00, or until it works or asks) and settle (archive,
 //! shown for a day). The sidebar itself is drawn by the app (crates/agentum-web/src/dockside.rs);

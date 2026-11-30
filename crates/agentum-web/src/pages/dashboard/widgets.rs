@@ -759,7 +759,7 @@ fn TodoW() -> impl IntoView {
     }
 }
 
-/// The brief, as CERQ's brief.html was: Today's ASCII sky as a strip with the greeting and the
+/// The brief, as the old brief.html was: Today's ASCII sky as a strip with the greeting and the
 /// temperature, the headline typed out, what matters, and today as a ribbon with a now line.
 /// A click on the sky opens Today.
 #[component]

@@ -243,7 +243,7 @@ fn people_of(c: &Comp) -> Vec<String> {
 
 /// Every VEVENT of a calendar object. An edited occurrence (RECURRENCE-ID)
 /// becomes its own event "<uid>_<stamp>" and its date an EXDATE of the
-/// series, as cerq_calendar.split_overrides did, so the series still repeats.
+/// series, as the old calendar's split_overrides did, so the series still repeats.
 pub fn parse_events(ics: &str, tz: Tz) -> Vec<Event> {
     let comps: Vec<Comp> = components(ics).into_iter().filter(|c| c.kind == "VEVENT").collect();
     let mut out: Vec<Event> = Vec::new();
@@ -287,7 +287,7 @@ pub fn parse_events(ics: &str, tz: Tz) -> Vec<Event> {
     out
 }
 
-/// cerq_calendar.exdates_json: "YYYY-MM-DD" for all-day series, else the
+/// the old calendar's exdates_json: "YYYY-MM-DD" for all-day series, else the
 /// UTC (or floating) "YYYY-MM-DDTHH:MM".
 pub fn exdate_key(w: When, all_day: bool) -> String {
     match w {
@@ -360,7 +360,7 @@ pub fn build_vevent(e: &Event) -> String {
 /// A whole calendar object: our master plus components kept from the
 /// server's copy (time zones and edited occurrences, see sync::put_event).
 pub fn build_calendar(master: &str, keep: &[&Comp]) -> String {
-    let mut s = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//CERQ//Calendar//EN\r\n");
+    let mut s = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Agentum//Calendar//EN\r\n");
     for c in keep.iter().filter(|c| c.kind == "VTIMEZONE") { s.push_str(&c.raw); }
     s.push_str(master);
     for c in keep.iter().filter(|c| c.kind != "VTIMEZONE") { s.push_str(&c.raw); }

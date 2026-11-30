@@ -738,7 +738,7 @@ pub fn hushed() -> bool {
     QUIET.with(|q| js_sys::Date::now() < q.get())
 }
 
-/// Second writing language from Settings (CERQ_WRITE_LANG2).
+/// Second writing language from Settings (AGENTUM_WRITE_LANG2).
 pub async fn lang2() -> String {
     thread_local! { static L2: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) }; }
     if let Some(l) = L2.with(|l| l.borrow().clone()) {
@@ -747,7 +747,7 @@ pub async fn lang2() -> String {
     let l = match api_get::<Value>("/settings").await {
         Ok(st) => st["fields"]
             .as_array()
-            .and_then(|f| f.iter().find(|x| x["key"] == "CERQ_WRITE_LANG2"))
+            .and_then(|f| f.iter().find(|x| x["key"] == "AGENTUM_WRITE_LANG2"))
             .and_then(|x| x["value"].as_str())
             .filter(|v| !v.is_empty())
             .map(|v| v.split(" (").next().unwrap_or(v).to_string())

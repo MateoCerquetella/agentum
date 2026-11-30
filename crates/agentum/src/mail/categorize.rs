@@ -1,4 +1,4 @@
-//! Rule-based categories (cerq-mail's categorize): from the headers only.
+//! Rule-based categories (the old mail agent's categorize): from the headers only.
 use super::cache::Msg;
 use regex::Regex;
 use std::{collections::HashSet, sync::LazyLock};

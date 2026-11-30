@@ -6,7 +6,7 @@ use agentum_ui::nav::Where;
 use agentum_ui::prelude::*;
 use agentum_ui::store;
 
-const SINCE_KEY: &str = "cerq-mail-notified-until";
+const SINCE_KEY: &str = "agentum-mail-notified-until";
 
 fn mail_on_screen() -> bool {
     let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();

@@ -1,6 +1,6 @@
 //! The morning brief (brief.py): weather, today's calendar, the shape of the
 //! day, what's coming up, what matters, and one headline from your model.
-//! Built at CERQ_BRIEF_AT with a push, rebuilt in the background when it's
+//! Built at AGENTUM_BRIEF_AT with a push, rebuilt in the background when it's
 //! read and stale. The last one is kept in kv "today.brief".
 use super::{i18n::{self as L, Lang}, now, hm, hm_env, m, num, dur};
 use crate::{calendar, llm, state::App};
@@ -9,14 +9,14 @@ use serde_json::{json, Value};
 use std::{collections::HashSet, sync::{atomic::{AtomicBool, Ordering}, LazyLock}};
 use tokio::sync::Mutex;
 
-pub fn day_start(app: &App) -> i64 { hm_env(app, "CERQ_DAY_START", "08:00") }
-pub fn day_end(app: &App) -> i64 { hm_env(app, "CERQ_DAY_END", "22:00").max(day_start(app) + 60) }
-fn fahrenheit(app: &App) -> bool { app.setting("CERQ_UNITS") == "Fahrenheit" }
+pub fn day_start(app: &App) -> i64 { hm_env(app, "AGENTUM_DAY_START", "08:00") }
+pub fn day_end(app: &App) -> i64 { hm_env(app, "AGENTUM_DAY_END", "22:00").max(day_start(app) + 60) }
+fn fahrenheit(app: &App) -> bool { app.setting("AGENTUM_UNITS") == "Fahrenheit" }
 
 pub fn part(hour: u32) -> &'static str { if (4..12).contains(&hour) { "morning" } else if (12..19).contains(&hour) { "afternoon" } else { "evening" } }
 
 // ---- weather (Open-Meteo)
-pub fn place(app: &App) -> Option<(f64, f64)> { Some((num(app, "CERQ_BRIEF_LAT")?, num(app, "CERQ_BRIEF_LON")?)) }
+pub fn place(app: &App) -> Option<(f64, f64)> { Some((num(app, "AGENTUM_BRIEF_LAT")?, num(app, "AGENTUM_BRIEF_LON")?)) }
 
 async fn forecast(app: &App, days: u32, fields: &str) -> Option<Value> {
     let (lat, lon) = place(app)?;
@@ -24,7 +24,7 @@ async fn forecast(app: &App, days: u32, fields: &str) -> Option<Value> {
         app.tz().name(), if fahrenheit(app) { "fahrenheit" } else { "celsius" });
     let a = app.clone();
     app.cache.get_or(&format!("today:wx:{url}"), std::time::Duration::from_secs(600), || async move {
-        let r = a.http.get(&url).header("User-Agent", "cerq/1.0").timeout(std::time::Duration::from_secs(15)).send().await?;
+        let r = a.http.get(&url).header("User-Agent", "agentum/1.0").timeout(std::time::Duration::from_secs(15)).send().await?;
         if !r.status().is_success() { anyhow::bail!("open-meteo {}", r.status()); }
         Ok(r.json::<Value>().await?)
     }).await.ok()
@@ -44,7 +44,7 @@ pub async fn weather(app: &App) -> Option<Value> {
     let wet: Vec<&str> = ahead.iter().filter(|(_, p)| *p >= 50).map(|(h, _)| *h).collect();
     let sky = |c: &Value| L::sky(l, L::wmo(c.as_i64().unwrap_or(-1)));
     let s16 = |v: &Value| v.as_str().and_then(|s| s.get(11..16)).unwrap_or("").to_string();
-    Some(json!({"place": app.setting("CERQ_BRIEF_PLACE"), "now": rnd(&cur["temperature_2m"]), "feels": rnd(&cur["apparent_temperature"]),
+    Some(json!({"place": app.setting("AGENTUM_BRIEF_PLACE"), "now": rnd(&cur["temperature_2m"]), "feels": rnd(&cur["apparent_temperature"]),
         "sky": sky(&cur["weather_code"]), "day_sky": sky(&day["weather_code"][0]), "high": rnd(&day["temperature_2m_max"][0]), "low": rnd(&day["temperature_2m_min"][0]),
         "rain": ahead.iter().map(|(_, p)| *p).max().unwrap_or(0), "uv": day["uv_index_max"][0].as_f64().map(|x| x.round() as i64).unwrap_or(0),
         "sunrise": s16(&day["sunrise"][0]), "sunset": s16(&day["sunset"][0]),
@@ -176,7 +176,7 @@ fn in_days(l: Lang, n: i64) -> String { if n == 1 { L::t0(l, "tomorrow") } else 
 pub fn matters(app: &App, b: &Value, t_now: i64) -> Vec<Value> {
     let f = fahrenheit(app);
     let cfg = Cfg { l: Lang::of(app), day: (day_start(app), day_end(app)),
-        hot: num(app, "CERQ_HOT").unwrap_or(if f { 86.0 } else { 30.0 }), cold: num(app, "CERQ_COLD").unwrap_or(if f { 54.0 } else { 12.0 }) };
+        hot: num(app, "AGENTUM_HOT").unwrap_or(if f { 86.0 } else { 30.0 }), cold: num(app, "AGENTUM_COLD").unwrap_or(if f { 54.0 } else { 12.0 }) };
     matters_of(&cfg, b, t_now)
 }
 
@@ -340,7 +340,7 @@ async fn build_inner(app: &App, notify: bool) -> Value {
     if prev["pushed_day"] == b["day"] { b["pushed_day"] = b["day"].clone(); }
     if notify {
         let body = if text.is_empty() { b["matters"].as_array().unwrap().iter().take(3).map(|x| format!("{} ({})", super::s(x, "text"), super::s(x, "detail"))).collect::<Vec<_>>().join(" · ") } else { text.clone() };
-        crate::push::send_all(app, json!({"title": format!("{} · {}", super::s(&b, "greeting"), super::s(&b, "date")), "body": body.chars().take(240).collect::<String>(), "tag": "cerq-brief", "url": "/?open=morning"})).await;
+        crate::push::send_all(app, json!({"title": format!("{} · {}", super::s(&b, "greeting"), super::s(&b, "date")), "body": body.chars().take(240).collect::<String>(), "tag": "agentum-brief", "url": "/?open=morning"})).await;
         b["pushed_day"] = b["day"].clone();
     }
     if let Err(e) = app.db.kv_set("today.brief", &b).await { tracing::warn!("brief save: {e:#}"); }
@@ -384,10 +384,10 @@ pub async fn get(app: &App) -> Value {
     b
 }
 
-/// Build and push once a day at CERQ_BRIEF_AT (before noon).
+/// Build and push once a day at AGENTUM_BRIEF_AT (before noon).
 pub async fn tick(app: &App) {
     let t = now(app);
-    let at = hm_env(app, "CERQ_BRIEF_AT", "07:00");
+    let at = hm_env(app, "AGENTUM_BRIEF_AT", "07:00");
     let mins = (t.hour() * 60 + t.minute()) as i64;
     if mins >= at && t.hour() < 12 && super::s(&last(app).await, "pushed_day") != t.date_naive().to_string() {
         build(app, true).await;
