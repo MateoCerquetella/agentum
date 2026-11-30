@@ -18,9 +18,10 @@ html, body { overscroll-behavior-y: none; }
 }
 
 @media (max-width: 760px) {
-  /* Headers clear the status bar and notch; the sidebar drawer too, and its footer the home bar. */
-  .pane-head { box-sizing: content-box; padding-top: var(--sat); }
-  .sidebar { padding-top: calc(10px + var(--sat)); padding-bottom: calc(8px + var(--sab)); padding-left: calc(8px + var(--sal)); }
+  /* Headers clear the status bar and notch; the sidebar drawer too, and its footer the home bar.
+     `html[data-theme]` matches the look's own precedence (Studio sets the header and sidebar padding). */
+  html[data-theme] .pane-head { box-sizing: content-box; padding-top: var(--sat); }
+  html[data-theme] .sidebar { padding-top: calc(10px + var(--sat)); padding-bottom: calc(8px + var(--sab)); padding-left: calc(8px + var(--sal)); }
   /* What sits at the bottom of a page clears the home bar. */
   .code-composer, .compose-home { padding-bottom: calc(10px + var(--sab)); }
   .pane-body { scroll-padding-bottom: var(--sab); }
