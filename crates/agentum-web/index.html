@@ -27,31 +27,60 @@
         document.documentElement.dataset.theme = t === 'factory' ? 'studio' : t; document.documentElement.dataset.scheme = d; } catch (e) {}
     </script>
     <script>
-      // Haptics on touch screens: a light tick when a button, tab, switch or link is tapped.
-      // Android vibrates; iOS (no vibrate) ticks when a switch checkbox toggles (Safari 18+), so
-      // a hidden one is toggled inside the tap. window.agentumHaptic() ticks from code too.
+      // Haptics, as FinanzasArgy's useHaptic: Android vibrates; iOS (no navigator.vibrate) ticks
+      // when a switch checkbox toggles, so one hidden <input type=checkbox switch> stays in the page
+      // and its label is clicked. iOS only honours a click inside the tap itself.
+      // Patterns: light (taps, links), selection (tabs, toggles), heavy (destructive),
+      // success (2 ticks), error (3). Taps choose one by role or class; data-haptic="…" overrides,
+      // data-haptic="none" silences. window.agentumHaptic(pattern) from code.
       (function () {
-        if (!matchMedia('(pointer: coarse)').matches) { window.agentumHaptic = function () {}; return; }
+        var VIBRATE = { light: 10, medium: 25, heavy: 50, success: [10, 50, 20], error: [30, 50, 30, 50, 30], selection: 8 };
+        var IOS = { light: [1, 0], medium: [1, 0], heavy: [1, 0], success: [2, 80], error: [3, 60], selection: [1, 0] };
+        var label = null;
+        function ensure() {
+          if (label || !document.body) return label;
+          label = document.createElement('label');
+          label.setAttribute('for', 'agentum-haptic');
+          label.setAttribute('aria-hidden', 'true');
+          label.style.cssText = 'position:fixed;bottom:-100px;left:-100px;pointer-events:none;opacity:0;display:none';
+          var box = document.createElement('input');
+          box.type = 'checkbox'; box.setAttribute('switch', ''); box.id = 'agentum-haptic'; box.tabIndex = -1;
+          box.style.cssText = 'all:initial;display:none';
+          label.appendChild(box);
+          document.body.appendChild(label);
+          return label;
+        }
         var inside = false;
-        function tick() {
+        function haptic(pattern) {
+          pattern = VIBRATE[pattern] ? pattern : 'light';
           if (inside) return;
           inside = true;
           try {
-            if (navigator.vibrate) { navigator.vibrate(8); }
-            else {
-              var l = document.createElement('label'), i = document.createElement('input');
-              l.setAttribute('aria-hidden', 'true'); l.style.display = 'none';
-              i.type = 'checkbox'; i.setAttribute('switch', '');
-              l.appendChild(i); document.head.appendChild(l); l.click(); l.remove();
+            if ('vibrate' in navigator && navigator.vibrate) navigator.vibrate(VIBRATE[pattern]);
+            else if (ensure()) {
+              var n = IOS[pattern][0], gap = IOS[pattern][1];
+              label.click();
+              for (var i = 1; i < n; i++) setTimeout(function () { inside = true; label.click(); inside = false; }, gap * i);
             }
           } catch (e) {}
           inside = false;
         }
-        window.agentumHaptic = tick;
-        var TAPPABLE = 'button:not(:disabled),[role=button],[role=tab],[role=radio],[role=switch],[role=menuitem],[role=option],a[href],input[type=checkbox],input[type=radio],summary';
+        window.agentumHaptic = haptic;
+        if (!matchMedia('(pointer: coarse)').matches) return;
+        var TAPPABLE = '[data-haptic],button:not(:disabled),[role=button],[role=tab],[role=radio],[role=switch],[role=menuitem],[role=option],a[href],input[type=checkbox],input[type=radio],select,summary';
         document.addEventListener('click', function (e) {
+          if (inside) return;
           var t = e.target && e.target.closest && e.target.closest(TAPPABLE);
-          if (t && !t.closest('[data-no-haptic]')) tick();
+          if (!t || t.id === 'agentum-haptic') return;
+          var set = t.closest('[data-haptic]'), want = set && set.getAttribute('data-haptic');
+          if (want === 'none') return;
+          if (!want) {
+            var role = t.getAttribute('role');
+            if (t.classList.contains('danger')) want = 'heavy';
+            else if (role === 'tab' || role === 'radio' || role === 'switch' || role === 'option' || t.type === 'checkbox' || t.type === 'radio' || t.getAttribute('aria-pressed') !== null || t.getAttribute('aria-checked') !== null) want = 'selection';
+            else want = 'light';
+          }
+          haptic(want);
         }, true);
       })();
     </script>
