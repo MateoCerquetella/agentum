@@ -158,6 +158,7 @@ class FloatnotePanel extends HTMLElement {
       const editor = document.createElement(tag);
       editor.setAttribute("note", this.getAttribute("note") || "");
       editor.bridge = makeBridge(editor);
+      editor.stylesheet = "/assets/floatnote.css";
       toolbar.replaceChildren(button("Close quick panel", () => editor.hostEvent("close")));
       this.append(editor);
       this.refresh = setInterval(() => {

@@ -1,12 +1,23 @@
 import { makeEditor } from "./editor.js";
 
 import template from "./editor.html";
-import stylesheet from "./style.css";
 import { palette } from "./palette.js";
 
 function mountEditor(host, bridge) {
   const shadow = host.shadowRoot;
-  shadow.innerHTML = `<style>${stylesheet}</style>${template}`;
+  shadow.innerHTML = template;
+  const styleReady = new Promise((resolve) => {
+    if (!host.stylesheet) {
+      resolve();
+      return;
+    }
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.addEventListener("load", resolve, { once: true });
+    link.addEventListener("error", resolve, { once: true });
+    link.href = host.stylesheet;
+    shadow.prepend(link);
+  });
   const { call, native = false, storeDraft, readDraft } = bridge;
   const handlers = {};
   const run = (action) => (...args) => Promise.resolve().then(() => action(...args)).catch((err) => toast(err.message));
@@ -687,7 +698,7 @@ function mountEditor(host, bridge) {
   window.addEventListener("pagehide", rememberDraft);
   booted.catch(report);
   return {
-    ready: booted.catch(report),
+    ready: Promise.all([booted.catch(report), styleReady]),
     event: (name, payload) => booted.then(() => !disposed && handlers[name]?.(payload)).catch(report),
     dispose() {
       rememberDraft();

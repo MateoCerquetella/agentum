@@ -2,6 +2,7 @@ import "./main.js";
 
 const { core, event } = window.__TAURI__;
 const editor = document.createElement("agentum-floatnote");
+editor.stylesheet = "./floatnote.css";
 editor.bridge = {
   native: true,
   call(command, args) {

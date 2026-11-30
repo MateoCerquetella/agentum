@@ -27,7 +27,7 @@ async function until(predicate) {
   throw new Error("Timed out waiting for Floatnote");
 }
 
-async function fixture() {
+async function fixture(stylesheet) {
   window = new Window({ settings: {
     enableJavaScriptEvaluation: true,
     suppressInsecureJavaScriptEnvironmentWarning: true,
@@ -36,6 +36,7 @@ async function fixture() {
   const note = { id: "entry", md: "# Before", mtime: 10 };
   const writes = [];
   const host = window.document.createElement("agentum-floatnote");
+  host.stylesheet = stylesheet;
   host.bridge = {
     call: async (command, args) => {
       switch (command) {
@@ -88,4 +89,12 @@ test("choosing the synced copy leaves it intact", async () => {
   await until(() => editor.getMarkdown() === "# Synced copy\n\n");
   expect(note.md).toBe("# Synced copy");
   expect(writes).toHaveLength(1);
+});
+
+test("the native webview can load the editor stylesheet from a bundled URL", async () => {
+  const url = "data:text/css,:host{display:block}";
+  const { host } = await fixture(url);
+  const stylesheet = host.shadowRoot.querySelector('link[rel="stylesheet"]');
+  expect(stylesheet?.getAttribute("href")).toBe(url);
+  expect(host.shadowRoot.querySelector("style")).toBeNull();
 });

@@ -181,3 +181,5 @@ kbd { font: 10.5px var(--font); letter-spacing: 0.04em; color: var(--dim); backg
 #conflict button { padding: 8px 10px; border: 1px solid var(--hair); cursor: pointer; }
 #conflict button:hover, #conflict button:focus-visible { color: var(--signal); }
 @media (prefers-reduced-motion: reduce) { #app.pop, #toast, #overlay { animation: none; } }
+
+html[data-floatnote-native], html[data-floatnote-native] body { height: 100%; margin: 0; }
