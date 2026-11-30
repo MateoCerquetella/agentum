@@ -963,9 +963,10 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
     }
     let stop = {
         let id = id.clone();
-        move || stop_thread(&id)
+        Callback::new(move |_: ()| stop_thread(&id))
     };
     let s1 = send;
+    let empty = move || text.get().trim().is_empty() && images.with(|v| v.is_empty());
     view! {
         <div class="code-composer">
             <div class="cbox" on:dragover=attach::on_dragover on:drop=move |e| attach::on_drop(e, images)>
@@ -974,7 +975,7 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
                     prop:value=text
                     on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set(&key, &v); text.set(v) }
                     on:keydown=move |e| {
-                        if e.key() == "Escape" && busy() { stop(); return; }
+                        if e.key() == "Escape" && busy() { stop.run(()); return; }
                         if e.key() != "Enter" || e.shift_key() || e.is_composing() { return; }
                         e.prevent_default();
                         let mode = if (e.meta_key() || e.ctrl_key()) && e.shift_key() { SendMode::Interrupt } else if e.alt_key() { SendMode::Steer } else { SendMode::Queue };
@@ -985,9 +986,20 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
                     {crate::plugins::composer_actions(cx.clone())}
                     <span class="grow pk-dim">{move || summary.get().map(|s| if s.queued > 0 { format!("{} queued", s.queued) } else { String::new() })}</span>
                     <ModelChip machine=machine agent=agent model=model effort=effort lock_agent=true up=true/>
-                    <button class="send-btn" title=move || if busy() { "Queue (⏎)" } else { "Send (⏎)" } disabled=move || text.get().trim().is_empty() && images.with(|v| v.is_empty()) on:click=move |_| send.run(SendBody::default())>
-                        <Icon name="arrow-up" size=16/>
-                    </button>
+                    // While the agent works and there's nothing to send, the button stops the turn (as BB's).
+                    {move || if busy() && empty() {
+                        view! {
+                            <button class="send-btn stop" title="Stop the turn (Esc)" aria-label="Stop the turn" on:click=move |_| stop.run(())>
+                                <Icon name="stop" size=14/>
+                            </button>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <button class="send-btn" title=move || if busy() { "Queue (⏎)" } else { "Send (⏎)" } disabled=empty on:click=move |_| send.run(SendBody::default())>
+                                <Icon name="arrow-up" size=16/>
+                            </button>
+                        }.into_any()
+                    }}
                 </div>
             </div>
         </div>
