@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 static KEY: OnceLock<fernet::Fernet> = OnceLock::new();
 
 pub fn init(data_dir: &str) -> anyhow::Result<()> {
-    let path = std::env::var("CERQ_APP_KEY").unwrap_or_else(|_| format!("{data_dir}/.app_key"));
+    let path = std::env::var("AGENTUM_APP_KEY").unwrap_or_else(|_| format!("{data_dir}/.app_key"));
     let key = match std::fs::read_to_string(&path) {
         Ok(k) => k.trim().to_string(),
         Err(_) => {

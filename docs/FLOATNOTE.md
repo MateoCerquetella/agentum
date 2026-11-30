@@ -66,7 +66,7 @@ and its to-dos also remain available.
 ## Use the same notes on both hosts
 
 The desktop app uses `~/Documents/Notes` by default. Point Syncthing at that
-folder and the hub’s existing notes folder. The hub uses `CERQ_NOTES_DIR` or
+folder and the hub’s existing notes folder. The hub uses `AGENTUM_NOTES_DIR` or
 `<Agentum data directory>/notes`. Keep the Markdown files and the `.deleted`
 directory in the shared folder. Add `.floatnote.lock` and `.floatnote-*.tmp` to
 each Syncthing folder’s ignore list.

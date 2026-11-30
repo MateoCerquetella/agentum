@@ -77,8 +77,8 @@ const PERSONAL_ACCOUNTS: &[&str] = &["icloud", "gmail", "outlook", "personal", "
 pub fn account_of(label: &str) -> &str { label.rsplit_once(" · ").map(|(_, a)| a.trim()).unwrap_or("") }
 
 /// holiday | birthday | money | work | personal, from the calendar and the
-/// title. Work accounts are CERQ_WORK_CALENDARS; without it, anything but
-/// iCloud/Gmail/Outlook/CERQ's own is work.
+/// title. Work accounts are AGENTUM_WORK_CALENDARS; without it, anything but
+/// iCloud/Gmail/Outlook/Agentum's own is work.
 pub fn kind(title: &str, cal: &str, work: &[String]) -> &'static str {
     if HOLIDAY.is_match(cal) { return "holiday"; }
     if BIRTHDAY.is_match(cal) || title.to_lowercase().starts_with("cumple") { return "birthday"; }
@@ -88,7 +88,7 @@ pub fn kind(title: &str, cal: &str, work: &[String]) -> &'static str {
     if PERSONAL_ACCOUNTS.contains(&account.as_str()) { "personal" } else { "work" }
 }
 pub fn work_accounts(app: &App) -> Vec<String> {
-    app.setting("CERQ_WORK_CALENDARS").split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect()
+    app.setting("AGENTUM_WORK_CALENDARS").split(',').map(|x| x.trim().to_lowercase()).filter(|x| !x.is_empty()).collect()
 }
 
 /// A stored time to the user's zone.
@@ -171,12 +171,12 @@ pub async fn cals(app: &App) -> anyhow::Result<Vec<Cal>> {
     }).await
 }
 
-/// Where new events go: CERQ_DEFAULT_CALENDAR (a calendar id; an account
+/// Where new events go: AGENTUM_DEFAULT_CALENDAR (a calendar id; an account
 /// name like "iCloud" also works, its "Calendar…/Calendario…" first), else
 /// the first synced calendar that takes events, else the local Personal one.
 pub async fn default_calendar(app: &App) -> anyhow::Result<Cal> {
     let all = cals(app).await?;
-    let want = app.setting("CERQ_DEFAULT_CALENDAR").trim().to_string();
+    let want = app.setting("AGENTUM_DEFAULT_CALENDAR").trim().to_string();
     let ok = |c: &&Cal| !c.read_only;
     if !want.is_empty() {
         if let Some(c) = all.iter().filter(ok).find(|c| c.id == want) { return Ok(c.clone()); }
@@ -194,7 +194,7 @@ pub async fn default_calendar(app: &App) -> anyhow::Result<Cal> {
 pub async fn calendars_json(app: &App) -> anyhow::Result<Vec<Value>> {
     let def = default_calendar(app).await?.id;
     Ok(cals(app).await?.into_iter().map(|c| {
-        let (name, account) = match c.name.rsplit_once(" · ") { Some((n, a)) => (n.to_string(), a.to_string()), None => (c.name.clone(), if c.source == "local" { "CERQ".into() } else { String::new() }) };
+        let (name, account) = match c.name.rsplit_once(" · ") { Some((n, a)) => (n.to_string(), a.to_string()), None => (c.name.clone(), if c.source == "local" { "Agentum".into() } else { String::new() }) };
         json!({"id": c.id, "name": name, "account": account, "label": c.name, "color": c.color, "source": c.source, "read_only": c.read_only, "default": c.id == def})
     }).collect())
 }

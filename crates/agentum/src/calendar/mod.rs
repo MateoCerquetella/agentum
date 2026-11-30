@@ -1,4 +1,4 @@
-//! CERQ Calendar (owner: calendar backend). CalDAV (iCloud, Google) and
+//! Agentum Calendar (owner: calendar backend). CalDAV (iCloud, Google) and
 //! Microsoft Graph (Outlook) sync into calendar_events, local edits written
 //! back, recurrence expanded on read. Cross-module API below is a contract.
 mod dav;

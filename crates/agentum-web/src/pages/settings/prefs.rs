@@ -32,7 +32,7 @@ pub fn Appearance() -> impl IntoView {
 /// The app's name, the order of your pages in the sidebar, Home Assistant.
 #[component]
 pub fn SidebarPrefs(cx: Ctx) -> impl IntoView {
-    let brand = RwSignal::new(cx.d.with_untracked(|d| d.as_ref().and_then(|d| d["brand"].as_str().map(str::to_string))).filter(|b| !b.eq_ignore_ascii_case("cerq")).unwrap_or_else(|| "Agentum".into()));
+    let brand = RwSignal::new(cx.d.with_untracked(|d| d.as_ref().and_then(|d| d["brand"].as_str().map(str::to_string))).unwrap_or_else(|| "Agentum".into()));
     let ui = move || cx.d.with(|d| d.as_ref().map(|d| d["ui"].clone()).unwrap_or(json!({})));
     let ha = RwSignal::new(cx.d.with_untracked(|d| d.as_ref().and_then(|d| d["ui"]["ha_url"].as_str().map(str::to_string))).unwrap_or_default());
     let order = RwSignal::new(Vec::<&'static str>::new());

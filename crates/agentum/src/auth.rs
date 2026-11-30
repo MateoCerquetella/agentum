@@ -21,20 +21,16 @@ pub async fn user_of(app: &App, h: &HeaderMap) -> Option<String> {
 }
 
 /// The dashboard (Glance, a container next to the hub) reads two widgets with a
-/// key instead of a session: X-CERQ-Key = CERQ_WIDGET_KEY from /etc/cerq.env
-/// (16+ characters), GET only, nothing else. The PC that runs BB pushes its
-/// threads the same way: CERQ_INGEST_KEY, POST /api/journal/ingest only.
+/// key instead of a session: X-Agentum-Key = AGENTUM_WIDGET_KEY from /etc/agentum.env
+/// (16+ characters), GET only, nothing else.
 pub const WIDGET_PATHS: [&str; 2] = ["/api/summary", "/api/calendar/widget"];
 pub fn widget_key_ok(method: &axum::http::Method, path: &str, h: &HeaderMap, want: Option<&str>) -> bool {
     if method != axum::http::Method::GET || !WIDGET_PATHS.contains(&path) { return false; }
     key_ok(h, want)
 }
-pub fn ingest_key_ok(method: &axum::http::Method, path: &str, h: &HeaderMap, want: Option<&str>) -> bool {
-    method == axum::http::Method::POST && path == "/api/journal/ingest" && key_ok(h, want)
-}
 fn key_ok(h: &HeaderMap, want: Option<&str>) -> bool {
     let Some(want) = want.filter(|w| w.len() >= 16) else { return false };
-    let Some(got) = h.get("x-cerq-key").and_then(|v| v.to_str().ok()) else { return false };
+    let Some(got) = h.get("x-agentum-key").and_then(|v| v.to_str().ok()) else { return false };
     got.len() == want.len() && got.bytes().zip(want.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
@@ -42,8 +38,8 @@ fn key_ok(h: &HeaderMap, want: Option<&str>) -> bool {
 pub async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
     let p = req.uri().path();
     let open = !p.starts_with("/api/") || matches!(p, "/api/auth/login" | "/api/health" | "/api/auth/passkey/login/start" | "/api/auth/passkey/login/finish" | "/api/code/syntax.css");
-    let (wk, ik) = (std::env::var("CERQ_WIDGET_KEY").ok(), std::env::var("CERQ_INGEST_KEY").ok());
-    if open || widget_key_ok(req.method(), p, req.headers(), wk.as_deref()) || ingest_key_ok(req.method(), p, req.headers(), ik.as_deref()) { return next.run(req).await; }
+    let wk = std::env::var("AGENTUM_WIDGET_KEY").ok();
+    if open || widget_key_ok(req.method(), p, req.headers(), wk.as_deref()) { return next.run(req).await; }
     if user_of(&app, req.headers()).await.is_some() {
         // With a passkey set up, changing settings, accounts or tokens needs a Touch ID unlock first.
         if crate::passkey::locked(&app, req.method(), p, req.headers()).await {
@@ -97,7 +93,6 @@ pub async fn new_session(app: &App, user: &str, headers: &HeaderMap) -> R<Respon
 
 pub async fn logout(State(app): State<App>, headers: HeaderMap) -> R<Response> {
     if let Some(t) = token_from(&headers) { app.db.call(move |c| c.execute("DELETE FROM auth_sessions WHERE token=?1", [t])).await?; }
-    app.db.kv_set("bb_sessions", &json!({})).await?;
     Ok(([(header::SET_COOKIE, format!("{COOKIE}=; Path=/; Max-Age=0"))], Json(json!({"ok": true}))).into_response())
 }
 
@@ -128,20 +123,16 @@ mod tests {
     #[test]
     fn widget_key() {
         let mut h = HeaderMap::new();
-        h.insert("x-cerq-key", HeaderValue::from_static("0123456789abcdef"));
+        h.insert("x-agentum-key", HeaderValue::from_static("0123456789abcdef"));
         let want = Some("0123456789abcdef");
         assert!(widget_key_ok(&Method::GET, "/api/summary", &h, want));
         assert!(widget_key_ok(&Method::GET, "/api/calendar/widget", &h, want));
-        assert!(!widget_key_ok(&Method::GET, "/api/brief", &h, want));             // the Brief widget is CERQ's own page, signed in
+        assert!(!widget_key_ok(&Method::GET, "/api/brief", &h, want));             // the Brief widget is Agentum's own page, signed in
         assert!(!widget_key_ok(&Method::POST, "/api/summary", &h, want));          // read only
         assert!(!widget_key_ok(&Method::GET, "/api/mail/inbox", &h, want));        // only the widgets
         assert!(!widget_key_ok(&Method::GET, "/api/summary", &h, Some("0123456789abcdeX")));
         assert!(!widget_key_ok(&Method::GET, "/api/summary", &h, Some("short")));  // no weak keys
         assert!(!widget_key_ok(&Method::GET, "/api/summary", &h, None));           // off unless set
         assert!(!widget_key_ok(&Method::GET, "/api/summary", &HeaderMap::new(), want));
-        // the ingest key: POST /api/journal/ingest and nothing else
-        assert!(ingest_key_ok(&Method::POST, "/api/journal/ingest", &h, want));
-        assert!(!ingest_key_ok(&Method::GET, "/api/journal/day", &h, want));
-        assert!(!ingest_key_ok(&Method::POST, "/api/settings", &h, want));
     }
 }

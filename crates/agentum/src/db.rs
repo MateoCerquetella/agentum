@@ -1,5 +1,5 @@
-//! The one SQLite file (data/cerq.db). Tables keep the column names the
-//! Odysseus/cerq-mail data used, so the import is a straight copy.
+//! The one SQLite file (data/agentum.db). Tables keep the column names the
+//! Odysseus/the old mail agent data used, so the import is a straight copy.
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS users (name TEXT PRIMARY KEY, password_hash TEXT NOT NULL);
@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS email_accounts (
   smtp_host TEXT, smtp_port INTEGER DEFAULT 465, smtp_security TEXT DEFAULT 'ssl', smtp_user TEXT, smtp_password TEXT,
   from_address TEXT, display_name TEXT, oauth_provider TEXT, oauth_access_token TEXT, oauth_refresh_token TEXT,
   oauth_token_expiry TEXT, created_at TEXT, updated_at TEXT);
--- Mail cache (same as cerq-mail cache.db)
+-- Mail cache (same as the old mail agent\'s cache.db)
 CREATE TABLE IF NOT EXISTS msg (account TEXT, folder TEXT, uid INTEGER, uidvalidity INTEGER, msgid TEXT, in_reply_to TEXT, refs TEXT, thrid TEXT,
   from_name TEXT, from_addr TEXT, to_addrs TEXT, cc_addrs TEXT, subject TEXT, ts INTEGER, flags TEXT, labels TEXT,
   list_unsub TEXT, list_unsub_post TEXT, list_id TEXT, precedence TEXT, auto_submitted TEXT, ctype TEXT,

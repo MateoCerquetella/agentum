@@ -13,7 +13,7 @@ pub fn routes() -> Router<App> {
         .layer(DefaultBodyLimit::max(25 * 1024 * 1024))
 }
 
-fn url(app: &App) -> String { app.setting("CERQ_VOICE_URL").trim().trim_end_matches('/').to_string() }
+fn url(app: &App) -> String { app.setting("AGENTUM_VOICE_URL").trim().trim_end_matches('/').to_string() }
 
 async fn status(State(app): State<App>) -> Json<Value> {
     let u = url(&app);
@@ -34,9 +34,9 @@ async fn transcribe(State(app): State<App>, headers: HeaderMap, body: Bytes) -> 
     let ct = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("audio/webm").split(';').next().unwrap_or("audio/webm").trim().to_string();
     let ext = if ct.contains("mp4") || ct.contains("m4a") || ct.contains("aac") { "m4a" } else if ct.contains("ogg") { "ogg" } else if ct.contains("wav") { "wav" } else { "webm" };
     let part = reqwest::multipart::Part::bytes(body.to_vec()).file_name(format!("speech.{ext}")).mime_str(&ct).map_err(|e| bad(e.to_string()))?;
-    let mut form = reqwest::multipart::Form::new().part("file", part).text("model", app.setting("CERQ_VOICE_STT")).text("response_format", "json");
+    let mut form = reqwest::multipart::Form::new().part("file", part).text("model", app.setting("AGENTUM_VOICE_STT")).text("response_format", "json");
     // Naming the language saves Whisper a detection pass (~1.3 s of 3 on a desktop CPU).
-    match app.setting("CERQ_VOICE_LANG").as_str() { "Spanish" => form = form.text("language", "es"), "English" => form = form.text("language", "en"), _ => {} }
+    match app.setting("AGENTUM_VOICE_LANG").as_str() { "Spanish" => form = form.text("language", "es"), "English" => form = form.text("language", "en"), _ => {} }
     let r = app.http.post(format!("{u}/audio/transcriptions")).multipart(form).timeout(Duration::from_secs(180)).send().await
         .map_err(|_| bad("The speech server didn't answer."))?;
     if !r.status().is_success() {
@@ -57,9 +57,9 @@ async fn speak(State(app): State<App>, Json(b): Json<Value>) -> R<impl IntoRespo
     if u.is_empty() { return Err(bad("No speech server is set up (Settings → Voice).")); }
     let text: String = s(&b, "text").trim().chars().take(4000).collect();
     if text.is_empty() { return Err(bad("Nothing to read.")); }
-    let voice = app.setting(if spanish(&format!("{} {text}", s(&b, "hint"))) { "CERQ_VOICE_ES" } else { "CERQ_VOICE_EN" });
+    let voice = app.setting(if spanish(&format!("{} {text}", s(&b, "hint"))) { "AGENTUM_VOICE_ES" } else { "AGENTUM_VOICE_EN" });
     let r = app.http.post(format!("{u}/audio/speech"))
-        .json(&json!({"model": app.setting("CERQ_VOICE_TTS"), "voice": voice, "input": text, "response_format": "mp3"}))
+        .json(&json!({"model": app.setting("AGENTUM_VOICE_TTS"), "voice": voice, "input": text, "response_format": "mp3"}))
         .timeout(Duration::from_secs(180)).send().await.map_err(|_| bad("The speech server didn't answer."))?;
     if !r.status().is_success() {
         let st = r.status();

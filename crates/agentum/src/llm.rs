@@ -49,16 +49,16 @@ impl Gate {
 
 /// Ollama's base URL from the configured OpenAI-style URL (".../v1").
 pub fn base(app: &App) -> String {
-    let u = app.setting("CERQ_MAIL_LLM_URL");
+    let u = app.setting("AGENTUM_MAIL_LLM_URL");
     u.trim_end_matches('/').trim_end_matches("/v1").to_string()
 }
-pub fn model(app: &App) -> String { app.setting("CERQ_MAIL_LLM_MODEL") }
+pub fn model(app: &App) -> String { app.setting("AGENTUM_MAIL_LLM_MODEL") }
 pub fn thinking(app: &App, enabled: bool) -> Value {
     let model = model(app);
     let name = model.rsplit('/').next().unwrap_or(&model).split(':').next();
     if name == Some("gpt-oss") { json!(if enabled { "medium" } else { "low" }) } else { json!(enabled) }
 }
-pub fn configured(app: &App) -> bool { !app.setting("CERQ_MAIL_LLM_URL").is_empty() && !model(app).is_empty() }
+pub fn configured(app: &App) -> bool { !app.setting("AGENTUM_MAIL_LLM_URL").is_empty() && !model(app).is_empty() }
 
 pub fn strip_think(s: &str) -> String {
     let re = regex::Regex::new(r"(?s)<think>.*?</think>").unwrap();

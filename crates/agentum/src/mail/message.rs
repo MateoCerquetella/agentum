@@ -384,7 +384,7 @@ pub async fn send(app: &App, req: &Value) -> anyhow::Result<Value> {
     let a = accts.iter().find(|a| if id.is_empty() { a.default } else { a.id == id }).filter(|a| a.usable() && !a.smtp_host.is_empty())
         .ok_or_else(|| anyhow!("no account to send from"))?.clone();
     let mut b = lettre::Message::builder().from(from_box(&a)?).subject(str_of("subject"))
-        .message_id(Some(format!("<{}@{}>", uuid::Uuid::new_v4().simple(), a.from.rsplit('@').next().unwrap_or("cerq.local"))));
+        .message_id(Some(format!("<{}@{}>", uuid::Uuid::new_v4().simple(), a.from.rsplit('@').next().unwrap_or("agentum.local"))));
     let mut any = false;
     for (k, add) in [("to", 0), ("cc", 1), ("bcc", 2)] {
         if let Some(list) = mailboxes(&str_of(k))? {
@@ -463,7 +463,7 @@ pub async fn ai_reply(app: &App, req: &Value) -> anyhow::Result<Value> {
     let (acc, folder) = (req["account"].as_str().unwrap_or(""), req["folder"].as_str().unwrap_or("INBOX"));
     let uid = req["uid"].as_u64().or_else(|| req["uid"].as_str().and_then(|u| u.parse().ok())).ok_or_else(|| anyhow!("uid missing"))? as u32;
     let m = read(app, acc, folder, uid, false).await?;
-    let me = app.setting("CERQ_MY_NAME");
+    let me = app.setting("AGENTUM_MY_NAME");
     let mut sys = REPLY_PROMPT.to_string();
     if !me.trim().is_empty() { sys += &format!("\n\nSign off as {}.", me.trim()); } else { sys += "\n\nOmit the sign-off name."; }
     let mut user = format!("Recipient: {} <{}>\nSubject: {}\n\nOriginal email:\n{}\n\n", m["from_name"].as_str().unwrap_or(""), m["from_address"].as_str().unwrap_or(""),

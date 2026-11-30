@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
-/// The Steel build BB Surf runs (same digest, so a machine with BB already has it).
+/// The Steel build each project's browser runs (pinned by digest).
 pub const IMAGE: &str = "ghcr.io/steel-dev/steel-browser@sha256:f5cd68fbc2cb27e5d7766269860fd0fb29cbe5fe506245a49c82f85ba210e7da";
 const PREFIX: &str = "agentum-surf-";
 const LABEL: &str = "agentum.surf";

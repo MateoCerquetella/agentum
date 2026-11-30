@@ -1,4 +1,4 @@
-//! The mail cache (table `msg`, cerq-mail's cache.db as imported): one row per
+//! The mail cache (table `msg`, the old mail agent's cache.db as imported): one row per
 //! message header, plus helpers to read rows and turn them into the list
 //! shape the UI gets (ViewMsg).
 use crate::state::App;

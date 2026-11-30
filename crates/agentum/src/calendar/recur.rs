@@ -2,7 +2,7 @@
 //!
 //! Rows keep Odysseus' clocks: timed events from a zone are naive UTC
 //! (is_utc), the rest are wall-clock times. A UTC series is expanded in the
-//! user's zone (CERQ_TZ), so "every Monday 22:00" stays on Mondays and on
+//! user's zone (AGENTUM_TZ), so "every Monday 22:00" stays on Mondays and on
 //! the same hour across DST; wall-clock series are expanded as is. Keys
 //! (occurrence ids, recurrence_exdates) stay in the stored clock.
 use chrono::{Duration, NaiveDate, NaiveDateTime, TimeZone};

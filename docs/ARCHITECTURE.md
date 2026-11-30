@@ -15,7 +15,7 @@ browser ──HTTP + one WebSocket (/api/ws)──▶ agentum (the hub, axum + S
 | Crate | What |
 |---|---|
 | `crates/agentum-proto` | Shared types: threads and events (`thread.rs`), hub ↔ agentd (`machine.rs`), the web API (`api.rs`); a small dotenv reader/editor (`dotenv.rs`). |
-| `crates/agentum` | The hub. Personal space (from CERQ: `mail/`, `calendar/`, `notes.rs`, `chat/`, `today/`, `widgets.rs`, `settings.rs`, `accounts.rs`, `auth.rs`, `passkey.rs`, `push.rs`, `voice.rs`…), the Code section (`code/`), the plugin host (`plugins.rs`), serving the web app (`web.rs`). |
+| `crates/agentum` | The hub. Personal space (`mail/`, `calendar/`, `notes.rs`, `chat/`, `today/`, `widgets.rs`, `settings.rs`, `accounts.rs`, `auth.rs`, `passkey.rs`, `push.rs`, `voice.rs`…), the Code section (`code/`), the plugin host (`plugins.rs`), serving the web app (`web.rs`). |
 | `crates/agentd` | The machine daemon. |
 | `crates/agentum-plugin` | The plugin API (`hub` and `web` features). |
 | `crates/agentum-ui` | The web kit: `api` (JSON calls), `ws` (the WebSocket), `ui` (toasts, confirm, Modal), `nav` (pages, URL params), `icons`, `fmt`, `store` (localStorage), `global()`. |
@@ -32,7 +32,7 @@ browser ──HTTP + one WebSocket (/api/ws)──▶ agentum (the hub, axum + S
   machines and thread summaries).
 - `src/plugins.rs`: every plugin's web part and the slot helpers.
 - Styles: plain CSS in `style/**/*.css`, concatenated by `scripts/build-web.sh` into one file.
-  The class names are CERQ's (same look); keep using them. Two looks: `html[data-theme="glance"|"studio"]`
+  Keep using the existing class names. Two looks: `html[data-theme="glance"|"studio"]`
   and `html[data-scheme="light"|"dark"]`. Use the CSS variables (`--bg --sidebar --widget --hl
   --border --border-strong --hi --text --base --subdue --primary --positive --negative --warm --radius`).
 
@@ -48,21 +48,20 @@ browser ──HTTP + one WebSocket (/api/ws)──▶ agentum (the hub, axum + S
 - Talk to the hub with `agentum_ui::api::{api_get, api_post, api_put, api_delete, api}`; JSON in/out,
   paths under `/api` (`api_get::<Value>("/mail/list?…")`). Live updates: `subscribe(&["app"])` and
   `on_ws(|m| if let WsOut::App { payload } = m { … })` — the personal space's events (`{"kind":"mail"}`…)
-  arrive on channel `app` (CERQ's old `/api/events` SSE also still works).
+  arrive on channel `app` (the older `/api/events` SSE also still works).
 - Navigation: `navigate("mail", Where::Replace, &[("msg", id)])`; params: `use_param("msg")`, `set_param`.
 - Toasts: `toast("Saved.")`, `toast_bad(e.message)`; `confirm(title, body, ok, danger).await`.
 
 ## The hub's API
 
-The personal space's JSON API is CERQ's, unchanged (see `crates/agentum/src/*` routes; the old
-React app's calls are in the reference copy at `/tmp/cerq-src/web/src`). The Code section:
+The personal space's JSON API is in `crates/agentum/src/*` (its routes). The Code section:
 `/api/code/*` and `/api/ws` (types in `agentum-proto/src/api.rs`); plugins: `/api/plugins`,
 `/api/p/<plugin>/<method>`; a machine request from the web: `POST /api/code/call {machine, req}`
 (files, git, terminals only).
 
 ## Plugins
 
-Like BB's: a manifest, a hub part and a web part.
+A manifest, a hub part and a web part.
 
 - Hub part: `impl HubPlugin` — `rpc(cx, method, input)`, `on_event(cx, thread, event)`,
   `start(cx)`, `before_turn(cx, thread, text)`, `instructions(cx, thread)`. `cx` (`HubCtx`) reaches

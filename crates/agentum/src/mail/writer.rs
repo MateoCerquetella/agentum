@@ -1,4 +1,4 @@
-//! Writing tools for Mail's composer (cerq-mail's writer.py): your model
+//! Writing tools for Mail's composer (the old mail agent's writer.py): your model
 //! works on the text you wrote, or the part you selected, and the answer
 //! streams back as NDJSON frames. Nothing is sent or saved here.
 //!   write: notes → a complete email ("Subject: …" first when there is none)

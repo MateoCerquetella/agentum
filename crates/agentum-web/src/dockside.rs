@@ -1,4 +1,4 @@
-//! The Coding sidebar, after Dockside (the author's BB plugin): projects stay put, roots keep their
+//! The Coding sidebar, after Dockside (the author's plugin): projects stay put, roots keep their
 //! creation order (pinned first), and status lives inside each row, so nothing moves under the
 //! cursor when an agent finishes. Clear the list with two verbs: **snooze** (until tomorrow 09:00;
 //! it wakes early if it works or asks) and **settle** (archive; shown for a day). Side chats sit

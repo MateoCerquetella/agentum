@@ -3,7 +3,7 @@
 
 -- Sign-in: user "demo", password "demo".
 INSERT INTO users VALUES ('demo', '$2b$10$AgentumDemoSeedSaltSaePjXnZlP9alNzomPOQObo.31FfMXyT3W');
-INSERT INTO kv VALUES ('settings', json('{"env": {"CERQ_MY_NAME": "Alex Rivera"}, "ui": {"look": {"theme": "studio", "mode": "system"}}}'));
+INSERT INTO kv VALUES ('settings', json('{"env": {"AGENTUM_MY_NAME": "Alex Rivera"}, "ui": {"look": {"theme": "studio", "mode": "system"}}}'));
 
 -- Mail: three accounts on an IMAP server that isn't there (port 9 refuses), so the sync never
 -- reaches anything or replaces the rows below. No password yet: demo.sh sets one (which makes

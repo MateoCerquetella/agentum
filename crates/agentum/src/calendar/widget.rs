@@ -34,7 +34,7 @@ pub async fn widget(app: &App) -> anyhow::Result<Value> {
     let l = Lang::of(app);
     let now = chrono::Utc::now().with_timezone(&tz);
     let today = now.date_naive();
-    let sunday_first = app.setting("CERQ_WEEK_START") == "Sunday";
+    let sunday_first = app.setting("AGENTUM_WEEK_START") == "Sunday";
     let key = format!("{}|{}|{}|{}", super::signature(app).await, now.format("%F %R"), l.code(), sunday_first);
     if let Some((k, v)) = WIDGET.lock().unwrap().as_ref() { if *k == key { return Ok(v.clone()); } }
     let first = today.with_day(1).unwrap();
