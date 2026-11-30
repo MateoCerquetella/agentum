@@ -59,6 +59,8 @@ fn Shell() -> impl IntoView {
     let hidden = RwSignal::new(store::flag("agentum.sidebar.hidden"));
     let side_w = RwSignal::new(store::get("agentum.sidebar.w").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0));
     let mobile_open = RwSignal::new(false);
+    let drawer_gesture = StoredValue::new_local(None::<(i32, i32, bool)>);
+    let edge_start = StoredValue::new_local(None::<(i32, i32)>);
     let palette = crate::palette::shown();
     let side = RwSignal::new(side_of(&left.get_untracked()).unwrap_or(if store::get("agentum.side").as_deref() == Some("work") { Side::Work } else { Side::Life }));
     let brand = RwSignal::new("Agentum".to_string());
@@ -127,6 +129,47 @@ fn Shell() -> impl IntoView {
         let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
         if !narrow { mobile_open.set(false); }
     });
+    // The iPhone edge swipe: from the left edge to open, or left across the drawer to close.
+    agentum_ui::on_window(leptos::ev::pointerdown, move |e: web_sys::PointerEvent| {
+        if !e.is_primary() || e.button() != 0 {
+            return;
+        }
+        let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
+        if !narrow {
+            return;
+        }
+        let target = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
+        // The haptic overlay is an input on every button; it is part of the control, not a text field.
+        let field = target.as_ref().is_some_and(|t| t.closest("input,textarea,select,[contenteditable]").ok().flatten().is_some_and(|el| !el.has_attribute("data-haptic-overlay")));
+        let strip = target.as_ref().is_some_and(|t| t.closest(".tg-nav").ok().flatten().is_some());
+        if mobile_open.get_untracked() {
+            let in_sidebar = target.as_ref().is_some_and(|t| t.closest(".sidebar").ok().flatten().is_some());
+            if in_sidebar && !field {
+                drawer_gesture.set_value(Some((e.client_x(), e.client_y(), false)));
+            }
+        } else if e.client_x() <= 24 && !field && !strip {
+            drawer_gesture.set_value(Some((e.client_x(), e.client_y(), true)));
+        }
+    });
+    agentum_ui::on_window(leptos::ev::pointerup, move |e: web_sys::PointerEvent| {
+        let Some((x0, y0, opening)) = drawer_gesture.get_value() else { return };
+        drawer_gesture.set_value(None);
+        if !e.is_primary() {
+            return;
+        }
+        let (dx, dy) = (e.client_x() - x0, e.client_y() - y0);
+        if dx.abs() < 56 || dx.abs() <= dy.abs() * 2 {
+            return;
+        }
+        if opening && dx > 0 {
+            agentum_ui::ui::haptic("light");
+            mobile_open.set(true);
+        } else if !opening && dx < 0 {
+            agentum_ui::ui::haptic("light");
+            mobile_open.set(false);
+        }
+    });
+    agentum_ui::on_window(leptos::ev::pointercancel, move |_| drawer_gesture.set_value(None));
 
     let load_settings = move || {
         spawn_local(async move {
@@ -338,6 +381,27 @@ fn Shell() -> impl IntoView {
     view! {
         <div class=move || if hidden.get() { "shell side-hidden" } else { "shell" }>
             <Show when=move || mobile_open.get()><div class="scrim" on:click=move |_| mobile_open.set(false)/></Show>
+            <Show when=move || !mobile_open.get()>
+                <div class="edge-swipe" aria-hidden="true"
+                    on:pointerdown=move |e: web_sys::PointerEvent| {
+                        if !e.is_primary() || e.button() != 0 { return; }
+                        edge_start.set_value(Some((e.client_x(), e.client_y())));
+                        if let Some(t) = e.current_target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()) {
+                            let _ = t.set_pointer_capture(e.pointer_id());
+                        }
+                    }
+                    on:pointerup=move |e: web_sys::PointerEvent| {
+                        let Some((x0, y0)) = edge_start.get_value() else { return };
+                        edge_start.set_value(None);
+                        let (dx, dy) = (e.client_x() - x0, e.client_y() - y0);
+                        if dx >= 56 && dx > dy.abs() * 2 {
+                            agentum_ui::ui::haptic("light");
+                            mobile_open.set(true);
+                        }
+                    }
+                    on:pointercancel=move |_| edge_start.set_value(None)
+                    on:lostpointercapture=move |_| edge_start.set_value(None)/>
+            </Show>
             <nav class=move || format!("sidebar{}{}", if collapsed.get() { " collapsed" } else { "" }, if mobile_open.get() { " open" } else { "" })
                 style=move || { if side_w.get() > 0 && !collapsed.get() { format!("--side-w:{}px", side_w.get()) } else { String::new() } }>
                 <Show when=move || !collapsed.get()>

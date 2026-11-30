@@ -14,7 +14,7 @@ fn project_name(path: &str) -> String {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_string()
 }
 
-fn snoozed(t: &ThreadSummary, now: i64) -> bool {
+pub(crate) fn snoozed(t: &ThreadSummary, now: i64) -> bool {
     !t.archived && t.snoozed_until.is_some_and(|u| u > now)
 }
 
