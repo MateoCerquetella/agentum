@@ -400,6 +400,9 @@ fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Sign
     let name = project_name(&path);
     let n = fam.len();
     let machine = fam.first().map(|(r, _)| r.machine.clone()).unwrap_or_default();
+    // A thread started with No project works in its machine's home folder.
+    let home = overview().with_untracked(|o| o.as_ref().and_then(|o| o.machines.iter().find(|m| m.id == machine).map(|m| m.home == path)).unwrap_or(false));
+    let name = if home { format!("No project · {machine}") } else { name };
     let (p2, m2) = (path.clone(), machine.clone());
     let badge = { let (bg, fg) = badge_colors(&path); format!("background:{bg};color:{fg}") };
     let letter = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "•".into());
