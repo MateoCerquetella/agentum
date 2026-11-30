@@ -22,7 +22,7 @@ jobs:
   checks:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
@@ -53,7 +53,7 @@ jobs:
             artifact: linux-x86_64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
@@ -67,7 +67,7 @@ jobs:
       - name: Build Floatnote installer
         working-directory: apps/floatnote
         run: bunx --package @tauri-apps/cli@2.13.0 tauri build --ci --bundles "${{ matrix.bundle }}" -- --locked
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: floatnote-${{ matrix.artifact }}
           path: target/release/bundle/${{ matrix.bundle }}/*
@@ -78,8 +78,8 @@ jobs:
     runs-on: ubuntu-24.04
     container: archlinux:base-devel
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: floatnote-linux-x86_64
           path: build/floatnote
@@ -94,7 +94,7 @@ jobs:
           runuser -u builder -- bash -ec 'cd ~/package; makepkg --noconfirm --force; namcap ./*.pkg.tar.zst'
           mkdir -p build/aur
           cp /home/builder/package/*.pkg.tar.zst build/aur/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: floatnote-arch-x86_64
           path: build/aur/*.pkg.tar.zst
