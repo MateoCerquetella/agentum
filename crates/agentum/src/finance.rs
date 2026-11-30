@@ -40,6 +40,7 @@ const VALUATION_KINDS: &[&str] = &["opening_anchor", "reconciliation", "current_
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/finance/accounts", get(accounts))
+        .route("/api/finance/summary", get(summary))
         .route("/api/finance/import/sure", post(import_sure))
         .route("/api/finance/import", get(last_import))
 }
@@ -329,6 +330,80 @@ async fn accounts(State(app): State<App>) -> R<Json<Value>> {
     Ok(Json(json!(v)))
 }
 
+/// The group an account shows under, assets first, as Sure groups them.
+pub fn group(kind: &str) -> (u8, &'static str) {
+    match kind {
+        "Depository" => (0, "Cash and banks"),
+        "Investment" | "Crypto" => (1, "Investments"),
+        "Property" => (2, "Property"),
+        "Vehicle" => (3, "Vehicles"),
+        "OtherAsset" => (4, "Other assets"),
+        "CreditCard" => (5, "Credit cards"),
+        "Loan" => (6, "Loans"),
+        _ => (7, "Other debts"),
+    }
+}
+
+/// Net worth (assets minus debts) at the end of every `step` days from the first balance to
+/// `today`, then today. Each account carries its last balance forward.
+pub fn net_worth_series(accounts: &[(String, Vec<(NaiveDate, i64)>)], today: NaiveDate, step: i64) -> Vec<(NaiveDate, i64)> {
+    let Some(first) = accounts.iter().filter_map(|(_, s)| s.first().map(|x| x.0)).min() else { return vec![] };
+    let mut days = vec![];
+    let mut d = first;
+    while d < today {
+        days.push(d);
+        d += chrono::Duration::days(step.max(1));
+    }
+    days.push(today);
+    days.into_iter()
+        .map(|day| {
+            let net = accounts
+                .iter()
+                .map(|(kind, s)| {
+                    // The balance at the end of `day`: the last one on or before it.
+                    let i = s.partition_point(|x| x.0 <= day);
+                    let b = if i == 0 { 0 } else { s[i - 1].1 };
+                    if is_liability(kind) { -b } else { b }
+                })
+                .sum();
+            (day, net)
+        })
+        .collect()
+}
+
+/// The Finance page: totals, accounts by group, net worth over time, and the last import's check.
+async fn summary(State(app): State<App>) -> R<Json<Value>> {
+    let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
+    let (accounts, series) = app
+        .db
+        .call(move |c| {
+            let mut accounts = vec![];
+            let mut all = vec![];
+            for (id, name, kind, currency, flows) in load_flows(c)? {
+                let s = daily_balances(&kind, &flows, today);
+                let bal = s.last().map(|x| x.1).unwrap_or(0);
+                let (order, label) = group(&kind);
+                accounts.push(json!({"id": id, "name": name, "kind": kind, "currency": currency, "liability": is_liability(&kind),
+                    "group": label, "group_order": order, "balance_e4": bal, "entries": flows.len()}));
+                all.push((kind, s));
+            }
+            Ok((accounts, net_worth_series(&all, today, 7)))
+        })
+        .await?;
+    let sum = |liab: bool| accounts.iter().filter(|a| a["liability"] == liab).map(|a| a["balance_e4"].as_i64().unwrap_or(0)).sum::<i64>();
+    let (assets, debts) = (sum(false), sum(true));
+    let currency = accounts.first().map(|a| s(a, "currency")).unwrap_or_else(|| "USD".into());
+    let import = app.db.kv_get("finance.import").await?.map(|r| {
+        let a = r["check"]["accounts"].as_array().cloned().unwrap_or_default();
+        json!({"at": r["at"], "ok": r["check"]["ok"], "accounts": a.len(), "days": a.iter().map(|x| x["days_checked"].as_i64().unwrap_or(0)).sum::<i64>(),
+            "off": a.iter().filter(|x| x["ok"] != true).map(|x| x["name"].clone()).collect::<Vec<_>>()})
+    });
+    Ok(Json(json!({
+        "currency": currency, "assets_e4": assets, "debts_e4": debts, "net_worth_e4": assets - debts, "accounts": accounts,
+        "series": series.into_iter().map(|(d, v)| json!([d.to_string(), v])).collect::<Vec<_>>(), "import": import,
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,6 +419,18 @@ mod tests {
     }
     fn last(v: &[(NaiveDate, i64)]) -> String {
         fmt_money(v.last().unwrap().1)
+    }
+
+    #[test]
+    fn net_worth_is_assets_minus_debts_carried_forward() {
+        let checking = daily_balances("Depository", &[val("2026-01-01", "1000", "opening_anchor"), tx("2026-01-10", "300")], d("2026-11-30"));
+        let card = daily_balances("CreditCard", &[val("2026-01-05", "200", "opening_anchor")], d("2026-11-30"));
+        let s = net_worth_series(&[("Depository".into(), checking), ("CreditCard".into(), card)], d("2026-01-20"), 7);
+        assert_eq!(s.first().unwrap(), &(d("2026-01-01"), 10_000_000));
+        // the 8th: the card's debt is in; the 15th: the 300 spent too; the last point is today.
+        assert_eq!(s[1], (d("2026-01-08"), 8_000_000));
+        assert_eq!(s[2], (d("2026-01-15"), 5_000_000));
+        assert_eq!(s.last().unwrap(), &(d("2026-01-20"), 5_000_000));
     }
 
     #[test]
