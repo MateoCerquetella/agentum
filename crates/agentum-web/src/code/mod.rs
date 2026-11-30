@@ -241,6 +241,8 @@ fn NewThreadPage() -> impl IntoView {
     let at = here();
     let machine = RwSignal::new(String::new());
     let project = RwSignal::new(String::new());
+    // No project (as BB's): the thread works in the machine's home folder.
+    let bare = RwSignal::new(agentum_ui::store::flag("agentum.bare"));
     let agent = RwSignal::new(agentum_ui::store::get("agentum.agent").and_then(|a| AgentKind::parse(&a)).unwrap_or(AgentKind::ClaudeCode));
     let model = RwSignal::new(agentum_ui::store::get("agentum.model").filter(|m| !m.is_empty()));
     let effort = RwSignal::new(agentum_ui::store::get("agentum.effort").filter(|m| !m.is_empty()));
@@ -273,6 +275,7 @@ fn NewThreadPage() -> impl IntoView {
         agentum_ui::store::set("agentum.effort", effort.get().as_deref().unwrap_or(""));
         agentum_ui::store::set("agentum.permission", &perm_id(permission.get()));
         agentum_ui::store::set("agentum.worktree", if worktree.get() { "1" } else { "" });
+        agentum_ui::store::set("agentum.bare", if bare.get() { "1" } else { "" });
     });
     // Defaults: the URL's machine, else the last used, else the main one, else the first online.
     Effect::new(move |_| {
@@ -288,12 +291,23 @@ fn NewThreadPage() -> impl IntoView {
         })
     });
     let projects_of = move |m: &str| ov.with(|o| o.as_ref().and_then(|o| o.machines.iter().find(|x| x.id == m).map(|x| x.projects.clone())).unwrap_or_default());
+    let home_of = move |m: &str| ov.with(|o| o.as_ref().and_then(|o| o.machines.iter().find(|x| x.id == m).map(|x| x.home.clone())).filter(|h| !h.is_empty()));
+    // The URL's project is applied once (later list updates mustn't undo a pick).
+    let applied = StoredValue::new(None::<String>);
     Effect::new(move |_| {
         let m = machine.get();
-        let want = p_project.get();
+        let want = p_project.get().filter(|w| applied.with_value(|a| a.as_ref() != Some(w)));
         let projects = projects_of(&m);
+        // A link to a no-project thread's group (its + button) asks for the home folder.
+        if want.is_some() && want == home_of(&m) {
+            applied.set_value(want);
+            bare.set(true);
+            return;
+        }
         if let Some(w) = want.filter(|w| projects.iter().any(|p| &p.path == w)) {
+            applied.set_value(Some(w.clone()));
             project.set(w);
+            bare.set(false);
         } else if !projects.iter().any(|p| p.path == project.get_untracked()) {
             let last = agentum_ui::store::get(&format!("agentum.project.{m}"));
             project.set(last.filter(|l| projects.iter().any(|p| &p.path == l)).or_else(|| projects.first().map(|p| p.path.clone())).unwrap_or_default());
@@ -302,6 +316,9 @@ fn NewThreadPage() -> impl IntoView {
     // Projects as BB lists them: once each by name, whichever machines have them.
     let has = move |m: &str, name: &str| projects_of(m).into_iter().find(|p| p.name == name).map(|p| p.path);
     let project_label = move || {
+        if bare.get() {
+            return "No project".to_string();
+        }
         let p = project.get();
         if p.is_empty() { String::new() } else { projects_of(&machine.get()).into_iter().find(|x| x.path == p).map(|x| x.name).unwrap_or_else(|| p.trim_end_matches('/').rsplit('/').next().unwrap_or(&p).to_string()) }
     };
@@ -310,9 +327,17 @@ fn NewThreadPage() -> impl IntoView {
         let mut names: Vec<String> = ov.with(|o| o.as_ref().map(|o| o.machines.iter().flat_map(|m| m.projects.iter().map(|p| p.name.clone())).collect()).unwrap_or_default());
         names.sort_by_key(|n| n.to_lowercase());
         names.dedup();
-        names.into_iter().map(|n| PickItem { on: n == cur, id: n.clone(), label: n, icon: "folder", group: "Project".into(), ..Default::default() }).collect::<Vec<_>>()
+        let mut v = vec![PickItem { on: bare.get(), id: "\u{1f}bare".into(), label: "No project".into(), sub: "Just the machine, in its home folder".into(), icon: "server", group: "Project".into(), ..Default::default() }];
+        v.extend(names.into_iter().map(|n| PickItem { on: !bare.get() && n == cur, id: n.clone(), label: n, icon: "folder", group: "Project".into(), ..Default::default() }));
+        v
     });
     let pick_project = move |name: String| {
+        if name == "\u{1f}bare" {
+            bare.set(true);
+            worktree.set(false);
+            return;
+        }
+        bare.set(false);
         let machines = ov.with_untracked(|o| o.as_ref().map(|o| o.machines.clone()).unwrap_or_default());
         let here_ = machine.get_untracked();
         let remembered = agentum_ui::store::get(&format!("agentum.machine.{name}"));
@@ -335,7 +360,9 @@ fn NewThreadPage() -> impl IntoView {
         let mut v = vec![];
         for m in ms {
             let group = if m.online { m.name.clone() } else { format!("{} · offline", m.name) };
-            if name.is_empty() || has(&m.id, &name).is_some() {
+            if bare.get() {
+                v.push(PickItem { id: format!("local:{}", m.id), label: "Home folder".into(), sub: m.home.clone(), icon: "server", group, disabled: !m.online, on: m.id == cur_m, ..Default::default() });
+            } else if name.is_empty() || has(&m.id, &name).is_some() {
                 for (kind, label, icon) in [("local", "Project checkout", "folder"), ("wt", "Worktree", "branch")] {
                     v.push(PickItem { id: format!("{kind}:{}", m.id), label: label.into(), icon, group: group.clone(), disabled: !m.online, on: m.id == cur_m && wt == (kind == "wt"), ..Default::default() });
                 }
@@ -351,6 +378,7 @@ fn NewThreadPage() -> impl IntoView {
         match online {
             None if m.is_empty() => ("server", "No host connected".to_string()),
             Some(false) => ("alert", "Host is offline".to_string()),
+            _ if bare.get() => ("server", format!("{m} · Home folder")),
             _ => (if worktree.get() { "branch" } else { "folder" }, format!("{m} · {}", if worktree.get() { "Worktree" } else { "Project checkout" })),
         }
     };
@@ -420,26 +448,36 @@ fn NewThreadPage() -> impl IntoView {
     let perm_items = Signal::derive(move || PERMS.into_iter().map(|p| PickItem { id: perm_id(p), label: perm_label(p).into(), sub: perm_sub(p).into(), icon: "shield", on: permission.get() == p, ..Default::default() }).collect::<Vec<_>>());
     let start = move || {
         let t = text.get_untracked();
-        if (t.trim().is_empty() && images.with_untracked(|v| v.is_empty())) || project.get_untracked().is_empty() || busy.get_untracked() {
-            if project.get_untracked().is_empty() {
+        let is_bare = bare.get_untracked();
+        let home = home_of(&machine.get_untracked());
+        if is_bare && home.is_none() {
+            toast_bad("This machine didn't say where its home folder is.");
+            return;
+        }
+        let proj = if is_bare { home.unwrap_or_default() } else { project.get_untracked() };
+        if (t.trim().is_empty() && images.with_untracked(|v| v.is_empty())) || proj.is_empty() || busy.get_untracked() {
+            if proj.is_empty() {
                 toast_bad("Pick a project first.");
             }
             return;
         }
-        let reusing = worktree.get_untracked() && reuse.get_untracked();
+        let wt_on = worktree.get_untracked() && !is_bare;
+        let reusing = wt_on && reuse.get_untracked();
         if reusing && existing.get_untracked().is_none() {
             toast_bad("Pick a worktree first.");
             return;
         }
         busy.set(true);
         // A worktree's branch, from the first words of the task.
-        let branch = (worktree.get_untracked() && !reusing).then(|| {
+        let branch = (wt_on && !reusing).then(|| {
             let slug: String = t.split_whitespace().take(5).collect::<Vec<_>>().join("-").to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(40).collect();
             format!("agentum/{}-{}", slug.trim_matches('-'), (js_sys::Math::random() * 1296.0) as u32)
         });
-        let body = NewThread { machine: machine.get_untracked(), project: project.get_untracked(), agent: Some(agent.get_untracked()), model: model.get_untracked(), effort: effort.get_untracked(), permission: permission.get_untracked(), worktree: branch.clone(), base: branch.as_ref().and_then(|_| base.get_untracked()), cwd: if reusing { existing.get_untracked() } else { None }, text: t, images: images.get_untracked(), parent: None };
-        agentum_ui::store::set(&format!("agentum.project.{}", body.machine), &body.project);
-        agentum_ui::store::set(&format!("agentum.machine.{}", project_label()), &body.machine);
+        let body = NewThread { machine: machine.get_untracked(), project: proj, agent: Some(agent.get_untracked()), model: model.get_untracked(), effort: effort.get_untracked(), permission: permission.get_untracked(), worktree: branch.clone(), base: branch.as_ref().and_then(|_| base.get_untracked()), cwd: if reusing { existing.get_untracked() } else { None }, text: t, images: images.get_untracked(), parent: None };
+        if !is_bare {
+            agentum_ui::store::set(&format!("agentum.project.{}", body.machine), &body.project);
+            agentum_ui::store::set(&format!("agentum.machine.{}", project_label()), &body.machine);
+        }
         agentum_ui::store::set("agentum.machine", &body.machine);
         spawn_local(async move {
             match api_post::<ThreadSummary>("/code/threads", &body).await {
@@ -497,7 +535,7 @@ fn NewThreadPage() -> impl IntoView {
                         <attach::AttachButton images=images/>
                         <span class="grow"/>
                         <ModelChip machine=machine.into() agent=agent model=model effort=effort/>
-                        <button class="send-btn" title="Start (⏎)" disabled=move || busy.get() || (text.get().trim().is_empty() && images.with(|v| v.is_empty())) || project.get().is_empty() on:click=move |_| start()>
+                        <button class="send-btn" title="Start (⏎)" disabled=move || busy.get() || (text.get().trim().is_empty() && images.with(|v| v.is_empty())) || (project.get().is_empty() && !bare.get()) on:click=move |_| start()>
                             <Icon name="arrow-up" size=16/>
                         </button>
                     </div>
@@ -508,19 +546,23 @@ fn NewThreadPage() -> impl IntoView {
                             <input class="pk-search" placeholder="New project: its full path on this machine, ⏎" prop:value=adding on:input=move |e| adding.set(event_target_value(&e))
                                 on:keydown=move |e| if e.key() == "Enter" { e.prevent_default(); e.stop_propagation(); add_project() }/>
                         })>
-                        <Icon name="folder" size=13/><span>{move || { let n = project_label(); if n.is_empty() { "Pick a project".to_string() } else { n } }}</span>
+                        <Icon name=Signal::derive(move || if bare.get() { "server".to_string() } else { "folder".to_string() }) size=13/><span>{move || { let n = project_label(); if n.is_empty() { "Pick a project".to_string() } else { n } }}</span>
                     </Picker>
                     <Picker items=env_items class="pk-quiet" title="Where it works: the machine, and the project's checkout or a worktree"
                         on_pick=Callback::new(move |id: String| if let Some((kind, m)) = id.split_once(':') {
                             if kind == "none" { return; }
-                            let name = project_label();
-                            if let Some(path) = has(m, &name) { project.set(path); }
+                            if !bare.get_untracked() {
+                                let name = project_label();
+                                if let Some(path) = has(m, &name) { project.set(path); }
+                            }
                             machine.set(m.to_string());
                             worktree.set(kind == "wt");
                         })>
                         {move || { let (icon, label) = env_label(); view! { <Icon name=icon size=13/><span>{label}</span> } }}
                     </Picker>
-                    {move || if worktree.get() {
+                    {move || if bare.get() {
+                        ().into_any()
+                    } else if worktree.get() {
                         view! {
                             <Picker items=wt_items on_pick=Callback::new(pick_wt) search=true class="pk-quiet" placeholder="Search branches and worktrees"
                                 title="A new worktree for this thread, from a branch; or one you already have">
