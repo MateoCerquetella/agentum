@@ -709,16 +709,11 @@ fn ThreadPage(id: String) -> impl IntoView {
             let _ = p.title.try_set(Some(s.as_ref().map(|s| if s.title.is_empty() { "New thread".to_string() } else { s.title.clone() }).unwrap_or_default()));
             let _ = p.sub.try_set(s.map(|s| format!("{} · {}{}", s.machine, s.cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(""), s.branch.map(|b| format!(" · {b}")).unwrap_or_default())));
         });
-        let (id_s, id_p, id_a, id_t, id_r) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
-        let busy = Signal::derive(move || summary.with(|s| s.as_ref().is_some_and(|s| s.state.busy())));
+        let (id_p, id_a, id_t, id_r) = (id.clone(), id.clone(), id.clone(), id.clone());
         let panel_on = Signal::derive(move || rail.get().is_some());
         let first_tab = tabs.first().map(|t| t.id);
         Effect::new(move |_| {
             let mut a = vec![];
-            if busy.get() {
-                let id = id_s.clone();
-                a.push(PaneAction::new("stop", "Stop the turn (Esc)", move || stop_thread(&id)).danger());
-            }
             if let Some(first) = first_tab {
                 a.push(PaneAction::new("panel-right", "Side panel: files, git, terminal…", move || {
                     let next = if rail.get_untracked().is_some() { None } else { Some(agentum_ui::store::get("agentum.rail.last").filter(|r| !r.is_empty()).unwrap_or_else(|| first.to_string())) };

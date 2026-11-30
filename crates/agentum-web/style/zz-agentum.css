@@ -65,9 +65,6 @@
 .thread-strip:not(:empty) { padding: 6px 14px; border-bottom: 1px solid var(--border); }
 .thread-strip > * { margin: 0 !important; border: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; background: transparent !important; flex: none; max-width: 100%; }
 .thread-strip > :first-child:only-child { flex: 1; }
-/* Nudger in the strip: in the row at its right end (not hanging below it, where the strip's edge cut it off). */
-.thread-strip > .nudger-anchor { position: static; height: auto; flex: none; margin-left: auto !important; }
-.thread-strip .nudger-bar { position: relative; top: 0; right: 0; }
 .code-composer { padding: 6px 16px 14px; max-width: 900px; width: 100%; margin: 0 auto; }
 .timeline .msg, .timeline .thinking, .timeline .plan, .timeline .tool, .timeline .work, .timeline .ask-card, .timeline .turn-foot, .timeline .notice, .timeline .err, .timeline .working-line { max-width: 868px; }
 .code-rail { width: min(46%, 620px); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
