@@ -437,7 +437,7 @@ fn Today() -> impl IntoView {
     }
 }
 
-const ASKED: &str = "cerq.notify.asked";
+const ASKED: &str = "agentum.notify.asked";
 /// Today asks once per device while it gets nothing (and the browser can show them).
 #[component]
 fn NotifyAsk() -> impl IntoView {

@@ -1,4 +1,4 @@
-/* The sidebar (Side.tsx): the switch, the bots' cards, Dockside's chats, BB's footer. */
+/* The sidebar (Side.tsx): the switch, the bots' cards, Dockside's chats, the footer. */
 .side-bot { display: flex; align-items: center; gap: 4px; margin: 2px 0 8px; padding: 6px; border-radius: 14px; background: var(--hl); }
 .side-bot-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 0; border: 0; background: transparent; box-shadow: none; text-align: left; color: var(--text); }
 .side-bot-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; }
@@ -9,8 +9,6 @@
 .side-group-asks .count { background: color-mix(in srgb, var(--warm) 22%, transparent); color: var(--warm); }
 .side-group-working .count { background: color-mix(in srgb, var(--primary) 18%, transparent); color: var(--primary); }
 .side-chats .side-thread .creature { flex: none; margin-top: 1px; }
-.side-bb { margin-top: 8px; }
-.side-bb .usage-strip { position: static; }
 .side-switch button { position: relative; }
 .side-badge { position: absolute; top: 3px; right: 8px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--warm); color: #1b2029; font-size: 10px; font-style: normal; font-weight: 600; line-height: 16px; }
 html[data-theme="studio"] .side-bot { background: var(--background); box-shadow: var(--elevation-raised); border-radius: 16px; }
@@ -69,7 +67,7 @@ html[data-theme="studio"] .sidebar { --dock-cut: var(--frame); }
 .dock-meter { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--subdue); font-variant-numeric: tabular-nums; }
 .dock-meter-bar { display: block; width: 22px; height: 4px; border-radius: 99px; background: var(--hl); overflow: hidden; }
 .dock-meter-bar i { display: block; height: 100%; }
-/* More accounts than fit on one line: the meters wrap (BB's look, one per account). */
+/* More accounts than fit on one line: the meters wrap (one per account). */
 .dock-meters { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 0 4px; min-width: 0; }
 html[data-theme="studio"] :is(.dock-chats-head, .dock-count, .dock-time, .dock-meta, .dock-shelf-head, .dock-meter, .dock-logo) { color: var(--muted-foreground); }
 html[data-theme="studio"] :is(.dock-name, .dock-title) { color: var(--foreground); }
@@ -106,7 +104,7 @@ html[data-theme="studio"] .dock-find { border: 0 !important; background: color-m
 /* A long list never squeezes the rows or the pages under it: the list scrolls instead. */
 .dock-scroll > *, .dock-rows > * { flex-shrink: 0; }
 
-/* Unread, as BB: the title reads bold until you open it. */
+/* Unread: the title reads bold until you open it. */
 .dock-row.unread .dock-title { font-weight: 600; color: var(--hi); }
 html[data-theme="studio"] .dock-row.unread .dock-title { color: var(--foreground); }
 
@@ -126,7 +124,7 @@ html[data-theme="studio"] .dock-row.unread .dock-title { color: var(--foreground
 body.resizing { cursor: col-resize; user-select: none; }
 @media (max-width: 760px) { .side-resize { display: none; } }
 
-/* BB's usage card, from a footer meter. */
+/* The usage card, from a footer meter. */
 .dock-meter.on { background: var(--hl); border-radius: 8px; }
 .ucard-card { padding: 4px 2px; font-size: 12px; }
 .ucard-head { display: flex; align-items: center; gap: 8px; padding: 4px 6px 10px; border-bottom: 1px solid var(--border); }
@@ -136,7 +134,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .ucard-win { display: flex; flex-direction: column; gap: 6px; padding: 10px 8px; border-bottom: 1px solid var(--border); }
 .ucard-win:nth-child(odd):not(:last-child) { border-right: 1px solid var(--border); }
 .ucard-win:last-child:nth-child(odd) { grid-column: 1 / -1; border-bottom: 0; }
-/* The last row has no line under it (BB). */
+/* The last row has no line under it. */
 .ucard-win:last-child, .ucard-win:nth-last-child(2):nth-child(odd) { border-bottom: 0; }
 .ucard-row { display: flex; justify-content: space-between; gap: 8px; }
 .ucard-row b { font-variant-numeric: tabular-nums; }
@@ -144,7 +142,7 @@ body.resizing { cursor: col-resize; user-select: none; }
 .ucard-bar i { display: block; height: 100%; border-radius: inherit; }
 html[data-theme="studio"] :is(.ucard-head, .ucard-win) { border-color: var(--hairline); }
 html[data-theme="studio"] .ucard-bar { background: var(--muted); }
-/* BB's usage card and meters (Claude's mark in its orange). */
+/* The usage card and meters (Claude's mark in its orange). */
 .ucard-pop { width: 322px; max-width: calc(100vw - 16px); padding: 4px 4px 2px; }
 .um { display: inline-grid; place-items: center; flex: none; color: var(--base); }
 .um-claude-code { color: #d97757; }

@@ -7,7 +7,7 @@ use agentum_ui::prelude::*;
 use agentum_ui::store;
 use std::collections::BTreeSet;
 
-const OPEN_KEY: &str = "cerq.mail.side.open";
+const OPEN_KEY: &str = "agentum.mail.side.open";
 
 /// A mailbox: folder, Unread or not, its label and icon.
 const BOXES: [(&str, bool, &str, &str); 5] = [("inbox", false, "Inbox", "inbox"), ("inbox", true, "Unread", "circle"), ("archive", false, "Archive", "archive"), ("sent", false, "Sent", "send"), ("junk", false, "Junk", "spam")];

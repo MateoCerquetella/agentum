@@ -4,7 +4,7 @@
 //! in, meetings from Eardrop, mail you sent, to-dos you finished and the calendar. Your own model
 //! writes the entry (a sentence, what got done, what was decided, what is still open). Without a
 //! model the entry is the plain list. Entries are kept in kv `journal.<day>`; today's is written
-//! again when its facts change, and once more in the evening (CERQ_JOURNAL_AT, default 21:00).
+//! again when its facts change, and once more in the evening (AGENTUM_JOURNAL_AT, default 21:00).
 use crate::{llm, state::App, util::*};
 use axum::{extract::{Query, State}, routing::{get, post}, Json, Router};
 use chrono::{Datelike, Duration as CD, NaiveDate, TimeZone, Timelike, Weekday};
@@ -312,7 +312,7 @@ pub async fn text(app: &App, day: NaiveDate) -> String {
 
 async fn tick(app: &App) {
     let t = now(app);
-    let at = crate::today::hm_env(app, "CERQ_JOURNAL_AT", "21:00");
+    let at = crate::today::hm_env(app, "AGENTUM_JOURNAL_AT", "21:00");
     let mins = (t.hour() * 60 + t.minute()) as i64;
     let today = t.date_naive();
     let key = format!("journal.{today}");

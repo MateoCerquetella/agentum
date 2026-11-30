@@ -7,8 +7,8 @@ use agentum_ui::store;
 
 pub const THEMES: [(&str, &str, &str); 2] = [("glance", "Glance", "JetBrains Mono, deep blue"), ("studio", "Studio", "Geist, soft surfaces, teal")];
 pub const MODES: [(&str, &str, &str); 3] = [("system", "System", "monitor"), ("light", "Light", "sun"), ("dark", "Dark", "moon")];
-const KEY: &str = "cerq.theme";
-const MODE_KEY: &str = "cerq.mode";
+const KEY: &str = "agentum.theme";
+const MODE_KEY: &str = "agentum.mode";
 const ICON_KEY: &str = "agentum.icon";
 /// The app icon's colours (id, name), as scripts/icons.sh draws them into /icons/<id>/ and the
 /// hub's web.rs serves them.

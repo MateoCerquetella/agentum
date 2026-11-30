@@ -70,8 +70,7 @@ browser ──HTTP + one WebSocket──▶ agentum   the hub: axum + SQLite; se
 - **The web app**: Leptos in the browser (about 1.2 MB compressed), installable as a home-screen
   app with push notifications.
 
-More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (the crates, the protocol, the plugin API) and
-[docs/COMPARE-BB.md](docs/COMPARE-BB.md) (how moving around threads compares with BB).
+More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (the crates, the protocol, the plugin API).
 
 ## Try it
 
@@ -110,8 +109,8 @@ Both binaries read a dotenv file at start (`KEY=value` lines; `export`, `#` comm
 allowed). A variable already set in the environment wins over the file.
 
 - **The hub** reads `$AGENTUM_ENV_FILE`, else `/etc/agentum.env` if it exists, else
-  `<data dir>/.env` (`AGENTUM_DATA`, default `./data`). Its settings are `AGENTUM_*` and the older
-  `CERQ_*`.
+  `<data dir>/.env` (`AGENTUM_DATA`, default `./data`). Its settings are `AGENTUM_*` (an older
+  install's are renamed on first start).
 - **agentd** reads `$AGENTD_ENV_FILE`, else `~/.config/agentum/agentd.env`:
   - These override `agentd.toml`: `AGENTD_HUB`, `AGENTD_TOKEN`, `AGENTD_NAME`, `AGENTD_CA`,
     `AGENTD_HUB_IP`, `AGENTD_ROOTS` and `AGENTD_PROJECTS`. Lists are separated by `:` or `,`, and
@@ -147,8 +146,6 @@ Agentum stands on other people's work, and borrows ideas from projects it is gla
 - [Odysseus](https://github.com/odysseus-dev/odysseus): the self-hosted AI workspace the first
   version was built on. Its chat, calendar and notes shaped the Personal side, and Agentum still
   accepts its sign-in sessions.
-- [BB](https://getbb.app): how the Agents side moves around threads, the sidebar (Dockside), the
-  new-thread composer and plugins mounted in slots.
 - [Steel](https://github.com/steel-dev/steel-browser): each project's browser (Surf).
 - [Orca](https://github.com/stablyai/orca): the notification sounds, from when Agentum's desktop app
   was built on it.

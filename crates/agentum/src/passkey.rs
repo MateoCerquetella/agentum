@@ -4,7 +4,7 @@
 //! unlock (auth.rs guard → locked()). ES256 only (what Apple, Google and
 //! Windows platform authenticators make), user verification required,
 //! attestation "none". Credentials in kv "auth.passkeys"; the relying party
-//! is the host CERQ is opened on (your hub's host name, or localhost in development).
+//! is the host Agentum is opened on (your hub's host name, or localhost in development).
 use crate::{auth, state::App, util::*};
 use axum::{extract::{Path, State}, http::{HeaderMap, Method, StatusCode}, response::Response, routing::{delete, get, post}, Json, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};

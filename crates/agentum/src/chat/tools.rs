@@ -1,4 +1,4 @@
-//! The tools Ask CERQ can use. Reads run at once; writes (calendar changes,
+//! The tools Ask Agentum can use. Reads run at once; writes (calendar changes,
 //! sending mail) wait for your approval in the chat.
 use crate::{state::App, util::s};
 use serde_json::{json, Value};
@@ -419,7 +419,7 @@ async fn web_fetch(app: &App, u: &str) -> anyhow::Result<String> {
     let port = url.port_or_known_default().unwrap_or(443);
     let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port)).await?.collect();
     if addrs.is_empty() || addrs.iter().any(|a| is_private(a.ip())) { anyhow::bail!("refusing a private or local address"); }
-    let r = app.http.get(url).header("User-Agent", "Mozilla/5.0 (X11; Linux aarch64) cerq/1.0").timeout(Duration::from_secs(20)).send().await?;
+    let r = app.http.get(url).header("User-Agent", "Mozilla/5.0 (X11; Linux aarch64) agentum/1.0").timeout(Duration::from_secs(20)).send().await?;
     let ct = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
     let mut body = Vec::new();
     let mut st = r.bytes_stream();

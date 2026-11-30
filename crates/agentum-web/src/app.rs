@@ -54,13 +54,13 @@ fn Shell() -> impl IntoView {
     let left = RwSignal::new(l0);
     let right = RwSignal::new(r0);
     let maxed = RwSignal::new(None::<Pane>);
-    let ratio = RwSignal::new(store::get("cerq.split").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.5));
-    let collapsed = RwSignal::new(store::get("cerq.sidebar").as_deref() == Some("collapsed"));
-    let hidden = RwSignal::new(store::flag("cerq.sidebar.hidden"));
-    let side_w = RwSignal::new(store::get("cerq.sidebar.w").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0));
+    let ratio = RwSignal::new(store::get("agentum.split").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.5));
+    let collapsed = RwSignal::new(store::get("agentum.sidebar").as_deref() == Some("collapsed"));
+    let hidden = RwSignal::new(store::flag("agentum.sidebar.hidden"));
+    let side_w = RwSignal::new(store::get("agentum.sidebar.w").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0));
     let mobile_open = RwSignal::new(false);
     let palette = crate::palette::shown();
-    let side = RwSignal::new(side_of(&left.get_untracked()).unwrap_or(if store::get("cerq.side").as_deref() == Some("work") { Side::Work } else { Side::Life }));
+    let side = RwSignal::new(side_of(&left.get_untracked()).unwrap_or(if store::get("agentum.side").as_deref() == Some("work") { Side::Work } else { Side::Life }));
     let brand = RwSignal::new("Agentum".to_string());
     let ui_prefs = RwSignal::new(Value::Null);
     let counts = RwSignal::new(BTreeMap::<String, u64>::new());
@@ -110,8 +110,8 @@ fn Shell() -> impl IntoView {
         let l = left.get();
         if let Some(s) = side_of(&l) {
             side.set(s);
-            store::set("cerq.side", if s == Side::Work { "work" } else { "life" });
-            store::set(if s == Side::Work { "cerq.side.work" } else { "cerq.side.life" }, &l);
+            store::set("agentum.side", if s == Side::Work { "work" } else { "life" });
+            store::set(if s == Side::Work { "agentum.side.work" } else { "agentum.side.life" }, &l);
         }
     });
 
@@ -131,7 +131,7 @@ fn Shell() -> impl IntoView {
     let load_settings = move || {
         spawn_local(async move {
             if let Ok(d) = api_get::<Value>("/settings").await {
-                brand.set(d["brand"].as_str().filter(|b| !b.is_empty() && !b.eq_ignore_ascii_case("cerq")).unwrap_or("Agentum").to_string());
+                brand.set(d["brand"].as_str().filter(|b| !b.is_empty()).unwrap_or("Agentum").to_string());
                 theme::adopt_look(&d["ui"]["look"]);
                 crate::dockside::set_project_colors(&d["ui"]["project_colors"]);
                 crate::dockside::set_project_order(&d["ui"]["project_order"]);
@@ -196,7 +196,7 @@ fn Shell() -> impl IntoView {
         if m && k == "b" {
             e.prevent_default();
             hidden.update(|h| *h = !*h);
-            store::set("cerq.sidebar.hidden", if hidden.get_untracked() { "1" } else { "" });
+            store::set("agentum.sidebar.hidden", if hidden.get_untracked() { "1" } else { "" });
             return;
         }
         if k == "escape" && mobile_open.get_untracked() {
@@ -266,7 +266,7 @@ fn Shell() -> impl IntoView {
                     {(p == Pane::Left).then(|| view! {
                         <Show when=move || hidden.get()>
                             <button class="icon-btn side-toggle" title="Show the sidebar (⌘B)"
-                                on:click=move |_| { hidden.set(false); store::set("cerq.sidebar.hidden", "") }>
+                                on:click=move |_| { hidden.set(false); store::set("agentum.sidebar.hidden", "") }>
                                 <Icon name="sidebar"/></button>
                         </Show>
                     })}
@@ -316,7 +316,7 @@ fn Shell() -> impl IntoView {
         let mv = window_event_listener(leptos::ev::pointermove, move |ev| {
             let r = ((ev.client_x() as f64 - x0) / w).clamp(0.2, 0.8);
             ratio.set(r);
-            store::set("cerq.split", &r.to_string());
+            store::set("agentum.split", &r.to_string());
         });
         let mv = std::cell::RefCell::new(Some(mv));
         let up = window_event_listener(leptos::ev::pointerup, move |_| {
@@ -333,7 +333,7 @@ fn Shell() -> impl IntoView {
         let mv = window_event_listener(leptos::ev::pointermove, move |ev| {
             let w = (w0 + ev.client_x() - x0).clamp(220, 480);
             side_w.set(w);
-            store::set("cerq.sidebar.w", &w.to_string());
+            store::set("agentum.sidebar.w", &w.to_string());
         });
         let mv = std::cell::RefCell::new(Some(mv));
         let up = window_event_listener(leptos::ev::pointerup, move |_| {
@@ -351,19 +351,19 @@ fn Shell() -> impl IntoView {
                 style=move || { if side_w.get() > 0 && !collapsed.get() { format!("--side-w:{}px", side_w.get()) } else { String::new() } }>
                 <Show when=move || !collapsed.get()>
                     <div class="side-resize" role="separator" aria-orientation="vertical" title="Drag to resize · double-click to reset"
-                        on:pointerdown=drag_side on:dblclick=move |_| { side_w.set(0); store::remove("cerq.sidebar.w") }/>
+                        on:pointerdown=drag_side on:dblclick=move |_| { side_w.set(0); store::remove("agentum.sidebar.w") }/>
                 </Show>
                 <div class="brand">
                     <button class="icon-btn" aria-label=move || if mobile_open.get() { "Close the sidebar" } else { "Narrow the sidebar" } on:click=move |_| {
                         if mobile_open.get_untracked() { mobile_open.set(false); return; }
                         collapsed.update(|c| *c = !*c);
-                        store::set("cerq.sidebar", if collapsed.get_untracked() { "collapsed" } else { "" })
+                        store::set("agentum.sidebar", if collapsed.get_untracked() { "collapsed" } else { "" })
                     }><Icon name=Signal::derive(move || if mobile_open.get() { "x".to_string() } else { "menu".to_string() })/></button>
                     <Show when=move || !collapsed.get()><img src="/icon-192.png" alt=""/>" "{move || brand.get()}</Show>
                 </div>
                 <crate::side::SideSwitch side=side collapsed=collapsed on_set=Callback::new(move |s: Side| {
                     side.set(s);
-                    let key = if s == Side::Work { "cerq.side.work" } else { "cerq.side.life" };
+                    let key = if s == Side::Work { "agentum.side.work" } else { "agentum.side.life" };
                     if side_of(&left.get_untracked()) != Some(s) {
                         let last = store::get(key).filter(|p| side_of(p) == Some(s)).unwrap_or_else(|| if s == Side::Work { "code".into() } else { "dashboard".into() });
                         open(&last, Where::Replace, BTreeMap::new());
@@ -394,7 +394,7 @@ fn Shell() -> impl IntoView {
                 }>
                 <Show when=move || maxed.get().is_none_or(|m| m == Pane::Left)>{pane(Pane::Left)}</Show>
                 <Show when=move || right.get().is_some() && maxed.get().is_none()>
-                    <div class="splitter" on:pointerdown=start_resize on:dblclick=move |_| { ratio.set(0.5); store::remove("cerq.split") }/>
+                    <div class="splitter" on:pointerdown=start_resize on:dblclick=move |_| { ratio.set(0.5); store::remove("agentum.split") }/>
                 </Show>
                 <Show when=move || right.get().is_some() && maxed.get().is_none_or(|m| m == Pane::Right)>{pane(Pane::Right)}</Show>
                 <Show when=move || agentum_ui::dnd::dragging().get()>

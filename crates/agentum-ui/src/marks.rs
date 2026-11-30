@@ -1,5 +1,5 @@
 //! Agents' brand marks (geometry from get-bb/bb, MIT, via the Dockside plugin): Claude for Claude
-//! Code, OpenAI for Codex, opencode's square for OpenCode, Cursor's cube (as BB draws it).
+//! Code, OpenAI for Codex, opencode's square for OpenCode, Cursor's cube.
 use agentum_proto::AgentKind;
 use leptos::prelude::*;
 

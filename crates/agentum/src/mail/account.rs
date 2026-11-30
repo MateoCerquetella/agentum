@@ -146,7 +146,7 @@ async fn token_answer(r: reqwest::Response) -> anyhow::Result<Value> {
 async fn microsoft(app: &App, a: &Account) -> anyhow::Result<Value> {
     // Dev only: the live service owns the rotating chain; refreshing it from
     // a second machine would break it.
-    if env("CERQ_SKIP_OUTLOOK") == "1" { anyhow::bail!("Microsoft accounts are skipped here (CERQ_SKIP_OUTLOOK)"); }
+    if env("AGENTUM_SKIP_OUTLOOK") == "1" { anyhow::bail!("Microsoft accounts are skipped here (AGENTUM_SKIP_OUTLOOK)"); }
     let seed = hex::encode(Sha256::digest(a.refresh.as_bytes()))[..16].to_string();
     let st = state::get(app).await;
     let refresh = match st.oauth_chain.get(&a.id) {

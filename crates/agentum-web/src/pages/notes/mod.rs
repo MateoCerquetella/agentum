@@ -12,7 +12,7 @@ pub fn page(_pane: Pane) -> AnyView {
 
 #[component]
 fn Notes() -> impl IntoView {
-    let saved = agentum_ui::store::get("cerq.notes.filter").unwrap_or_default();
+    let saved = agentum_ui::store::get("agentum.notes.filter").unwrap_or_default();
     let filter = RwSignal::new(if saved == "todo" || saved == "done" { saved } else { "note".to_string() });
     let note_link = use_param("note");
     Effect::new(move |_| {
@@ -77,7 +77,7 @@ fn Notes() -> impl IntoView {
             <div class="notes-bar">
                 <div class="notes-tabs" role="group" aria-label="Notes views">
                     {[("note", "Notes"), ("todo", "To-dos"), ("done", "Done")].into_iter().map(|(f, label)| view! {
-                        <button type="button" aria-pressed=move || (filter.get() == f).to_string() on:click=move |_| { filter.set(f.into()); agentum_ui::store::set("cerq.notes.filter", f) }>{label}</button>
+                        <button type="button" aria-pressed=move || (filter.get() == f).to_string() on:click=move |_| { filter.set(f.into()); agentum_ui::store::set("agentum.notes.filter", f) }>{label}</button>
                     }).collect_view()}
                 </div>
                 <label class="notes-search"><Icon name="search" size=15/>

@@ -160,7 +160,7 @@ pub fn agents_use(o: &Overview) -> Vec<AgentUse> {
     for i in 0..by.len() {
         by[i].split = by.iter().filter(|u| u.agent == by[i].agent).count() > 1;
     }
-    // Always in the same order, as BB's footer: Claude Code, Codex, OpenCode, Cursor (an agent's
+    // Always in the same order, in the footer: Claude Code, Codex, OpenCode, Cursor (an agent's
     // accounts: the one on most machines first, then by name).
     by.sort_by_key(|u| (AgentKind::ALL.iter().position(|a| *a == u.agent), std::cmp::Reverse(u.machines.len()), u.who().to_lowercase()));
     for u in &mut by {
@@ -229,7 +229,7 @@ fn RefreshUsage(#[prop(optional)] size: Option<u32>) -> impl IntoView {
     }
 }
 
-/// BB's usage card: one account's limits, each window with its bar and when it resets. `account`:
+/// The usage card: one account's limits, each window with its bar and when it resets. `account`:
 /// [`AgentUse::key`] (the agent's only account when not given).
 #[component]
 pub fn UsageCard(agent: AgentKind, #[prop(optional, into)] account: Option<String>, #[prop(optional)] on_close: Option<Callback<()>>) -> impl IntoView {

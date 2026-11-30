@@ -1,4 +1,4 @@
-//! The hub's own settings (CERQ_* keys, `GET /api/settings` → fields): one row per field of a
+//! The hub's own settings (AGENTUM_* keys, `GET /api/settings` → fields): one row per field of a
 //! tab, each with the control its type asks for, a Reset to the default, and the save bar.
 use super::Ctx;
 use agentum_ui::prelude::*;
@@ -10,7 +10,7 @@ pub fn Fields(cx: Ctx, section: &'static str) -> impl IntoView {
     let fields = move || cx.d.with(|d| d.as_ref().and_then(|d| d["fields"].as_array().map(|a| a.iter().filter(|f| f["section"] == section).cloned().collect::<Vec<_>>())).unwrap_or_default());
     // Your model: list the server's models to pick from.
     if section == "model" {
-        let url = cx.val("CERQ_MAIL_LLM_URL");
+        let url = cx.val("AGENTUM_MAIL_LLM_URL");
         spawn_local(async move {
             if let Ok(r) = api_post::<Value>("/settings/test-model", &json!({"url": url})).await {
                 if r["ok"] == true {
@@ -158,10 +158,10 @@ fn Control(cx: Ctx, f: Value) -> impl IntoView {
                         let n2 = name.clone();
                         view! {
                             <button class="btn ghost" style="justify-content:flex-start" on:click=move |_| {
-                                cx.set("CERQ_BRIEF_PLACE", n2.clone());
-                                cx.set("CERQ_BRIEF_LAT", p["lat"].to_string());
-                                cx.set("CERQ_BRIEF_LON", p["lon"].to_string());
-                                if let Some(tz) = p["tz"].as_str().filter(|t| !t.is_empty()) { cx.set("CERQ_TZ", tz.to_string()); }
+                                cx.set("AGENTUM_BRIEF_PLACE", n2.clone());
+                                cx.set("AGENTUM_BRIEF_LAT", p["lat"].to_string());
+                                cx.set("AGENTUM_BRIEF_LON", p["lon"].to_string());
+                                if let Some(tz) = p["tz"].as_str().filter(|t| !t.is_empty()) { cx.set("AGENTUM_TZ", tz.to_string()); }
                                 places.set(vec![]);
                                 q.set(String::new());
                             }>{name}" "<span class="subdue small">{tz}</span></button>

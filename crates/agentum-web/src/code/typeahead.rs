@@ -1,4 +1,4 @@
-//! The composer's menus, as BB's: `/` at the start lists the agent's slash commands and skills,
+//! The composer's menus: `/` at the start lists the agent's slash commands and skills,
 //! `@` lists the other threads (sessions) and the project's files. ↑↓ to move, ⏎ or ⇥ to insert,
 //! Esc to close.
 //!

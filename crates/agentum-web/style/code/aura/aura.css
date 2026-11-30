@@ -1,4 +1,4 @@
-/* Aura behind the Dispatcher's page (Aura.tsx). The page's own surface is CERQ's: its background
+/* Aura behind the Dispatcher's page (Aura.tsx). The page's own surface is Agentum's: its background
    colour, so the wallpaper meets the theme, and a reading column under the conversation. */
 .aura-host { position: absolute; inset: 0; z-index: 0; pointer-events: none; isolation: isolate; overflow: hidden; }
 html:not([data-theme="studio"]) .aura-host { --background: var(--bg); --aura-panel: var(--sidebar); }

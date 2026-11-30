@@ -336,7 +336,7 @@ pub fn keep(n: &serde_json::Value) -> bool {
     !d.get_time().is_nan() && ymd(d.get_full_year() as i64, d.get_month() as i64 + 1, d.get_date() as i64) == today_str()
 }
 /// A to-do being dragged (onto a day, the calendar grid, the Inbox).
-pub const DRAG: &str = "text/cerq-todo";
+pub const DRAG: &str = "text/agentum-todo";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Due {

@@ -1,5 +1,5 @@
 //! The fixed words of Today, the wrap-up, the week ahead and the calendar
-//! summaries in the language chosen in Settings (CERQ_BRIEF_LANG), as
+//! summaries in the language chosen in Settings (AGENTUM_BRIEF_LANG), as
 //! i18n.py. The model writes its own sentences in that language.
 use chrono::{Datelike, NaiveDate};
 

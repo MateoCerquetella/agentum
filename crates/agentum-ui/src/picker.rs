@@ -1,4 +1,4 @@
-//! BB-style pickers: a chip that opens a popover list (searchable, keyboard: ↑↓ ⏎ Esc), and a
+//! Pickers: a chip that opens a popover list (searchable, keyboard: ↑↓ ⏎ Esc), and a
 //! menu of actions (a ⋯ button, or a right-click menu at the pointer).
 use crate::icons::Icon;
 use crate::nav::PaneAction;

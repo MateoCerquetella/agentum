@@ -6,6 +6,7 @@ mod code;
 mod creatures;
 mod db;
 mod genui;
+mod legacy;
 mod llm;
 mod mail;
 mod notes;
@@ -33,9 +34,12 @@ use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
 fn main() -> anyhow::Result<()> {
     // Before the runtime (and any thread): the env file's variables, under those already set.
+    // SAFETY: no other thread exists yet.
+    unsafe { legacy::env() };
     let env_file = env_file();
     // SAFETY: no other thread exists yet.
     let env = unsafe { agentum_proto::dotenv::load(&env_file) };
+    unsafe { legacy::env() };
     tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(run(env_file, env))
 }
 
@@ -62,17 +66,16 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
     let cfg = Config::from_env();
     std::fs::create_dir_all(&cfg.data_dir)?;
     secrets::init(&cfg.data_dir)?;
-    // agentum.db; a CERQ install keeps its cerq.db.
-    let old = format!("{}/cerq.db", cfg.data_dir);
-    let path = if std::path::Path::new(&old).exists() && !std::path::Path::new(&format!("{}/agentum.db", cfg.data_dir)).exists() { old } else { format!("{}/agentum.db", cfg.data_dir) };
-    let db = util::Db::open(&path)?;
+    legacy::db_file(&cfg.data_dir)?;
+    let db = util::Db::open(&format!("{}/agentum.db", cfg.data_dir))?;
     db.call(|c| db::migrate(c)).await?;
+    legacy::data(&db).await?;
     let http = reqwest::Client::builder()
         .tls_backend_preconfigured(rustls_config())
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(60))
         .pool_max_idle_per_host(2)
-        // Node (BB) closes an idle connection after 5 s: drop ours first, so a write never lands on a closed one.
+        // Node servers close an idle connection after 5 s: drop ours first, so a write never lands on a closed one.
         .pool_idle_timeout(std::time::Duration::from_secs(4))
         .build()?;
     let (events, _) = tokio::sync::broadcast::channel(256);
@@ -83,7 +86,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
     plugins::start(&app);
 
     // The background jobs start one after another, not all at once: a small hub (a Raspberry Pi) has reset
-    // within a minute of CERQ starting, when mail, calendar, the brief and the journal all began together.
+    // within a minute of the hub starting, when mail, calendar, the brief and the journal all began together.
     {
         let a = app.clone();
         tokio::spawn(async move {

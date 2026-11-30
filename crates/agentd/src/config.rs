@@ -42,7 +42,7 @@ pub struct Config {
     pub opencode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
-    /// The projects' browsers' Docker image (default: the Steel build BB Surf runs).
+    /// The projects' browsers' Docker image (default: the pinned Steel build).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surf_image: Option<String>,
 }

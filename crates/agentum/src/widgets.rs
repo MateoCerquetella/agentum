@@ -1,6 +1,6 @@
 //! Dashboard widgets: the data behind each widget type (what Glance used to
 //! fetch), plus the server-stored layout and widget settings that replace
-//! cerq-api's state.json and the per-browser localStorage layout.
+//! the dashboard API's state.json and the per-browser localStorage layout.
 use crate::{state::App, util::*};
 use axum::{extract::{Path, Query, State}, Json};
 use futures::future::join_all;
@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-const UA: &str = "Mozilla/5.0 (X11; Linux aarch64) cerq/1.0";
+const UA: &str = "Mozilla/5.0 (X11; Linux aarch64) agentum/1.0";
 
 pub fn default_widgets() -> Value {
     json!([

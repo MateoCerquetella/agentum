@@ -1,10 +1,10 @@
 //! Calendar sync: pull every account (90 days back, a year ahead) into the
 //! tables, and push local edits back. Port of Odysseus' caldav_sync +
-//! caldav_writeback + cerq_calendar (Google bearer tokens, Outlook via Graph
+//! caldav_writeback + the old calendar (Google bearer tokens, Outlook via Graph
 //! with its rotating refresh-token chain in kv "calendar.tokens").
 //!
-//! Dev switches: CERQ_SKIP_OUTLOOK=1 leaves Outlook accounts alone (their
-//! refresh tokens rotate); CERQ_CALENDAR_READONLY=1 never writes to a server.
+//! Dev switches: AGENTUM_SKIP_OUTLOOK=1 leaves Outlook accounts alone (their
+//! refresh tokens rotate); AGENTUM_CALENDAR_READONLY=1 never writes to a server.
 use super::{dav::{self, Auth, RemoteCal}, graph, ics, store};
 use crate::state::App;
 use anyhow::{anyhow, bail, Context};
@@ -91,7 +91,7 @@ async fn connect(app: &App, a: &Account) -> anyhow::Result<Conn> {
 }
 
 /// Whose calendar it is, for "Calendario · Gmail": the mail account with
-/// that address, else the address' domain (cerq_calendar._account_label).
+/// that address, else the address' domain (the old calendar's account label).
 async fn account_label(app: &App, username: &str) -> String {
     let u = username.to_string();
     let name: Option<String> = app.db.call(move |c| c.query_row("SELECT name FROM email_accounts WHERE lower(imap_user)=lower(?1) LIMIT 1", [u], |r| r.get(0)).optional()).await.ok().flatten().flatten();
@@ -242,7 +242,7 @@ pub async fn pull_all(app: &App, force: bool) -> Value {
     let accts = match accounts(app).await { Ok(a) => a, Err(e) => return json!({"calendars": 0, "events": 0, "deleted": 0, "errors": [e.to_string()]}) };
     let (mut cals, mut evs, mut del, mut changed, mut errors) = (0, 0, 0, 0, vec![]);
     for a in accts {
-        if a.kind == "outlook" && env_on("CERQ_SKIP_OUTLOOK") { continue; }
+        if a.kind == "outlook" && env_on("AGENTUM_SKIP_OUTLOOK") { continue; }
         match pull_account(app, &a, force).await {
             Ok(s) => { cals += s.calendars; evs += s.events; del += s.deleted; changed += s.changed + s.deleted; }
             Err(e) => { tracing::warn!("calendar sync {}: {e:#}", a.label); errors.push(format!("{}: {}", a.label, format!("{e:#}").chars().take(200).collect::<String>())); }
@@ -352,7 +352,7 @@ async fn push_tombstone(app: &App, uid: &str, cal_id: &str, href: &str) -> anyho
 /// Write one local change out now. Never fatal: the row stays pending and the
 /// sync loop retries.
 pub async fn push(app: &App, uid: &str) -> anyhow::Result<()> {
-    if env_on("CERQ_CALENDAR_READONLY") { tracing::info!("calendar write-back of {uid} skipped (CERQ_CALENDAR_READONLY)"); return Ok(()); }
+    if env_on("AGENTUM_CALENDAR_READONLY") { tracing::info!("calendar write-back of {uid} skipped (AGENTUM_CALENDAR_READONLY)"); return Ok(()); }
     let _g = PUSH_LOCK.lock().await;
     if let Some(r) = store::get_row(app, uid).await? {
         if !r.remote() || r.sync_pending.is_none() { return Ok(()); }

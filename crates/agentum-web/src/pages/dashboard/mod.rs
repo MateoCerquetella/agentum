@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use wasm_bindgen::JsCast;
 
 const DRAG: &str = "text/agentum-widget";
-const PAGE_KEY: &str = "cerq.dash.page";
+const PAGE_KEY: &str = "agentum.dash.page";
 
 pub fn page(pane: Pane) -> AnyView {
     view! { <Dashboard pane=pane/> }.into_any()

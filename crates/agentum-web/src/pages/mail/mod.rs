@@ -90,9 +90,9 @@ pub struct Shared {
     pub in_side: RwSignal<bool>,
 }
 /// Mail opens on Unread or All, whichever was last picked in the list's bar (this device).
-pub const UNREAD_KEY: &str = "cerq.mail.unread";
+pub const UNREAD_KEY: &str = "agentum.mail.unread";
 /// The inbox as one list, newest first ("list"), or grouped by kind ("grouped").
-pub const VIEW_KEY: &str = "cerq.mail.view";
+pub const VIEW_KEY: &str = "agentum.mail.view";
 thread_local! {
     static SHARED: Shared = Shared {
         filter: agentum_ui::global(Filter { folder: "inbox".into(), unread: agentum_ui::store::flag(UNREAD_KEY), ..Default::default() }),

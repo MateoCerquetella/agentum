@@ -9,7 +9,7 @@ use std::{collections::{HashMap, HashSet}, sync::{atomic::Ordering, LazyLock, Mu
 
 /// Kinds that never notify: everything not ticked in Settings → Mail.
 pub fn quiet(app: &App) -> Vec<String> {
-    let notify: HashSet<String> = app.setting("CERQ_MAIL_NOTIFY").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+    let notify: HashSet<String> = app.setting("AGENTUM_MAIL_NOTIFY").split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
     let q: Vec<String> = CATEGORIES.iter().filter(|c| !notify.contains(**c)).map(|c| c.to_string()).collect();
     if q.is_empty() { vec!["__none__".into()] } else { q }
 }
