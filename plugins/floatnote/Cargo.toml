@@ -1,0 +1,17 @@
+[package]
+name = "agentum-plugin-floatnote"
+description = "Floatnote quick panel and preferences"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+hub = ["agentum-plugin/hub", "dep:async-trait", "dep:serde_json"]
+web = ["agentum-plugin/web", "dep:leptos", "dep:agentum-ui"]
+
+[dependencies]
+agentum-plugin.workspace = true
+async-trait = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+leptos = { workspace = true, optional = true }
+agentum-ui = { workspace = true, optional = true }

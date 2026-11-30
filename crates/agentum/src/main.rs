@@ -10,6 +10,7 @@ mod llm;
 mod mail;
 mod notes;
 mod floatnote;
+mod floatnote_device;
 mod passkey;
 mod plugins;
 mod push;
@@ -118,6 +119,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         .merge(accounts::routes())
         .merge(notes::routes())
         .merge(floatnote::routes())
+        .route(floatnote_device::LAUNCH_STATUS, get(floatnote_device::launch_status))
         .merge(mail::routes())
         .merge(calendar::routes())
         .merge(today::routes())
@@ -131,6 +133,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
     let router = api
         .fallback(web::static_handler)
         .layer(axum::middleware::from_fn_with_state(app.clone(), auth::guard))
+        .merge(floatnote_device::routes())
         .layer(tower_http::compression::CompressionLayer::new().gzip(true).br(true).compress_when(SseSafe))
         .with_state(app.clone());
 

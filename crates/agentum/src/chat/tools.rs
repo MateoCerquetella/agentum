@@ -192,13 +192,13 @@ pub async fn run(app: &App, name: &str, a: &Value) -> Result<String, String> {
                 let (d, q) = (crate::floatnote::dir(app), s(a, "query"));
                 let hits = tokio::task::spawn_blocking(move || crate::floatnote::search_in(&d, &q, 10)).await?;
                 if hits.is_empty() { return Ok("No notes match.".into()); }
-                Ok(hits.iter().map(|h| format!("- id={} | {} | {} | {}", s(h, "id"), s(h, "title"),
-                    chrono::DateTime::from_timestamp(h["mtime"].as_f64().unwrap_or(0.0) as i64, 0).map(|t| t.with_timezone(&app.tz()).format("%Y-%m-%d").to_string()).unwrap_or_default(), s(h, "line"))).collect::<Vec<_>>().join("\n"))
+                Ok(hits.iter().map(|h| format!("- id={} | {} | {} | {}", h.id, h.title,
+                    chrono::DateTime::from_timestamp(h.mtime as i64, 0).map(|t| t.with_timezone(&app.tz()).format("%Y-%m-%d").to_string()).unwrap_or_default(), h.line)).collect::<Vec<_>>().join("\n"))
             }
             "note_read" => {
                 let (d, id) = (crate::floatnote::dir(app), s(a, "id"));
-                let n = tokio::task::spawn_blocking(move || crate::floatnote::read_in(&d, &id)).await?.ok_or_else(|| anyhow::anyhow!("bad id; use one from notes_search"))?;
-                let md: String = s(&n, "md").chars().take(8000).collect();
+                let n = tokio::task::spawn_blocking(move || crate::floatnote::read_in(&d, &id)).await??;
+                let md: String = n.md.chars().take(8000).collect();
                 if md.is_empty() { anyhow::bail!("no such note"); }
                 Ok(md)
             }

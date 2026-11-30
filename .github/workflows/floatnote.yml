@@ -1,0 +1,101 @@
+name: Floatnote
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/floatnote.yml'
+      - 'apps/floatnote/**'
+      - 'plugins/floatnote/**'
+      - 'crates/floatnote-core/**'
+      - 'crates/agentum/**'
+      - 'crates/agentum-web/**'
+      - 'scripts/build-web.sh'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: rustup show
+      - run: cargo test --locked -p floatnote-core
+      - run: bun install --frozen-lockfile
+        working-directory: apps/floatnote/web
+      - run: bun test
+        working-directory: apps/floatnote/web
+      - run: apps/floatnote/web/build.sh browser "$PWD/crates/agentum-web/dist/assets"
+      - run: cargo test --locked -p agentum floatnote_http
+      - run: cargo check --locked -p agentum-web --target wasm32-unknown-unknown
+
+  bundle:
+    needs: checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            bundle: dmg
+            artifact: macos-arm64
+          - runner: macos-15-intel
+            bundle: dmg
+            artifact: macos-x86_64
+          - runner: ubuntu-22.04
+            bundle: appimage
+            artifact: linux-x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev libssl-dev patchelf
+      - run: rustup show
+      - run: bun install --frozen-lockfile
+        working-directory: apps/floatnote/web
+      - name: Build Floatnote installer
+        working-directory: apps/floatnote
+        run: bunx --package @tauri-apps/cli@2.13.0 tauri build --ci --bundles "${{ matrix.bundle }}" -- --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: floatnote-${{ matrix.artifact }}
+          path: target/release/bundle/${{ matrix.bundle }}/*
+          if-no-files-found: error
+
+  aur:
+    needs: bundle
+    runs-on: ubuntu-24.04
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: floatnote-linux-x86_64
+          path: build/floatnote
+      - name: Package the CI AppImage for Arch
+        shell: bash
+        run: |
+          pacman -Sy --noconfirm namcap
+          useradd -m builder
+          install -Dm644 build/floatnote/*.AppImage /home/builder/package/agentum-floatnote.AppImage
+          install -m644 apps/floatnote/packaging/aur/{PKGBUILD,agentum-floatnote.desktop} LICENSE /home/builder/package/
+          chown -R builder:builder /home/builder/package
+          runuser -u builder -- bash -ec 'cd ~/package; makepkg --noconfirm --force; namcap ./*.pkg.tar.zst'
+          mkdir -p build/aur
+          cp /home/builder/package/*.pkg.tar.zst build/aur/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: floatnote-arch-x86_64
+          path: build/aur/*.pkg.tar.zst
+          if-no-files-found: error

@@ -1,0 +1,65 @@
+  <div id="app">
+    <header id="titlebar">
+      <div class="side left">
+        <button class="icon" id="btn-browse" title="Browse notes  Ctrl+P">
+          <svg viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+        </button>
+      </div>
+      <div id="title"></div>
+      <div class="side right">
+        <button class="icon" id="btn-new" title="New note  Ctrl+N">
+          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <button class="icon" id="btn-actions" title="Actions  Ctrl+K">
+          <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main id="scroller"><div id="editor"></div></main>
+
+    <div id="formatbar" hidden>
+      <button data-cmd="h1" title="Heading 1  Ctrl+Alt+1">H1</button>
+      <button data-cmd="h2" title="Heading 2  Ctrl+Alt+2">H2</button>
+      <button data-cmd="h3" title="Heading 3  Ctrl+Alt+3">H3</button>
+      <span class="sep"></span>
+      <button data-cmd="bold" title="Bold  Ctrl+B"><b>B</b></button>
+      <button data-cmd="italic" title="Italic  Ctrl+I"><i>I</i></button>
+      <button data-cmd="strike" title="Strikethrough  Ctrl+Shift+S"><s>S</s></button>
+      <button data-cmd="code" title="Inline code  Ctrl+E">&lt;/&gt;</button>
+      <button data-cmd="link" title="Link  Ctrl+L">
+        <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
+      </button>
+      <span class="sep"></span>
+      <button data-cmd="bullet" title="Bulleted list  Ctrl+Shift+8">
+        <svg viewBox="0 0 24 24"><path d="M9 6h12M9 12h12M9 18h12M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg>
+      </button>
+      <button data-cmd="ordered" title="Numbered list  Ctrl+Shift+7">1.</button>
+      <button data-cmd="task" title="Checklist  Ctrl+Shift+9">
+        <svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><path d="m8 12 3 3 5-6"/></svg>
+      </button>
+      <button data-cmd="quote" title="Quote  Ctrl+Shift+B">&#x275D;</button>
+      <button data-cmd="codeblock" title="Code block  Ctrl+Alt+C">{ }</button>
+    </div>
+
+    <div id="status"></div>
+    <div id="toast" role="status" hidden></div>
+
+    <div id="overlay" hidden>
+      <div id="palette" role="dialog"><div class="palette-inner">
+        <div class="palette-search">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="palette-input" spellcheck="false" autocomplete="off">
+        </div>
+        <ul id="palette-list"></ul>
+        <div id="palette-footer"></div>
+      </div></div>
+    </div>
+  </div>
+  <dialog id="conflict" aria-labelledby="conflict-title">
+    <p id="conflict-title">This note changed on another device.</p>
+    <form method="dialog">
+      <button value="remote">Use synced copy</button>
+      <button value="mine">Keep my draft</button>
+    </form>
+  </dialog>

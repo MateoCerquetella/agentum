@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the web app (Leptos → WebAssembly) into crates/agentum-web/dist/, which the hub embeds.
 # Needs: the wasm32-unknown-unknown target, wasm-bindgen-cli (same version as the wasm-bindgen
-# crate in Cargo.lock) and wasm-opt (binaryen). No Node anywhere.
+# crate in Cargo.lock) and wasm-opt (binaryen) and Bun for the Floatnote bundle.
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 cd "$(dirname "$0")/.."
@@ -25,8 +25,11 @@ cat "$WEB/style/fonts.css" "$WEB/style/index.css" > "$CSSF"
 find "$WEB/style" -name '*.css' ! -name index.css ! -name fonts.css | sort | xargs cat >> "$CSSF"
 CSS=agentum-$(hash "$CSSF").css
 mv "$CSSF" "$DIST/assets/$CSS" && chmod 644 "$DIST/assets/$CSS"
-sed -e "s/{{JS}}/$JS/g" -e "s/{{WASM}}/$WASM/g" -e "s/{{CSS}}/$CSS/g" "$WEB/index.html" > "$DIST/index.html"
 cp -r crates/agentum/public/. "$DIST/"
+(cd apps/floatnote/web && bun install --frozen-lockfile)
+PANEL=$(apps/floatnote/web/build.sh browser "$PWD/$DIST/assets")
+sed -e "s/{{JS}}/$JS/g" -e "s/{{WASM}}/$WASM/g" -e "s/{{CSS}}/$CSS/g" \
+    -e "s/{{FLOATNOTE}}/$PANEL/g" "$WEB/index.html" > "$DIST/index.html"
 # Precompressed copies: the hub sends them as they are (no compressing on every request).
 for f in "$DIST"/assets/*; do brotli -q 11 -f -k -o "$f.br" "$f"; done
 ls -la "$DIST/assets"

@@ -141,8 +141,8 @@ pub(crate) async fn chat_sources(app: &App, q: &str) -> Vec<ChatSource> {
     let (cached, files) = tokio::join!(find(app, q), tokio::task::spawn_blocking(move || crate::floatnote::list_in(&dir)));
     let mut matches = cached.unwrap_or_default();
     matches.extend(files.unwrap_or_default().into_iter().map(|n| {
-        let mut src = source("note", &s(&n, "id"), &s(&n, "title"), &s(&n, "body"), json!({}));
-        let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("note", &s(&n, "id")).finish();
+        let mut src = source("note", &n.id, &n.title, &n.body, json!({}));
+        let query = url::form_urlencoded::Serializer::new(String::new()).append_pair("note", &n.id).finish();
         src["url"] = json!(format!("/notes?{query}"));
         src
     }));

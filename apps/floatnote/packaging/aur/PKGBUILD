@@ -1,0 +1,24 @@
+pkgname=agentum-floatnote-bin
+pkgver=0.1.0beta.1
+pkgrel=1
+pkgdesc='Agentum Floatnote standalone Markdown notes'
+arch=('x86_64')
+url='https://github.com/MateoCerquetella/agentum'
+license=('MIT')
+depends=('fuse2' 'glibc')
+provides=('agentum-floatnote')
+conflicts=('agentum-floatnote')
+
+# The Floatnote workflow stages its exact AppImage beside this recipe.
+# Set the recorded checksums before publishing a recipe that fetches releases.
+source=('agentum-floatnote.AppImage' 'agentum-floatnote.desktop' 'LICENSE')
+sha256sums=('SKIP' 'SKIP' 'SKIP')
+options=(!strip)
+
+package() {
+    install -Dm755 "$srcdir/agentum-floatnote.AppImage" "$pkgdir/usr/lib/agentum-floatnote/agentum-floatnote.AppImage"
+    install -d "$pkgdir/usr/bin"
+    ln -s ../lib/agentum-floatnote/agentum-floatnote.AppImage "$pkgdir/usr/bin/agentum-floatnote"
+    install -Dm644 "$srcdir/agentum-floatnote.desktop" "$pkgdir/usr/share/applications/agentum-floatnote.desktop"
+    install -Dm644 "$srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

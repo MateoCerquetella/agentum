@@ -2,8 +2,7 @@
 
 Agentum is a self-hosted personal and coding workspace: mail, calendar, notes, a dashboard and
 the Secretary (on your own model), plus coding agents (Claude Code, Codex, OpenCode, Cursor) running on
-your machines, which you watch and steer. **All Rust.** No Node, no TypeScript, no WebAssembly
-framework other than Leptos.
+your machines, which you watch and steer. **Rust and Leptos.** Floatnote reuses its TipTap editor in both hosts.
 
 ```
 browser ──HTTP + one WebSocket (/api/ws)──▶ agentum (the hub, axum + SQLite)
@@ -115,7 +114,7 @@ is read, so agents and terminals don't inherit it.
 export CARGO_TARGET_DIR=$HOME/.cache/agentum-target CARGO_BUILD_JOBS=4   # shared by every checkout
 cargo check -p agentum                                       # the hub
 cargo check -p agentum-web --target wasm32-unknown-unknown   # the web app
-scripts/build-web.sh                                         # wasm → crates/agentum-web/dist
+scripts/build-web.sh                                         # wasm and Floatnote assets → crates/agentum-web/dist
 scripts/dev-hub.sh 7101                                      # build both, run a dev hub on :7101
 ```
 
@@ -145,3 +144,5 @@ the machine's **127.0.0.1 only**; nothing is opened to the network.
 - Life: a container that exists is the project's browser being on. Unused for `idle_hours`
   (no live agent in the project, no open viewer) it is `docker stop`ped; the project's next agent
   starts it again. The person's Stop removes the container (the profile volume stays).
+
+See [Floatnote](FLOATNOTE.md) for its desktop app, plugin, and shared notes folder. The web build needs Bun 1.4.5 or newer to bundle the shared editor.

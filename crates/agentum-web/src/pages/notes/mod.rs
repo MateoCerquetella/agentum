@@ -7,7 +7,14 @@ use super::Pane;
 use agentum_ui::prelude::*;
 
 pub fn page(_pane: Pane) -> AnyView {
-    view! { <Notes/> }.into_any()
+    let quick = use_param("quick");
+    (move || {
+        if quick.get().as_deref() == Some("1") && crate::plugins::is_on("floatnote") {
+            agentum_plugin_floatnote::web::panel()
+        } else {
+            view! { <Notes/> }.into_any()
+        }
+    }).into_any()
 }
 
 #[component]
@@ -80,6 +87,9 @@ fn Notes() -> impl IntoView {
                         <button type="button" aria-pressed=move || (filter.get() == f).to_string() on:click=move |_| { filter.set(f.into()); agentum_ui::store::set("cerq.notes.filter", f) }>{label}</button>
                     }).collect_view()}
                 </div>
+                <Show when=move || filter.get() == "note" && crate::plugins::is_on("floatnote")>
+                    <button type="button" class="btn" on:click=move |_| set_param("quick", Some("1"))>"Quick panel"</button>
+                </Show>
                 <label class="notes-search"><Icon name="search" size=15/>
                     <input type="search" aria-label=move || if filter.get() == "note" { "Search notes" } else { "Search to-dos" }
                         placeholder=move || if filter.get() == "note" { "Search notes…" } else { "Search to-dos…" } prop:value=q on:input=move |e| q.set(event_target_value(&e))/>
