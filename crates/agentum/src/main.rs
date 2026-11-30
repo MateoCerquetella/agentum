@@ -10,6 +10,7 @@ mod legacy;
 mod llm;
 mod mail;
 mod notes;
+mod finance;
 mod floatnote;
 mod journal;
 mod meetings;
@@ -133,6 +134,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         .merge(journal::routes())
         .merge(meetings::routes())
         .merge(whatsapp::routes())
+        .merge(finance::routes())
         .merge(chat::routes())
         .merge(creatures::routes())
         .merge(voice::routes())
