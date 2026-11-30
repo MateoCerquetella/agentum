@@ -9,7 +9,10 @@ Wants=network-online.target
 
 [Service]
 WorkingDirectory=/opt/agentum/wa
+# A Node 20+ binary any user can run (on a host with Node only under /root, copy it in and
+# override ExecStart with a drop-in).
 ExecStart=/usr/bin/env node index.mjs
+DynamicUser=yes
 EnvironmentFile=/etc/agentum-wa.env
 Environment=AGENTUM_WA_DIR=/var/lib/agentum-wa NODE_ENV=production
 Restart=always
@@ -17,7 +20,7 @@ RestartSec=5
 MemoryMax=300M
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=read-only
+ProtectHome=yes
 PrivateTmp=yes
 StateDirectory=agentum-wa
 StateDirectoryMode=0700
