@@ -45,6 +45,10 @@ while IFS= read -r line; do
       [ -n "$FAKE_CLAUDE_LOG" ] && echo "user $text" >> "$FAKE_CLAUDE_LOG"
       init
       case "$text" in
+        quota*)
+          reset=$(( $(date +%s) + 4 ))
+          say '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":'"$reset"'}}'
+          result error_during_execution "You have hit your limit" true ;;
         ask*)
           n=$((n+1))
           say '{"type":"assistant","message":{"id":"msg_'"$n"'","content":[{"type":"tool_use","id":"toolu_'"$n"'","name":"Bash","input":{"command":"touch x"}}]}}'

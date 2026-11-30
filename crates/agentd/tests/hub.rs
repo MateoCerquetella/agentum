@@ -427,3 +427,49 @@ async fn agentd_against_a_fake_hub() {
         eprintln!("kept {}", home.display());
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resumes_rate_limited_thread_after_reset_and_restart() {
+    let mut hub = Hub::start().await;
+    let (home, repo) = setup(hub.port);
+    let mut agentd = Agentd::spawn(&home);
+    let mut c = hub.conn().await;
+    hello(&mut c).await;
+    let spec = ThreadSpec { agent: Some(AgentKind::ClaudeCode), cwd: repo.to_string_lossy().into(), ..Default::default() };
+    c.ok(Req::Start { thread: THREAD.into(), spec, resume: None, input: Some(input("quota")), last_seq: 0 }).await;
+    let evs = c.events_until(|e| matches!(&e.kind, EventKind::Notice { text } if text.contains("automatically resume"))).await;
+    assert!(evs.iter().any(|e| matches!(e.kind, EventKind::State { state: ThreadState::Error })));
+    let reset = evs.iter().find_map(|e| match &e.kind {
+        EventKind::RateLimits { limits, .. } => limits.iter().find_map(|w| w.resets_at),
+        _ => None,
+    }).unwrap();
+    assert_eq!(std::fs::read_to_string(home.join("claude.log")).unwrap().matches("user ").count(), 1);
+
+    agentd.kill();
+    let _agentd = Agentd::spawn(&home);
+    let mut c = hub.conn().await;
+    hello(&mut c).await;
+    let evs = c.events_until(|e| matches!(e.kind, EventKind::State { state: ThreadState::Idle })).await;
+    assert!(evs.iter().any(|e| e.ts >= reset && matches!(&e.kind, EventKind::User { text, .. } if text.starts_with("Continue"))));
+    assert!(evs.iter().any(|e| matches!(e.kind, EventKind::TurnDone { turn: 2, stop: StopReason::End, .. })));
+    let log = std::fs::read_to_string(home.join("claude.log")).unwrap();
+    assert!(log.contains("start resume=fake-session-1"));
+    assert_eq!(log.matches("user ").count(), 2);
+    assert!(log.contains("user Continue"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_cancels_a_pending_quota_retry() {
+    let mut hub = Hub::start().await;
+    let (home, repo) = setup(hub.port);
+    let _agentd = Agentd::spawn(&home);
+    let mut c = hub.conn().await;
+    hello(&mut c).await;
+    let spec = ThreadSpec { agent: Some(AgentKind::ClaudeCode), cwd: repo.to_string_lossy().into(), ..Default::default() };
+    c.ok(Req::Start { thread: THREAD.into(), spec, resume: None, input: Some(input("quota")), last_seq: 0 }).await;
+    c.events_until(|e| matches!(e.kind, EventKind::State { state: ThreadState::Error })).await;
+    c.ok(Req::Stop { thread: THREAD.into() }).await;
+    c.events_until(|e| matches!(&e.kind, EventKind::Notice { text } if text == "Automatic resume canceled.")).await;
+    let retry = tokio::time::timeout(Duration::from_secs(6), c.events_until(|e| matches!(e.kind, EventKind::TurnStarted { turn: 2 }))).await;
+    assert!(retry.is_err());
+}

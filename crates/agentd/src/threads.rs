@@ -5,8 +5,9 @@ use crate::db::{Db, ThreadRow};
 use crate::drivers::{Agents, DriverOut, Session, StartOpts};
 use crate::machine::agent_bin;
 use crate::outbox::Outbox;
+use crate::util::now_ms;
 use agentum_proto::machine::{LiveThread, ModelInfo};
-use agentum_proto::{AgentKind, EventKind, Input, SendMode, StopReason, ThreadSpec, ThreadState};
+use agentum_proto::{AgentKind, EventKind, Input, Ms, RateLimit, SendMode, StopReason, ThreadSpec, ThreadState};
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -80,11 +81,10 @@ impl Threads {
     pub async fn restore(self: &Arc<Self>) -> anyhow::Result<()> {
         for (row, events) in self.db.load_threads().await? {
             self.outbox.restore(&row.id, row.last_seq, row.acked, events);
-            let was_busy = row.state.busy();
+            let needs_actor = row.state.busy() || row.retry_at.is_some();
             let id = row.id.clone();
             self.rows.lock().unwrap().insert(id.clone(), row);
-            if was_busy {
-                // agentd restarted under a running turn: it is cut short; the next send resumes.
+            if needs_actor {
                 let h = self.handle(&id).expect("row just inserted");
                 drop(h);
             }
@@ -139,6 +139,7 @@ impl Threads {
                     last_seq: self.outbox.last_seq(&id),
                     acked: self.outbox.acked(&id),
                     turn: 0,
+                    retry_at: None,
                 };
                 self.db.save_thread(row.clone());
                 let mut handles = self.handles.lock().unwrap();
@@ -247,6 +248,8 @@ struct Actor {
     drv: Option<mpsc::UnboundedReceiver<DriverOut>>,
     queue: VecDeque<(Input, u64)>,
     asks: HashSet<String>,
+    limits: Vec<RateLimit>,
+    quota_blocked: bool,
     last_active: Instant,
     /// A Stop is waiting for the turn to end (with a deadline to force it).
     stopping: Option<Instant>,
@@ -269,6 +272,8 @@ impl Actor {
             drv: None,
             queue: VecDeque::new(),
             asks: HashSet::new(),
+            limits: Vec::new(),
+            quota_blocked: false,
             last_active: Instant::now(),
             stopping: None,
             sleep_after: false,
@@ -332,6 +337,15 @@ impl Actor {
     }
 
     async fn tick(&mut self) {
+        if self.row.retry_at.is_some_and(|at| at <= now_ms()) {
+            self.row.retry_at = None;
+            self.save();
+            self.threads.db.flush().await;
+            self.emit(EventKind::Notice { text: "Resuming after the usage limit reset.".into() });
+            let input = Input::text("Continue the task interrupted by the usage limit. Pick up where you left off.");
+            self.emit(EventKind::User { text: input.text.clone(), images: vec![], queued: false });
+            self.deliver(input).await;
+        }
         if let Some(t) = self.stopping
             && t.elapsed() > STOP_GRACE
         {
@@ -353,6 +367,7 @@ impl Actor {
         }
         self.drv = None;
         self.asks.clear();
+        self.limits.clear();
         self.set_live(false);
     }
 
@@ -361,6 +376,9 @@ impl Actor {
             Cmd::Start { spec, resume, input, reply } => {
                 // (New instructions: the plugins have something new to say, like the project's browser.)
                 let changed = spec.agent != self.row.spec.agent || spec.cwd != self.row.spec.cwd || spec.permission != self.row.spec.permission || spec.instructions != self.row.spec.instructions;
+                if spec.agent != self.row.spec.agent || spec.cwd != self.row.spec.cwd || spec.model != self.row.spec.model {
+                    self.cancel_retry();
+                }
                 if changed && self.session.is_some() && !self.row.state.busy() {
                     self.close().await;
                 }
@@ -375,6 +393,7 @@ impl Actor {
                     if self.session.is_some() && !self.row.state.busy() {
                         self.close().await;
                     }
+                    self.cancel_retry();
                     self.row.session_id = Some(r);
                 }
                 self.save();
@@ -388,6 +407,7 @@ impl Actor {
             }
             Cmd::Send { input, mode, reply } => self.send(input, mode, reply).await,
             Cmd::Stop { reply } => {
+                self.cancel_retry();
                 self.sleep_after = false;
                 let dropped = self.drop_queue();
                 if self.row.state.busy() {
@@ -414,6 +434,8 @@ impl Actor {
                 let _ = reply.send(r);
             }
             Cmd::SetModel { model, effort, reply } => {
+                self.cancel_retry();
+                self.limits.clear();
                 self.row.spec.model = Some(model.clone());
                 if effort.is_some() {
                     self.row.spec.effort = effort.clone();
@@ -441,6 +463,7 @@ impl Actor {
                 let _ = reply.send(Ok(Value::Null));
             }
             Cmd::Sleep { reply } => {
+                self.cancel_retry();
                 if self.row.state.busy() {
                     self.sleep_after = true;
                     if let Some(s) = self.session.as_mut() {
@@ -462,6 +485,13 @@ impl Actor {
             self.emit(EventKind::Dequeued { seq_of_user: *seq, dropped: true });
         }
         q.len()
+    }
+
+    fn cancel_retry(&mut self) {
+        if self.row.retry_at.take().is_some() {
+            self.save();
+            self.emit(EventKind::Notice { text: "Automatic resume canceled.".into() });
+        }
     }
 
     async fn send(&mut self, input: Input, mode: SendMode, reply: Reply) {
@@ -489,6 +519,7 @@ impl Actor {
             let _ = reply.send(Ok(json!({"queued": true})));
             return;
         }
+        self.cancel_retry();
         self.emit(EventKind::User { text: input.text.clone(), images: input.images.clone(), queued: false });
         let _ = reply.send(Ok(json!({"queued": false})));
         self.deliver(input).await;
@@ -498,6 +529,7 @@ impl Actor {
         if self.session.is_some() {
             return Ok(());
         }
+        self.limits.clear();
         let agent = self.row.agent;
         let bin = agent_bin(&self.threads.cfg, agent).with_context(|| format!("{} is not installed on this machine", agent.label()))?;
         let (tx, rx) = mpsc::unbounded_channel();
@@ -527,6 +559,7 @@ impl Actor {
 
     /// Start a turn with `input` now.
     async fn deliver(&mut self, input: Input) {
+        self.quota_blocked = false;
         self.last_active = Instant::now();
         if self.session.is_none() {
             self.set_state(ThreadState::Starting);
@@ -567,7 +600,10 @@ impl Actor {
             self.sleep_after = false;
             self.close().await;
         }
-        if !stopped && let Some((input, seq)) = self.queue.pop_front() {
+        if !stopped && stop == StopReason::Error && self.quota_blocked && self.row.session_id.is_some() {
+            self.row.retry_at = retry_at(&self.limits, now_ms());
+        }
+        if !stopped && self.row.retry_at.is_none() && let Some((input, seq)) = self.queue.pop_front() {
             self.emit(EventKind::Dequeued { seq_of_user: seq, dropped: false });
             self.deliver(input).await;
             return;
@@ -578,6 +614,9 @@ impl Actor {
             StopReason::Error => ThreadState::Error,
         };
         self.set_state(if stopped { ThreadState::Interrupted } else { state });
+        if self.row.retry_at.is_some() {
+            self.emit(EventKind::Notice { text: "This thread will automatically resume when the usage limit resets.".into() });
+        }
         if self.restart {
             self.restart = false;
             self.close().await;
@@ -614,6 +653,10 @@ impl Actor {
                             self.set_state(ThreadState::Running);
                         }
                     }
+                    EventKind::RateLimits { ref limits, .. } => {
+                        self.limits.clone_from(limits);
+                        self.emit(kind);
+                    }
                     EventKind::TurnDone { stop, usage, cost_usd, duration_ms, .. } => {
                         if !self.row.state.busy() {
                             // A stray end (e.g. of a turn we already closed): keep it out of the log.
@@ -626,6 +669,11 @@ impl Actor {
                     other => {
                         self.emit(other);
                     }
+                }
+            }
+            DriverOut::QuotaBlocked => {
+                if self.row.state.busy() {
+                    self.quota_blocked = true;
                 }
             }
             DriverOut::Exited(err) => {
@@ -649,4 +697,12 @@ impl Actor {
             }
         }
     }
+}
+
+fn retry_at(limits: &[RateLimit], now: Ms) -> Option<Ms> {
+    limits.iter()
+        .filter(|w| w.used_percent >= 100.0)
+        .filter_map(|w| w.resets_at)
+        .filter(|at| *at > now)
+        .max()
 }
