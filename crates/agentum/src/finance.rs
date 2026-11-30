@@ -11,9 +11,10 @@
 //! Sure's forward calculator does for manual accounts, and the import checks the result against
 //! every daily balance Sure had.
 use crate::{state::App, util::*};
-use axum::{extract::State, routing::{get, post}, Json, Router};
+use axum::{extract::{Path, Query, State}, routing::{get, post, put}, Json, Router};
 use chrono::NaiveDate;
 use rusqlite::params;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -41,6 +42,11 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/finance/accounts", get(accounts))
         .route("/api/finance/summary", get(summary))
+        .route("/api/finance/meta", get(meta))
+        .route("/api/finance/entries", get(list_entries).post(create_entry))
+        .route("/api/finance/entries/{id}", put(update_entry).delete(delete_entry))
+        .route("/api/finance/transfers", post(create_transfer))
+        .route("/api/finance/categories", post(create_category))
         .route("/api/finance/import/sure", post(import_sure))
         .route("/api/finance/import", get(last_import))
 }
@@ -209,6 +215,8 @@ pub fn import(c: &mut rusqlite::Connection, d: &Value) -> anyhow::Result<Value> 
     }
     for t in arr(d, "transfers") {
         tx.execute("INSERT INTO fin_transfers (id, outflow_id, inflow_id, status, notes) VALUES (?1,?2,?3,?4,?5)", params![s(t, "id"), s(t, "outflow_entry_id"), s(t, "inflow_entry_id"), opt(t, "status"), opt(t, "notes")])?;
+        // Sure links the pair only through its transfers table: both entries get the link here.
+        tx.execute("UPDATE fin_entries SET transfer_id=?1 WHERE id IN (?2, ?3)", params![s(t, "id"), s(t, "outflow_entry_id"), s(t, "inflow_entry_id")])?;
         *n.entry("transfers").or_default() += 1;
     }
     for b in arr(d, "budgets") {
@@ -404,6 +412,319 @@ async fn summary(State(app): State<App>) -> R<Json<Value>> {
     })))
 }
 
+
+// ---- Transactions: list, add, edit, delete, transfers, categories, rules ----
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// A rule from Sure: conditions (all must hold) and actions. Only what Sure's manual rules use:
+/// a transaction's name or amount, then setting its category.
+pub fn rule_category(rules: &[(Value, Value)], name: &str, amount: i64) -> Option<String> {
+    let lname = name.to_lowercase();
+    for (conds, actions) in rules {
+        let conds = conds.as_array().map(Vec::as_slice).unwrap_or(&[]);
+        if conds.is_empty() {
+            continue;
+        }
+        let hold = conds.iter().all(|c| {
+            let v = s(c, "value");
+            match (s(c, "condition_type").as_str(), s(c, "operator").as_str()) {
+                ("transaction_name", "like") => !v.is_empty() && lname.contains(&v.to_lowercase()),
+                ("transaction_name", "=") => lname == v.to_lowercase(),
+                ("transaction_amount", op) => parse_money(&v).is_some_and(|x| {
+                    let a = amount.abs();
+                    match op { ">" => a > x, ">=" => a >= x, "<" => a < x, "<=" => a <= x, "=" => a == x, _ => false }
+                }),
+                _ => false,
+            }
+        });
+        if hold {
+            if let Some(a) = actions.as_array().and_then(|a| a.iter().find(|a| s(a, "action_type") == "set_transaction_category")) {
+                return opt(a, "value");
+            }
+        }
+    }
+    None
+}
+
+fn active_rules(c: &rusqlite::Connection) -> rusqlite::Result<Vec<(Value, Value)>> {
+    let mut st = c.prepare("SELECT conditions, actions FROM fin_rules WHERE active=1 ORDER BY position")?;
+    let v = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .filter_map(Result::ok)
+        .map(|(a, b)| (serde_json::from_str(&a).unwrap_or(Value::Null), serde_json::from_str(&b).unwrap_or(Value::Null)))
+        .collect();
+    Ok(v)
+}
+
+/// The kind of a transfer's outflow, by where the money goes (as Sure marks it).
+pub fn transfer_kind(to_kind: &str) -> &'static str {
+    match to_kind {
+        "Loan" => "loan_payment",
+        "CreditCard" | "OtherLiability" => "cc_payment",
+        _ => "funds_movement",
+    }
+}
+
+const ENTRY_COLS: &str = "e.id, e.date, e.name, e.amount, e.kind, e.account_id, a.name, a.kind, e.category_id, e.notes, e.transfer_id, e.excluded,
+    (SELECT oa.name FROM fin_entries o JOIN fin_accounts oa ON oa.id=o.account_id WHERE e.transfer_id IS NOT NULL AND o.transfer_id=e.transfer_id AND o.id<>e.id)";
+fn entry_row(r: &rusqlite::Row) -> rusqlite::Result<Value> {
+    let kind: String = r.get(4)?;
+    Ok(json!({
+        "id": r.get::<_, String>(0)?, "date": r.get::<_, String>(1)?, "name": r.get::<_, String>(2)?, "amount_e4": r.get::<_, i64>(3)?,
+        "kind": kind, "valuation": VALUATION_KINDS.contains(&kind.as_str()),
+        "account_id": r.get::<_, String>(5)?, "account": r.get::<_, String>(6)?, "account_kind": r.get::<_, String>(7)?,
+        "category_id": r.get::<_, Option<String>>(8)?, "notes": r.get::<_, Option<String>>(9)?,
+        "transfer_id": r.get::<_, Option<String>>(10)?, "excluded": r.get::<_, bool>(11)?, "transfer_with": r.get::<_, Option<String>>(12)?,
+    }))
+}
+
+#[derive(Deserialize, Default)]
+struct ListQ {
+    account: Option<String>,
+    category: Option<String>,
+    q: Option<String>,
+    /// "transactions" (default), "valuations" or "all".
+    show: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+/// Entries newest first, filtered; with the total that match.
+async fn list_entries(State(app): State<App>, Query(q): Query<ListQ>) -> R<Json<Value>> {
+    let v = app
+        .db
+        .call(move |c| {
+            let mut wh = vec!["1".to_string()];
+            let mut args: Vec<String> = vec![];
+            match q.show.as_deref().unwrap_or("transactions") {
+                "valuations" => wh.push(format!("e.kind IN ({})", VALUATION_KINDS.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(","))),
+                "all" => {}
+                _ => wh.push(format!("e.kind NOT IN ({})", VALUATION_KINDS.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(","))),
+            }
+            if let Some(a) = q.account.filter(|x| !x.is_empty()) {
+                args.push(a);
+                wh.push(format!("e.account_id=?{}", args.len()));
+            }
+            match q.category.as_deref() {
+                Some("none") => wh.push("e.category_id IS NULL AND e.transfer_id IS NULL".into()),
+                Some(cat) if !cat.is_empty() => {
+                    args.push(cat.to_string());
+                    wh.push(format!("e.category_id=?{}", args.len()));
+                }
+                _ => {}
+            }
+            for w in q.q.unwrap_or_default().split_whitespace().take(6) {
+                args.push(format!("%{}%", w.replace(['%', '_'], "")));
+                wh.push(format!("(e.name LIKE ?{0} OR e.notes LIKE ?{0} OR a.name LIKE ?{0})", args.len()));
+            }
+            let cond = wh.join(" AND ");
+            let total: i64 = c.query_row(&format!("SELECT count(*) FROM fin_entries e JOIN fin_accounts a ON a.id=e.account_id WHERE {cond}"), rusqlite::params_from_iter(args.iter()), |r| r.get(0))?;
+            let limit = q.limit.unwrap_or(100).clamp(1, 500);
+            let offset = q.offset.unwrap_or(0);
+            let mut st = c.prepare(&format!("SELECT {ENTRY_COLS} FROM fin_entries e JOIN fin_accounts a ON a.id=e.account_id WHERE {cond} ORDER BY e.date DESC, e.created_at DESC LIMIT {limit} OFFSET {offset}"))?;
+            let rows: Vec<Value> = st.query_map(rusqlite::params_from_iter(args.iter()), entry_row)?.collect::<Result<_, _>>()?;
+            Ok(json!({"total": total, "entries": rows}))
+        })
+        .await?;
+    Ok(Json(v))
+}
+
+/// Accounts and categories, for the pickers.
+async fn meta(State(app): State<App>) -> R<Json<Value>> {
+    let v = app
+        .db
+        .call(|c| {
+            let accounts: Vec<Value> = c
+                .prepare("SELECT id, name, kind, currency FROM fin_accounts WHERE status<>'disabled' ORDER BY position, name")?
+                .query_map([], |r| {
+                    let kind: String = r.get(2)?;
+                    Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "liability": is_liability(&kind), "valued": moves(&kind) == Moves::Valued, "kind": kind, "currency": r.get::<_, String>(3)?}))
+                })?
+                .collect::<Result<_, _>>()?;
+            let categories: Vec<Value> = c
+                .prepare("SELECT id, name, color, kind FROM fin_categories ORDER BY name COLLATE NOCASE")?
+                .query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "color": r.get::<_, Option<String>>(2)?, "kind": r.get::<_, String>(3)?})))?
+                .collect::<Result<_, _>>()?;
+            Ok(json!({"accounts": accounts, "categories": categories}))
+        })
+        .await?;
+    Ok(Json(v))
+}
+
+fn clean_name(v: &Value) -> Result<String, AppError> {
+    let n: String = s(v, "name").trim().chars().filter(|c| !c.is_control()).take(200).collect();
+    if n.is_empty() { Err(bad("a name, please")) } else { Ok(n) }
+}
+fn req_date(v: &Value) -> Result<NaiveDate, AppError> {
+    date(&s(v, "date")).ok_or_else(|| bad("date as YYYY-MM-DD"))
+}
+fn req_amount(v: &Value) -> Result<i64, AppError> {
+    money(&v["amount"]).filter(|a| a.abs() < 10_000_000_000_000).ok_or_else(|| bad("amount as a number, like 12.50"))
+}
+fn account_kind(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Option<(String, String, String)>> {
+    use rusqlite::OptionalExtension;
+    c.query_row("SELECT kind, currency, name FROM fin_accounts WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()
+}
+fn one_entry(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Value> {
+    c.query_row(&format!("SELECT {ENTRY_COLS} FROM fin_entries e JOIN fin_accounts a ON a.id=e.account_id WHERE e.id=?1"), [id], entry_row)
+}
+
+/// A transaction ({account_id, date, name, amount, category_id?, notes?}: amount positive is money
+/// out, negative money in) or, with "valuation": true, the account's balance on that day. A
+/// transaction without a category gets one from the rules.
+async fn create_entry(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let (name, day, amount) = (clean_name(&b)?, req_date(&b)?, req_amount(&b)?);
+    let valuation = b["valuation"].as_bool().unwrap_or(false);
+    let account = s(&b, "account_id");
+    let v = app
+        .db
+        .call(move |c| -> rusqlite::Result<Result<Value, String>> {
+            let Some((kind, currency, _)) = account_kind(c, &account)? else { return Ok(Err("no such account".into())) };
+            if !valuation && moves(&kind) == Moves::Valued {
+                return Ok(Err("this account only changes with a new balance: add a balance instead".into()));
+            }
+            let mut category = opt(&b, "category_id");
+            if category.is_none() && !valuation {
+                category = rule_category(&active_rules(c)?, &name, amount);
+            }
+            let id = new_id();
+            c.execute(
+                "INSERT INTO fin_entries (id, account_id, date, amount, currency, name, notes, kind, category_id, excluded, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,0,?10)",
+                params![id, account, day.to_string(), amount, currency, name, opt(&b, "notes"), if valuation { "reconciliation" } else { "standard" }, if valuation { None } else { category }, now_ts()],
+            )?;
+            Ok(Ok(one_entry(c, &id)?))
+        })
+        .await?
+        .map_err(bad)?;
+    app.emit(json!({"kind": "finance"}));
+    Ok(Json(v))
+}
+
+/// Change an entry's date, name, amount, category or notes. A transfer's other side follows its
+/// date and amount (with the opposite sign).
+async fn update_entry(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let name = if b.get("name").is_some() { Some(clean_name(&b)?) } else { None };
+    let day = if b.get("date").is_some() { Some(req_date(&b)?) } else { None };
+    let amount = if b.get("amount").is_some() { Some(req_amount(&b)?) } else { None };
+    let v = app
+        .db
+        .call(move |c| -> rusqlite::Result<Result<Value, String>> {
+            use rusqlite::OptionalExtension;
+            let Some(transfer) = c.query_row("SELECT transfer_id FROM fin_entries WHERE id=?1", [&id], |r| r.get::<_, Option<String>>(0)).optional()? else { return Ok(Err("not found".into())) };
+            let tx = c.transaction()?;
+            if let Some(n) = &name {
+                tx.execute("UPDATE fin_entries SET name=?2 WHERE id=?1", params![id, n])?;
+            }
+            if let Some(d) = day {
+                tx.execute("UPDATE fin_entries SET date=?2 WHERE id=?1 OR (transfer_id IS NOT NULL AND transfer_id=?3)", params![id, d.to_string(), transfer])?;
+            }
+            if let Some(a) = amount {
+                tx.execute("UPDATE fin_entries SET amount=?2 WHERE id=?1", params![id, a])?;
+                if let Some(t) = &transfer {
+                    tx.execute("UPDATE fin_entries SET amount=?3 WHERE transfer_id=?2 AND id<>?1", params![id, t, -a])?;
+                }
+            }
+            if b.get("category_id").is_some() {
+                tx.execute("UPDATE fin_entries SET category_id=?2 WHERE id=?1", params![id, opt(&b, "category_id")])?;
+            }
+            if b.get("notes").is_some() {
+                tx.execute("UPDATE fin_entries SET notes=?2 WHERE id=?1", params![id, opt(&b, "notes")])?;
+            }
+            tx.commit()?;
+            Ok(Ok(one_entry(c, &id)?))
+        })
+        .await?
+        .map_err(bad)?;
+    app.emit(json!({"kind": "finance"}));
+    Ok(Json(v))
+}
+
+/// Delete an entry; a transfer goes with both its sides.
+async fn delete_entry(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>> {
+    let n = app
+        .db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            let transfer: Option<String> = tx.query_row("SELECT transfer_id FROM fin_entries WHERE id=?1", [&id], |r| r.get(0)).unwrap_or(None);
+            let n = match &transfer {
+                Some(t) => {
+                    tx.execute("DELETE FROM fin_transfers WHERE id=?1", [t])?;
+                    tx.execute("DELETE FROM fin_entries WHERE transfer_id=?1", [t])?
+                }
+                None => tx.execute("DELETE FROM fin_entries WHERE id=?1", [&id])?,
+            };
+            tx.commit()?;
+            Ok(n)
+        })
+        .await?;
+    if n == 0 {
+        return Err(not_found());
+    }
+    app.emit(json!({"kind": "finance"}));
+    Ok(Json(json!({"ok": true, "deleted": n})))
+}
+
+/// Money from one account to another ({from, to, amount (positive), date, name?}): two entries,
+/// out of `from` and into `to`, linked. Paying a card or a loan is marked as such, as Sure did.
+async fn create_transfer(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let (day, amount) = (req_date(&b)?, req_amount(&b)?.abs());
+    if amount == 0 {
+        return Err(bad("an amount, please"));
+    }
+    let (from, to) = (s(&b, "from"), s(&b, "to"));
+    if from == to {
+        return Err(bad("pick two different accounts"));
+    }
+    let v = app
+        .db
+        .call(move |c| -> rusqlite::Result<Result<Value, String>> {
+            let (Some((_, fcur, fname)), Some((tkind, tcur, tname))) = (account_kind(c, &from)?, account_kind(c, &to)?) else { return Ok(Err("no such account".into())) };
+            if fcur != tcur {
+                return Ok(Err("transfers between currencies aren't supported yet".into()));
+            }
+            let name = s(&b, "name").trim().to_string();
+            let (out_name, in_name) = if name.is_empty() { (format!("Transfer to {tname}"), format!("Transfer from {fname}")) } else { (name.clone(), name) };
+            let (t, o, i) = (new_id(), new_id(), new_id());
+            let tx = c.transaction()?;
+            let ins = "INSERT INTO fin_entries (id, account_id, date, amount, currency, name, kind, transfer_id, excluded, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?9)";
+            tx.execute(ins, params![o, from, day.to_string(), amount, fcur, out_name, transfer_kind(&tkind), t, now_ts()])?;
+            tx.execute(ins, params![i, to, day.to_string(), -amount, tcur, in_name, "funds_movement", t, now_ts()])?;
+            tx.execute("INSERT INTO fin_transfers (id, outflow_id, inflow_id, status) VALUES (?1,?2,?3,'confirmed')", params![t, o, i])?;
+            tx.commit()?;
+            Ok(Ok(json!({"transfer_id": t, "outflow": one_entry(c, &o)?, "inflow": one_entry(c, &i)?})))
+        })
+        .await?
+        .map_err(bad)?;
+    app.emit(json!({"kind": "finance"}));
+    Ok(Json(v))
+}
+
+/// A new category ({name, color?, kind: expense | income}).
+async fn create_category(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let name = clean_name(&b)?;
+    let kind = if s(&b, "kind") == "income" { "income" } else { "expense" };
+    let color = opt(&b, "color").filter(|c| c.len() == 7 && c.starts_with('#')).unwrap_or_else(|| "#6172F3".into());
+    let id = new_id();
+    let (id2, name2) = (id.clone(), name.clone());
+    let dup = app
+        .db
+        .call(move |c| {
+            let n: i64 = c.query_row("SELECT count(*) FROM fin_categories WHERE name=?1 COLLATE NOCASE", [&name2], |r| r.get(0))?;
+            if n == 0 {
+                c.execute("INSERT INTO fin_categories (id, name, color, kind) VALUES (?1,?2,?3,?4)", params![id2, name2, color, kind])?;
+            }
+            Ok(n > 0)
+        })
+        .await?;
+    if dup {
+        return Err(bad(format!("there's already a category called {name}")));
+    }
+    app.emit(json!({"kind": "finance"}));
+    Ok(Json(json!({"id": id, "name": name, "kind": kind})))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -431,6 +752,26 @@ mod tests {
         assert_eq!(s[1], (d("2026-01-08"), 8_000_000));
         assert_eq!(s[2], (d("2026-01-15"), 5_000_000));
         assert_eq!(s.last().unwrap(), &(d("2026-01-20"), 5_000_000));
+    }
+
+    #[test]
+    fn rules_set_a_category_by_name_or_amount() {
+        let rules = vec![
+            (json!([{"condition_type": "transaction_name", "operator": "like", "value": "alquiler"}]), json!([{"action_type": "set_transaction_category", "value": "rent"}])),
+            (json!([{"condition_type": "transaction_amount", "operator": ">", "value": "1000"}]), json!([{"action_type": "set_transaction_category", "value": "big"}])),
+            (json!([]), json!([{"action_type": "bayes_categorize"}])),
+        ];
+        assert_eq!(rule_category(&rules, "Pago ALQUILER marzo", 5_000_000).as_deref(), Some("rent"));
+        assert_eq!(rule_category(&rules, "TV", 20_000_000).as_deref(), Some("big"));
+        assert_eq!(rule_category(&rules, "Coffee", 50_000), None);
+    }
+
+    #[test]
+    fn a_transfer_out_says_what_it_pays() {
+        assert_eq!(transfer_kind("CreditCard"), "cc_payment");
+        assert_eq!(transfer_kind("OtherLiability"), "cc_payment");
+        assert_eq!(transfer_kind("Loan"), "loan_payment");
+        assert_eq!(transfer_kind("Depository"), "funds_movement");
     }
 
     #[test]

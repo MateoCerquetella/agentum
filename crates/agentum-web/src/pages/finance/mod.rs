@@ -1,7 +1,10 @@
 //! Finance: net worth, what you own and what you owe, and how it moved (the hub's finance.rs works
 //! the balances out from the entries; this page only shows them). Moved here from Sure.
 use super::Pane;
+use agentum_proto::api::WsOut;
 use agentum_ui::prelude::*;
+
+mod tx;
 
 pub fn page(_pane: Pane) -> AnyView {
     view! { <Finance/> }.into_any()
@@ -66,6 +69,25 @@ fn Finance() -> impl IntoView {
         })
     };
     load();
+    let meta = RwSignal::new(None::<Value>);
+    let load_meta = move || {
+        spawn_local(async move {
+            if let Ok(v) = api_get::<Value>("/finance/meta").await {
+                meta.set(Some(v));
+            }
+        })
+    };
+    load_meta();
+    subscribe(&["app"]);
+    on_ws(move |m| {
+        if let WsOut::App { payload } = m {
+            if payload["kind"] == "finance" {
+                load();
+            }
+        }
+    });
+    let tab = use_param("tab");
+    let on_tx = move || tab.get().as_deref() == Some("transactions");
     if let Some(p) = pane() {
         p.title.set(Some("Finance".into()));
     }
@@ -83,6 +105,15 @@ fn Finance() -> impl IntoView {
                 </div>
             })}
             <Show when=move || data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
+                <div class="fin-tabs" role="tablist" aria-label="Finance">
+                    <button role="tab" aria-selected=move || (!on_tx()).to_string() class=move || if on_tx() { "" } else { "on" } on:click=move |_| set_param("tab", None)>"Overview"</button>
+                    <button role="tab" aria-selected=move || on_tx().to_string() class=move || if on_tx() { "on" } else { "" } on:click=move |_| set_param("tab", Some("transactions"))>"Transactions"</button>
+                </div>
+            </Show>
+            <Show when=move || on_tx() && data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
+                <tx::Transactions meta=meta reload_meta=Callback::new(move |_| load_meta())/>
+            </Show>
+            <Show when=move || !on_tx() && data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
                 <div class="fin-top">
                     <div class="fin-net">
                         <div class="fin-label">"Net worth"</div>
