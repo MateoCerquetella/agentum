@@ -67,6 +67,9 @@ jobs:
       - name: Build Floatnote installer
         working-directory: apps/floatnote
         run: bunx --package @tauri-apps/cli@2.13.0 tauri build --ci --bundles "${{ matrix.bundle }}" -- --locked
+      - name: Include the Linux shortcut launcher
+        if: runner.os == 'Linux'
+        run: install -Dm755 apps/floatnote/packaging/linux/agentum-floatnote-toggle target/release/bundle/appimage/agentum-floatnote-toggle
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: floatnote-${{ matrix.artifact }}
@@ -86,10 +89,11 @@ jobs:
       - name: Package the CI AppImage for Arch
         shell: bash
         run: |
-          pacman -Sy --noconfirm fuse2 namcap
+          pacman -Sy --noconfirm fuse2 glib2 namcap
           useradd -m builder
           install -Dm644 build/floatnote/*.AppImage /home/builder/package/agentum-floatnote.AppImage
           install -m644 apps/floatnote/packaging/aur/{PKGBUILD,agentum-floatnote.desktop} LICENSE /home/builder/package/
+          install -m755 build/floatnote/agentum-floatnote-toggle /home/builder/package/agentum-floatnote-toggle
           chown -R builder:builder /home/builder/package
           runuser -u builder -- bash -ec 'cd ~/package; makepkg --noconfirm --force; namcap ./*.pkg.tar.zst'
           mkdir -p build/aur

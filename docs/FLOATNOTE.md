@@ -27,13 +27,27 @@ The builds for macOS, Linux, and Arch each appear as separate downloads.
   A published AUR entry requires a release URL and checksum.
 
 The desktop shortcut is **Cmd+Shift+'** on macOS and **Ctrl+Shift+'** on X11 Linux.
-On Hyprland, bind the compositor shortcut to the same app’s `--toggle` command.
-For current Hyprland Lua configurations, add this binding using the executable
-path you installed.
+On Hyprland, the compositor owns global shortcuts and floating-window rules.
+The Arch package installs `agentum-floatnote-toggle` on your PATH. With the
+AppImage download, make the included launcher executable and point it at the
+AppImage. It sends the shortcut to the running app over the local session bus.
+It starts the app if it isn’t running.
+
+For Hyprland 0.55 or newer, add this to your Lua configuration. The rule keeps
+Floatnote floating and skips the compositor animation.
 
 ```lua
-hl.bind("CTRL + SHIFT + apostrophe", hl.dsp.exec_cmd("agentum-floatnote --toggle"))
+hl.window_rule({
+    match = { class = "^agentum-floatnote$" },
+    float = true,
+    center = true,
+    no_anim = true,
+})
+hl.bind("CTRL + SHIFT + apostrophe", hl.dsp.exec_cmd("agentum-floatnote-toggle"))
 ```
+
+With a standalone AppImage, replace the command above with
+`/path/to/agentum-floatnote-toggle "/path/to/Agentum Floatnote.AppImage"`.
 
 Choose **Start at Login** from Floatnote’s Actions palette to keep its app window
 ready between uses. Choose **Disable Start at Login** to undo it. On the Mac,
