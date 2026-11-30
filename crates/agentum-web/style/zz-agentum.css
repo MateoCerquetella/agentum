@@ -262,3 +262,13 @@ a.dk-hit { display: block; }
 /* The app's frame never shifts sideways: nothing wide inside can push it, and nothing can scroll it
    (clip, unlike hidden, can't be scrolled by code either). */
 .shell, .main { overflow: clip; }
+
+/* Edit a message you sent and send it again. */
+.msg.user:not(.queued) .msg-meta { display: flex; align-items: center; gap: 6px; }
+.msg-edit-btn { flex: none; width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--subdue); opacity: 0; cursor: pointer; }
+.msg.user:hover .msg-edit-btn, .msg-edit-btn:focus-visible { opacity: 1; }
+.msg-edit-btn:hover { background: var(--hl); color: var(--hi); }
+@media (hover: none) { .msg-edit-btn { opacity: .7; } }
+.msg-edit { display: flex; flex-direction: column; gap: 6px; min-width: min(520px, 70vw); }
+.msg-edit-text { width: 100%; resize: vertical; font: inherit; line-height: 1.5; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg); color: var(--hi); }
+.msg-edit-bar { justify-content: flex-end; gap: 6px; }

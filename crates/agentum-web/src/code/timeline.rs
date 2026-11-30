@@ -558,8 +558,50 @@ pub fn Timeline(
                                     }),
                                     _ => None,
                                 }}
-                                <div class="md" inner_html=html/>
-                                <div class="msg-meta">{if queued {
+                                {
+                                    // Edit: the message's text in place; Send posts it as a new message (stopping a
+                                    // running turn first), so it also re-triggers a thread that went quiet.
+                                    let raw = match &ev.event.kind { EventKind::User { text, .. } => text.clone(), _ => String::new() };
+                                    let editing = RwSignal::new(None::<String>);
+                                    let th_e = th.clone();
+                                    let send_edit = move || {
+                                        let Some(t) = editing.get_untracked().filter(|t| !t.trim().is_empty()) else { return };
+                                        editing.set(None);
+                                        let id = th_e.clone();
+                                        spawn_local(async move {
+                                            let body = agentum_proto::api::SendBody { text: t, mode: agentum_proto::SendMode::Interrupt, ..Default::default() };
+                                            if let Err(e) = api_post::<serde_json::Value>(&format!("/code/threads/{id}/send"), &body).await {
+                                                toast_bad(e.message);
+                                            }
+                                        });
+                                    };
+                                    let (s1, s2) = (send_edit.clone(), send_edit);
+                                    view! {
+                                        <Show when=move || editing.with(|e| e.is_none()) fallback=move || view! {
+                                            <div class="msg-edit">
+                                                <textarea class="msg-edit-text" rows="3" aria-label="Edit the message" prop:value=move || editing.get().unwrap_or_default()
+                                                    on:input=move |e| editing.set(Some(event_target_value(&e)))
+                                                    on:keydown={ let s1 = s1.clone(); move |e: leptos::ev::KeyboardEvent| {
+                                                        if e.key() == "Escape" { editing.set(None) }
+                                                        else if e.key() == "Enter" && !e.shift_key() && !e.is_composing() { e.prevent_default(); s1() }
+                                                    } }/>
+                                                <div class="row msg-edit-bar">
+                                                    <button class="btn small" on:click=move |_| editing.set(None)>"Cancel"</button>
+                                                    <button class="btn small primary" title="Send it again as a new message (stops a running turn first)" on:click={ let s2 = s2.clone(); move |_| s2() }>"Send"</button>
+                                                </div>
+                                            </div>
+                                        }>
+                                            <div class="md" inner_html=html.clone()/>
+                                        </Show>
+                                        <div class="msg-meta">
+                                            {(!queued && !raw.is_empty()).then(|| {
+                                                let raw = raw.clone();
+                                                view! {
+                                                    <button class="msg-edit-btn" title="Edit and send again" aria-label="Edit and send again"
+                                                        on:click=move |_| editing.set(Some(raw.clone()))><Icon name="edit" size=12/></button>
+                                                }
+                                            })}
+                                            {if queued {
                                     let (t1, t2) = (th.clone(), th.clone());
                                     view! {
                                         <span>"Queued"</span>
@@ -567,6 +609,8 @@ pub fn Timeline(
                                         <button class="q-act" title="Take it out of the queue" on:click=move |_| queued_action(&t2, seq, "drop")><Icon name="x" size=12/>"Remove"</button>
                                     }.into_any()
                                 } else { crate::plugins::message_meta(&ev).into_any() }}</div>
+                                    }
+                                }
                             </div>
                         }.into_any(),
                         Item::Message { seq, html, ev, .. } => view! {
