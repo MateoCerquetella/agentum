@@ -129,13 +129,14 @@ pub struct Account {
 pub struct Counts {
     pub unread: BTreeMap<String, u64>,
     pub total: u64,
+    /// Everything in each account's Junk, and in all of them.
+    pub junk: BTreeMap<String, u64>,
+    pub junk_total: u64,
 }
 impl Counts {
     pub fn of(v: &Value) -> Counts {
-        Counts {
-            unread: v["unread"].as_object().map(|o| o.iter().map(|(k, n)| (k.clone(), n.as_u64().unwrap_or(0))).collect()).unwrap_or_default(),
-            total: v["total"].as_u64().unwrap_or(0),
-        }
+        let per = |k: &str| v[k].as_object().map(|o| o.iter().map(|(k, n)| (k.clone(), n.as_u64().unwrap_or(0))).collect()).unwrap_or_default();
+        Counts { unread: per("unread"), total: v["total"].as_u64().unwrap_or(0), junk: per("junk"), junk_total: v["junk_total"].as_u64().unwrap_or(0) }
     }
     pub fn of_account(&self, a: &str) -> u64 {
         if a.is_empty() { self.total } else { self.unread.get(a).copied().unwrap_or(0) }
@@ -738,7 +739,7 @@ pub fn hushed() -> bool {
     QUIET.with(|q| js_sys::Date::now() < q.get())
 }
 
-/// Second writing language from Settings (CERQ_WRITE_LANG2).
+/// Second writing language from Settings (AGENTUM_WRITE_LANG2).
 pub async fn lang2() -> String {
     thread_local! { static L2: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) }; }
     if let Some(l) = L2.with(|l| l.borrow().clone()) {
@@ -747,7 +748,7 @@ pub async fn lang2() -> String {
     let l = match api_get::<Value>("/settings").await {
         Ok(st) => st["fields"]
             .as_array()
-            .and_then(|f| f.iter().find(|x| x["key"] == "CERQ_WRITE_LANG2"))
+            .and_then(|f| f.iter().find(|x| x["key"] == "AGENTUM_WRITE_LANG2"))
             .and_then(|x| x["value"].as_str())
             .filter(|v| !v.is_empty())
             .map(|v| v.split(" (").next().unwrap_or(v).to_string())

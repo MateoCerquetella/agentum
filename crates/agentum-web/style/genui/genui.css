@@ -1,4 +1,4 @@
-/* Generative UI (genui/GenUI.tsx): the journal's cards and Ask CERQ's ```ui blocks. */
+/* Generative UI (genui/GenUI.tsx): the journal's cards and Ask Agentum's ```ui blocks. */
 .gu-stack { display: grid; gap: 8px; min-width: 0; }
 .gu-row { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
 .gu-card { background: var(--widget); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: grid; gap: 8px; min-width: 0; }

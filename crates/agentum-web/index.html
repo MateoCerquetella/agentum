@@ -4,8 +4,13 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#232638" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Agentum" />
+    <!-- default: the status bar takes the page's theme-color (kept in step with the look), with
+         dark text on a light look and light text on a dark one; black-translucent was always white. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="format-detection" content="telephone=no" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.json" />
@@ -16,10 +21,133 @@
     <link rel="preload" href="/assets/{{WASM}}" as="fetch" type="application/wasm" crossorigin />
     <title>Agentum</title>
     <script>
+      // Once: this browser's preferences under the app's earlier name move to agentum.* / agentum-*.
+      try { for (var ks = [], i = 0; i < localStorage.length; i++) ks.push(localStorage.key(i));
+        ks.forEach(function (k) { if (!/^cerq[.-]/.test(k)) return; var n = 'agentum' + k.slice(4);
+          if (localStorage.getItem(n) === null) localStorage.setItem(n, localStorage.getItem(k)); localStorage.removeItem(k); }); } catch (e) {}
       // The look before the app loads, so the first paint has the right colours.
-      try { var t = localStorage.getItem('cerq.theme') || 'studio', m = localStorage.getItem('cerq.mode') || 'system';
+      try { var t = localStorage.getItem('agentum.theme') || 'studio', m = localStorage.getItem('agentum.mode') || 'system';
         var d = m === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : m;
         document.documentElement.dataset.theme = t === 'factory' ? 'studio' : t; document.documentElement.dataset.scheme = d; } catch (e) {}
+    </script>
+    <script>
+      // Haptics, as FinanzasArgy's useHaptic, with the overlay iOS 26.5 requires.
+      // Android vibrates. iOS has no Vibration API, and since iOS 26.5 a switch only ticks when a
+      // finger lands on the switch itself, so a scripted click is silent. Every tappable therefore
+      // gets an invisible <input type=checkbox switch> overlay: the tap lands on the switch, and
+      // its click is re-dispatched to the host so the app behaves as before.
+      // Patterns: light (taps, links), selection (tabs, toggles), heavy (destructive),
+      // success (2 ticks), error (3). data-haptic="…" overrides; data-haptic="none" silences.
+      // window.agentumHaptic(pattern) is for code (toasts); Apple's 26.5 patch makes those silent
+      // on iOS, but they still work on Android and older iOS.
+      (function () {
+        var VIBRATE = { light: 10, medium: 25, heavy: 50, success: [10, 50, 20], error: [30, 50, 30, 50, 30], selection: 8 };
+        var IOS = { light: [1, 0], medium: [1, 0], heavy: [1, 0], success: [2, 80], error: [3, 60], selection: [1, 0] };
+        var IOS_DEVICE = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && navigator.platform === 'MacIntel');
+        var CAN_VIBRATE = typeof navigator.vibrate === 'function';
+        var label = null, inside = false;
+
+        function ensure() {
+          if (label || !document.body) return label;
+          label = document.createElement('label');
+          label.setAttribute('for', 'agentum-haptic');
+          label.setAttribute('aria-hidden', 'true');
+          label.style.cssText = 'position:fixed;bottom:-100px;left:-100px;pointer-events:none;opacity:0;display:none';
+          var box = document.createElement('input');
+          box.type = 'checkbox'; box.setAttribute('switch', ''); box.id = 'agentum-haptic'; box.tabIndex = -1;
+          box.style.cssText = 'all:initial;display:none';
+          label.appendChild(box);
+          document.body.appendChild(label);
+          return label;
+        }
+        function haptic(pattern) {
+          pattern = VIBRATE[pattern] ? pattern : 'light';
+          if (inside) return;
+          inside = true;
+          try {
+            if (CAN_VIBRATE) navigator.vibrate(VIBRATE[pattern]);
+            else if (ensure()) {
+              var n = IOS[pattern][0], gap = IOS[pattern][1];
+              label.click();
+              for (var i = 1; i < n; i++) setTimeout(function () { inside = true; label.click(); inside = false; }, gap * i);
+            }
+          } catch (e) {}
+          inside = false;
+        }
+        window.agentumHaptic = haptic;
+
+        function patternFor(host) {
+          var set = host.closest('[data-haptic]'), want = set && set.getAttribute('data-haptic');
+          if (want) return want === 'none' ? '' : want;
+          var role = host.getAttribute('role');
+          if (host.classList.contains('danger')) return 'heavy';
+          if (role === 'tab' || role === 'radio' || role === 'switch' || role === 'option' || host.getAttribute('aria-pressed') !== null || host.getAttribute('aria-checked') !== null) return 'selection';
+          return 'light';
+        }
+
+        if (CAN_VIBRATE) {
+          if (!matchMedia('(pointer: coarse)').matches && !(navigator.maxTouchPoints > 0)) return;
+          var TAPPABLE = '[data-haptic],button:not(:disabled),[role=button],[role=tab],[role=radio],[role=switch],[role=menuitem],[role=option],a[href],input[type=checkbox],input[type=radio],select,summary';
+          document.addEventListener('click', function (e) {
+            if (inside) return;
+            var t = e.target && e.target.closest && e.target.closest(TAPPABLE);
+            if (!t || t.id === 'agentum-haptic') return;
+            var want = patternFor(t);
+            if (want) haptic(want);
+          }, true);
+          return;
+        }
+        if (!IOS_DEVICE) return;
+
+        var OVERLAY = 'data-haptic-overlay';
+        var TAPPABLE = 'button,[role=button],[role=tab],[role=radio],[role=switch],[role=menuitem],[role=option],a[href]';
+        var SKIP = { INPUT: 1, TEXTAREA: 1, SELECT: 1, OPTION: 1, LABEL: 1, SUMMARY: 1 };
+        function attach(host) {
+          if (SKIP[host.tagName] || host.disabled || host.isContentEditable) return;
+          if (host.querySelector(':scope > input[' + OVERLAY + ']')) return;
+          if (host.closest('[data-haptic="none"],[data-no-haptic],[aria-disabled="true"],[inert]')) return;
+          var cs = getComputedStyle(host);
+          if (cs.pointerEvents === 'none' || cs.display === 'contents') return;
+          if (cs.position === 'static') host.style.position = 'relative';
+          var sw = document.createElement('input');
+          sw.type = 'checkbox'; sw.setAttribute('switch', ''); sw.setAttribute(OVERLAY, '');
+          sw.setAttribute('aria-hidden', 'true'); sw.tabIndex = -1; sw._hapticHost = host;
+          sw.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;background:transparent;appearance:auto;-webkit-appearance:switch;opacity:0;cursor:inherit;pointer-events:auto;z-index:1;font-size:16px';
+          var ticking = false;
+          sw.addEventListener('change', function (e) { e.stopPropagation(); });
+          sw.addEventListener('click', function (e) {
+            e.stopPropagation();
+            if (ticking) return;
+            var want = patternFor(host);
+            if (want && (want === 'success' || want === 'error')) {
+              var p = IOS[want];
+              for (var i = 1; i < p[0]; i++) setTimeout(function () { ticking = true; sw.click(); ticking = false; }, p[1] * i);
+            }
+            host.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+          });
+          host.appendChild(sw);
+        }
+        function scan(root) {
+          if (!root || root.nodeType !== 1) return;
+          if (root.matches(TAPPABLE)) attach(root);
+          var list = root.querySelectorAll(TAPPABLE);
+          for (var i = 0; i < list.length; i++) attach(list[i]);
+        }
+        function start() {
+          scan(document.body);
+          new MutationObserver(function (ms) {
+            for (var i = 0; i < ms.length; i++) {
+              var added = ms[i].addedNodes, removed = ms[i].removedNodes;
+              for (var j = 0; j < added.length; j++) scan(added[j]);
+              for (var k = 0; k < removed.length; k++) {
+                var host = removed[k]._hapticHost;
+                if (host && host.isConnected) scan(host);
+              }
+            }
+          }).observe(document.body, { childList: true, subtree: true });
+        }
+        if (document.body) start(); else document.addEventListener('DOMContentLoaded', start);
+      })();
     </script>
   </head>
   <body>

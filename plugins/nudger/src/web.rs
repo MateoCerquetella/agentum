@@ -1,7 +1,7 @@
-//! Nudger's web part: a chip at the top right of the thread. Click it to turn Nudger on or off
-//! for the thread; it shows "nudged 2/5", the countdown (with "Don't"), and why it last did or
-//! didn't nudge. The gear holds the settings (message, how many, how long to wait).
-use agentum_plugin::web::{ThreadCx, WebPlugin};
+//! Nudger's web part: an icon in the composer, next to Send. It opens a popover with the thread's
+//! state (on or off, the countdown with "Don't", why it last did or didn't nudge) and the settings
+//! (message, how many, how long to wait).
+use agentum_plugin::web::{ComposerCx, WebPlugin};
 use agentum_plugin::Manifest;
 use agentum_proto::api::WsOut;
 use agentum_ui::prelude::*;
@@ -47,7 +47,7 @@ fn call(method: &'static str, id: String, extra: Value, status: RwSignal<Option<
 
 /// The settings, editable in place.
 #[component]
-fn SettingsPop(on_close: Callback<()>) -> impl IntoView {
+fn SettingsFields(on_saved: Callback<()>) -> impl IntoView {
     let text = RwSignal::new(String::new());
     let max = RwSignal::new(String::new());
     let delay = RwSignal::new(String::new());
@@ -75,7 +75,7 @@ fn SettingsPop(on_close: Callback<()>) -> impl IntoView {
                 Ok(_) => {
                     toast("Nudger's settings saved.");
                     if text.try_get_untracked().is_some() {
-                        on_close.run(());
+                        on_saved.run(());
                     }
                 }
                 Err(e) => toast_bad(e.message),
@@ -83,16 +83,13 @@ fn SettingsPop(on_close: Callback<()>) -> impl IntoView {
         });
     };
     view! {
-        <div class="nudger-back" on:click=move |_| on_close.run(())/>
-        <div class="nudger-pop pick-pop" role="dialog" aria-label="Nudger's settings">
-            <div class="pick-title">"Nudger, in every thread"</div>
+        <div class="nudger-fields">
             <label class="nudger-field"><span>"It sends"</span>
                 <input prop:value=text on:input=move |e| text.set(event_target_value(&e)) placeholder="Continue."/></label>
             <label class="nudger-field"><span>"At most, per thread"</span>
                 <input type="number" min="1" max="50" prop:value=max on:input=move |e| max.set(event_target_value(&e))/></label>
             <label class="nudger-field"><span>"After waiting (seconds)"</span>
                 <input type="number" min="3" max="600" prop:value=delay on:input=move |e| delay.set(event_target_value(&e))/></label>
-            <p class="bits-note">"It nudges when a turn ends halfway: open plan steps, “next I'll…”, a sentence cut off. Never when the agent asks you something."</p>
             <div class="pick-foot nudger-foot"><button class="btn primary small" on:click=save>"Save"</button></div>
         </div>
     }
@@ -103,10 +100,10 @@ impl WebPlugin for Plugin {
         &super::MANIFEST
     }
 
-    fn thread_header(&self, cx: ThreadCx) -> Option<AnyView> {
-        let id = cx.id.clone();
+    fn composer_actions(&self, cx: ComposerCx) -> Option<AnyView> {
+        let id = cx.thread.clone()?;
         let status = RwSignal::new(None::<Status>);
-        let gear = RwSignal::new(false);
+        let open = RwSignal::new(false);
         let now = RwSignal::new(now_ms());
         call("get", id.clone(), json!({}), status);
         subscribe(&["plugin:nudger"]);
@@ -138,49 +135,66 @@ impl WebPlugin for Plugin {
         let label = move || {
             let Some(s) = status.get() else { return String::new() };
             if !s.on {
-                "Nudger".to_string()
+                "Off here.".to_string()
             } else if let Some(l) = left() {
-                format!("Nudging in {l}s")
+                format!("Nudging in {l}s.")
             } else if s.count > 0 {
-                format!("Nudged {}/{}", s.count, s.max)
+                format!("On. Nudged {} of {} times here.", s.count, s.max)
             } else {
-                "Nudger on".to_string()
+                "On here.".to_string()
             }
         };
-        let class = move || {
+        let state = move || {
             let s = status.get().unwrap_or_default();
-            let state = if !s.on { "off" } else if s.pending_at.is_some() { "pending" } else if s.count >= s.max && s.max > 0 { "full" } else { "on" };
-            format!("chip nudger-chip {state}")
+            if !s.on {
+                "off"
+            } else if s.pending_at.is_some() {
+                "pending"
+            } else if s.count >= s.max && s.max > 0 {
+                "full"
+            } else {
+                "on"
+            }
         };
+        let class = move || format!("icon-btn nudger-btn {}", state());
         let title = move || {
             let s = status.get().unwrap_or_default();
             let why = s.why.map(|w| format!(" Last time: {w}.")).unwrap_or_default();
             if s.on {
-                format!("Nudger is on here: when a turn stops halfway it waits {}s, then sends “continue”. Nudged {} of {} times.{why} Click to turn it off.", s.delay, s.count, s.max)
+                format!("Nudger is on here: when a turn stops halfway it waits {}s, then sends “continue”. Nudged {} of {} times.{why}", s.delay, s.count, s.max)
             } else {
-                format!("Nudger is off here. Click to keep this thread going: when a turn stops halfway, it sends “continue” (up to {} times).", s.max.max(1))
+                format!("Nudger is off here. Turn it on to keep this thread going: when a turn stops halfway, it sends “continue” (up to {} times).", s.max.max(1))
             }
         };
+        let why = move || status.get().and_then(|s| s.why).map(|w| format!("Last time: {w}.")).unwrap_or_else(|| "It nudges when a turn ends halfway: open plan steps, “next I'll…”, a sentence cut off. Never when the agent asks you something.".to_string());
         let sid = StoredValue::new(id.clone());
         Some(
             view! {
                 <Show when=move || status.with(|s| s.is_some())>
-                    <div class="nudger-anchor">
-                        <div class=move || if left().is_some() { "nudger-bar pending" } else { "nudger-bar" }>
-                            <button class=class title=title on:click=move |_| {
-                                let on = status.get_untracked().is_some_and(|s| s.on);
-                                call("set", sid.get_value(), json!({ "on": !on }), status)
-                            }>
-                                <Icon name="refresh" size=12/><span>{label}</span>
-                            </button>
-                            <Show when=move || left().is_some()>
-                                <button class="chip nudger-dont" title="Don't nudge this time" on:click=move |_| call("cancel", sid.get_value(), json!({}), status)>"Don't"</button>
-                            </Show>
-                            <button class="icon-btn nudger-gear" title="Nudger's settings" on:click=move |_| gear.update(|g| *g = !*g)><Icon name="settings" size=13/></button>
-                            <Show when=move || gear.get()>
-                                <SettingsPop on_close=Callback::new(move |_| gear.set(false))/>
-                            </Show>
-                        </div>
+                    <div class="nudger">
+                        <button class=class title=title aria-label="Nudger" aria-expanded=move || open.get().to_string()
+                            on:click=move |_| open.update(|o| *o = !*o)>
+                            <Icon name="refresh" size=15/>
+                        </button>
+                        <Show when=move || open.get()>
+                            <div class="nudger-back" on:click=move |_| open.set(false)/>
+                            <div class="nudger-pop pick-pop" role="dialog" aria-label="Nudger">
+                                <div class="pick-title">"Nudger"</div>
+                                <div class="nudger-state">{label}</div>
+                                <div class="nudger-actions">
+                                    <button class="btn small" on:click=move |_| {
+                                        let on = status.get_untracked().is_some_and(|s| s.on);
+                                        call("set", sid.get_value(), json!({ "on": !on }), status)
+                                    }>{move || if status.get().is_some_and(|s| s.on) { "Turn off" } else { "Turn on" }}</button>
+                                    <Show when=move || left().is_some()>
+                                        <button class="btn small" title="Don't nudge this time" on:click=move |_| call("cancel", sid.get_value(), json!({}), status)>"Don't"</button>
+                                    </Show>
+                                </div>
+                                <p class="bits-note">{why}</p>
+                                <div class="pick-title">"Settings, in every thread"</div>
+                                <SettingsFields on_saved=Callback::new(move |_| open.set(false))/>
+                            </div>
+                        </Show>
                     </div>
                 </Show>
             }

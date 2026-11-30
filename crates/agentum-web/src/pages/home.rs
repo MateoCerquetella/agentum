@@ -1,5 +1,5 @@
 //! Home Assistant, framed (Settings → app → Home Assistant), in Agentum's look: its bridge script
-//! (cerq-ha.js on the HA side) gets the scheme and Glance-named colours from our tokens, and is
+//! (agentum-ha.js on the HA side) gets the scheme and Glance-named colours from our tokens, and is
 //! told again on every change of look and whenever it asks.
 use super::Pane;
 use agentum_ui::prelude::*;
@@ -54,7 +54,7 @@ fn look() -> JsValue {
         let _ = js_sys::Reflect::set(o, &k.into(), &v);
     };
     let el = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element());
-    set(&o, "type", "cerq:theme".into());
+    set(&o, "type", "agentum:theme".into());
     set(&o, "look", el.as_ref().and_then(|e| e.get_attribute("data-theme")).unwrap_or_default().into());
     set(&o, "scheme", if el.and_then(|e| e.get_attribute("data-scheme")).as_deref() == Some("light") { "light" } else { "dark" }.into());
     let colors = js_sys::Object::new();
@@ -98,7 +98,7 @@ fn Home() -> impl IntoView {
     let asked = window_event_listener(leptos::ev::message, move |e| {
         let from_ha = origin.get_untracked().is_some_and(|o| o == e.origin());
         let kind = js_sys::Reflect::get(&e.data(), &"type".into()).ok().and_then(|v| v.as_string());
-        if from_ha && kind.as_deref() == Some("cerq:theme-request") {
+        if from_ha && kind.as_deref() == Some("agentum:theme-request") {
             tell();
         }
     });

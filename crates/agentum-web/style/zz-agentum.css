@@ -1,4 +1,4 @@
-/* Agentum's BB-like layer, last so it wins: pickers and menus, BB's composer box and new-thread
+/* Agentum's own layer, last so it wins: pickers and menus, the composer box and new-thread
    home, the thread view (one header row, a thin strip, a tabbed side panel), drop zones, and the
    Dockside sidebar. Uses the look's tokens (--bg --sidebar --widget --hl --border --hi --text
    --base --subdue --primary --warm --negative --positive). */
@@ -36,7 +36,7 @@
 .pk-foot { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
 .ctx-menu { z-index: 200; min-width: 210px; }
 
-/* ── BB's composer box ── */
+/* ── The composer box ── */
 .cbox { background: var(--widget); border: 1px solid var(--border-strong); border-radius: 16px; padding: 10px 10px 8px 14px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 1px 0 rgb(0 0 0 / .04), 0 10px 30px -18px rgb(0 0 0 / .4); transition: border-color .15s; }
 .cbox:focus-within { border-color: color-mix(in srgb, var(--primary) 55%, var(--border-strong)); }
 .cbox-text { width: 100%; border: 0 !important; background: transparent !important; padding: 2px 0 !important; resize: none; font-size: 14.5px; line-height: 1.55; color: var(--hi); min-height: 44px; max-height: 40vh; outline: none; box-shadow: none !important; field-sizing: content; }
@@ -45,6 +45,7 @@
 .send-btn { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 999px; border: 0; background: var(--hi); color: var(--bg); }
 .send-btn:disabled { opacity: .3; cursor: default; }
 .send-btn:not(:disabled):hover { background: var(--primary); color: var(--on-primary, #fff); }
+.send-btn.stop:hover { background: var(--negative); color: #fff; }
 .cbox-foot { display: flex; align-items: center; gap: 2px; padding: 6px 6px 0; min-width: 0; flex-wrap: wrap; }
 .pk-quiet { color: var(--subdue); }
 
@@ -60,11 +61,15 @@
 /* ── the thread view ── */
 .code-thread { display: flex; height: 100%; min-height: 0; }
 .code-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.thread-strip { display: flex; align-items: center; gap: 8px; padding: 0 14px; min-height: 0; max-width: 100%; overflow: hidden; }
+.thread-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 14px; min-height: 0; max-width: 100%; position: relative; z-index: 6; }
 .thread-strip:not(:empty) { padding: 6px 14px; border-bottom: 1px solid var(--border); }
 .thread-strip > * { margin: 0 !important; border: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; background: transparent !important; flex: none; max-width: 100%; }
 .thread-strip > :first-child:only-child { flex: 1; }
 .code-composer { padding: 6px 16px 14px; max-width: 900px; width: 100%; margin: 0 auto; }
+.goal-card { margin-bottom: 6px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; }
+.goal-card > summary { cursor: pointer; font-weight: 600; }
+.goal-objective { margin: 6px 0; max-height: 6em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.goal-actions { display: flex; align-items: center; gap: 4px; }
 .timeline .msg, .timeline .thinking, .timeline .plan, .timeline .tool, .timeline .work, .timeline .ask-card, .timeline .turn-foot, .timeline .notice, .timeline .err, .timeline .working-line { max-width: 868px; }
 .code-rail { width: min(46%, 620px); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
 .rail-tabs { display: flex; align-items: center; gap: 2px; padding: 6px 6px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
@@ -82,28 +87,62 @@
 
 /* ── Dockside ── */
 .dk { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.dk-top { display: flex; align-items: center; gap: 2px; padding: 2px 6px 4px 4px; }
-.dk-new { flex: 1; display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--hi); font-size: 13.5px; }
-.dk-new:hover { background: var(--hl); }
-.dk-machines { font-size: 11px; color: var(--subdue); padding: 0 4px; font-variant-numeric: tabular-nums; }
 .dk-head { display: flex; align-items: center; gap: 7px; padding: 8px 12px 4px; color: var(--subdue); font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; }
 .dk-count { font-variant-numeric: tabular-nums; color: var(--subdue); font-size: 11px; font-weight: 400; }
 .dk-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px 10px; }
 .dk-empty { padding: 20px 8px; text-align: center; color: var(--subdue); font-size: 12px; }
-.dk-proj { margin-top: 6px; }
+.dk-proj { margin-top: 6px; position: relative; }
 .dk-proj:first-child { margin-top: 0; }
-.dk-proj-h { display: flex; align-items: center; }
-.dk-proj-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--text); text-align: left; }
-.dk-proj-btn:hover { background: var(--hl); }
-.dk-init { flex: none; display: grid; place-items: center; width: 19px; height: 19px; border-radius: 6px; background: var(--hl); color: var(--hi); font-size: 10.5px; font-weight: 700; }
+/* Dragging a project: it fades, and a line shows where it lands. */
+.dk-proj.dragging { opacity: .4; }
+.dk-proj.drop-before::before, .dk-proj.drop-after::after { content: ""; position: absolute; left: 4px; right: 4px; height: 2px; border-radius: 2px; background: var(--primary); pointer-events: none; }
+.dk-proj.drop-before::before { top: -4px; }
+.dk-proj.drop-after::after { bottom: -4px; }
+.dk-proj-h { display: flex; align-items: center; border-radius: 7px; padding-left: 6px; }
+.dk-proj-h:hover { background: var(--hl); }
+.dk-proj-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 6px 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--text); text-align: left; }
+/* The badge: click it for the project's colour. */
+.dk-badge { position: relative; display: flex; }
+button.dk-init { padding: 0; font-family: inherit; cursor: pointer; transition: transform .12s ease, box-shadow .12s ease; }
+button.dk-init:hover, button.dk-init[aria-expanded="true"] { transform: scale(1.12); box-shadow: 0 0 0 2px var(--hl), 0 0 0 3px var(--base); }
+.dk-colors { position: absolute; top: calc(100% + 6px); left: -4px; z-index: 50; display: grid; grid-template-columns: repeat(7, 22px); gap: 6px; padding: 10px; width: max-content; }
+.dk-sw { width: 22px; height: 22px; padding: 0; border-radius: 6px; border: 1px solid rgb(0 0 0 / .18); cursor: pointer; transition: transform .1s ease; }
+.dk-sw:hover { transform: scale(1.12); }
+.dk-sw.on { box-shadow: 0 0 0 2px var(--hl), 0 0 0 4px var(--primary); }
+.dk-sw-auto { grid-column: 1 / -1; height: 26px; margin-top: 2px; border: 1px solid var(--border); border-radius: 6px; background: none; color: var(--base); font: inherit; font-size: 12px; cursor: pointer; }
+.dk-sw-auto:hover { color: var(--hi); border-color: var(--border-strong); }
+.dk-init { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; border: 1px solid rgb(0 0 0 / .15); box-shadow: 0 1px 2px rgb(0 0 0 / .05); background: var(--hl); color: var(--hi); font-size: 10.5px; font-weight: 600; text-transform: uppercase; }
+
+/* Dockside 0.1.8's status marks and its default palette. */
+.dk { --dk-working: #d99b00; --dk-waiting: #f58220; --dk-unread: #34a853; --dk-error: #d94b4b; --dk-inactive: #a1a8b3; --dk-stale: #69717d; }
+.dk-mark { flex: none; width: 16px; height: 16px; display: inline-grid; place-items: center; }
+.dk-mark-working { color: var(--dk-working); }
+.dk-mark-working svg { stroke-width: 2.5; }
+.dk-mark-needs-you { color: var(--dk-waiting); }
+.dk-mark-failed { color: var(--dk-error); }
+.dk-mark-unread { color: var(--dk-unread); }
+.dk-mark-inactive { color: var(--dk-inactive); }
+.dk-mark-stale { color: var(--dk-stale); }
+.dk-mark-dot { width: 8px; height: 8px; border-radius: 99px; background: var(--dk-inactive); opacity: .5; }
+@keyframes dk-spin { to { transform: rotate(360deg); } }
+@keyframes dk-attention { 0%, 100% { opacity: 1; } 50% { opacity: .6; } }
+@keyframes dk-arrive { from { transform: scale(.75); opacity: .4; } 65% { transform: scale(1.12); opacity: 1; } to { transform: scale(1); opacity: 1; } }
+@media (prefers-reduced-motion: no-preference) {
+  .dk-mark-working { animation: dk-spin 1s linear infinite; }
+  .dk-mark-needs-you, .dk-mark-failed { animation: dk-attention 2.4s ease-in-out infinite; }
+  .dk-mark-unread.pop { animation: dk-arrive 350ms ease-out; }
+}
+.dk-r1, .dk-r2 { display: flex; align-items: center; justify-content: flex-end; gap: 6px; height: 16px; }
+.dk-r2 { margin-top: 2px; }
+.dk-agent { flex: none; display: inline-grid; place-items: center; color: var(--subdue); }
+.dk-agent.um-claude-code { color: #d97757; }
+.dk-kids-btn { display: inline-flex; align-items: center; gap: 2px; height: 16px; padding: 0 2px; border: 0; border-radius: 4px; background: transparent; color: var(--subdue); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; box-shadow: none; }
+.dk-kids-btn:hover { background: var(--hl); color: var(--hi); }
+.dk-card.receded .dk-title { color: color-mix(in srgb, var(--subdue) 65%, transparent); }
+.dk-card.receded .dk-l2 { opacity: .8; }
 .dk-proj-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; color: var(--hi); }
 .dk-proj-new { opacity: 0; width: 24px; height: 24px; }
 .dk-proj-h:hover .dk-proj-new { opacity: 1; }
-.dk-dots { display: inline-flex; align-items: center; gap: 4px; }
-.dk-dot { width: 7px; height: 7px; border-radius: 99px; }
-.dk-dot.ask { background: var(--warm); }
-.dk-dot.work { border: 2px solid var(--primary); border-right-color: transparent; width: 9px; height: 9px; animation: agentum-spin .9s linear infinite; }
-.dk-dot.unread { border: 2px solid var(--primary); }
 .dk-chev { color: var(--subdue); transition: transform .15s; }
 .dk-chev.open { transform: rotate(180deg); }
 .dk-list { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
@@ -113,12 +152,7 @@
 .dk-card.on { background: var(--hl); }
 .dk-hit { position: absolute; inset: 0; border: 0; background: transparent; border-radius: inherit; cursor: pointer; }
 .dk-card > :not(.dk-hit):not(.hover-card), .dk-slim > :not(.dk-hit) { position: relative; pointer-events: none; }
-.dk-card .dk-park, .dk-card .dk-park *, .dk-slim .dk-restore, .dk-slim .dk-restore * { pointer-events: auto; }
-.dk-g { flex: none; width: 14px; height: 14px; margin-top: 2px; border-radius: 99px; display: grid; place-items: center; color: var(--subdue); }
-.dk-g-ask { background: var(--warm); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warm) 25%, transparent); width: 9px; height: 9px; margin: 5px 2.5px 0; }
-.dk-g-fail { background: var(--negative); width: 9px; height: 9px; margin: 5px 2.5px 0; }
-.dk-g-work { border: 2px solid var(--primary); border-right-color: transparent; animation: agentum-spin .9s linear infinite; width: 12px; height: 12px; margin: 3px 1px 0; }
-.dk-g-unread { border: 2px solid var(--primary); width: 10px; height: 10px; margin: 4px 2px 0; }
+.dk-card .dk-park, .dk-card .dk-park *, .dk-card .dk-kids-btn, .dk-card .dk-kids-btn *, .dk-slim .dk-restore, .dk-slim .dk-restore * { pointer-events: auto; }
 .dk-body { flex: 1; min-width: 0; }
 .dk-l1 { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .dk-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; color: var(--base); }
@@ -127,7 +161,6 @@
 .dk-pin { color: var(--subdue); flex: none; }
 .dk-l2 { display: flex; align-items: center; gap: 6px; margin-top: 2px; height: 16px; min-width: 0; overflow: hidden; color: var(--subdue); font-size: 11px; white-space: nowrap; }
 .dk-branch { font-family: var(--mono, ui-monospace, monospace); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
-.dk-kidsn { margin-left: auto; padding: 0 5px; border-radius: 5px; background: var(--hl); color: var(--base); font-size: 10px; }
 .dk-right { flex: none; width: 64px; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .dk-status { font-size: 11px; color: var(--subdue); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .dk-card.unread .dk-status { color: var(--text); }
@@ -139,7 +172,6 @@
 .dk-slim { position: relative; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 8px; cursor: pointer; }
 .dk-slim:hover { background: color-mix(in srgb, var(--hl) 70%, transparent); }
 .dk-slim.on { background: var(--hl); }
-.dk-slim .dk-g { margin-top: 0; }
 .dk-slim.hit { height: auto; flex-direction: column; align-items: stretch; gap: 1px; padding: 6px 8px; }
 .dk-excerpt { font-size: 11px; color: var(--subdue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-excerpt mark { background: color-mix(in srgb, var(--primary) 30%, transparent); color: var(--hi); border-radius: 2px; }
@@ -153,9 +185,11 @@
 
 /* Dockside's two-line cards need room: the sidebar is 280px in every look (drag its edge to change). */
 .sidebar:not(.collapsed) { width: 280px; }
-@media (max-width: 760px) { .sidebar:not(.collapsed) { width: 86vw; } }
-.dk-right { width: auto; min-width: 34px; max-width: 76px; }
-.dk-l2 > span:not(.dk-branch):not(.dk-kidsn) { flex: none; }
+/* `.shell` outranks the look's own `html[data-theme="studio"] .sidebar` width. On a phone the drawer
+   is the screen; a tablet keeps a drawer with the page behind it. */
+@media (max-width: 760px) { .shell .sidebar:not(.collapsed) { width: 100%; max-width: 480px; } }
+.dk-right { width: auto; min-width: 34px; max-width: 84px; }
+.dk-l2 > span:not(.dk-branch) { flex: none; }
 .pane-head .title { flex: 0 1 auto; max-width: 70%; }
 .pane-sub { flex: 1 1 0; }
 .pane-head .grow { flex: 0 0 0; }
@@ -167,7 +201,7 @@
 .sidebar:not([style*="--side-w"]) .dk .dk-card > .hover-card { left: 276px; }
 .timeline .limit-card { max-width: 868px; width: 100%; margin: 0 auto; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--warm) 55%, var(--border)); background: color-mix(in srgb, var(--warm) 9%, var(--widget)); color: var(--text); font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
 
-/* ── BB's model picker ── */
+/* ── The model picker ── */
 .agent-mark { flex: none; }
 .mp-pop { width: 320px; max-width: 92vw; padding: 0; overflow: hidden; }
 .mp-pop.up.right { left: auto; right: 0; }
@@ -219,12 +253,38 @@ a.dk-hit { display: block; }
 .pk-static, .pk-static:hover { cursor: default; background: transparent; color: var(--subdue); }
 .pk-chip > b { font-weight: 600; color: var(--hi); overflow: hidden; text-overflow: ellipsis; }
 
-/* The pane header's + launcher (the user's BB Action Topbar): tools and pages, drag one to a side. */
+/* The pane header's + launcher (the user's Action Topbar): tools and pages, drag one to a side. */
 .launcher .launcher-pop { left: auto; right: 0; width: 300px; }
 .launcher .launcher-pop.away { opacity: 0; pointer-events: none; }
 .launcher .pk-item[draggable="true"] { cursor: grab; }
 .launcher .pk-item .pk-sub { margin-left: auto; font-size: 11px; opacity: 0; }
 .launcher .pk-item.sel .pk-sub, .launcher .pk-item:hover .pk-sub { opacity: 1; }
 
-/* The model picker: a model's provider, muted, right after its name (as BB). */
+/* The model picker: a model's provider, muted, right after its name. */
 .mp .mp-prov { margin-left: 6px; color: var(--subdue); font-size: 12px; }
+
+/* The composer's / and @ menus: over the box, the whole width. */
+.cbox { position: relative; }
+.ta-pop { left: 0; right: 0; max-width: none; min-width: 0; }
+.ta-list { max-height: min(320px, 45vh); overflow-y: auto; display: flex; flex-direction: column; }
+.ta-item.on { background: var(--hl); }
+.ta-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--hi); }
+.ta-sub { flex: 1 1 0; max-width: none; }
+.ta-tag { flex: none; color: var(--subdue); font-size: 11px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 999px; }
+/* A queued message's Steer and Remove. */
+.msg.user.queued .msg-meta { display: flex; align-items: center; gap: 6px; }
+.q-act { display: inline-flex; align-items: center; gap: 3px; border: 1px solid var(--border); background: transparent; color: var(--text); border-radius: 999px; padding: 1px 8px; font-size: 11.5px; cursor: pointer; }
+.q-act:hover { background: var(--hl); }
+/* The app's frame never shifts sideways: nothing wide inside can push it, and nothing can scroll it
+   (clip, unlike hidden, can't be scrolled by code either). */
+.shell, .main { overflow: clip; }
+
+/* Edit a message you sent and send it again. */
+.msg.user:not(.queued) .msg-meta { display: flex; align-items: center; gap: 6px; }
+.msg-edit-btn { flex: none; width: 22px; height: 22px; display: grid; place-items: center; border: 0; border-radius: 6px; background: transparent; color: var(--subdue); opacity: 0; cursor: pointer; }
+.msg.user:hover .msg-edit-btn, .msg-edit-btn:focus-visible { opacity: 1; }
+.msg-edit-btn:hover { background: var(--hl); color: var(--hi); }
+@media (hover: none) { .msg-edit-btn { opacity: .7; } }
+.msg-edit { display: flex; flex-direction: column; gap: 6px; min-width: min(520px, 70vw); }
+.msg-edit-text { width: 100%; resize: vertical; font: inherit; line-height: 1.5; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg); color: var(--hi); }
+.msg-edit-bar { justify-content: flex-end; gap: 6px; }

@@ -1,4 +1,4 @@
-//! The agent's state (cerq-mail's state.json, imported into kv "mail.state"):
+//! The agent's state (the old mail agent's state.json, imported into kv "mail.state"):
 //! rules, cold-email settings, Reply Zero dismissals, the rules' cursor,
 //! recent runs, aliases, Microsoft's rotating refresh tokens and the push mark.
 //! Held in memory and written back on every change.

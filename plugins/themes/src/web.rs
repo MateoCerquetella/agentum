@@ -13,7 +13,7 @@ impl WebPlugin for Plugin {
     fn themes(&self) -> &'static [(&'static str, &'static str, &'static str)] {
         &[
             ("monokai", "Monokai", "The editor palette on warm charcoal, mono type"),
-            ("lavender", "Lavender", "Your BB Lavender: soft violet, Geist"),
+            ("lavender", "Lavender", "Lavender: soft violet, Geist"),
             ("glass", "Glass", "Translucent chrome over a soft wallpaper"),
         ]
     }

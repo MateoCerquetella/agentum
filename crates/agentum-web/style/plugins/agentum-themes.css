@@ -19,7 +19,7 @@ html[data-theme="monokai"][data-scheme="light"] {
   color-scheme: light;
 }
 
-/* ── Lavender: your BB Lavender palette (canvas, ink, card, accent, primary as they are). ── */
+/* ── Lavender: the Lavender palette (canvas, ink, card, accent, primary as they are). ── */
 html[data-theme="lavender"] {
   --bg: #191823; --sidebar: #111117; --widget: #22202e; --hl: #292631; --border: #302d3e; --border-strong: #423e54;
   --hi: #efedf8; --text: #d2d0e3; --base: #aaa6bf; --subdue: #7c7792;

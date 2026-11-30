@@ -1,10 +1,13 @@
 //! The Code page: a new thread (machine, project, agent, model) or one thread's timeline with
 //! its composer, questions and side panel (plugins' tabs: files, git, history, terminal…).
 mod attach;
+mod goal;
+mod mobile_nav;
 pub mod rich;
-pub mod marks;
+pub use agentum_ui::marks;
 pub mod store;
 mod timeline;
+mod typeahead;
 
 use crate::pages::Pane;
 use agentum_plugin::web::{ComposerCx, ThreadCx};
@@ -23,15 +26,6 @@ pub fn page(_pane: Pane) -> AnyView {
         }}
     }
     .into_any()
-}
-
-pub(crate) fn agent_icon(a: AgentKind) -> &'static str {
-    match a {
-        AgentKind::ClaudeCode => "sparkle",
-        AgentKind::Codex => "terminal",
-        AgentKind::Opencode => "code",
-        AgentKind::Cursor => "cube",
-    }
 }
 
 fn perm_label(p: Permission) -> &'static str {
@@ -73,7 +67,7 @@ fn provider_of(id: &str) -> Option<&str> {
     id.split_once('/').map(|(p, _)| p).filter(|p| !p.is_empty())
 }
 
-/// BB's model picker: the agents as tabs (their marks), the agent's models (the first few, then
+/// The model picker: the agents as tabs (their marks), the agent's models (the first few, then
 /// "More models"), searchable, and a Reasoning row. One chip: mark · model · effort.
 #[component]
 fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSignal<Option<String>>, effort: RwSignal<Option<String>>, #[prop(optional)] lock_agent: bool, #[prop(optional)] up: bool) -> impl IntoView {
@@ -131,8 +125,8 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
             agent.set(a);
             effort.set(None);
         }
+        // Stays open: the reasoning is picked right under it (Esc or a click outside closes).
         model.set(id.filter(|m| m != "default"));
-        open.set(false);
     };
     view! {
         <div class="pk mp" node_ref=root>
@@ -190,7 +184,7 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
                                     let id = m.id.clone();
                                     view! {
                                         <button type="button" class="pk-item" title=format!("{}{}", m.id, m.context_window.map(|c| format!(" · {}k context", c / 1000)).unwrap_or_default()) on:click=move |_| pick(Some(id.clone()))>
-                                            // As BB: the provider after the name (two "DeepSeek V4 Pro" differ by it).
+                                            // The provider after the name (two "DeepSeek V4 Pro" differ by it).
                                             <span class="pk-label">{m.label.clone()}{provider_of(&m.id).map(|p| view! { <span class="mp-prov">{p.to_string()}</span> })}</span>
                                             {on.then(|| view! { <Icon name="check" size=13 class="pk-check"/> })}
                                         </button>
@@ -231,7 +225,7 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
     }
 }
 
-/// BB's new thread: one composer box (the model chip inside it), and under it the project, the
+/// The new thread: one composer box (the model chip inside it), and under it the project, the
 /// machine (here or in a new worktree) and the permission.
 #[component]
 fn NewThreadPage() -> impl IntoView {
@@ -241,13 +235,15 @@ fn NewThreadPage() -> impl IntoView {
     let at = here();
     let machine = RwSignal::new(String::new());
     let project = RwSignal::new(String::new());
+    // No project: the thread works in the machine's home folder.
+    let bare = RwSignal::new(agentum_ui::store::flag("agentum.bare"));
     let agent = RwSignal::new(agentum_ui::store::get("agentum.agent").and_then(|a| AgentKind::parse(&a)).unwrap_or(AgentKind::ClaudeCode));
     let model = RwSignal::new(agentum_ui::store::get("agentum.model").filter(|m| !m.is_empty()));
     let effort = RwSignal::new(agentum_ui::store::get("agentum.effort").filter(|m| !m.is_empty()));
-    // Full access by default, as BB's; a pick is remembered.
+    // Full access by default; a pick is remembered.
     let permission = RwSignal::new(agentum_ui::store::get("agentum.permission").and_then(|p| PERMS.into_iter().find(|x| perm_id(*x) == p)).unwrap_or(Permission::Full));
     let worktree = RwSignal::new(agentum_ui::store::flag("agentum.worktree"));
-    // The worktree chip (as BB's): a new worktree from `base` (None: the default branch), or an
+    // The worktree chip: a new worktree from `base` (None: the default branch), or an
     // existing worktree of the project (`reuse`, at `existing`).
     let base = RwSignal::new(None::<String>);
     let reuse = RwSignal::new(false);
@@ -261,6 +257,11 @@ fn NewThreadPage() -> impl IntoView {
     if let Some(p) = pane() {
         p.title.set(Some("New thread".into()));
     }
+    let ta_src = Signal::derive(move || {
+        let (m, p) = (machine.get(), project.get());
+        (!m.is_empty() && !p.is_empty()).then(|| typeahead::Src::New { machine: m, agent: agent.get(), cwd: p })
+    });
+    let ta = typeahead::Typeahead::new(text, area, ta_src, Callback::new(|v: String| agentum_ui::store::set("agentum.draft.new", &v)));
     Effect::new(move |_| {
         if let Some(t) = area.get() {
             let _ = t.focus();
@@ -273,6 +274,7 @@ fn NewThreadPage() -> impl IntoView {
         agentum_ui::store::set("agentum.effort", effort.get().as_deref().unwrap_or(""));
         agentum_ui::store::set("agentum.permission", &perm_id(permission.get()));
         agentum_ui::store::set("agentum.worktree", if worktree.get() { "1" } else { "" });
+        agentum_ui::store::set("agentum.bare", if bare.get() { "1" } else { "" });
     });
     // Defaults: the URL's machine, else the last used, else the main one, else the first online.
     Effect::new(move |_| {
@@ -288,20 +290,34 @@ fn NewThreadPage() -> impl IntoView {
         })
     });
     let projects_of = move |m: &str| ov.with(|o| o.as_ref().and_then(|o| o.machines.iter().find(|x| x.id == m).map(|x| x.projects.clone())).unwrap_or_default());
+    let home_of = move |m: &str| ov.with(|o| o.as_ref().and_then(|o| o.machines.iter().find(|x| x.id == m).map(|x| x.home.clone())).filter(|h| !h.is_empty()));
+    // The URL's project is applied once (later list updates mustn't undo a pick).
+    let applied = StoredValue::new(None::<String>);
     Effect::new(move |_| {
         let m = machine.get();
-        let want = p_project.get();
+        let want = p_project.get().filter(|w| applied.with_value(|a| a.as_ref() != Some(w)));
         let projects = projects_of(&m);
+        // A link to a no-project thread's group (its + button) asks for the home folder.
+        if want.is_some() && want == home_of(&m) {
+            applied.set_value(want);
+            bare.set(true);
+            return;
+        }
         if let Some(w) = want.filter(|w| projects.iter().any(|p| &p.path == w)) {
+            applied.set_value(Some(w.clone()));
             project.set(w);
+            bare.set(false);
         } else if !projects.iter().any(|p| p.path == project.get_untracked()) {
             let last = agentum_ui::store::get(&format!("agentum.project.{m}"));
             project.set(last.filter(|l| projects.iter().any(|p| &p.path == l)).or_else(|| projects.first().map(|p| p.path.clone())).unwrap_or_default());
         }
     });
-    // Projects as BB lists them: once each by name, whichever machines have them.
+    // Projects once each by name, whichever machines have them.
     let has = move |m: &str, name: &str| projects_of(m).into_iter().find(|p| p.name == name).map(|p| p.path);
     let project_label = move || {
+        if bare.get() {
+            return "No project".to_string();
+        }
         let p = project.get();
         if p.is_empty() { String::new() } else { projects_of(&machine.get()).into_iter().find(|x| x.path == p).map(|x| x.name).unwrap_or_else(|| p.trim_end_matches('/').rsplit('/').next().unwrap_or(&p).to_string()) }
     };
@@ -310,9 +326,17 @@ fn NewThreadPage() -> impl IntoView {
         let mut names: Vec<String> = ov.with(|o| o.as_ref().map(|o| o.machines.iter().flat_map(|m| m.projects.iter().map(|p| p.name.clone())).collect()).unwrap_or_default());
         names.sort_by_key(|n| n.to_lowercase());
         names.dedup();
-        names.into_iter().map(|n| PickItem { on: n == cur, id: n.clone(), label: n, icon: "folder", group: "Project".into(), ..Default::default() }).collect::<Vec<_>>()
+        let mut v = vec![PickItem { on: bare.get(), id: "\u{1f}bare".into(), label: "No project".into(), sub: "Just the machine, in its home folder".into(), icon: "server", group: "Project".into(), ..Default::default() }];
+        v.extend(names.into_iter().map(|n| PickItem { on: !bare.get() && n == cur, id: n.clone(), label: n, icon: "folder", group: "Project".into(), ..Default::default() }));
+        v
     });
     let pick_project = move |name: String| {
+        if name == "\u{1f}bare" {
+            bare.set(true);
+            worktree.set(false);
+            return;
+        }
+        bare.set(false);
         let machines = ov.with_untracked(|o| o.as_ref().map(|o| o.machines.clone()).unwrap_or_default());
         let here_ = machine.get_untracked();
         let remembered = agentum_ui::store::get(&format!("agentum.machine.{name}"));
@@ -335,7 +359,9 @@ fn NewThreadPage() -> impl IntoView {
         let mut v = vec![];
         for m in ms {
             let group = if m.online { m.name.clone() } else { format!("{} · offline", m.name) };
-            if name.is_empty() || has(&m.id, &name).is_some() {
+            if bare.get() {
+                v.push(PickItem { id: format!("local:{}", m.id), label: "Home folder".into(), sub: m.home.clone(), icon: "server", group, disabled: !m.online, on: m.id == cur_m, ..Default::default() });
+            } else if name.is_empty() || has(&m.id, &name).is_some() {
                 for (kind, label, icon) in [("local", "Project checkout", "folder"), ("wt", "Worktree", "branch")] {
                     v.push(PickItem { id: format!("{kind}:{}", m.id), label: label.into(), icon, group: group.clone(), disabled: !m.online, on: m.id == cur_m && wt == (kind == "wt"), ..Default::default() });
                 }
@@ -351,6 +377,7 @@ fn NewThreadPage() -> impl IntoView {
         match online {
             None if m.is_empty() => ("server", "No host connected".to_string()),
             Some(false) => ("alert", "Host is offline".to_string()),
+            _ if bare.get() => ("server", format!("{m} · Home folder")),
             _ => (if worktree.get() { "branch" } else { "folder" }, format!("{m} · {}", if worktree.get() { "Worktree" } else { "Project checkout" })),
         }
     };
@@ -420,26 +447,36 @@ fn NewThreadPage() -> impl IntoView {
     let perm_items = Signal::derive(move || PERMS.into_iter().map(|p| PickItem { id: perm_id(p), label: perm_label(p).into(), sub: perm_sub(p).into(), icon: "shield", on: permission.get() == p, ..Default::default() }).collect::<Vec<_>>());
     let start = move || {
         let t = text.get_untracked();
-        if (t.trim().is_empty() && images.with_untracked(|v| v.is_empty())) || project.get_untracked().is_empty() || busy.get_untracked() {
-            if project.get_untracked().is_empty() {
+        let is_bare = bare.get_untracked();
+        let home = home_of(&machine.get_untracked());
+        if is_bare && home.is_none() {
+            toast_bad("This machine didn't say where its home folder is.");
+            return;
+        }
+        let proj = if is_bare { home.unwrap_or_default() } else { project.get_untracked() };
+        if (t.trim().is_empty() && images.with_untracked(|v| v.is_empty())) || proj.is_empty() || busy.get_untracked() {
+            if proj.is_empty() {
                 toast_bad("Pick a project first.");
             }
             return;
         }
-        let reusing = worktree.get_untracked() && reuse.get_untracked();
+        let wt_on = worktree.get_untracked() && !is_bare;
+        let reusing = wt_on && reuse.get_untracked();
         if reusing && existing.get_untracked().is_none() {
             toast_bad("Pick a worktree first.");
             return;
         }
         busy.set(true);
         // A worktree's branch, from the first words of the task.
-        let branch = (worktree.get_untracked() && !reusing).then(|| {
+        let branch = (wt_on && !reusing).then(|| {
             let slug: String = t.split_whitespace().take(5).collect::<Vec<_>>().join("-").to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(40).collect();
             format!("agentum/{}-{}", slug.trim_matches('-'), (js_sys::Math::random() * 1296.0) as u32)
         });
-        let body = NewThread { machine: machine.get_untracked(), project: project.get_untracked(), agent: Some(agent.get_untracked()), model: model.get_untracked(), effort: effort.get_untracked(), permission: permission.get_untracked(), worktree: branch.clone(), base: branch.as_ref().and_then(|_| base.get_untracked()), cwd: if reusing { existing.get_untracked() } else { None }, text: t, images: images.get_untracked(), parent: None };
-        agentum_ui::store::set(&format!("agentum.project.{}", body.machine), &body.project);
-        agentum_ui::store::set(&format!("agentum.machine.{}", project_label()), &body.machine);
+        let body = NewThread { machine: machine.get_untracked(), project: proj, agent: Some(agent.get_untracked()), model: model.get_untracked(), effort: effort.get_untracked(), permission: permission.get_untracked(), worktree: branch.clone(), base: branch.as_ref().and_then(|_| base.get_untracked()), cwd: if reusing { existing.get_untracked() } else { None }, text: t, images: images.get_untracked(), parent: None };
+        if !is_bare {
+            agentum_ui::store::set(&format!("agentum.project.{}", body.machine), &body.project);
+            agentum_ui::store::set(&format!("agentum.machine.{}", project_label()), &body.machine);
+        }
         agentum_ui::store::set("agentum.machine", &body.machine);
         spawn_local(async move {
             match api_post::<ThreadSummary>("/code/threads", &body).await {
@@ -489,15 +526,17 @@ fn NewThreadPage() -> impl IntoView {
             <div class="compose-col">
                 <div class="cbox" on:dragover=attach::on_dragover on:drop=move |e| attach::on_drop(e, images)>
                     <attach::Thumbs images=images/>
-                    <textarea node_ref=area class="cbox-text" rows="3" placeholder="Ask anything. ⏎ to start, ⇧⏎ for a new line" prop:value=text
+                    {ta.view()}
+                    <textarea node_ref=area class="cbox-text" rows="3" placeholder="Ask anything. / for commands and skills, @ for threads and files. ⏎ to start" prop:value=text
                         on:paste=move |e| attach::on_paste(e, images)
-                        on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set("agentum.draft.new", &v); text.set(v) }
-                        on:keydown=move |e| if e.key() == "Enter" && !e.shift_key() && !e.is_composing() { e.prevent_default(); start() }/>
+                        on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set("agentum.draft.new", &v); text.set(v); ta.sync() }
+                        on:click=move |_| ta.sync() on:keyup=move |e| if e.key().starts_with("Arrow") || e.key() == "Home" || e.key() == "End" { ta.sync() }
+                        on:keydown=move |e| { if ta.on_key(&e) { return; } if e.key() == "Enter" && !e.shift_key() && !e.is_composing() { e.prevent_default(); start() } }/>
                     <div class="cbox-bar">
                         <attach::AttachButton images=images/>
                         <span class="grow"/>
                         <ModelChip machine=machine.into() agent=agent model=model effort=effort/>
-                        <button class="send-btn" title="Start (⏎)" disabled=move || busy.get() || (text.get().trim().is_empty() && images.with(|v| v.is_empty())) || project.get().is_empty() on:click=move |_| start()>
+                        <button class="send-btn" title="Start (⏎)" disabled=move || busy.get() || (text.get().trim().is_empty() && images.with(|v| v.is_empty())) || (project.get().is_empty() && !bare.get()) on:click=move |_| start()>
                             <Icon name="arrow-up" size=16/>
                         </button>
                     </div>
@@ -508,19 +547,23 @@ fn NewThreadPage() -> impl IntoView {
                             <input class="pk-search" placeholder="New project: its full path on this machine, ⏎" prop:value=adding on:input=move |e| adding.set(event_target_value(&e))
                                 on:keydown=move |e| if e.key() == "Enter" { e.prevent_default(); e.stop_propagation(); add_project() }/>
                         })>
-                        <Icon name="folder" size=13/><span>{move || { let n = project_label(); if n.is_empty() { "Pick a project".to_string() } else { n } }}</span>
+                        <Icon name=Signal::derive(move || if bare.get() { "server".to_string() } else { "folder".to_string() }) size=13/><span>{move || { let n = project_label(); if n.is_empty() { "Pick a project".to_string() } else { n } }}</span>
                     </Picker>
                     <Picker items=env_items class="pk-quiet" title="Where it works: the machine, and the project's checkout or a worktree"
                         on_pick=Callback::new(move |id: String| if let Some((kind, m)) = id.split_once(':') {
                             if kind == "none" { return; }
-                            let name = project_label();
-                            if let Some(path) = has(m, &name) { project.set(path); }
+                            if !bare.get_untracked() {
+                                let name = project_label();
+                                if let Some(path) = has(m, &name) { project.set(path); }
+                            }
                             machine.set(m.to_string());
                             worktree.set(kind == "wt");
                         })>
                         {move || { let (icon, label) = env_label(); view! { <Icon name=icon size=13/><span>{label}</span> } }}
                     </Picker>
-                    {move || if worktree.get() {
+                    {move || if bare.get() {
+                        ().into_any()
+                    } else if worktree.get() {
                         view! {
                             <Picker items=wt_items on_pick=Callback::new(pick_wt) search=true class="pk-quiet" placeholder="Search branches and worktrees"
                                 title="A new worktree for this thread, from a branch; or one you already have">
@@ -554,7 +597,7 @@ fn NewThreadPage() -> impl IntoView {
                                 <button class="home-recent-row" draggable="true"
                                     on:dragstart=move |e| agentum_ui::dnd::start(&e, "code", &[("thread", &id2)])
                                     on:click=move |e| navigate("code", if e.meta_key() || e.ctrl_key() { Where::Right } else { at }, &[("thread", &id)])>
-                                    <Icon name=agent_icon(t.agent) size=13/>
+                                    <crate::code::marks::AgentMark agent=t.agent size=13/>
                                     <span class="grow truncate">{if t.title.is_empty() { "New thread".to_string() } else { t.title.clone() }}</span>
                                     <span class="pk-dim">{format!("{} · {}", t.project.rsplit('/').next().unwrap_or(""), t.machine)}</span>
                                     <span class="pk-dim">{ago_ms(t.updated_at)}</span>
@@ -585,7 +628,10 @@ fn ThreadPage(id: String) -> impl IntoView {
         move || {
             let id = id.clone();
             spawn_local(async move {
-                match api_get::<ThreadDetail>(&format!("/code/threads/{id}")).await {
+                // The latest 150 events draw quickly; "Earlier" brings the rest. A search hit (?at=) may
+                // be further back, so then the usual 400.
+                let limit = if at_seq.get_untracked().is_some() { 400 } else { 150 };
+                match api_get::<ThreadDetail>(&format!("/code/threads/{id}?limit={limit}")).await {
                     Ok(d) => {
                         more_before.set(d.more_before);
                         partial.set(d.partial.into_iter().map(|p| (p.item.clone(), p)).collect());
@@ -644,7 +690,7 @@ fn ThreadPage(id: String) -> impl IntoView {
             let first = events.with_untracked(|e| e.first().map(|e| e.event.seq).unwrap_or(0));
             let id = id.clone();
             spawn_local(async move {
-                if let Ok(d) = api_get::<ThreadDetail>(&format!("/code/threads/{id}?before={first}")).await {
+                if let Ok(d) = api_get::<ThreadDetail>(&format!("/code/threads/{id}?before={first}&limit=150")).await {
                     more_before.set(d.more_before);
                     events.update(|e| {
                         let mut old = d.events;
@@ -667,16 +713,11 @@ fn ThreadPage(id: String) -> impl IntoView {
             let _ = p.title.try_set(Some(s.as_ref().map(|s| if s.title.is_empty() { "New thread".to_string() } else { s.title.clone() }).unwrap_or_default()));
             let _ = p.sub.try_set(s.map(|s| format!("{} · {}{}", s.machine, s.cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(""), s.branch.map(|b| format!(" · {b}")).unwrap_or_default())));
         });
-        let (id_s, id_p, id_a, id_t, id_r) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
-        let busy = Signal::derive(move || summary.with(|s| s.as_ref().is_some_and(|s| s.state.busy())));
+        let (id_p, id_a, id_t, id_r) = (id.clone(), id.clone(), id.clone(), id.clone());
         let panel_on = Signal::derive(move || rail.get().is_some());
         let first_tab = tabs.first().map(|t| t.id);
         Effect::new(move |_| {
             let mut a = vec![];
-            if busy.get() {
-                let id = id_s.clone();
-                a.push(PaneAction::new("stop", "Stop the turn (Esc)", move || stop_thread(&id)).danger());
-            }
             if let Some(first) = first_tab {
                 a.push(PaneAction::new("panel-right", "Side panel: files, git, terminal…", move || {
                     let next = if rail.get_untracked().is_some() { None } else { Some(agentum_ui::store::get("agentum.rail.last").filter(|r| !r.is_empty()).unwrap_or_else(|| first.to_string())) };
@@ -729,6 +770,7 @@ fn ThreadPage(id: String) -> impl IntoView {
             <div class="code-main">
                 <div class="thread-strip">{crate::plugins::thread_header(cx.clone())}</div>
                 <timeline::Timeline events=events partial=partial more_before=more_before loaded=loaded summary=summary at=at_seq on_older=Callback::new(move |_| load_older())/>
+                <mobile_nav::MobileThreadNav id=id.clone() summary=summary at=at/>
                 <Composer id=id.clone() summary=summary/>
             </div>
             {move || rail.get().map(|r| {
@@ -860,7 +902,7 @@ fn apply(events: RwSignal<Vec<EventView>>, partial: RwSignal<BTreeMap<String, Pa
     }
 }
 
-/// BB's composer: one box, the text, and a bar with the plugins' buttons, the model chip and send.
+/// The composer: one box, the text, and a bar with the plugins' buttons, the model chip and send.
 #[component]
 fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView {
     let key = format!("agentum.draft.{id}");
@@ -891,7 +933,7 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
             });
         })
     };
-    let cx = ComposerCx { thread: Some(id.clone()), text, send };
+    let cx = ComposerCx { thread: Some(id.clone()), summary, text, send };
     // The model chip changes the thread's model (and effort) for the next turns.
     let agent = RwSignal::new(summary.get_untracked().map(|s| s.agent).unwrap_or(AgentKind::ClaudeCode));
     let model = RwSignal::new(summary.get_untracked().and_then(|s| s.model));
@@ -921,18 +963,29 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
     }
     let stop = {
         let id = id.clone();
-        move || stop_thread(&id)
+        Callback::new(move |_: ()| stop_thread(&id))
     };
     let s1 = send;
+    let area = NodeRef::<leptos::html::Textarea>::new();
+    let ta = {
+        let id = id.clone();
+        let key = key.clone();
+        typeahead::Typeahead::new(text, area, Signal::derive(move || Some(typeahead::Src::Thread(id.clone()))), Callback::new(move |v: String| agentum_ui::store::set(&key, &v)))
+    };
+    let empty = move || text.get().trim().is_empty() && images.with(|v| v.is_empty());
     view! {
         <div class="code-composer">
+            <goal::GoalCard summary=summary/>
             <div class="cbox" on:dragover=attach::on_dragover on:drop=move |e| attach::on_drop(e, images)>
+                {ta.view()}
                 <attach::Thumbs images=images/>
-                <textarea class="cbox-text" rows="2" on:paste=move |e| attach::on_paste(e, images) placeholder=move || if busy() { "Queue a message (⏎) · steer the turn (⌥⏎) · stop and send (⌘⇧⏎)" } else { "Reply… ⏎ to send, ⇧⏎ for a new line" }
+                <textarea node_ref=area class="cbox-text" rows="2" on:paste=move |e| attach::on_paste(e, images) placeholder=move || if busy() { "Queue a message (⏎) · steer the turn (⌥⏎) · stop and send (⌘⇧⏎)" } else { "Reply… / for commands and skills, @ for threads and files" }
                     prop:value=text
-                    on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set(&key, &v); text.set(v) }
+                    on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set(&key, &v); text.set(v); ta.sync() }
+                    on:click=move |_| ta.sync() on:keyup=move |e| if e.key().starts_with("Arrow") || e.key() == "Home" || e.key() == "End" { ta.sync() }
                     on:keydown=move |e| {
-                        if e.key() == "Escape" && busy() { stop(); return; }
+                        if ta.on_key(&e) { return; }
+                        if e.key() == "Escape" && busy() { stop.run(()); return; }
                         if e.key() != "Enter" || e.shift_key() || e.is_composing() { return; }
                         e.prevent_default();
                         let mode = if (e.meta_key() || e.ctrl_key()) && e.shift_key() { SendMode::Interrupt } else if e.alt_key() { SendMode::Steer } else { SendMode::Queue };
@@ -943,9 +996,20 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
                     {crate::plugins::composer_actions(cx.clone())}
                     <span class="grow pk-dim">{move || summary.get().map(|s| if s.queued > 0 { format!("{} queued", s.queued) } else { String::new() })}</span>
                     <ModelChip machine=machine agent=agent model=model effort=effort lock_agent=true up=true/>
-                    <button class="send-btn" title=move || if busy() { "Queue (⏎)" } else { "Send (⏎)" } disabled=move || text.get().trim().is_empty() && images.with(|v| v.is_empty()) on:click=move |_| send.run(SendBody::default())>
-                        <Icon name="arrow-up" size=16/>
-                    </button>
+                    // While the agent works and there's nothing to send, the button stops the turn.
+                    {move || if busy() && empty() {
+                        view! {
+                            <button class="send-btn stop" title="Stop the turn (Esc)" aria-label="Stop the turn" on:click=move |_| stop.run(())>
+                                <Icon name="stop" size=14/>
+                            </button>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <button class="send-btn" title=move || if busy() { "Queue (⏎)" } else { "Send (⏎)" } disabled=empty on:click=move |_| send.run(SendBody::default())>
+                                <Icon name="arrow-up" size=16/>
+                            </button>
+                        }.into_any()
+                    }}
                 </div>
             </div>
         </div>

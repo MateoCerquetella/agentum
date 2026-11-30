@@ -54,13 +54,15 @@ fn Shell() -> impl IntoView {
     let left = RwSignal::new(l0);
     let right = RwSignal::new(r0);
     let maxed = RwSignal::new(None::<Pane>);
-    let ratio = RwSignal::new(store::get("cerq.split").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.5));
-    let collapsed = RwSignal::new(store::get("cerq.sidebar").as_deref() == Some("collapsed"));
-    let hidden = RwSignal::new(store::flag("cerq.sidebar.hidden"));
-    let side_w = RwSignal::new(store::get("cerq.sidebar.w").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0));
+    let ratio = RwSignal::new(store::get("agentum.split").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.5));
+    let collapsed = RwSignal::new(store::get("agentum.sidebar").as_deref() == Some("collapsed"));
+    let hidden = RwSignal::new(store::flag("agentum.sidebar.hidden"));
+    let side_w = RwSignal::new(store::get("agentum.sidebar.w").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0));
     let mobile_open = RwSignal::new(false);
+    let drawer_gesture = StoredValue::new_local(None::<(i32, i32, bool)>);
+    let edge_start = StoredValue::new_local(None::<(i32, i32)>);
     let palette = crate::palette::shown();
-    let side = RwSignal::new(side_of(&left.get_untracked()).unwrap_or(if store::get("cerq.side").as_deref() == Some("work") { Side::Work } else { Side::Life }));
+    let side = RwSignal::new(side_of(&left.get_untracked()).unwrap_or(if store::get("agentum.side").as_deref() == Some("work") { Side::Work } else { Side::Life }));
     let brand = RwSignal::new("Agentum".to_string());
     let ui_prefs = RwSignal::new(Value::Null);
     let counts = RwSignal::new(BTreeMap::<String, u64>::new());
@@ -110,23 +112,72 @@ fn Shell() -> impl IntoView {
         let l = left.get();
         if let Some(s) = side_of(&l) {
             side.set(s);
-            store::set("cerq.side", if s == Side::Work { "work" } else { "life" });
-            store::set(if s == Side::Work { "cerq.side.work" } else { "cerq.side.life" }, &l);
+            store::set("agentum.side", if s == Side::Work { "work" } else { "life" });
+            store::set(if s == Side::Work { "agentum.side.work" } else { "agentum.side.life" }, &l);
         }
     });
 
     agentum_ui::on_window(leptos::ev::popstate, move |_| {
+        mobile_open.set(false);
         let (l, r) = read_url();
         left.set(l);
         right.set(r);
         nav::refresh();
     });
+    // Turned sideways or widened: the drawer is desktop furniture again.
+    agentum_ui::on_window(leptos::ev::resize, move |_| {
+        let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
+        if !narrow { mobile_open.set(false); }
+    });
+    // The iPhone edge swipe: from the left edge to open, or left across the drawer to close.
+    agentum_ui::on_window(leptos::ev::pointerdown, move |e: web_sys::PointerEvent| {
+        if !e.is_primary() || e.button() != 0 {
+            return;
+        }
+        let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
+        if !narrow {
+            return;
+        }
+        let target = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
+        // The haptic overlay is an input on every button; it is part of the control, not a text field.
+        let field = target.as_ref().is_some_and(|t| t.closest("input,textarea,select,[contenteditable]").ok().flatten().is_some_and(|el| !el.has_attribute("data-haptic-overlay")));
+        let strip = target.as_ref().is_some_and(|t| t.closest(".tg-nav").ok().flatten().is_some());
+        if mobile_open.get_untracked() {
+            let in_sidebar = target.as_ref().is_some_and(|t| t.closest(".sidebar").ok().flatten().is_some());
+            if in_sidebar && !field {
+                drawer_gesture.set_value(Some((e.client_x(), e.client_y(), false)));
+            }
+        } else if e.client_x() <= 24 && !field && !strip {
+            drawer_gesture.set_value(Some((e.client_x(), e.client_y(), true)));
+        }
+    });
+    agentum_ui::on_window(leptos::ev::pointerup, move |e: web_sys::PointerEvent| {
+        let Some((x0, y0, opening)) = drawer_gesture.get_value() else { return };
+        drawer_gesture.set_value(None);
+        if !e.is_primary() {
+            return;
+        }
+        let (dx, dy) = (e.client_x() - x0, e.client_y() - y0);
+        if dx.abs() < 56 || dx.abs() <= dy.abs() * 2 {
+            return;
+        }
+        if opening && dx > 0 {
+            agentum_ui::ui::haptic("light");
+            mobile_open.set(true);
+        } else if !opening && dx < 0 {
+            agentum_ui::ui::haptic("light");
+            mobile_open.set(false);
+        }
+    });
+    agentum_ui::on_window(leptos::ev::pointercancel, move |_| drawer_gesture.set_value(None));
 
     let load_settings = move || {
         spawn_local(async move {
             if let Ok(d) = api_get::<Value>("/settings").await {
-                brand.set(d["brand"].as_str().filter(|b| !b.is_empty() && !b.eq_ignore_ascii_case("cerq")).unwrap_or("Agentum").to_string());
+                brand.set(d["brand"].as_str().filter(|b| !b.is_empty()).unwrap_or("Agentum").to_string());
                 theme::adopt_look(&d["ui"]["look"]);
+                crate::dockside::set_project_colors(&d["ui"]["project_colors"]);
+                crate::dockside::set_project_order(&d["ui"]["project_order"]);
                 ui_prefs.set(d["ui"].clone());
             }
         });
@@ -153,16 +204,23 @@ fn Shell() -> impl IntoView {
                 Some("mail") | Some("today") => load_counts(),
                 // A plugin's notification (HubCtx::notify), in every open page.
                 Some("toast") => {
-                    let (title, body) = (payload["title"].as_str().unwrap_or(""), payload["body"].as_str().unwrap_or(""));
-                    let text = if body.is_empty() { title.to_string() } else { format!("{title}: {body}") };
-                    match payload["url"].as_str().filter(|u| u.starts_with('/')).map(str::to_string) {
-                        Some(url) => agentum_ui::ui::toast_action(text, move || {
+                    let s = |k: &str| payload[k].as_str().unwrap_or("").to_string();
+                    // The kind (hub's notify_as) picks the card's icon and colour.
+                    let (icon, tone) = match payload["tone"].as_str().unwrap_or("") {
+                        "ask" => ("bell", "warn"),
+                        "done" => ("check-circle", "good"),
+                        "failed" => ("alert", "bad"),
+                        _ => ("bell", "info"),
+                    };
+                    let n = agentum_ui::ui::Notice { title: s("title"), status: s("status"), body: s("body"), icon, tone };
+                    let open = payload["url"].as_str().filter(|u| u.starts_with('/')).map(str::to_string).map(|url| {
+                        Box::new(move || {
                             let (page, q) = url.trim_start_matches('/').split_once('?').unwrap_or((url.trim_start_matches('/'), ""));
                             let params: Vec<(&str, &str)> = q.split('&').filter_map(|kv| kv.split_once('=')).collect();
                             navigate(page, Where::Replace, &params);
-                        }),
-                        None => toast(text),
-                    }
+                        }) as Box<dyn Fn() + Send + Sync>
+                    });
+                    agentum_ui::ui::notice(n, open);
                 }
                 _ => {}
             }
@@ -181,7 +239,11 @@ fn Shell() -> impl IntoView {
         if m && k == "b" {
             e.prevent_default();
             hidden.update(|h| *h = !*h);
-            store::set("cerq.sidebar.hidden", if hidden.get_untracked() { "1" } else { "" });
+            store::set("agentum.sidebar.hidden", if hidden.get_untracked() { "1" } else { "" });
+            return;
+        }
+        if k == "escape" && mobile_open.get_untracked() {
+            mobile_open.set(false);
             return;
         }
         let in_field = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()).is_some_and(|el| el.closest("input,textarea,select,[contenteditable]").ok().flatten().is_some());
@@ -243,11 +305,11 @@ fn Shell() -> impl IntoView {
             <section class="pane" data-side=if p == Pane::Left { "left" } else { "right" }
                 style=move || if right.get().is_some() && maxed.get().is_none() { format!("flex:{}", if p == Pane::Left { ratio.get() } else { 1.0 - ratio.get() }) } else { String::new() }>
                 <header class="pane-head">
-                    <button class="icon-btn mobile-bar" aria-label="Menu" on:click=move |_| mobile_open.set(true)><Icon name="menu"/></button>
+                    <button class="icon-btn mobile-bar" aria-label="Menu" on:click=move |_| { collapsed.set(false); mobile_open.set(true); }><Icon name="menu"/></button>
                     {(p == Pane::Left).then(|| view! {
                         <Show when=move || hidden.get()>
                             <button class="icon-btn side-toggle" title="Show the sidebar (⌘B)"
-                                on:click=move |_| { hidden.set(false); store::set("cerq.sidebar.hidden", "") }>
+                                on:click=move |_| { hidden.set(false); store::set("agentum.sidebar.hidden", "") }>
                                 <Icon name="sidebar"/></button>
                         </Show>
                     })}
@@ -297,7 +359,7 @@ fn Shell() -> impl IntoView {
         let mv = window_event_listener(leptos::ev::pointermove, move |ev| {
             let r = ((ev.client_x() as f64 - x0) / w).clamp(0.2, 0.8);
             ratio.set(r);
-            store::set("cerq.split", &r.to_string());
+            store::set("agentum.split", &r.to_string());
         });
         let mv = std::cell::RefCell::new(Some(mv));
         let up = window_event_listener(leptos::ev::pointerup, move |_| {
@@ -314,7 +376,7 @@ fn Shell() -> impl IntoView {
         let mv = window_event_listener(leptos::ev::pointermove, move |ev| {
             let w = (w0 + ev.client_x() - x0).clamp(220, 480);
             side_w.set(w);
-            store::set("cerq.sidebar.w", &w.to_string());
+            store::set("agentum.sidebar.w", &w.to_string());
         });
         let mv = std::cell::RefCell::new(Some(mv));
         let up = window_event_listener(leptos::ev::pointerup, move |_| {
@@ -328,34 +390,63 @@ fn Shell() -> impl IntoView {
     view! {
         <div class=move || if hidden.get() { "shell side-hidden" } else { "shell" }>
             <Show when=move || mobile_open.get()><div class="scrim" on:click=move |_| mobile_open.set(false)/></Show>
+            <Show when=move || !mobile_open.get()>
+                <div class="edge-swipe" aria-hidden="true"
+                    on:pointerdown=move |e: web_sys::PointerEvent| {
+                        if !e.is_primary() || e.button() != 0 { return; }
+                        edge_start.set_value(Some((e.client_x(), e.client_y())));
+                        if let Some(t) = e.current_target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()) {
+                            let _ = t.set_pointer_capture(e.pointer_id());
+                        }
+                    }
+                    on:pointerup=move |e: web_sys::PointerEvent| {
+                        let Some((x0, y0)) = edge_start.get_value() else { return };
+                        edge_start.set_value(None);
+                        let (dx, dy) = (e.client_x() - x0, e.client_y() - y0);
+                        if dx >= 56 && dx > dy.abs() * 2 {
+                            agentum_ui::ui::haptic("light");
+                            mobile_open.set(true);
+                        }
+                    }
+                    on:pointercancel=move |_| edge_start.set_value(None)
+                    on:lostpointercapture=move |_| edge_start.set_value(None)/>
+            </Show>
             <nav class=move || format!("sidebar{}{}", if collapsed.get() { " collapsed" } else { "" }, if mobile_open.get() { " open" } else { "" })
                 style=move || { if side_w.get() > 0 && !collapsed.get() { format!("--side-w:{}px", side_w.get()) } else { String::new() } }>
                 <Show when=move || !collapsed.get()>
                     <div class="side-resize" role="separator" aria-orientation="vertical" title="Drag to resize · double-click to reset"
-                        on:pointerdown=drag_side on:dblclick=move |_| { side_w.set(0); store::remove("cerq.sidebar.w") }/>
+                        on:pointerdown=drag_side on:dblclick=move |_| { side_w.set(0); store::remove("agentum.sidebar.w") }/>
                 </Show>
+                // The factory's brand row: the mark and the name; the fold button shows on hover.
                 <div class="brand">
-                    <button class="icon-btn" aria-label="Narrow the sidebar" on:click=move |_| {
+                    <Show when=move || !collapsed.get()><img src="/icon-192.png" alt=""/><span class="brand-name">{move || brand.get()}</span></Show>
+                    <button class="icon-btn side-fold" aria-label=move || if mobile_open.get() { "Close the sidebar" } else if collapsed.get() { "Widen the sidebar" } else { "Narrow the sidebar" } on:click=move |_| {
+                        if mobile_open.get_untracked() { mobile_open.set(false); return; }
                         collapsed.update(|c| *c = !*c);
-                        store::set("cerq.sidebar", if collapsed.get_untracked() { "collapsed" } else { "" })
-                    }><Icon name="menu"/></button>
-                    <Show when=move || !collapsed.get()><img src="/icon-192.png" alt=""/>" "{move || brand.get()}</Show>
+                        store::set("agentum.sidebar", if collapsed.get_untracked() { "collapsed" } else { "" })
+                    }><Icon name=Signal::derive(move || if mobile_open.get() { "x".to_string() } else { "sidebar".to_string() })/></button>
+                </div>
+                // Go to… and New on one row, on both sides (the factory's search and + New ticket).
+                <div class="side-find">
+                    <button class="nav nav-search" title="Go to… (⌘K)" on:click=move |_| palette.set(true)>
+                        <Icon name="search"/>
+                        <Show when=move || !collapsed.get()><span>"Go to…"</span><span class="kbd" style="margin-left:auto">"⌘K"</span></Show>
+                    </button>
+                    <button class="side-new" title=move || if side.get() == Side::Work { "New thread · drag to a side of the window" } else { "New private chat" }
+                        draggable=move || (side.get() == Side::Work).to_string()
+                        on:dragstart=move |e| if side.get_untracked() == Side::Work { agentum_ui::dnd::start(&e, "code", &[("thread", "")]) }
+                        on:click=move |_| if side.get_untracked() == Side::Work { navigate("code", Where::Replace, &[("thread", "")]) } else { navigate("chat", Where::Replace, &[("chat", "")]) }>
+                        <Icon name="plus" size=16/>
+                    </button>
                 </div>
                 <crate::side::SideSwitch side=side collapsed=collapsed on_set=Callback::new(move |s: Side| {
                     side.set(s);
-                    let key = if s == Side::Work { "cerq.side.work" } else { "cerq.side.life" };
+                    let key = if s == Side::Work { "agentum.side.work" } else { "agentum.side.life" };
                     if side_of(&left.get_untracked()) != Some(s) {
                         let last = store::get(key).filter(|p| side_of(p) == Some(s)).unwrap_or_else(|| if s == Side::Work { "code".into() } else { "dashboard".into() });
                         open(&last, Where::Replace, BTreeMap::new());
                     }
                 })/>
-                // Coding has it beside New thread (Dockside's top row).
-                <Show when=move || side.get() == Side::Life>
-                    <button class="nav nav-search" title="Go to… (⌘K)" on:click=move |_| palette.set(true)>
-                        <Icon name="search"/>
-                        <Show when=move || !collapsed.get()><span>"Go to…"</span><span class="kbd" style="margin-left:auto">"⌘K"</span></Show>
-                    </button>
-                </Show>
                 {move || match side.get() {
                     Side::Life => view! { <crate::side::Personal left=left right=right collapsed=collapsed hidden=hidden counts=counts prefs=ui_prefs/> }.into_any(),
                     Side::Work => view! { <crate::dockside::Dockside collapsed=collapsed mail_open=Signal::derive(move || !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail")))/> }.into_any(),
@@ -374,7 +465,7 @@ fn Shell() -> impl IntoView {
                 }>
                 <Show when=move || maxed.get().is_none_or(|m| m == Pane::Left)>{pane(Pane::Left)}</Show>
                 <Show when=move || right.get().is_some() && maxed.get().is_none()>
-                    <div class="splitter" on:pointerdown=start_resize on:dblclick=move |_| { ratio.set(0.5); store::remove("cerq.split") }/>
+                    <div class="splitter" on:pointerdown=start_resize on:dblclick=move |_| { ratio.set(0.5); store::remove("agentum.split") }/>
                 </Show>
                 <Show when=move || right.get().is_some() && maxed.get().is_none_or(|m| m == Pane::Right)>{pane(Pane::Right)}</Show>
                 <Show when=move || agentum_ui::dnd::dragging().get()>

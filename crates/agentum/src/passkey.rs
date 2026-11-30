@@ -4,7 +4,7 @@
 //! unlock (auth.rs guard → locked()). ES256 only (what Apple, Google and
 //! Windows platform authenticators make), user verification required,
 //! attestation "none". Credentials in kv "auth.passkeys"; the relying party
-//! is the host CERQ is opened on (your hub's host name, or localhost in development).
+//! is the host Agentum is opened on (your hub's host name, or localhost in development).
 use crate::{auth, state::App, util::*};
 use axum::{extract::{Path, State}, http::{HeaderMap, Method, StatusCode}, response::Response, routing::{delete, get, post}, Json, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
@@ -62,7 +62,7 @@ fn unlocked_until(token: &str) -> i64 { UNLOCKED.lock().unwrap().as_ref().and_th
 pub async fn locked(app: &App, method: &Method, path: &str, h: &HeaderMap) -> bool {
     let write = method != Method::GET;
     let guarded = write && (path == "/api/settings" || path.starts_with("/api/accounts") || path.starts_with("/api/github") || path == "/api/auth/password"
-        || path == "/api/journal/config" || path.starts_with("/api/auth/passkey/register") || (method == Method::DELETE && path.starts_with("/api/auth/passkey/")));
+        || path == "/api/journal/config" || path == "/api/meetings/eardrop/token" || path == "/api/whatsapp/logout" || path == "/api/whatsapp/delete" || path.starts_with("/api/auth/passkey/register") || (method == Method::DELETE && path.starts_with("/api/auth/passkey/")));
     if !guarded || creds(app).await.is_empty() { return false; }
     auth::token_from(h).map(|t| unlocked_until(&t) == 0).unwrap_or(true)
 }

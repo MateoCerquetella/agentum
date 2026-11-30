@@ -15,7 +15,6 @@ agentum-plugin-history = { path = "../../plugins/history", features = ["web"] }
 agentum-plugin-terminal = { path = "../../plugins/terminal", features = ["web"] }
 agentum-plugin-hover-cards = { path = "../../plugins/hover-cards", features = ["web"] }
 agentum-plugin-timestamps = { path = "../../plugins/timestamps", features = ["web"] }
-agentum-plugin-sticky-prompt = { path = "../../plugins/sticky-prompt", features = ["web"] }
 agentum-plugin-nudger = { path = "../../plugins/nudger", features = ["web"] }
 agentum-plugin-scheduled-send = { path = "../../plugins/scheduled-send", features = ["web"] }
 agentum-plugin-side-chat = { path = "../../plugins/side-chat", features = ["web"] }
@@ -30,6 +29,7 @@ agentum-plugin-browser = { path = "../../plugins/browser", features = ["web"] }
 agentum-plugin-dockside = { path = "../../plugins/dockside", features = ["web"] }
 agentum-plugin-themes = { path = "../../plugins/themes", features = ["web"] }
 agentum-plugin-secrets = { path = "../../plugins/secrets", features = ["web"] }
+agentum-plugin-board = { path = "../../plugins/board", features = ["web"] }
 agentum-proto.workspace = true
 agentum-plugin = { workspace = true, features = ["web"] }
 agentum-ui.workspace = true

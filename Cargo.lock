@@ -75,6 +75,7 @@ dependencies = [
  "aes-gcm",
  "agentum-plugin",
  "agentum-plugin-aura",
+ "agentum-plugin-board",
  "agentum-plugin-browser",
  "agentum-plugin-concurrency",
  "agentum-plugin-context",
@@ -92,7 +93,6 @@ dependencies = [
  "agentum-plugin-scheduled-send",
  "agentum-plugin-secrets",
  "agentum-plugin-side-chat",
- "agentum-plugin-sticky-prompt",
  "agentum-plugin-terminal",
  "agentum-plugin-themes",
  "agentum-plugin-timestamps",
@@ -119,6 +119,7 @@ dependencies = [
  "mime_guess",
  "p256",
  "pulldown-cmark",
+ "qrcode",
  "quick-xml 0.38.4",
  "rand",
  "regex",
@@ -163,6 +164,22 @@ dependencies = [
  "async-trait",
  "gloo-timers",
  "js-sys",
+ "leptos",
+ "serde",
+ "serde_json",
+ "tokio",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "agentum-plugin-board"
+version = "0.1.0-beta.1"
+dependencies = [
+ "agentum-plugin",
+ "agentum-proto",
+ "agentum-ui",
+ "async-trait",
  "leptos",
  "serde",
  "serde_json",
@@ -479,24 +496,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agentum-plugin-sticky-prompt"
-version = "0.1.0-beta.1"
-dependencies = [
- "agentum-plugin",
- "agentum-proto",
- "agentum-ui",
- "async-trait",
- "gloo-timers",
- "js-sys",
- "leptos",
- "serde",
- "serde_json",
- "tokio",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "agentum-plugin-terminal"
 version = "0.1.0-beta.1"
 dependencies = [
@@ -599,6 +598,7 @@ version = "0.1.0-beta.1"
 dependencies = [
  "agentum-plugin",
  "agentum-plugin-aura",
+ "agentum-plugin-board",
  "agentum-plugin-browser",
  "agentum-plugin-concurrency",
  "agentum-plugin-context",
@@ -616,7 +616,6 @@ dependencies = [
  "agentum-plugin-scheduled-send",
  "agentum-plugin-secrets",
  "agentum-plugin-side-chat",
- "agentum-plugin-sticky-prompt",
  "agentum-plugin-terminal",
  "agentum-plugin-themes",
  "agentum-plugin-timestamps",
@@ -3080,6 +3079,12 @@ name = "pulldown-cmark-escape"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d8adb5ddab6f8e3f491ac63566a7d5002cc7ed73901f72057943fa71ae1ae"
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-xml"

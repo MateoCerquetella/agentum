@@ -2,7 +2,7 @@
 //! [`agentum_proto::EventKind`]s; the translation itself is a plain struct fed one JSON message
 //! at a time, so it is tested from recorded lines.
 use agentum_proto::machine::ModelInfo;
-use agentum_proto::{AgentKind, EventKind, Input, Permission, ToolKind};
+use agentum_proto::{AgentKind, EventKind, GoalCommand, Input, Permission, ToolKind};
 use async_trait::async_trait;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -48,6 +48,9 @@ pub struct StartOpts {
 pub trait Session: Send {
     /// Start a turn with this input.
     async fn send(&mut self, input: &Input) -> anyhow::Result<()>;
+    async fn goal(&mut self, _command: GoalCommand<'_>) -> anyhow::Result<()> {
+        anyhow::bail!("This agent does not support goals")
+    }
     /// Add to the running turn. `Ok(false)`: this agent can't, queue it instead.
     async fn steer(&mut self, _input: &Input) -> anyhow::Result<bool> {
         Ok(false)

@@ -1,4 +1,4 @@
-/* Generative UI plugin: what genui.css (CERQ's) doesn't already draw. */
+/* Generative UI plugin: what genui.css doesn't already draw. */
 .gu-root { display: grid; gap: 8px; margin: 8px 0; min-width: 0; --gc0: var(--chart-1, var(--primary)); --gc1: var(--chart-2, var(--positive)); --gc2: var(--chart-3, #b39dff); --gc3: var(--chart-4, var(--warm)); --gc4: var(--chart-5, var(--negative)); --gc5: var(--chart-6, #5fc7d6); }
 .gu-root .gu-card { margin: 0; }
 .gu-title { color: var(--hi); font-weight: 600; font-size: 13.5px; }

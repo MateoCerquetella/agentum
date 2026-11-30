@@ -1,4 +1,4 @@
-//! The ```ui language agents write (BB's Inline UI), without any web dependency (so it is tested
+//! The ```ui language agents write (Inline UI), without any web dependency (so it is tested
 //! natively; the web part draws what it evaluates to).
 //!
 //! One statement per line: `$x = 8` declares state that inputs bind to, `name = expr` names a value

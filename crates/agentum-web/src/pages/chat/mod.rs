@@ -88,6 +88,14 @@ fn label(name: &str) -> &str {
         "mail_waiting" => "Checked who is waiting",
         "code_status" => "Asked about your coding threads",
         "code_task" => "Start a coding task",
+        "code_read" => "Read a coding thread",
+        "code_reply" => "Message a coding agent",
+        "code_answer" => "Answer a coding agent",
+        "needs_me" => "Checked what needs you",
+        "journal" => "Read your journal",
+        "standup" => "Wrote your standup",
+        "meetings_search" => "Searched your meetings",
+        "meeting_read" => "Read a meeting",
         n => n,
     }
 }
@@ -103,7 +111,7 @@ fn status_text(s: &str) -> &str {
     }
 }
 fn is_write(n: &str) -> bool {
-    matches!(n, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task")
+    matches!(n, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer")
 }
 
 fn tool_of(v: &Value) -> Tool {
@@ -525,8 +533,8 @@ fn Secretary(pane: Pane) -> impl IntoView {
         busy: RwSignal::new(false),
         loading: RwSignal::new(sid0.is_some()),
         nobody: RwSignal::new(nobody0),
-        think: RwSignal::new(agentum_ui::store::get("cerq.chat.think").as_deref() == Some("on")),
-        rag: RwSignal::new(agentum_ui::store::get("cerq.chat.rag").as_deref() != Some("off")),
+        think: RwSignal::new(agentum_ui::store::get("agentum.chat.think").as_deref() == Some("on")),
+        rag: RwSignal::new(agentum_ui::store::get("agentum.chat.rag").as_deref() != Some("off")),
         attached: RwSignal::new(vec![]),
         voice: RwSignal::new(false),
         rec_on: RwSignal::new(false),
@@ -542,8 +550,8 @@ fn Secretary(pane: Pane) -> impl IntoView {
         scroll: NodeRef::new(),
         input: NodeRef::new(),
     };
-    let list_open = RwSignal::new(agentum_ui::store::get("cerq.chat.list").as_deref() == Some("open"));
-    let panel = RwSignal::new(agentum_ui::store::get("cerq.chat.panel").as_deref() != Some("hidden"));
+    let list_open = RwSignal::new(agentum_ui::store::get("agentum.chat.list").as_deref() == Some("open"));
+    let panel = RwSignal::new(agentum_ui::store::get("agentum.chat.panel").as_deref() != Some("hidden"));
     let model_ok = RwSignal::new(None::<Value>);
     let memories = RwSignal::new(None::<usize>);
     spawn_local(async move {
@@ -668,9 +676,9 @@ fn Secretary(pane: Pane) -> impl IntoView {
                     <div class="row" style="gap:2px">
                         <button class="icon-btn" title="New chat" aria-label="New chat" on:click=move |_| st.switch_chat(None, st.nobody.get_untracked())><Icon name="plus"/></button>
                         <button class=move || if list_open.get() { "icon-btn on" } else { "icon-btn" } title="Your chats" aria-pressed=move || list_open.get().to_string()
-                            on:click=move |_| { list_open.update(|o| *o = !*o); agentum_ui::store::set("cerq.chat.list", if list_open.get_untracked() { "open" } else { "" }) }><Icon name="menu"/></button>
+                            on:click=move |_| { list_open.update(|o| *o = !*o); agentum_ui::store::set("agentum.chat.list", if list_open.get_untracked() { "open" } else { "" }) }><Icon name="menu"/></button>
                         <button class=move || if panel.get() { "icon-btn chat-panel-btn on" } else { "icon-btn chat-panel-btn" } title=move || if panel.get() { "Hide the Secretary’s panel" } else { "Show the Secretary’s panel" } aria-pressed=move || panel.get().to_string()
-                            on:click=move |_| { panel.update(|p| *p = !*p); agentum_ui::store::set("cerq.chat.panel", if panel.get_untracked() { "" } else { "hidden" }) }><Icon name="book"/></button>
+                            on:click=move |_| { panel.update(|p| *p = !*p); agentum_ui::store::set("agentum.chat.panel", if panel.get_untracked() { "" } else { "hidden" }) }><Icon name="book"/></button>
                     </div>
                 </Portal>
             }
@@ -765,14 +773,14 @@ fn Secretary(pane: Pane) -> impl IntoView {
                         <div class="chat-options" role="group" aria-label="Message options">
                             <div class="chat-mode" role="group" aria-label="Response mode">
                                 <button type="button" aria-label="Fast" title="Fast · Use the model’s lowest thinking setting" aria-pressed=move || (!st.think.get()).to_string()
-                                    on:click=move |_| { st.think.set(false); agentum_ui::store::set("cerq.chat.think", "off") }><Icon name="bolt"/></button>
+                                    on:click=move |_| { st.think.set(false); agentum_ui::store::set("agentum.chat.think", "off") }><Icon name="bolt"/></button>
                                 <button type="button" aria-label="Think" title="Think · Let the model reason before answering" aria-pressed=move || st.think.get().to_string()
-                                    on:click=move |_| { st.think.set(true); agentum_ui::store::set("cerq.chat.think", "on") }><Icon name="bulb"/></button>
+                                    on:click=move |_| { st.think.set(true); agentum_ui::store::set("agentum.chat.think", "on") }><Icon name="bulb"/></button>
                             </div>
                             <button type="button" class="chat-option" disabled=move || st.nobody.get() || st.busy.get() aria-pressed=move || rag_on().to_string()
                                 aria-label=move || format!("Online search {}", if rag_on() { "on" } else { "off" })
                                 title=move || if st.nobody.get() { "Online search is off in Nobody chat".to_string() } else { format!("Turn online search {}", if rag_on() { "off" } else { "on" }) }
-                                on:click=move |_| { st.rag.update(|r| *r = !*r); agentum_ui::store::set("cerq.chat.rag", if st.rag.get_untracked() { "on" } else { "off" }) }>
+                                on:click=move |_| { st.rag.update(|r| *r = !*r); agentum_ui::store::set("agentum.chat.rag", if st.rag.get_untracked() { "on" } else { "off" }) }>
                                 <Icon name=Signal::derive(move || if rag_on() { "search".to_string() } else { "search-off".to_string() })/>
                             </button>
                             <button type="button" class="chat-option" disabled=move || st.nobody.get() aria-label="Attach files"
@@ -981,7 +989,7 @@ fn Approval(t: Tool, st: St) -> impl IntoView {
     let s = |k: &str| a[k].as_str().unwrap_or("").to_string();
     let icon = match t.name.as_str() {
         "mail_send" => "mail",
-        "code_task" => "bot",
+        "code_task" | "code_reply" | "code_answer" => "bot",
         _ => "calendar",
     };
     let (ap1, ap2) = (t.approval.clone().unwrap_or_default(), t.approval.clone().unwrap_or_default());

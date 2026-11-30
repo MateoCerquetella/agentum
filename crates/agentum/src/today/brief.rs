@@ -1,6 +1,6 @@
 //! The morning brief (brief.py): weather, today's calendar, the shape of the
 //! day, what's coming up, what matters, and one headline from your model.
-//! Built at CERQ_BRIEF_AT with a push, rebuilt in the background when it's
+//! Built at AGENTUM_BRIEF_AT with a push, rebuilt in the background when it's
 //! read and stale. The last one is kept in kv "today.brief".
 use super::{i18n::{self as L, Lang}, now, hm, hm_env, m, num, dur};
 use crate::{calendar, llm, state::App};
@@ -9,14 +9,14 @@ use serde_json::{json, Value};
 use std::{collections::HashSet, sync::{atomic::{AtomicBool, Ordering}, LazyLock}};
 use tokio::sync::Mutex;
 
-pub fn day_start(app: &App) -> i64 { hm_env(app, "CERQ_DAY_START", "08:00") }
-pub fn day_end(app: &App) -> i64 { hm_env(app, "CERQ_DAY_END", "22:00").max(day_start(app) + 60) }
-fn fahrenheit(app: &App) -> bool { app.setting("CERQ_UNITS") == "Fahrenheit" }
+pub fn day_start(app: &App) -> i64 { hm_env(app, "AGENTUM_DAY_START", "08:00") }
+pub fn day_end(app: &App) -> i64 { hm_env(app, "AGENTUM_DAY_END", "22:00").max(day_start(app) + 60) }
+fn fahrenheit(app: &App) -> bool { app.setting("AGENTUM_UNITS") == "Fahrenheit" }
 
 pub fn part(hour: u32) -> &'static str { if (4..12).contains(&hour) { "morning" } else if (12..19).contains(&hour) { "afternoon" } else { "evening" } }
 
 // ---- weather (Open-Meteo)
-pub fn place(app: &App) -> Option<(f64, f64)> { Some((num(app, "CERQ_BRIEF_LAT")?, num(app, "CERQ_BRIEF_LON")?)) }
+pub fn place(app: &App) -> Option<(f64, f64)> { Some((num(app, "AGENTUM_BRIEF_LAT")?, num(app, "AGENTUM_BRIEF_LON")?)) }
 
 async fn forecast(app: &App, days: u32, fields: &str) -> Option<Value> {
     let (lat, lon) = place(app)?;
@@ -24,7 +24,7 @@ async fn forecast(app: &App, days: u32, fields: &str) -> Option<Value> {
         app.tz().name(), if fahrenheit(app) { "fahrenheit" } else { "celsius" });
     let a = app.clone();
     app.cache.get_or(&format!("today:wx:{url}"), std::time::Duration::from_secs(600), || async move {
-        let r = a.http.get(&url).header("User-Agent", "cerq/1.0").timeout(std::time::Duration::from_secs(15)).send().await?;
+        let r = a.http.get(&url).header("User-Agent", "agentum/1.0").timeout(std::time::Duration::from_secs(15)).send().await?;
         if !r.status().is_success() { anyhow::bail!("open-meteo {}", r.status()); }
         Ok(r.json::<Value>().await?)
     }).await.ok()
@@ -44,7 +44,7 @@ pub async fn weather(app: &App) -> Option<Value> {
     let wet: Vec<&str> = ahead.iter().filter(|(_, p)| *p >= 50).map(|(h, _)| *h).collect();
     let sky = |c: &Value| L::sky(l, L::wmo(c.as_i64().unwrap_or(-1)));
     let s16 = |v: &Value| v.as_str().and_then(|s| s.get(11..16)).unwrap_or("").to_string();
-    Some(json!({"place": app.setting("CERQ_BRIEF_PLACE"), "now": rnd(&cur["temperature_2m"]), "feels": rnd(&cur["apparent_temperature"]),
+    Some(json!({"place": app.setting("AGENTUM_BRIEF_PLACE"), "now": rnd(&cur["temperature_2m"]), "feels": rnd(&cur["apparent_temperature"]),
         "sky": sky(&cur["weather_code"]), "day_sky": sky(&day["weather_code"][0]), "high": rnd(&day["temperature_2m_max"][0]), "low": rnd(&day["temperature_2m_min"][0]),
         "rain": ahead.iter().map(|(_, p)| *p).max().unwrap_or(0), "uv": day["uv_index_max"][0].as_f64().map(|x| x.round() as i64).unwrap_or(0),
         "sunrise": s16(&day["sunrise"][0]), "sunset": s16(&day["sunset"][0]),
@@ -176,7 +176,7 @@ fn in_days(l: Lang, n: i64) -> String { if n == 1 { L::t0(l, "tomorrow") } else 
 pub fn matters(app: &App, b: &Value, t_now: i64) -> Vec<Value> {
     let f = fahrenheit(app);
     let cfg = Cfg { l: Lang::of(app), day: (day_start(app), day_end(app)),
-        hot: num(app, "CERQ_HOT").unwrap_or(if f { 86.0 } else { 30.0 }), cold: num(app, "CERQ_COLD").unwrap_or(if f { 54.0 } else { 12.0 }) };
+        hot: num(app, "AGENTUM_HOT").unwrap_or(if f { 86.0 } else { 30.0 }), cold: num(app, "AGENTUM_COLD").unwrap_or(if f { 54.0 } else { 12.0 }) };
     matters_of(&cfg, b, t_now)
 }
 
@@ -241,6 +241,8 @@ pub fn matters_of(cfg: &Cfg, b: &Value, t_now: i64) -> Vec<Value> {
         out.push(json!({"k": "mail", "text": L::t(l, if n == 1 { "waiting_1" } else { "waiting_n" }, &[("n", &n.to_string())]),
             "detail": L::t(l, "oldest", &[("n", &mail["oldest_to_reply_days"].as_i64().unwrap_or(0).to_string())]), "who": mail.get("waiting").cloned().unwrap_or(json!([]))}));
     }
+    out.extend(code_matters(l, &b["code"]));
+    out.extend(wa_matters(l, &b["whatsapp"]));
     for u in &up {
         let k = s(u, "kind");
         if k == "weekend" || ((k == "birthday" || k == "holiday") && inn(u) <= 7) {
@@ -252,6 +254,44 @@ pub fn matters_of(cfg: &Cfg, b: &Value, t_now: i64) -> Vec<Value> {
     }
     out.truncate(7);
     out
+}
+
+/// Your agents in what matters: the ones waiting on you, then the ones that finished unread.
+/// `who` links each thread (the page opens it beside Today).
+fn code_matters(l: Lang, code: &Value) -> Vec<Value> {
+    let s = super::s;
+    let list = |k: &str| code[k].as_array().cloned().unwrap_or_default();
+    let who = |v: &[Value]| v.iter().map(|t| json!({"thread": t["id"], "from": t["title"], "subject": t["asking"].as_str().unwrap_or(&s(t, "project"))})).collect::<Vec<_>>();
+    let n = |v: &[Value], one: &str, many: &str| L::t(l, if v.len() == 1 { one } else { many }, &[("n", &v.len().to_string())]);
+    let working = code["working"].as_u64().unwrap_or(0);
+    let busy = if working > 0 { L::t(l, "agents_working", &[("n", &working.to_string())]) } else { String::new() };
+    let mut out = vec![];
+    let needs = list("needs");
+    if !needs.is_empty() {
+        let first = needs[0]["asking"].as_str().map(String::from).unwrap_or_else(|| s(&needs[0], "title"));
+        let detail = [first, busy.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+        out.push(json!({"k": "code", "text": n(&needs, "agents_need_1", "agents_need_n"), "detail": detail, "who": who(&needs)}));
+    }
+    let ready = list("ready");
+    if !ready.is_empty() {
+        let detail = [L::t0(l, "agents_ready_d"), if needs.is_empty() { busy } else { String::new() }].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+        out.push(json!({"k": "shipped", "text": n(&ready, "agents_ready_1", "agents_ready_n"), "detail": detail, "who": who(&ready)}));
+    }
+    out
+}
+
+/// People waiting on a WhatsApp reply; `who` opens each chat in WhatsApp (wa.me) when the number is known.
+fn wa_matters(l: Lang, w: &Value) -> Vec<Value> {
+    let s = super::s;
+    let v = w.as_array().cloned().unwrap_or_default();
+    if v.is_empty() {
+        return vec![];
+    }
+    let text = if v.len() == 1 { L::t(l, "wa_waiting_one", &[("name", &s(&v[0], "name"))]) } else { L::t(l, "wa_waiting_n", &[("n", &v.len().to_string())]) };
+    let oldest = v.iter().filter_map(|x| x["days"].as_i64()).max().unwrap_or(0);
+    let detail = if v.len() == 1 { s(&v[0], "text").chars().take(80).collect() } else { L::t(l, "oldest", &[("n", &oldest.to_string())]) };
+    let who: Vec<Value> = v.iter().take(6).map(|x| json!({"wa": x["phone"], "from": x["name"], "subject": x["text"]})).collect();
+    vec![json!({"k": "wa", "text": text, "detail": detail, "who": who})]
 }
 
 /// What the headline is about, by part of the day.
@@ -330,6 +370,8 @@ async fn build_inner(app: &App, notify: bool) -> Value {
         "part": p, "greeting": L::t0(l, p), "weather": weather(app).await});
     fill_calendar(app, &mut b, today).await;
     b["mail"] = mail_facts(app).await;
+    b["code"] = crate::code::bridge::today_facts(app);
+    b["whatsapp"] = json!(crate::whatsapp::waiting(app).await.unwrap_or_default());
     let t_now = (t.hour() * 60 + t.minute()) as i64;
     b["matters"] = json!(matters(app, &b, t_now));
     b["matters_sig"] = json!(b["matters"].as_array().unwrap().iter().map(|x| x["text"].clone()).collect::<Vec<_>>());
@@ -340,7 +382,7 @@ async fn build_inner(app: &App, notify: bool) -> Value {
     if prev["pushed_day"] == b["day"] { b["pushed_day"] = b["day"].clone(); }
     if notify {
         let body = if text.is_empty() { b["matters"].as_array().unwrap().iter().take(3).map(|x| format!("{} ({})", super::s(x, "text"), super::s(x, "detail"))).collect::<Vec<_>>().join(" · ") } else { text.clone() };
-        crate::push::send_all(app, json!({"title": format!("{} · {}", super::s(&b, "greeting"), super::s(&b, "date")), "body": body.chars().take(240).collect::<String>(), "tag": "cerq-brief", "url": "/?open=morning"})).await;
+        crate::push::send_all(app, json!({"title": format!("{} · {}", super::s(&b, "greeting"), super::s(&b, "date")), "body": body.chars().take(240).collect::<String>(), "tag": "agentum-brief", "url": "/?open=morning"})).await;
         b["pushed_day"] = b["day"].clone();
     }
     if let Err(e) = app.db.kv_set("today.brief", &b).await { tracing::warn!("brief save: {e:#}"); }
@@ -375,6 +417,8 @@ pub async fn get(app: &App) -> Value {
         cal_changed = true;
     }
     b["mail"] = mail_facts(app).await;
+    b["code"] = crate::code::bridge::today_facts(app);
+    b["whatsapp"] = json!(crate::whatsapp::waiting(app).await.unwrap_or_default());
     b["matters"] = json!(matters(app, &b, (t.hour() * 60 + t.minute()) as i64));
     let changed = b["matters"].as_array().map(|a| a.iter().map(|x| x["text"].clone()).collect::<Vec<_>>()) != prev["matters_sig"].as_array().cloned();
     b["greeting"] = json!(L::t0(l, p));
@@ -384,10 +428,10 @@ pub async fn get(app: &App) -> Value {
     b
 }
 
-/// Build and push once a day at CERQ_BRIEF_AT (before noon).
+/// Build and push once a day at AGENTUM_BRIEF_AT (before noon).
 pub async fn tick(app: &App) {
     let t = now(app);
-    let at = hm_env(app, "CERQ_BRIEF_AT", "07:00");
+    let at = hm_env(app, "AGENTUM_BRIEF_AT", "07:00");
     let mins = (t.hour() * 60 + t.minute()) as i64;
     if mins >= at && t.hour() < 12 && super::s(&last(app).await, "pushed_day") != t.date_naive().to_string() {
         build(app, true).await;
@@ -421,6 +465,32 @@ mod tests {
         let got = matters_of(&cfg, &b, 21 * 60);
         assert_eq!(got[0]["k"], "free");
         assert_eq!(got[0]["detail"], "tomorrow 09:00 · X · 1 things");
+    }
+
+    #[test]
+    fn agents_in_what_matters() {
+        let code = json!({"needs": [{"id": "t_1", "title": "Fix login", "project": "app", "asking": "Run cargo test"}], "ready": [{"id": "t_2", "title": "Docs", "project": "site", "asking": null}], "working": 2});
+        let got = code_matters(Lang::En, &code);
+        assert_eq!(got[0]["text"], "An agent needs you");
+        assert_eq!(got[0]["detail"], "Run cargo test · 2 still working");
+        assert_eq!(got[0]["who"][0]["thread"], "t_1");
+        assert_eq!(got[1]["text"], "An agent finished");
+        assert_eq!(got[1]["detail"], "not read yet");
+        assert_eq!(got[1]["who"][0]["subject"], "site");
+        assert!(code_matters(Lang::En, &json!({"needs": [], "ready": [], "working": 3})).is_empty());
+    }
+
+    #[test]
+    fn whatsapp_in_what_matters() {
+        let one = json!([{"chat": "5491@s.whatsapp.net", "name": "Ana", "phone": "5491", "text": "¿venís el sábado?", "days": 2}]);
+        let got = wa_matters(Lang::En, &one);
+        assert_eq!(got[0]["text"], "Ana is waiting on WhatsApp");
+        assert_eq!(got[0]["detail"], "¿venís el sábado?");
+        assert_eq!(got[0]["who"][0]["wa"], "5491");
+        let two = json!([{"name": "Ana", "days": 2}, {"name": "Juan", "days": 5}]);
+        assert_eq!(wa_matters(Lang::En, &two)[0]["text"], "2 people are waiting on WhatsApp");
+        assert_eq!(wa_matters(Lang::En, &two)[0]["detail"], "oldest 5 days");
+        assert!(wa_matters(Lang::En, &json!([])).is_empty());
     }
 
     #[test]

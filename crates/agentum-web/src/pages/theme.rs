@@ -7,8 +7,12 @@ use agentum_ui::store;
 
 pub const THEMES: [(&str, &str, &str); 2] = [("glance", "Glance", "JetBrains Mono, deep blue"), ("studio", "Studio", "Geist, soft surfaces, teal")];
 pub const MODES: [(&str, &str, &str); 3] = [("system", "System", "monitor"), ("light", "Light", "sun"), ("dark", "Dark", "moon")];
-const KEY: &str = "cerq.theme";
-const MODE_KEY: &str = "cerq.mode";
+const KEY: &str = "agentum.theme";
+const MODE_KEY: &str = "agentum.mode";
+const ICON_KEY: &str = "agentum.icon";
+/// The app icon's colours (id, name), as scripts/icons.sh draws them into /icons/<id>/ and the
+/// hub's web.rs serves them.
+pub const ICONS: [(&str, &str); 9] = [("teal", "Teal"), ("violet", "Violet"), ("blue", "Blue"), ("pink", "Pink"), ("orange", "Orange"), ("amber", "Amber"), ("lime", "Lime"), ("red", "Red"), ("mono", "Graphite")];
 
 thread_local! {
     static LOOK: RwSignal<u32> = agentum_ui::global(0);
@@ -28,6 +32,9 @@ pub fn theme() -> String {
 pub fn mode() -> String {
     store::get(MODE_KEY).filter(|v| MODES.iter().any(|(k, ..)| k == v)).unwrap_or_else(|| "system".into())
 }
+pub fn icon() -> String {
+    store::get(ICON_KEY).filter(|v| ICONS.iter().any(|(k, ..)| k == v)).unwrap_or_else(|| "teal".into())
+}
 fn system_dark() -> bool {
     web_sys::window().and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten()).is_some_and(|m| m.matches())
 }
@@ -44,10 +51,22 @@ pub fn apply_saved() {
     let Some(el) = doc.document_element() else { return };
     let _ = el.set_attribute("data-theme", &theme());
     let _ = el.set_attribute("data-scheme", scheme());
-    // The browser's title bar (installed app, Android) takes the page's background.
-    if let (Some(meta), Some(body)) = (doc.query_selector("meta[name=theme-color]").ok().flatten(), doc.body()) {
-        if let Some(bg) = web_sys::window().and_then(|w| w.get_computed_style(&body).ok().flatten()).and_then(|s| s.get_property_value("background-color").ok()).filter(|c| !c.is_empty() && c != "rgba(0, 0, 0, 0)") {
-            let _ = meta.set_attribute("content", &bg);
+    // The browser's title bar (installed app, Android) takes the page's background. On a phone the
+    // drawer is what fills the screen, so its colour keeps the chrome from showing as a band.
+    if let Some(meta) = doc.query_selector("meta[name=theme-color]").ok().flatten() {
+        let mobile = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
+        let source = if mobile { doc.query_selector(".sidebar").ok().flatten() } else { None }.or_else(|| doc.query_selector("body").ok().flatten());
+        if let Some(bg) = source.and_then(|el| web_sys::window().and_then(|w| w.get_computed_style(&el).ok().flatten())).and_then(|s| s.get_property_value("background-color").ok()).filter(|c| !c.is_empty() && c != "rgba(0, 0, 0, 0)") {
+            // theme-color wants an sRGB colour; Studio's tokens are oklch, which some browsers ignore.
+            let _ = meta.set_attribute("content", &crate::pages::mail::lib::rgb_of(&bg));
+        }
+    }
+    // The tab's icon and the one iOS takes for the home screen, in the picked colour (the hub
+    // serves it at these paths; the query only gets past the browser's icon cache).
+    let c = icon();
+    for (sel, file) in [("link[rel=icon]", "favicon-32.png"), ("link[rel=apple-touch-icon]", "apple-touch-icon.png")] {
+        if let Some(l) = doc.query_selector(sel).ok().flatten() {
+            let _ = l.set_attribute("href", &format!("/{file}?c={c}"));
         }
     }
     look_signal().update(|n| *n += 1);
@@ -76,7 +95,7 @@ pub fn follow_system() {
 fn save(key: &str, v: &str) {
     store::set(key, v);
     apply_saved();
-    let body = json!({"theme": theme(), "mode": mode()});
+    let body = json!({"theme": theme(), "mode": mode(), "icon": icon()});
     spawn_local(async move {
         let _ = api_put::<Value>("/settings/look", &body).await;
     });
@@ -86,6 +105,9 @@ pub fn set_theme(t: &str) {
 }
 pub fn set_mode(m: &str) {
     save(MODE_KEY, m)
+}
+pub fn set_icon(c: &str) {
+    save(ICON_KEY, c)
 }
 
 /// The look saved on the hub (the last pick on any device): this device takes it.
@@ -100,6 +122,12 @@ pub fn adopt_look(look: &Value) {
     if let Some(m) = look["mode"].as_str().filter(|m| MODES.iter().any(|(k, ..)| k == m)) {
         if store::get(MODE_KEY).as_deref() != Some(m) {
             store::set(MODE_KEY, m);
+            changed = true;
+        }
+    }
+    if let Some(c) = look["icon"].as_str().filter(|c| ICONS.iter().any(|(k, ..)| k == c)) {
+        if store::get(ICON_KEY).as_deref() != Some(c) {
+            store::set(ICON_KEY, c);
             changed = true;
         }
     }

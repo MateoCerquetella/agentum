@@ -9,7 +9,7 @@ pub static MANIFEST: Manifest = Manifest {
     group: Group::Thread,
     default_on: true,
     settings: &[
-        SettingDef { key: "auto", label: "On for every thread", help: "Nudge every thread unless you turn it off there (as in BB). Off: only threads you turn it on in.", kind: SettingKind::Bool, default: "true" },
+        SettingDef { key: "auto", label: "On for every thread", help: "Nudge every thread unless you turn it off there. Off: only threads you turn it on in.", kind: SettingKind::Bool, default: "true" },
         SettingDef { key: "text", label: "Message", help: "What it sends to keep a thread going.", kind: SettingKind::Text, default: "\"Continue.\"" },
         SettingDef {
             key: "max",

@@ -1,6 +1,6 @@
 //! The Agentum plugin API.
 //!
-//! A plugin is a crate under `plugins/<id>/` with up to two parts, like a BB plugin:
+//! A plugin is a crate under `plugins/<id>/` with up to two parts:
 //!
 //! - a **hub part** (feature `hub`): a [`hub::HubPlugin`] that answers RPC calls from its web
 //!   part, reacts to thread events and may run background work. It reaches machines, threads,
@@ -99,6 +99,12 @@ pub mod hub {
         fn publish(&self, payload: Value);
         /// A push notification to your devices (and a toast in open pages).
         async fn notify(&self, title: &str, body: &str, url: &str);
+        /// The same, with a kind (`ask`, `done`, `failed`, or `info`) and a short status line
+        /// ("Done · 12s · $0.03") that open pages draw as a card's icon and colour.
+        async fn notify_as(&self, kind: &str, status: &str, title: &str, body: &str, url: &str) {
+            let _ = (kind, status);
+            self.notify(title, body, url).await
+        }
         /// The hub's HTTP client (for plugins that call outside services).
         fn http(&self) -> Option<Value> {
             None
@@ -153,6 +159,8 @@ pub mod web {
     pub struct ComposerCx {
         /// None: the composer of a new thread.
         pub thread: Option<String>,
+        /// The thread's summary, live (None for a new thread).
+        pub summary: Signal<Option<ThreadSummary>>,
         pub text: RwSignal<String>,
         /// Send what is in the composer with these options (the plugin may set `send_at`, `mode`).
         pub send: Callback<SendBody>,

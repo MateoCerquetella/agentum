@@ -475,7 +475,7 @@ pub fn account_of(config: &Value) -> Option<AgentAccount> {
 }
 
 /// The account's limits now, from Anthropic's OAuth usage endpoint (as Claude Code's /usage and
-/// BB's usage tracker read them), with the token Claude Code keeps. An expired token isn't
+/// a usage tracker reads them), with the token Claude Code keeps. An expired token isn't
 /// refreshed here: refreshing rotates it under Claude Code.
 pub async fn usage_now() -> anyhow::Result<(Vec<RateLimit>, Option<String>)> {
     let c = creds().filter(|c| !c.token.is_empty()).ok_or_else(|| anyhow::anyhow!("Claude Code isn't signed in on this machine"))?;
@@ -735,6 +735,12 @@ impl Session for Live {
         self.proc.write(&user_message(input))
     }
 
+    /// Claude Code reads a user message written during a turn into that turn (one result for both).
+    async fn steer(&mut self, input: &Input) -> anyhow::Result<bool> {
+        self.proc.write(&user_message(input))?;
+        Ok(true)
+    }
+
     async fn interrupt(&mut self) -> anyhow::Result<()> {
         self.tr.lock().unwrap().interrupting = true;
         let _ = self.control(json!({"subtype": "interrupt"}))?;
@@ -954,7 +960,7 @@ mod usage_tests {
 
     #[test]
     fn oauth_usage_windows() {
-        // The shape BB's usage tracker tests against.
+        // The shape the usage endpoint answers with.
         let v = serde_json::json!({
             "five_hour": {"utilization": 12.5, "resets_at": "2026-09-22T18:00:00Z"},
             "seven_day": {"utilization": 40, "resets_at": null},

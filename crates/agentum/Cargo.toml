@@ -14,7 +14,6 @@ agentum-plugin-history = { path = "../../plugins/history", features = ["hub"] }
 agentum-plugin-terminal = { path = "../../plugins/terminal", features = ["hub"] }
 agentum-plugin-hover-cards = { path = "../../plugins/hover-cards", features = ["hub"] }
 agentum-plugin-timestamps = { path = "../../plugins/timestamps", features = ["hub"] }
-agentum-plugin-sticky-prompt = { path = "../../plugins/sticky-prompt", features = ["hub"] }
 agentum-plugin-nudger = { path = "../../plugins/nudger", features = ["hub"] }
 agentum-plugin-scheduled-send = { path = "../../plugins/scheduled-send", features = ["hub"] }
 agentum-plugin-side-chat = { path = "../../plugins/side-chat", features = ["hub"] }
@@ -29,6 +28,7 @@ agentum-plugin-browser = { path = "../../plugins/browser", features = ["hub"] }
 agentum-plugin-dockside = { path = "../../plugins/dockside", features = ["hub"] }
 agentum-plugin-themes = { path = "../../plugins/themes", features = ["hub"] }
 agentum-plugin-secrets = { path = "../../plugins/secrets", features = ["hub"] }
+agentum-plugin-board = { path = "../../plugins/board", features = ["hub"] }
 agentum-proto.workspace = true
 agentum-plugin = { workspace = true, features = ["hub"] }
 async-trait.workspace = true
@@ -37,6 +37,7 @@ syntect = { version = "5", default-features = false, features = ["default-syntax
 anyhow = "1"
 axum = { version = "0.8", features = ["macros", "multipart", "ws"] }
 base64 = "0.22"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 rand = "0.9"

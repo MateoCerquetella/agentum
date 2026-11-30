@@ -5,7 +5,7 @@ use agentum_ui::store;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
-pub const NOTIFY_KEY: &str = "cerq-mail-notify";
+pub const NOTIFY_KEY: &str = "agentum-mail-notify";
 pub fn notify_on() -> bool {
     store::get(NOTIFY_KEY).as_deref() != Some("off")
 }

@@ -1,4 +1,4 @@
-/* The Thread plugins: hover cards, message times, sticky prompt, Nudger, Send later, side chats, drafts. */
+/* The Thread plugins: hover cards, message times, Nudger, Send later, side chats, drafts. */
 
 /* Hover cards (thread_hover). The sidebar's `.dock-row > :not(.dock-row-hit) { position: relative }`
    would put the card in the row's flow: it floats. */
@@ -29,32 +29,25 @@
 .sticky-strip.open .sticky-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9.5em; overflow-y: auto; }
 .sticky-fold { flex: none; width: 24px; height: 24px; }
 
-/* Nudger (thread_header): a chip at the top right, over the timeline or inside the sticky prompt's
-   strip. Its anchor takes no room (the -8px undo the column's gap). */
-.code-thread .nudger-anchor { flex: none; position: relative; height: 0; margin-bottom: -8px; z-index: 6; }
-.code-thread .nudger-bar { position: absolute; right: 12px; top: 6px; display: flex; align-items: center; gap: 3px; }
-.code-thread .sticky-strip + .nudger-anchor .nudger-bar { top: auto; bottom: 12px; }
-.code-thread .sticky-strip:has(+ .nudger-anchor) { padding-right: 150px; }
-.code-thread .sticky-strip:has(+ .nudger-anchor .nudger-bar.pending) { padding-right: 220px; }
-.nudger-bar .chip { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 9px; background: var(--widget); font-size: 11.5px; white-space: nowrap; cursor: pointer; }
-.nudger-chip.off { color: var(--subdue); }
-.nudger-chip.on { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
-.nudger-chip.pending { color: var(--warm); border-color: var(--warm); font-variant-numeric: tabular-nums; }
-.nudger-chip.pending svg { animation: agentum-spin 1.6s linear infinite; }
-.nudger-chip.full { color: var(--warm); }
-.nudger-bar .nudger-dont { color: var(--hi); }
-.nudger-gear { width: 24px; height: 24px; color: var(--subdue); }
+/* Nudger (composer_actions): a refresh icon next to Send, opening upward. */
+.nudger { position: relative; display: inline-flex; }
+.cbox-bar .nudger .nudger-btn { color: var(--subdue); }
+.cbox-bar .nudger .nudger-btn.on { color: var(--primary); }
+.cbox-bar .nudger .nudger-btn.pending, .cbox-bar .nudger .nudger-btn.full { color: var(--warm); }
+.cbox-bar .nudger .nudger-btn.pending svg { animation: agentum-spin 1.6s linear infinite; }
 .nudger-back, .sched-back { position: fixed; inset: 0; z-index: 70; }
-.nudger-bar .nudger-pop { position: absolute; top: calc(100% + 6px); right: 0; z-index: 80; width: 270px; padding: 0 4px 0; }
+.nudger .nudger-pop { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 80; width: 290px; max-width: calc(100vw - 24px); padding: 0 4px 0; }
+.nudger-state { padding: 2px 8px 4px; font-size: 12.5px; color: var(--hi); }
+.nudger-actions { display: flex; gap: 6px; padding: 2px 8px 6px; }
 .nudger-field { display: flex; flex-direction: column; gap: 3px; padding: 4px 8px; font-size: 12px; color: var(--subdue); }
 .nudger-field input { width: 100%; font-size: 12.5px; padding: 4px 6px; color: var(--hi); }
 .nudger-foot { display: flex; justify-content: flex-end; margin: 4px -4px 0; }
 
 /* Send later (composer_actions): the clock next to Send, opening upward. */
 .sched { position: relative; display: inline-flex; }
-.sched-btn { padding: 5px 8px; }
-.sched-btn.on { color: var(--primary); border-color: var(--primary); }
-.sched-n { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 99px; background: var(--primary); color: var(--on-primary, #fff); font-size: 10.5px; line-height: 16px; text-align: center; }
+.sched-btn { position: relative; }
+.sched-btn.on { background: var(--hl); color: var(--text); }
+.sched-n { position: absolute; top: 1px; right: 0; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 99px; background: var(--primary); color: var(--on-primary, #fff); font-size: 9.5px; font-weight: 600; line-height: 14px; text-align: center; }
 .sched .sched-pop { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 80; width: 300px; max-width: calc(100vw - 24px); }
 .sched-pop .pick-row:disabled { opacity: .45; cursor: default; }
 .sched-pop .pick-sub { margin-left: auto; font-variant-numeric: tabular-nums; }
@@ -82,6 +75,5 @@
 .draft-note.on { opacity: 1; }
 
 html[data-theme="studio"] .code-thread .sticky-strip { border-color: var(--hairline); background: color-mix(in oklch, var(--foreground) 3%, var(--background)); }
-html[data-theme="studio"] :is(.sc-hint, .sc-note, .sc-empty, .sc-sub, .draft-note, .nudger-chip.off, .nudger-field) { color: var(--muted-foreground); }
-html[data-theme="studio"] .nudger-bar .chip { background: var(--popover); }
+html[data-theme="studio"] :is(.sc-hint, .sc-note, .sc-empty, .sc-sub, .draft-note, .nudger-btn.off, .nudger-field) { color: var(--muted-foreground); }
 html[data-theme="studio"] .sc-row:hover { background: color-mix(in oklch, var(--foreground) 6%, transparent); }

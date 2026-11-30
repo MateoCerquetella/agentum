@@ -1,4 +1,4 @@
-//! The pane header's + launcher, as the user's BB Action Topbar: a searchable list of what can
+//! The pane header's + launcher, as the user's Action Topbar: a searchable list of what can
 //! open (this thread's tools: Files, Git, Terminal…; the plugins' pages: Usage, Browser…). A
 //! click opens one (a thread tool in its side panel, a page beside); dragging one onto a half of
 //! the window opens it there.

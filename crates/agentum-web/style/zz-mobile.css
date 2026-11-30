@@ -1,0 +1,60 @@
+/* ---- Phones and the installed app (PWA) ----
+   Last in the bundle: it adjusts the pages for a narrow touch screen. The safe areas are the notch,
+   the status bar and the home bar (index.html sets viewport-fit=cover, so the app draws under them). */
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+}
+/* A tap doesn't flash grey, and the shell doesn't rubber-band as a whole (its panes scroll). */
+html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+html, body { overscroll-behavior-y: none; }
+.shell { padding-left: var(--sal); padding-right: var(--sar); }
+
+/* Touch screens have no hover: show what hover would reveal. */
+@media (hover: none) {
+  .dk-proj-new { opacity: 1; }
+}
+
+/* A thin left edge that owns the open-drawer swipe; it never scrolls with the page. */
+.edge-swipe { display: none; }
+@media (max-width: 760px) {
+  .edge-swipe { display: block; position: fixed; left: 0; top: 0; bottom: 0; width: 16px; z-index: 80; touch-action: pan-y; }
+  /* Headers clear the status bar and notch; the sidebar drawer too, and its footer the home bar.
+     `html[data-theme]` matches the look's own precedence (Studio sets the header and sidebar padding). */
+  html[data-theme] .pane-head { box-sizing: content-box; padding-top: var(--sat); }
+  /* A fixed box from the page's top to its bottom: no strip of scrim above or below. */
+  html[data-theme] .sidebar { top: 0; bottom: 0; height: auto; padding-top: calc(10px + var(--sat)); padding-bottom: calc(8px + var(--sab)); padding-left: calc(8px + var(--sal)); touch-action: pan-y; }
+  /* A phone is all page: white in light and dark in dark, not the frame's off-white/grey. */
+  html[data-theme="studio"] body,
+  html[data-theme="studio"] .sidebar { background: var(--background); }
+  /* What sits at the bottom of a page clears the home bar. */
+  .code-composer, .compose-home { padding-bottom: calc(10px + var(--sab)); }
+  .pane-body { scroll-padding-bottom: var(--sab); }
+  .toasts { left: 12px; right: 12px; bottom: calc(12px + var(--sab)); }
+  .toast { max-width: none; }
+  .save-bar { bottom: calc(12px + var(--sab)); }
+
+  /* iOS zooms into any field under 16px when it gets focus: keep them at 16px. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select, .cbox-text { font-size: 16px !important; }
+
+  /* Settings: its tabs scroll sideways at their full width instead of shrinking to a letter. */
+  .set-nav { gap: 4px; padding: 8px 10px; scrollbar-width: none; }
+  .set-nav::-webkit-scrollbar { display: none; }
+  .set-nav > * { flex: none; white-space: nowrap; width: auto; }
+  .set-body { padding: 14px 16px calc(90px + var(--sab)); }
+
+  /* Rows of tabs or chips scroll sideways instead of spilling over the edge. */
+  .ml-chips, .ml-selbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .ml-chips > *, .ml-selbar > * { flex: none; }
+
+  /* Pop-ups fit the screen. */
+  .pick-pop, .ucard-pop { max-width: calc(100vw - 16px); }
+}
+
+/* The drawer is the screen on a phone: the scrim takes its colour too, so no grey band peeks
+   above or below it while it is open. */
+@media (max-width: 480px) {
+  .scrim { background: var(--background); }
+}

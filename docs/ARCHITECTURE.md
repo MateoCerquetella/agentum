@@ -16,7 +16,7 @@ browser ──HTTP + one WebSocket (/api/ws)──▶ agentum (the hub, axum + S
 | Crate | What |
 |---|---|
 | `crates/agentum-proto` | Shared types: threads and events (`thread.rs`), hub ↔ agentd (`machine.rs`), the web API (`api.rs`); a small dotenv reader/editor (`dotenv.rs`). |
-| `crates/agentum` | The hub. Personal space (from CERQ: `mail/`, `calendar/`, `notes.rs`, `chat/`, `today/`, `widgets.rs`, `settings.rs`, `accounts.rs`, `auth.rs`, `passkey.rs`, `push.rs`, `voice.rs`…), the Code section (`code/`), the plugin host (`plugins.rs`), serving the web app (`web.rs`). |
+| `crates/agentum` | The hub. Personal space (`mail/`, `calendar/`, `notes.rs`, `chat/`, `today/`, `widgets.rs`, `settings.rs`, `accounts.rs`, `auth.rs`, `passkey.rs`, `push.rs`, `voice.rs`…), the Code section (`code/`), the plugin host (`plugins.rs`), serving the web app (`web.rs`). |
 | `crates/agentd` | The machine daemon. |
 | `crates/agentum-plugin` | The plugin API (`hub` and `web` features). |
 | `crates/agentum-ui` | The web kit: `api` (JSON calls), `ws` (the WebSocket), `ui` (toasts, confirm, Modal), `nav` (pages, URL params), `icons`, `fmt`, `store` (localStorage), `global()`. |
@@ -26,14 +26,21 @@ browser ──HTTP + one WebSocket (/api/ws)──▶ agentum (the hub, axum + S
 ## The web app (Leptos 0.8, CSR)
 
 - `src/app.rs`: sign-in gate and the shell. URL = `/<left page>[?side=<right page>&params]`, two
-  panes. `src/side.rs`: the sidebar (Personal / Coding). `src/palette.rs`: ⌘K.
+  panes. `src/side.rs`: the sidebar (Personal / Agents). `src/palette.rs`: ⌘K.
 - `src/pages/<page>.rs` (or `src/pages/<page>/mod.rs` with submodules): `pub fn page(pane: Pane) -> AnyView`.
   Registered in `src/pages/mod.rs` (`PAGES`).
 - `src/code/`: the Code page (new thread, thread view, timeline, composer) and `store.rs` (live
   machines and thread summaries).
 - `src/plugins.rs`: every plugin's web part and the slot helpers.
+- The composer (`src/code/typeahead.rs`): `/` lists the agent's commands and skills
+  (`GET /api/code/commands` → agentd `Req::Commands`, which reads them from the agent's folders:
+  `crates/agentd/src/commands.rs`). Claude Code runs `/name` itself; for Codex, OpenCode and Cursor
+  agentd expands it before sending (a command's body, or "read this SKILL.md"). `@` lists threads
+  and the project's files; a thread goes in as `[@title](/code?thread=<id>)` and the hub sends its
+  recent conversation as `Input.context` (for the agent only, not shown). While a turn runs: ⚡ (⌥⏎)
+  steers into it, and a queued message has Steer and Remove (`POST /api/code/threads/<id>/queued/<seq>`).
 - Styles: plain CSS in `style/**/*.css`, concatenated by `scripts/build-web.sh` into one file.
-  The class names are CERQ's (same look); keep using them. Two looks: `html[data-theme="glance"|"studio"]`
+  Keep using the existing class names. Two looks: `html[data-theme="glance"|"studio"]`
   and `html[data-scheme="light"|"dark"]`. Use the CSS variables (`--bg --sidebar --widget --hl
   --border --border-strong --hi --text --base --subdue --primary --positive --negative --warm --radius`).
 
@@ -49,21 +56,20 @@ browser ──HTTP + one WebSocket (/api/ws)──▶ agentum (the hub, axum + S
 - Talk to the hub with `agentum_ui::api::{api_get, api_post, api_put, api_delete, api}`; JSON in/out,
   paths under `/api` (`api_get::<Value>("/mail/list?…")`). Live updates: `subscribe(&["app"])` and
   `on_ws(|m| if let WsOut::App { payload } = m { … })` — the personal space's events (`{"kind":"mail"}`…)
-  arrive on channel `app` (CERQ's old `/api/events` SSE also still works).
+  arrive on channel `app` (the older `/api/events` SSE also still works).
 - Navigation: `navigate("mail", Where::Replace, &[("msg", id)])`; params: `use_param("msg")`, `set_param`.
 - Toasts: `toast("Saved.")`, `toast_bad(e.message)`; `confirm(title, body, ok, danger).await`.
 
 ## The hub's API
 
-The personal space's JSON API is CERQ's, unchanged (see `crates/agentum/src/*` routes; the old
-React app's calls are in the reference copy at `/tmp/cerq-src/web/src`). The Code section:
+The personal space's JSON API is in `crates/agentum/src/*` (its routes). The Code section:
 `/api/code/*` and `/api/ws` (types in `agentum-proto/src/api.rs`); plugins: `/api/plugins`,
 `/api/p/<plugin>/<method>`; a machine request from the web: `POST /api/code/call {machine, req}`
 (files, git, terminals only).
 
 ## Plugins
 
-Like BB's: a manifest, a hub part and a web part.
+A manifest, a hub part and a web part.
 
 - Hub part: `impl HubPlugin` — `rpc(cx, method, input)`, `on_event(cx, thread, event)`,
   `start(cx)`, `before_turn(cx, thread, text)`, `instructions(cx, thread)`. `cx` (`HubCtx`) reaches
@@ -82,6 +88,9 @@ Like BB's: a manifest, a hub part and a web part.
   `code_fence` (```lang), `settings` (Settings → Plugins), `overlay`, `nav` (a page at `/p/<id>`),
   `css`, `themes`.
 - Settings → Plugins turns each on or off (`GET/PUT /api/plugins`).
+- Board (`plugins/board`, `/p/board`): a kanban of every thread by `Attention` (Needs you, Working,
+  Review = Ready, Done = settled this week) after an Ideas backlog in its storage; other parts hand
+  it work with `POST /api/p/board/add {title, text?, project?: {machine, path}, source?}`.
 - Secrets (`plugins/secrets`): its RPC takes a thread id (never a path) and sends `Req::Secrets`
   (`keys`, `set`, `delete` on `<cwd>/.env`) to that thread's machine. agentd answers with key names
   only; `SecretsReq`'s Debug/Display leave the value out. agentd lists `"secrets"` in
@@ -99,6 +108,31 @@ and one machine per known account in turn every 5 minutes (providers throttle th
 endpoints), attributes a thread's `RateLimits` to its machine's account, and stores them in the
 usage plugin's `limits`. agentd reports only the agents its hub names in the `/agentd` upgrade's
 `x-agentum-agents` header (an older hub can't read a newer agent kind).
+
+## Personal ↔ Agents
+
+One rule: code facts flow into the Personal side freely (it runs on your own model), and personal
+data reaches a coding agent (a cloud provider) only through text the person approves or edits.
+
+- `code/bridge.rs`: what the Personal side uses from Code. The Secretary's `code_status`,
+  `code_read` (a thread as text), `code_reply` and `code_answer` (the open permission or question;
+  both need approval in the chat, like `code_task`), and `today_facts` (agents that need you, turns
+  finished unread, how many work) for Today's brief ("what matters") and `needs_me`.
+- Today's Inbox lists your agents (needs you, finished unread) beside to-dos and mail waiting for a
+  reply, live from the web's thread store.
+- `meetings.rs`: Eardrop's webhook (`POST /hooks/eardrop`, outside /api, `Authorization: Bearer`
+  with the token from Settings → Integrations; Eardrop schema version 1, upserted by `note.id`).
+  The Secretary searches and reads meetings; the Journal lists the day's. "Start coding" puts a
+  meeting's summary in the new thread's draft (`agentum.draft.new`) for the person to edit and send.
+- `journal.rs`: a day's facts (threads worked in, meetings, mail sent, to-dos done, events), the
+  entry your model writes from them (kv `journal.<day>`, plain list without a model), and the
+  standup (Yesterday from the last workday's entry, Today, Blockers). Written again when the day's
+  facts change and at `AGENTUM_JOURNAL_AT` (21:00).
+
+- `code/titles.rs`: a thread's title follows the conversation. After turns 1, 3, 6 and 10 your
+  own model names it from the first request, the latest two and the agent's last answer. A rename
+  sets `title_set` (column `code_threads.title_set`) and the automatic titles leave it alone;
+  clearing the title hands it back.
 
 ## Env files
 

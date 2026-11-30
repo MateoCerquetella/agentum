@@ -25,6 +25,20 @@ pub fn Appearance() -> impl IntoView {
             </div>
             <ModeSwitch labels=true/>
             <div class="small subdue">"Saved on this device, and a new device starts with it. Every page follows. System follows your device’s light or dark mode."</div>
+            <div class="col" style="gap:8px;margin-top:8px">
+                <span class="hi">"App icon"</span>
+                <div class="set-icons" role="radiogroup" aria-label="App icon colour">
+                    {theme::ICONS.iter().map(|&(k, name)| {
+                        let on = move || { look.track(); theme::icon() == k };
+                        view! {
+                            <button type="button" role="radio" title=name aria-label=name aria-checked=move || on().to_string() class=move || if on() { "set-icon on" } else { "set-icon" } on:click=move |_| theme::set_icon(k)>
+                                <img src=format!("/icons/{k}/icon-192.png") alt="" width="40" height="40"/>
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+                <div class="small subdue">"The tab’s icon and the installed app’s. A phone takes the new one the next time the app updates; on iPhone, add it to the Home Screen again."</div>
+            </div>
         </div>
     }
 }
@@ -32,7 +46,7 @@ pub fn Appearance() -> impl IntoView {
 /// The app's name, the order of your pages in the sidebar, Home Assistant.
 #[component]
 pub fn SidebarPrefs(cx: Ctx) -> impl IntoView {
-    let brand = RwSignal::new(cx.d.with_untracked(|d| d.as_ref().and_then(|d| d["brand"].as_str().map(str::to_string))).filter(|b| !b.eq_ignore_ascii_case("cerq")).unwrap_or_else(|| "Agentum".into()));
+    let brand = RwSignal::new(cx.d.with_untracked(|d| d.as_ref().and_then(|d| d["brand"].as_str().map(str::to_string))).unwrap_or_else(|| "Agentum".into()));
     let ui = move || cx.d.with(|d| d.as_ref().map(|d| d["ui"].clone()).unwrap_or(json!({})));
     let ha = RwSignal::new(cx.d.with_untracked(|d| d.as_ref().and_then(|d| d["ui"]["ha_url"].as_str().map(str::to_string))).unwrap_or_default());
     let order = RwSignal::new(Vec::<&'static str>::new());

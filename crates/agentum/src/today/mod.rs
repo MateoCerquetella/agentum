@@ -27,7 +27,7 @@ pub fn routes() -> Router<App> {
         .route("/api/workspace/ask", post(ws_ask))
 }
 
-/// Background: brief at CERQ_BRIEF_AT, plan/wrap-up/week/leave-by pushes.
+/// Background: brief at AGENTUM_BRIEF_AT, plan/wrap-up/week/leave-by pushes.
 pub fn start(app: App) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;

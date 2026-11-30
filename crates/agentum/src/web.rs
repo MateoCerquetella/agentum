@@ -7,6 +7,23 @@ use axum::{http::{header, StatusCode, Uri}, response::{IntoResponse, Response}};
 #[folder = "../agentum-web/dist/"]
 struct Assets;
 
+/// The app icon's colours (scripts/icons.sh draws them into public/icons/<colour>/); teal, the
+/// default, is the set at the top of public/.
+pub const ICON_COLORS: [&str; 9] = ["teal", "violet", "blue", "pink", "orange", "amber", "lime", "red", "mono"];
+/// The icon files that follow the colour picked in Settings → Appearance.
+pub const ICON_FILES: [&str; 7] = ["agentum.svg", "favicon-16.png", "favicon-32.png", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"];
+
+/// `/icon-192.png` and the rest in the colour saved on the hub (settings ui.look.icon).
+pub async fn icon(axum::extract::State(app): axum::extract::State<crate::state::App>, uri: Uri) -> Response {
+    let file = uri.path().trim_start_matches('/');
+    let color = app.db.kv_get("settings").await.ok().flatten().and_then(|s| s["ui"]["look"]["icon"].as_str().map(str::to_string)).unwrap_or_default();
+    let path = if color != "teal" && ICON_COLORS.contains(&color.as_str()) { format!("icons/{color}/{file}") } else { file.to_string() };
+    match Assets::get(&path).or_else(|| Assets::get(file)) {
+        Some(f) => ([(header::CONTENT_TYPE, mime_guess::from_path(file).first_or_octet_stream().as_ref().to_string()), (header::CACHE_CONTROL, "no-cache".to_string())], f.data).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 pub async fn static_handler(uri: Uri, headers: axum::http::HeaderMap) -> Response {
     let path = uri.path().trim_start_matches('/');
     // The build's brotli copy of a hashed asset, for browsers that take it.

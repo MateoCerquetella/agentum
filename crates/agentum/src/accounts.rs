@@ -1,7 +1,7 @@
 //! Accounts and Google sign-in. Google's OAuth client is a "desktop app",
 //! so it only sends you back to a loopback address: after consent your
 //! browser lands on http://127.0.0.1:8765/?code=… (a page that doesn't
-//! load) and you paste that address into CERQ, which finishes the sign-in.
+//! load) and you paste that address into Agentum, which finishes the sign-in.
 //! One consent covers mail (when that account signs in to IMAP with Google)
 //! and calendars.
 use crate::{secrets, state::App, util::*};
@@ -71,7 +71,7 @@ fn b64(b: &[u8]) -> String { base64::engine::general_purpose::URL_SAFE_NO_PAD.en
 
 /// POST {email} → {url}: open it, sign in, then paste where you land.
 async fn start(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
-    if env("GOOGLE_OAUTH_CLIENT_ID").is_empty() { return Err(bad("GOOGLE_OAUTH_CLIENT_ID isn't set on the server (/etc/cerq.env).")); }
+    if env("GOOGLE_OAUTH_CLIENT_ID").is_empty() { return Err(bad("GOOGLE_OAUTH_CLIENT_ID isn't set on the server (/etc/agentum.env).")); }
     let email = s(&b, "email").trim().to_lowercase();
     let e2 = email.clone();
     let google_mail: bool = app.db.call(move |c| c.query_row("SELECT count(*) FROM email_accounts WHERE lower(imap_user)=?1 AND oauth_provider='google'", [e2], |r| r.get::<_, i64>(0))).await? > 0;

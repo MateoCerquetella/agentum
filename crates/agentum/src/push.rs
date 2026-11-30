@@ -1,8 +1,8 @@
 //! Web Push (owner: mail backend; RFC 8030 / 8291 / 8292). The browser
 //! subscribes at its vendor's push service; each message is encrypted for
-//! that browser (aes128gcm) and signed with CERQ's VAPID key, so the push
+//! that browser (aes128gcm) and signed with the hub's VAPID key, so the push
 //! service only relays bytes it can't read. The key is data/vapid.pem
-//! (imported from cerq-mail so existing subscriptions keep working); the
+//! (imported from the old mail agent so existing subscriptions keep working); the
 //! subscriptions live in kv "push.subs". Endpoints must be HTTPS on a known
 //! push service, so a subscription can't make the server call arbitrary URLs.
 use crate::{state::App, util::*};
@@ -87,7 +87,7 @@ pub fn encrypt_with(ua_public: &[u8], auth: &[u8], payload: &[u8], eph: &SecretK
 /// ES256 VAPID JWT for the endpoint's origin, valid 12 h.
 fn jwt(app: &App, endpoint: &str) -> anyhow::Result<String> {
     let u = url::Url::parse(endpoint)?;
-    let contact = std::env::var("CERQ_PUSH_CONTACT").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| "mailto:cerq@example.com".into());
+    let contact = std::env::var("AGENTUM_PUSH_CONTACT").ok().filter(|c| !c.is_empty()).unwrap_or_else(|| "mailto:agentum@example.com".into());
     let head = B64.encode(br#"{"typ":"JWT","alg":"ES256"}"#);
     let claims = B64.encode(json!({"aud": u.origin().ascii_serialization(), "exp": now_ts() + 12 * 3600, "sub": contact}).to_string());
     let signing = format!("{head}.{claims}");
@@ -118,7 +118,7 @@ async fn send(app: &App, sub: &Value, message: &Value) -> u16 {
 /// Returns (sent, removed).
 pub async fn broadcast(app: &App, message: &Value) -> (usize, usize) {
     // Dev copies of the data must not buzz the owner's real devices.
-    if std::env::var("CERQ_NO_PUSH").is_ok() { tracing::info!("push suppressed (CERQ_NO_PUSH): {}", message["title"]); return (0, 0); }
+    if std::env::var("AGENTUM_NO_PUSH").is_ok() { tracing::info!("push suppressed (AGENTUM_NO_PUSH): {}", message["title"]); return (0, 0); }
     let (mut sent, mut gone, all) = (0, vec![], subs(app).await);
     if all.is_empty() { tracing::info!("push: no device has notifications on, dropped: {}", message["title"]); return (0, 0); }
     for sub in all {
@@ -145,7 +145,7 @@ pub fn routes() -> Router<App> {
         .route("/api/push/subscribe", post(subscribe))
         .route("/api/push/unsubscribe", post(unsubscribe))
         .route("/api/push/test", post(|State(app): State<App>| async move {
-            let (sent, removed) = broadcast(&app, &json!({"title": "cerq", "body": "Mail notifications are on for this device.", "tag": "cerq-test", "url": "/?open=mail"})).await;
+            let (sent, removed) = broadcast(&app, &json!({"title": "Agentum", "body": "Mail notifications are on for this device.", "tag": "agentum-test", "url": "/?open=mail"})).await;
             Json(json!({"sent": sent, "removed": removed}))
         }))
 }

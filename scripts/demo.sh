@@ -16,10 +16,10 @@ command -v sqlite3 > /dev/null || { echo "needs sqlite3"; exit 1; }
 rm -rf "$DIR" && mkdir -p "$DIR/data"
 
 # The demo's times are local: the hub uses the same zone as this machine.
-export CERQ_TZ=${CERQ_TZ:-$(timedatectl show -p Timezone --value 2>/dev/null || readlink /etc/localtime | sed 's|.*zoneinfo/||')}
+export AGENTUM_TZ=${AGENTUM_TZ:-$(timedatectl show -p Timezone --value 2>/dev/null || readlink /etc/localtime | sed 's|.*zoneinfo/||')}
 # No pushes, no calendar writes, no model or speech server: the demo stays on this machine.
-export AGENTUM_DATA=$DIR/data AGENTUM_BIND=127.0.0.1:$PORT CERQ_NO_PUSH=1 CERQ_CALENDAR_READONLY=1 CERQ_SKIP_OUTLOOK=1 \
-  CERQ_MAIL_LLM_URL=http://127.0.0.1:9/v1 CERQ_VOICE_URL=http://127.0.0.1:9/v1 CERQ_MAIL_INTERVAL=31536000
+export AGENTUM_DATA=$DIR/data AGENTUM_BIND=127.0.0.1:$PORT AGENTUM_NO_PUSH=1 AGENTUM_CALENDAR_READONLY=1 AGENTUM_SKIP_OUTLOOK=1 \
+  AGENTUM_MAIL_LLM_URL=http://127.0.0.1:9/v1 AGENTUM_VOICE_URL=http://127.0.0.1:9/v1 AGENTUM_MAIL_INTERVAL=31536000
 DB=$DIR/data/agentum.db
 start() {
   ( cd "$DIR" && exec setsid "$BIN" >> hub.log 2>&1 ) < /dev/null > /dev/null 2>&1 &
@@ -33,7 +33,7 @@ start && kill "$(cat "$DIR/pid")" && sleep 0.5
 TOKEN=$(openssl rand -hex 32)
 { echo "DELETE FROM kv WHERE k='mail.state';"; cat scripts/demo.sql; echo "INSERT INTO auth_sessions VALUES ('$TOKEN', 'demo', unixepoch() + 30 * 86400);"; } | sqlite3 -bail "$DB"
 start
-# The mail sync first runs 15 s after the start (then yearly, see CERQ_MAIL_INTERVAL): let it find
+# The mail sync first runs 15 s after the start (then yearly, see AGENTUM_MAIL_INTERVAL): let it find
 # no usable account, then give the accounts their (fake) password so Mail shows them.
 echo "waiting for the hub's first mail sync…"
 for _ in $(seq 150); do [ "$(sqlite3 "$DB" "SELECT v LIKE '%\"runs\":[{%' FROM kv WHERE k='mail.state'")" = 1 ] && break; sleep 0.2; done

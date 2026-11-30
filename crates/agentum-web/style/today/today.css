@@ -1,4 +1,4 @@
-/* Today (morning.html's look on CERQ's tokens). Narrow panes via container queries. */
+/* Today (morning.html's look on Agentum's tokens). Narrow panes via container queries. */
 .td { container-type: inline-size; min-height: 100%; font-size: 14px; line-height: 1.55; color: var(--base); }
 .td-hero { position: relative; height: min(52vh, 460px); min-height: 300px; overflow: hidden; transition: background 1.2s; }
 .td-hero canvas { position: absolute; inset: 0; width: 100%; height: 100%; transition: opacity .35s ease; }
@@ -33,7 +33,7 @@
 .td-mts .who a, .td-as .tx small a { color: var(--primary); cursor: pointer; }
 .td-mts .who a:hover { text-decoration: underline; }
 .td .mt-pay, .td .mt-busy { --tc: var(--warm); } .td .mt-now, .td .mt-next, .td .mt-free { --tc: var(--positive); }
-.td .mt-rain, .td .mt-cold, .td .mt-mail { --tc: var(--primary); } .td .mt-heat { --tc: var(--warm); }
+.td .mt-rain, .td .mt-cold, .td .mt-mail { --tc: var(--primary); } .td .mt-code { --tc: var(--warm); } .td .mt-shipped { --tc: var(--positive); } .td .mt-wa { --tc: var(--positive); } .td .mt-heat { --tc: var(--warm); }
 .td .mt-weekend, .td .mt-holiday, .td .mt-birthday { --tc: var(--negative); }
 .td-by, .td-by2 { margin-top: 10px; font-size: 11px; color: var(--subdue); text-transform: uppercase; letter-spacing: .12em; }
 .td-by2 { margin-top: 8px; }
@@ -166,6 +166,9 @@
 .td-ib { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
 .td-ib:last-of-type { border-bottom: 0; }
 .td-ib[draggable="true"] { cursor: grab; }
+.td-ib.agent .ti small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.td-ib.agent.needs .ti { font-weight: 550; }
+.td-ib .warm { color: var(--warm); }
 .td-ib .ti { color: var(--hi); font-size: 13.5px; line-height: 1.35; min-width: 0; overflow-wrap: anywhere; text-align: left; border: 0; background: transparent; padding: 0; }
 .td-ib button.ti:hover { color: var(--primary); }
 .td-ib .ti small { display: block; color: var(--subdue); font-size: 11.5px; }

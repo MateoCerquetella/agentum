@@ -1,0 +1,40 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { chatKind, phoneOf, parseMessage } from './parse.mjs';
+
+const key = (remoteJid, extra = {}) => ({ remoteJid, id: 'ABC', fromMe: false, ...extra });
+
+test('chats: people and groups; no status, channels or broadcasts', () => {
+	assert.equal(chatKind('5491122334455@s.whatsapp.net'), 'dm');
+	assert.equal(chatKind('123456789@lid'), 'dm');
+	assert.equal(chatKind('120363000000000000@g.us'), 'group');
+	assert.equal(chatKind('status@broadcast'), null);
+	assert.equal(chatKind('120363000000000000@newsletter'), null);
+	assert.equal(phoneOf('5491122334455:12@s.whatsapp.net'), '5491122334455');
+	assert.equal(phoneOf('123456789@lid'), null);
+});
+
+test('text, captions, voice notes, disappearing messages', () => {
+	const t = parseMessage({ key: key('5491122334455@s.whatsapp.net'), pushName: 'Ana', messageTimestamp: 1795000000, message: { conversation: 'see you Thursday at 7?' } });
+	assert.deepEqual(t, { id: 'ABC', chat: '5491122334455@s.whatsapp.net', chat_kind: 'dm', ts: 1795000000, from_me: false, sender: '5491122334455@s.whatsapp.net', sender_name: 'Ana', kind: 'text', text: 'see you Thursday at 7?' });
+	const mine = parseMessage({ key: key('5491122334455@s.whatsapp.net', { fromMe: true }), messageTimestamp: { toNumber: () => 1795000100 }, message: { extendedTextMessage: { text: 'yes!' } } });
+	assert.equal(mine.from_me, true);
+	assert.equal(mine.sender, null);
+	assert.equal(mine.ts, 1795000100);
+	const voice = parseMessage({ key: key('5491122334455@s.whatsapp.net'), messageTimestamp: 1, message: { audioMessage: { seconds: 42, ptt: true } } });
+	assert.equal(voice.kind, 'audio');
+	assert.equal(voice.voice, true);
+	assert.equal(voice.seconds, 42);
+	const eph = parseMessage({ key: key('5491122334455@s.whatsapp.net'), messageTimestamp: 1, message: { ephemeralMessage: { message: { conversation: 'gone soon' } } } });
+	assert.equal(eph.text, 'gone soon');
+	const img = parseMessage({ key: key('120363000000000000@g.us', { participant: '5491100000000@s.whatsapp.net' }), messageTimestamp: 1, message: { imageMessage: { caption: 'the invoice' } } });
+	assert.equal(img.kind, 'image');
+	assert.equal(img.sender, '5491100000000@s.whatsapp.net');
+});
+
+test('reactions, receipts, edits and status updates are not kept', () => {
+	assert.equal(parseMessage({ key: key('5491122334455@s.whatsapp.net'), message: { reactionMessage: { text: '👍' } } }), null);
+	assert.equal(parseMessage({ key: key('5491122334455@s.whatsapp.net'), message: { protocolMessage: { type: 0 } } }), null);
+	assert.equal(parseMessage({ key: key('status@broadcast'), message: { conversation: 'my story' } }), null);
+	assert.equal(parseMessage({ key: key('5491122334455@s.whatsapp.net'), message: null }), null);
+});

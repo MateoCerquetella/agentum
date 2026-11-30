@@ -1,10 +1,29 @@
-/* Context plugin: the gauge under a thread's header. */
-.ctx-gauge { display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 3px 12px; min-height: 24px; border-bottom: 1px solid var(--border); font-size: 11.5px; color: var(--subdue); font-variant-numeric: tabular-nums; }
+/* Context plugin: a ring by the composer's Send button, and its popover. */
 .ctx-bar { display: block; width: 72px; height: 4px; border-radius: 99px; background: var(--hl); overflow: hidden; }
 .ctx-bar i { display: block; height: 100%; border-radius: 99px; background: var(--subdue); transition: width .3s ease; }
-.ctx-gauge.warn .ctx-bar i { background: var(--warm); }
-.ctx-gauge.bad .ctx-bar i { background: var(--negative); }
-.ctx-gauge.warn .ctx-num { color: var(--warm); }
-.ctx-gauge.bad .ctx-num { color: var(--negative); }
-.ctx-compact { height: 20px !important; padding: 0 8px !important; font-size: 11.5px !important; gap: 4px; }
-.ctx-gauge .ctx-bar { flex: none; width: 72px; min-width: 0; height: 4px; }
+
+/* After the model chip, before Send (the plugin slot sits by the paperclip). */
+.cbox-bar .ctx-ring-wrap { order: 1; position: relative; display: inline-flex; }
+.cbox-bar .send-btn { order: 2; }
+.ctx-ring.on { background: var(--hl); color: var(--text); }
+.ctx-ring svg { transform: rotate(-90deg); }
+.ctx-ring circle { fill: none; stroke-width: 2.5; }
+.ctx-track { stroke: var(--hl); }
+.ctx-fill { stroke: var(--subdue); stroke-linecap: round; transition: stroke-dashoffset .4s ease, stroke .2s; }
+.ctx-ring:hover .ctx-fill, .ctx-ring.on .ctx-fill { stroke: var(--text); }
+.ctx-ring.warn .ctx-fill { stroke: var(--warm); }
+.ctx-ring.bad .ctx-fill { stroke: var(--negative); }
+
+.ctx-back { position: fixed; inset: 0; z-index: 70; }
+.ctx-ring-wrap .ctx-pop { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 80; width: 240px; gap: 8px; padding: 12px; }
+.ctx-head { display: flex; align-items: baseline; justify-content: space-between; }
+.ctx-title { color: var(--subdue); font-size: 12px; }
+.ctx-pct { color: var(--hi); font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ctx-pop .ctx-bar { width: 100%; height: 5px; }
+.ctx-pop.warn .ctx-bar i { background: var(--warm); }
+.ctx-pop.warn .ctx-pct { color: var(--warm); }
+.ctx-pop.bad .ctx-bar i { background: var(--negative); }
+.ctx-pop.bad .ctx-pct { color: var(--negative); }
+.ctx-facts { display: flex; justify-content: space-between; gap: 8px; color: var(--subdue); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.ctx-note { margin: 0; color: var(--base); font-size: 11.5px; line-height: 1.4; }
+.ctx-compact { justify-content: center; gap: 5px; }

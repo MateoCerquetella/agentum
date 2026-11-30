@@ -1,4 +1,4 @@
-//! The price chart a market row opens, full screen (CERQ's cerq-chart.js, drawn as SVG): ranges
+//! The price chart a market row opens, full screen (drawn as SVG): ranges
 //! 1D to MAX, area or candles, linear or log, a crosshair with that day's price, and how much the
 //! price moved over the range. Prices from the hub's GET /api/chart (Yahoo Finance).
 use super::widgets::price_text;
@@ -325,7 +325,7 @@ fn Chart(item: Item) -> impl IntoView {
     let yahoo = format!("https://finance.yahoo.com/quote/{}", js_sys::encode_uri_component(&item.symbol));
     let day = item.change;
     view! {
-        <div class="cerq-chart" role="dialog" aria-modal="true" aria-label=aria>
+        <div class="agentum-chart" role="dialog" aria-modal="true" aria-label=aria>
             <div class="cc-head">
                 <div class="cc-title">
                     <h2>{move || info.with(|i| i["name"].as_str().filter(|n| !n.is_empty() && !named).map(str::to_string)).unwrap_or_else(|| title.clone())}</h2>

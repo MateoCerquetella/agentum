@@ -15,7 +15,6 @@ static ALL: &[&dyn WebPlugin] = &[
         &agentum_plugin_terminal::WEB,
         &agentum_plugin_hover_cards::WEB,
         &agentum_plugin_timestamps::WEB,
-        &agentum_plugin_sticky_prompt::WEB,
         &agentum_plugin_nudger::WEB,
         &agentum_plugin_scheduled_send::WEB,
         &agentum_plugin_side_chat::WEB,
@@ -30,6 +29,7 @@ static ALL: &[&dyn WebPlugin] = &[
         &agentum_plugin_themes::WEB,
     &agentum_plugin_dockside::WEB,
     &agentum_plugin_secrets::WEB,
+    &agentum_plugin_board::WEB,
 ];
 
 pub fn all() -> &'static [&'static dyn WebPlugin] {

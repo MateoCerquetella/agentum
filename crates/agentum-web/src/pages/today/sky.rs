@@ -23,7 +23,7 @@ pub fn scene_label(s: &str) -> &'static str {
         _ => "City",
     }
 }
-const LAST_KEY: &str = "cerq-scene-last";
+const LAST_KEY: &str = "agentum-scene-last";
 fn rnd() -> f64 {
     js_sys::Math::random()
 }
