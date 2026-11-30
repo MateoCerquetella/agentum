@@ -143,13 +143,24 @@ fn fold(events: &[EventView], known: &[agentum_proto::RateLimit]) -> Vec<Item> {
 
 /// A command's program, for the group's line: `cd x; D=y; grep …` is "grep".
 fn program(cmd: &str) -> String {
-    cmd.split(['\n', ';', '&', '|', '('])
+    // The first real program: past shell syntax ({ … }, !, [[ ]]), keywords, prefixes such as
+    // time/sudo/env, and VAR=value; a segment that only changes the shell (cd, export) is skipped.
+    const SKIP: &[&str] = &["if", "then", "do", "else", "elif", "fi", "done", "while", "until", "for", "in", "case", "esac", "time", "sudo", "nohup", "exec", "env", "command", "builtin"];
+    const SHELL_ONLY: &[&str] = &["cd", "set", "export", "unset", "source", ".", "pushd", "popd", "trap", "local", "return", "exit", "true", "false", ":"];
+    cmd.split(['\n', ';', '&', '|', '(', ')', '`'])
         .filter_map(|seg| {
-            let w = seg.split_whitespace().next()?;
-            (!matches!(w, "cd" | "set" | "export" | "then" | "do" | "else" | "fi" | "done") && !w.contains('=')).then_some(w)
+            let w = seg.split_whitespace().find(|w| {
+                matches!(*w, "[" | "[[")
+                    || !w.chars().all(|c| matches!(c, '{' | '}' | '!' | '[' | ']'))
+                    && !SKIP.contains(w)
+                    && !(w.contains('=') && !w.starts_with(['"', '\'', '/', '.']))
+            })?;
+            let w = if matches!(w, "[" | "[[") { "test" } else { w };
+            (!SHELL_ONLY.contains(&w)).then_some(w)
         })
         .next()
-        .map(|w| w.trim_matches(['"', '\'']).rsplit('/').next().unwrap_or(w).chars().take(20).collect())
+        .map(|w| w.trim_matches(['"', '\'', '{', '}', '$']).rsplit('/').next().unwrap_or(w).chars().take(20).collect::<String>())
+        .filter(|w| !w.is_empty())
         .unwrap_or_else(|| "command".into())
 }
 
