@@ -61,3 +61,8 @@
 .bb-aura-save { gap: 8px; align-items: center; }
 .bb-aura-actions { display: flex; gap: 10px; align-items: center; margin-top: 16px; border-top: 1px solid var(--border); padding-top: 12px; }
 @media (max-width: 900px) { .bb-aura { grid-template-columns: 1fr; } .bb-aura-slot-grid { grid-template-columns: repeat(3, 1fr); } .bb-aura-row > span:first-child { width: 96px; } }
+.set-icons { display: flex; flex-wrap: wrap; gap: 8px; }
+.set-icon { padding: 3px; border-radius: 13px; border: 2px solid transparent; background: none; line-height: 0; cursor: pointer; transition: transform .12s ease, border-color .12s ease; }
+.set-icon img { border-radius: 10px; display: block; }
+.set-icon:hover { transform: translateY(-1px); }
+.set-icon.on { border-color: var(--primary); }

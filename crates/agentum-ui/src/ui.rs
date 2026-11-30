@@ -7,9 +7,11 @@ use std::cell::RefCell;
 #[derive(Clone)]
 struct Toast {
     id: u64,
-    text: String,
-    bad: bool,
+    n: Notice,
     on_click: Option<Callback<()>>,
+    ms: u32,
+    hover: RwSignal<bool>,
+    expired: RwSignal<bool>,
 }
 
 #[derive(Clone)]
@@ -67,14 +69,50 @@ mod futures_channel {
     }
 }
 
+/// A notification drawn as a card: an icon in its tone, a title, a status line and a short body.
+#[derive(Clone, Default)]
+pub struct Notice {
+    pub title: String,
+    /// One short line above the title ("Done · 12s · $0.03"), in the tone's colour.
+    pub status: String,
+    pub body: String,
+    /// An [`Icon`] name; empty: the tone's.
+    pub icon: &'static str,
+    /// good, bad, warn or info (the default).
+    pub tone: &'static str,
+}
+
+fn dismiss(id: u64) {
+    TOASTS.with(|t| t.update(|v| v.retain(|x| x.id != id)));
+}
+
 fn push(text: String, bad: bool, on_click: Option<Callback<()>>) {
+    let n = Notice { title: text, tone: if bad { "bad" } else { "" }, ..Default::default() };
+    show(n, on_click, if on_click.is_some() { 8000 } else if bad { 6000 } else { 3500 });
+}
+
+fn show(n: Notice, on_click: Option<Callback<()>>, ms: u32) {
     let id = NEXT.with(|n| {
         n.set(n.get() + 1);
         n.get()
     });
-    let ms = if on_click.is_some() { 8000 } else if bad { 6000 } else { 3500 };
-    TOASTS.with(|t| t.update(|v| v.push(Toast { id, text, bad, on_click })));
-    gloo_timers::callback::Timeout::new(ms, move || TOASTS.with(|t| t.update(|v| v.retain(|x| x.id != id)))).forget();
+    let (hover, expired) = (RwSignal::new(false), RwSignal::new(false));
+    TOASTS.with(|t| t.update(|v| {
+        v.push(Toast { id, n, on_click, ms, hover, expired });
+        // Four at most: the oldest goes.
+        if v.len() > 4 {
+            v.remove(0);
+        }
+    }));
+    // A toast under the pointer waits until the pointer leaves.
+    gloo_timers::callback::Timeout::new(ms, move || if hover.get_untracked() { expired.set(true) } else { dismiss(id) }).forget();
+}
+
+/// A notification card; `f` runs on a click (and closes it).
+pub fn notice(n: Notice, f: Option<Box<dyn Fn() + Send + Sync>>) {
+    haptic(if n.tone == "bad" { "error" } else { "success" });
+    let ms = if n.body.is_empty() { 6000 } else { 9000 };
+    show(n, f.map(|f| Callback::new(move |_| f())), ms);
 }
 
 /// A short message at the bottom of the screen.
@@ -138,18 +176,34 @@ pub fn UiLayer() -> impl IntoView {
         {ctx_menu}
         <div class="toasts">
             <For each=move || toasts.get() key=|t| t.id let:t>
-                {match t.on_click {
-                    Some(cb) => {
-                        let id = t.id;
-                        view! {
-                            <button type="button" class=if t.bad { "toast bad" } else { "toast" } on:click=move |_| {
-                                cb.run(());
-                                toasts.update(|v| v.retain(|x| x.id != id));
-                            }>{t.text.clone()}</button>
-                        }.into_any()
+                {
+                    let Toast { id, n, on_click, ms, hover, expired } = t;
+                    let tone = if n.tone.is_empty() { "info" } else { n.tone };
+                    let icon = match (n.icon, tone) {
+                        ("", "good") => "check-circle",
+                        ("", "bad") => "alert",
+                        ("", "warn") => "bell",
+                        ("", _) => "check",
+                        (i, _) => i,
+                    };
+                    let card = !n.body.is_empty() || !n.status.is_empty();
+                    let class = format!("toast t-{tone}{}{}", if card { " card" } else { "" }, if on_click.is_some() { " link" } else { "" });
+                    view! {
+                        <div class=class role="status" style=format!("--toast-ms:{ms}ms")
+                            on:mouseenter=move |_| hover.set(true)
+                            on:mouseleave=move |_| { hover.set(false); if expired.get_untracked() { dismiss(id) } }
+                            on:click=move |_| if let Some(cb) = on_click { cb.run(()); dismiss(id) }>
+                            <span class="toast-ic"><Icon name=icon size=if card { 16 } else { 14 }/></span>
+                            <div class="toast-tx">
+                                {(!n.status.is_empty()).then(|| view! { <div class="toast-st">{n.status.clone()}</div> })}
+                                <div class="toast-t">{n.title.clone()}</div>
+                                {(!n.body.is_empty()).then(|| view! { <div class="toast-b">{n.body.clone()}</div> })}
+                            </div>
+                            <button type="button" class="toast-x" aria-label="Dismiss" on:click=move |e| { e.stop_propagation(); dismiss(id) }><Icon name="x" size=12/></button>
+                            <i class="toast-bar"/>
+                        </div>
                     }
-                    None => view! { <div class=if t.bad { "toast bad" } else { "toast" }>{t.text.clone()}</div> }.into_any(),
-                }}
+                }
             </For>
         </div>
         {move || dialog.get().map(|d| view! {

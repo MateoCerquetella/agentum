@@ -99,6 +99,12 @@ pub mod hub {
         fn publish(&self, payload: Value);
         /// A push notification to your devices (and a toast in open pages).
         async fn notify(&self, title: &str, body: &str, url: &str);
+        /// The same, with a kind (`ask`, `done`, `failed`, or `info`) and a short status line
+        /// ("Done · 12s · $0.03") that open pages draw as a card's icon and colour.
+        async fn notify_as(&self, kind: &str, status: &str, title: &str, body: &str, url: &str) {
+            let _ = (kind, status);
+            self.notify(title, body, url).await
+        }
         /// The hub's HTTP client (for plugins that call outside services).
         fn http(&self) -> Option<Value> {
             None

@@ -145,9 +145,12 @@ pub async fn look(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Val
     // Glance, Studio, or a look a plugin adds (the web app only adopts ids it knows).
     let theme = body["theme"].as_str().filter(|t| (1..=32).contains(&t.len()) && t.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')).ok_or_else(|| bad("theme is a look's id, like glance or studio"))?;
     let mode = body["mode"].as_str().filter(|m| ["system", "light", "dark"].contains(m)).ok_or_else(|| bad("mode is system, light or dark"))?;
+    // The app icon's colour (web.rs serves it); an old page that doesn't send one keeps it.
+    let icon = body["icon"].as_str().filter(|c| crate::web::ICON_COLORS.contains(c));
     let mut st = app.db.kv_get("settings").await?.unwrap_or(json!({"env": {}, "ui": {}}));
     if !st["ui"].is_object() { st["ui"] = json!({}); }
-    st["ui"]["look"] = json!({"theme": theme, "mode": mode});
+    let icon = icon.map(str::to_string).or_else(|| st["ui"]["look"]["icon"].as_str().map(str::to_string)).unwrap_or_else(|| "teal".into());
+    st["ui"]["look"] = json!({"theme": theme, "mode": mode, "icon": icon});
     app.db.kv_set("settings", &st).await?;
     app.emit(json!({"kind": "settings"}));
     Ok(Json(json!({"ok": true})))

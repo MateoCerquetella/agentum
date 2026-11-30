@@ -25,6 +25,20 @@ pub fn Appearance() -> impl IntoView {
             </div>
             <ModeSwitch labels=true/>
             <div class="small subdue">"Saved on this device, and a new device starts with it. Every page follows. System follows your device’s light or dark mode."</div>
+            <div class="col" style="gap:8px;margin-top:8px">
+                <span class="hi">"App icon"</span>
+                <div class="set-icons" role="radiogroup" aria-label="App icon colour">
+                    {theme::ICONS.iter().map(|&(k, name)| {
+                        let on = move || { look.track(); theme::icon() == k };
+                        view! {
+                            <button type="button" role="radio" title=name aria-label=name aria-checked=move || on().to_string() class=move || if on() { "set-icon on" } else { "set-icon" } on:click=move |_| theme::set_icon(k)>
+                                <img src=format!("/icons/{k}/icon-192.png") alt="" width="40" height="40"/>
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+                <div class="small subdue">"The tab’s icon and the installed app’s. A phone takes the new one the next time the app updates; on iPhone, add it to the Home Screen again."</div>
+            </div>
         </div>
     }
 }

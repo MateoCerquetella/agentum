@@ -133,6 +133,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         .merge(code::routes())
         .merge(plugins::routes());
 
+    let api = web::ICON_FILES.iter().fold(api, |r, f| r.route(&format!("/{f}"), get(web::icon)));
     let router = api
         .fallback(web::static_handler)
         .layer(axum::middleware::from_fn_with_state(app.clone(), auth::guard))

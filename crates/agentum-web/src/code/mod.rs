@@ -997,11 +997,6 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
                     {crate::plugins::composer_actions(cx.clone())}
                     <span class="grow pk-dim">{move || summary.get().map(|s| if s.queued > 0 { format!("{} queued", s.queued) } else { String::new() })}</span>
                     <ModelChip machine=machine agent=agent model=model effort=effort lock_agent=true up=true/>
-                    <Show when=busy>
-                        <button class="cbox-icon steer-btn" title="Steer: into the running turn now (⌥⏎)" disabled=empty on:click=move |_| send.run(SendBody { mode: SendMode::Steer, ..Default::default() })>
-                            <Icon name="bolt" size=15/>
-                        </button>
-                    </Show>
                     // While the agent works and there's nothing to send, the button stops the turn (as BB's).
                     {move || if busy() && empty() {
                         view! {

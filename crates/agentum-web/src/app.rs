@@ -153,16 +153,23 @@ fn Shell() -> impl IntoView {
                 Some("mail") | Some("today") => load_counts(),
                 // A plugin's notification (HubCtx::notify), in every open page.
                 Some("toast") => {
-                    let (title, body) = (payload["title"].as_str().unwrap_or(""), payload["body"].as_str().unwrap_or(""));
-                    let text = if body.is_empty() { title.to_string() } else { format!("{title}: {body}") };
-                    match payload["url"].as_str().filter(|u| u.starts_with('/')).map(str::to_string) {
-                        Some(url) => agentum_ui::ui::toast_action(text, move || {
+                    let s = |k: &str| payload[k].as_str().unwrap_or("").to_string();
+                    // The kind (hub's notify_as) picks the card's icon and colour.
+                    let (icon, tone) = match payload["tone"].as_str().unwrap_or("") {
+                        "ask" => ("bell", "warn"),
+                        "done" => ("check-circle", "good"),
+                        "failed" => ("alert", "bad"),
+                        _ => ("bell", "info"),
+                    };
+                    let n = agentum_ui::ui::Notice { title: s("title"), status: s("status"), body: s("body"), icon, tone };
+                    let open = payload["url"].as_str().filter(|u| u.starts_with('/')).map(str::to_string).map(|url| {
+                        Box::new(move || {
                             let (page, q) = url.trim_start_matches('/').split_once('?').unwrap_or((url.trim_start_matches('/'), ""));
                             let params: Vec<(&str, &str)> = q.split('&').filter_map(|kv| kv.split_once('=')).collect();
                             navigate(page, Where::Replace, &params);
-                        }),
-                        None => toast(text),
-                    }
+                        }) as Box<dyn Fn() + Send + Sync>
+                    });
+                    agentum_ui::ui::notice(n, open);
                 }
                 _ => {}
             }

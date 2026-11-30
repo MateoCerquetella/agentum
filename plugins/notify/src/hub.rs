@@ -14,6 +14,16 @@ fn name(t: &ThreadSummary) -> String {
     if t.title.is_empty() { "A thread".into() } else { t.title.chars().take(80).collect() }
 }
 
+/// 42s, 2m 05s, 1h 03m.
+fn took(ms: u64) -> String {
+    let s = ms / 1000;
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
+    }
+}
+
 async fn quiet_now(cx: &Ctx) -> bool {
     let (from, to) = (cx.setting("quiet_from").await, cx.setting("quiet_to").await);
     let now = chrono::Local::now();
@@ -28,25 +38,21 @@ impl HubPlugin for Plugin {
 
     async fn on_event(&self, cx: &Ctx, t: &ThreadSummary, e: &Event) {
         // `sound`: which one open pages play (web.rs): needs you, done, failed.
-        let (title, body, sound) = match &e.kind {
+        // The thread's name is the title; the status ("Done · 2m 05s · $0.03") a line of its own.
+        let (status, body, sound) = match &e.kind {
             EventKind::Ask { kind, title, .. } if cx.setting("on_ask").await != false => {
-                let what = if *kind == AskKind::Permission { "asks permission" } else { "has a question" };
-                (format!("{} {what}", name(t)), title.clone(), "ask")
+                let what = if *kind == AskKind::Permission { "Asks permission" } else { "Has a question" };
+                (what.to_string(), title.clone(), "ask")
             }
             EventKind::TurnDone { stop, duration_ms, cost_usd, .. } if *stop != StopReason::Interrupted && cx.setting("on_done").await != false => {
-                let head = if *stop == StopReason::End { "Done" } else { "Failed" };
-                let mut facts = vec![];
+                let mut facts = vec![if *stop == StopReason::End { "Done".to_string() } else { "Failed".to_string() }];
                 if *duration_ms >= 1000 {
-                    facts.push(format!("{}s", duration_ms / 1000));
+                    facts.push(took(*duration_ms));
                 }
                 if let Some(c) = cost_usd.filter(|c| *c > 0.0) {
                     facts.push(if c < 0.1 { format!("${c:.3}") } else { format!("${c:.2}") });
                 }
-                let mut body: String = t.preview.chars().take(160).collect();
-                if !facts.is_empty() {
-                    body = if body.is_empty() { facts.join(" · ") } else { format!("{body} ({})", facts.join(" · ")) };
-                }
-                (format!("{head}: {}", name(t)), body, if *stop == StopReason::End { "done" } else { "failed" })
+                (facts.join(" · "), t.preview.chars().take(160).collect(), if *stop == StopReason::End { "done" } else { "failed" })
             }
             _ => return,
         };
@@ -54,14 +60,14 @@ impl HubPlugin for Plugin {
             return;
         }
         cx.publish(json!({ "sound": sound, "thread": t.id }));
-        cx.notify(&title, &body, &format!("/code?thread={}", t.id)).await;
+        cx.notify_as(sound, &status, &name(t), &body, &format!("/code?thread={}", t.id)).await;
     }
 
     async fn rpc(&self, cx: &Ctx, method: &str, _input: Value) -> Result<Value, String> {
         match method {
             "test" => {
                 cx.publish(json!({ "sound": "done", "thread": "" }));
-                cx.notify("Agentum", "Notifications work: this is how a thread will reach you.", "/code").await;
+                cx.notify_as("done", "Done · 42s", "A test from Agentum", "Notifications work: this is how a thread will reach you.", "/code").await;
                 Ok(json!({ "ok": true, "quiet": quiet_now(cx).await }))
             }
             _ => Err(format!("no method {method}")),

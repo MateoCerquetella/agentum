@@ -53,7 +53,7 @@ async fn tick(cx: &Ctx) {
             Ok(()) => {}
             Err(e) => match retry(s.clone(), e.clone(), now()) {
                 Some(r) => again.push(r),
-                None => cx.notify("A scheduled message wasn't sent", &format!("{e}: “{}”", s.text.chars().take(80).collect::<String>()), &format!("/code?thread={thread}")).await,
+                None => cx.notify_as("failed", "Not sent", "A scheduled message wasn't sent", &format!("{e}: “{}”", s.text.chars().take(80).collect::<String>()), &format!("/code?thread={thread}")).await,
             },
         }
         cx.publish(json!({ "thread": thread }));
