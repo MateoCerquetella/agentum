@@ -185,7 +185,8 @@ button.dk-init:hover, button.dk-init[aria-expanded="true"] { transform: scale(1.
 
 /* Dockside's two-line cards need room: the sidebar is 280px in every look (drag its edge to change). */
 .sidebar:not(.collapsed) { width: 280px; }
-@media (max-width: 760px) { .sidebar:not(.collapsed) { width: 86vw; } }
+/* `.shell` outranks the look's own `html[data-theme="studio"] .sidebar` width. */
+@media (max-width: 760px) { .shell .sidebar:not(.collapsed) { width: 86vw; } }
 .dk-right { width: auto; min-width: 34px; max-width: 84px; }
 .dk-l2 > span:not(.dk-branch) { flex: none; }
 .pane-head .title { flex: 0 1 auto; max-width: 70%; }

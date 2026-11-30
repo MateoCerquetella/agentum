@@ -116,10 +116,16 @@ fn Shell() -> impl IntoView {
     });
 
     agentum_ui::on_window(leptos::ev::popstate, move |_| {
+        mobile_open.set(false);
         let (l, r) = read_url();
         left.set(l);
         right.set(r);
         nav::refresh();
+    });
+    // Turned sideways or widened: the drawer is desktop furniture again.
+    agentum_ui::on_window(leptos::ev::resize, move |_| {
+        let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
+        if !narrow { mobile_open.set(false); }
     });
 
     let load_settings = move || {
@@ -193,6 +199,10 @@ fn Shell() -> impl IntoView {
             store::set("cerq.sidebar.hidden", if hidden.get_untracked() { "1" } else { "" });
             return;
         }
+        if k == "escape" && mobile_open.get_untracked() {
+            mobile_open.set(false);
+            return;
+        }
         let in_field = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()).is_some_and(|el| el.closest("input,textarea,select,[contenteditable]").ok().flatten().is_some());
         if in_field {
             return;
@@ -252,7 +262,7 @@ fn Shell() -> impl IntoView {
             <section class="pane" data-side=if p == Pane::Left { "left" } else { "right" }
                 style=move || if right.get().is_some() && maxed.get().is_none() { format!("flex:{}", if p == Pane::Left { ratio.get() } else { 1.0 - ratio.get() }) } else { String::new() }>
                 <header class="pane-head">
-                    <button class="icon-btn mobile-bar" aria-label="Menu" on:click=move |_| mobile_open.set(true)><Icon name="menu"/></button>
+                    <button class="icon-btn mobile-bar" aria-label="Menu" on:click=move |_| { collapsed.set(false); mobile_open.set(true); }><Icon name="menu"/></button>
                     {(p == Pane::Left).then(|| view! {
                         <Show when=move || hidden.get()>
                             <button class="icon-btn side-toggle" title="Show the sidebar (⌘B)"
@@ -344,10 +354,11 @@ fn Shell() -> impl IntoView {
                         on:pointerdown=drag_side on:dblclick=move |_| { side_w.set(0); store::remove("cerq.sidebar.w") }/>
                 </Show>
                 <div class="brand">
-                    <button class="icon-btn" aria-label="Narrow the sidebar" on:click=move |_| {
+                    <button class="icon-btn" aria-label=move || if mobile_open.get() { "Close the sidebar" } else { "Narrow the sidebar" } on:click=move |_| {
+                        if mobile_open.get_untracked() { mobile_open.set(false); return; }
                         collapsed.update(|c| *c = !*c);
                         store::set("cerq.sidebar", if collapsed.get_untracked() { "collapsed" } else { "" })
-                    }><Icon name="menu"/></button>
+                    }><Icon name=Signal::derive(move || if mobile_open.get() { "x".to_string() } else { "menu".to_string() })/></button>
                     <Show when=move || !collapsed.get()><img src="/icon-192.png" alt=""/>" "{move || brand.get()}</Show>
                 </div>
                 <crate::side::SideSwitch side=side collapsed=collapsed on_set=Callback::new(move |s: Side| {
