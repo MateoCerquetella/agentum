@@ -65,9 +65,6 @@
 .thread-strip:not(:empty) { padding: 6px 14px; border-bottom: 1px solid var(--border); }
 .thread-strip > * { margin: 0 !important; border: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; background: transparent !important; flex: none; max-width: 100%; }
 .thread-strip > :first-child:only-child { flex: 1; }
-/* Nudger in the strip: in the row at its right end (not hanging below it, where the strip's edge cut it off). */
-.thread-strip > .nudger-anchor { position: static; height: auto; flex: none; margin-left: auto !important; }
-.thread-strip .nudger-bar { position: relative; top: 0; right: 0; }
 .code-composer { padding: 6px 16px 14px; max-width: 900px; width: 100%; margin: 0 auto; }
 .goal-card { margin-bottom: 6px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; }
 .goal-card > summary { cursor: pointer; font-weight: 600; }
