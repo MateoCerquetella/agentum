@@ -694,7 +694,6 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                 </Show>
                 <div class="dk-head"><span>{move || if dock_on() { "Projects" } else { "Threads" }}</span>
                     <span class="dk-count">{move || ov.with(|o| o.as_ref().map(|o| group(&o.threads, now.get(), "").projects.len()).unwrap_or(0))}</span>
-                    <span class="dk-machines" title="Machines online">{move || ov.with(|o| o.as_ref().map(|o| format!("{}/{} machines", o.machines.iter().filter(|m| m.online).count(), o.machines.len())).unwrap_or_default())}</span>
                 </div>
                 <div class="dk-scroll"
                     on:pointerdown=move |e| press.set_value((e.button() == 0).then(|| hit_thread(&e).map(|id| (id, e.client_x(), e.client_y()))).flatten())

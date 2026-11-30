@@ -205,7 +205,6 @@ html[data-theme="studio"] .side-mail-acct:hover, html[data-theme="studio"] .side
 .sidebar.collapsed .side-find { flex-direction: column; gap: 2px; }
 .sidebar.collapsed .side-find .nav-search { justify-content: center; }
 .sidebar.collapsed .side-new { width: 36px; }
-.dk-machines { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; }
 
 /* The Secretary: a bot row (avatar, name, one muted line), not a card. */
 .side-bot-face { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 99px; background: color-mix(in oklch, var(--primary) 14%, transparent); color: var(--primary); transition: transform .3s ease-out; }
@@ -226,8 +225,15 @@ html[data-theme="studio"] .side-new { background: var(--primary); color: var(--p
 /* Section labels: "Bots" in the factory, 13px, sentence case. */
 html[data-theme="studio"] :is(.dk-head, .dock-chats-head) { margin: 16px 0 4px; padding: 0 10px; height: auto; font-size: 13px; line-height: 19.5px; font-weight: 500; letter-spacing: inherit; text-transform: none; color: var(--muted-foreground); }
 html[data-theme="studio"] .dk-shelf-h { padding: 2px 10px 4px; font-size: 13px; color: var(--muted-foreground); }
-html[data-theme="studio"] :is(.dk-count, .dock-chats-head .dock-count) { display: inline-grid; place-items: center; height: 20px; min-width: 20px; padding: 0 6px; border-radius: 99px; background: color-mix(in oklch, var(--foreground) 8%, transparent); color: var(--muted-foreground); font-size: 11px; font-weight: 500; opacity: 1; }
-html[data-theme="studio"] .dk-machines { padding: 0; font-size: 12px; color: var(--muted-foreground); }
+/* Counts read like the rows' times (12px, muted, tabular), and a project's count and arrow end on the
+   same edge as its rows' times and icons: the + takes the count's place on hover instead of a column. */
+html[data-theme="studio"] :is(.dk-count, .dock-chats-head .dock-count) { font-size: 12px; font-weight: 400; color: var(--muted-foreground); font-variant-numeric: tabular-nums; opacity: 1; }
+html[data-theme="studio"] .dk-chev { color: var(--muted-foreground); }
+@media (hover: hover) {
+  .dk-proj-h { position: relative; }
+  .dk-proj-new { position: absolute; top: 50%; right: 28px; transform: translateY(-50%); }
+  .dk-proj-h:hover .dk-proj-btn .dk-count { visibility: hidden; }
+}
 html[data-theme="studio"] .dk-scroll { padding: 0 0 10px; }
 /* Projects and threads: the factory's rows (rounded-xl, 14px over 13px), raised when picked. */
 html[data-theme="studio"] .dk-proj-btn { height: 34px; gap: 10px; padding: 0 10px; border-radius: 12px; color: var(--foreground); }
