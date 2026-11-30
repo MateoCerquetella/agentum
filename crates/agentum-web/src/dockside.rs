@@ -211,20 +211,91 @@ fn StatusMark(mark: Mark, #[prop(into)] id: String, #[prop(optional)] dot: bool)
     }
 }
 
-/// Dockside's automatic project badge colours (FNV-1a of the project), with the text colour that
-/// reads best on each.
+/// Project badge colours, with the text colour that reads best on each.
+const PALETTE: [(&str, &str); 14] = [
+    ("#2563EB", "#FFFFFF"), ("#7C3AED", "#FFFFFF"), ("#C026D3", "#FFFFFF"), ("#DB2777", "#FFFFFF"),
+    ("#DC2626", "#FFFFFF"), ("#EA580C", "#000000"), ("#CA8A04", "#000000"), ("#16A34A", "#000000"),
+    ("#059669", "#000000"), ("#0891B2", "#000000"), ("#0284C7", "#000000"), ("#4F46E5", "#FFFFFF"),
+    ("#475569", "#FFFFFF"), ("#E5E7EB", "#000000"),
+];
+
+thread_local! {
+    /// The colours picked per project path (hub settings ui.project_colors).
+    static PICKED: RwSignal<Value> = agentum_ui::global(Value::Null);
+}
+/// app.rs hands over the hub's settings.
+pub fn set_project_colors(v: &Value) {
+    PICKED.with(|p| p.set(v.clone()));
+}
+
+/// The project's badge colours: the one you picked, else Dockside's automatic one (FNV-1a of the
+/// path; the first 12).
 fn badge_colors(project: &str) -> (&'static str, &'static str) {
-    const PALETTE: [(&str, &str); 12] = [
-        ("#2563EB", "#FFFFFF"), ("#7C3AED", "#FFFFFF"), ("#C026D3", "#FFFFFF"), ("#DB2777", "#FFFFFF"),
-        ("#DC2626", "#FFFFFF"), ("#EA580C", "#000000"), ("#CA8A04", "#000000"), ("#16A34A", "#000000"),
-        ("#059669", "#000000"), ("#0891B2", "#000000"), ("#0284C7", "#000000"), ("#4F46E5", "#FFFFFF"),
-    ];
+    let picked = PICKED.with(|p| p.with(|v| v[project].as_str().and_then(|c| PALETTE.iter().find(|x| x.0.eq_ignore_ascii_case(c)).copied())));
+    if let Some(c) = picked {
+        return c;
+    }
     let mut h: u32 = 0x811c9dc5;
     for c in project.encode_utf16() {
         h ^= c as u32;
         h = h.wrapping_mul(0x01000193);
     }
-    PALETTE[h as usize % PALETTE.len()]
+    PALETTE[h as usize % 12]
+}
+
+fn pick_color(path: String, color: &str) {
+    let body = json!({"path": path, "color": color});
+    // Shown at once; the hub tells every page (settings event).
+    PICKED.with(|p| p.update(|v| {
+        if !v.is_object() {
+            *v = json!({});
+        }
+        if color.is_empty() { v.as_object_mut().map(|o| o.remove(&path)); } else { v[&path] = json!(color); }
+    }));
+    spawn_local(async move {
+        if let Err(e) = api_put::<Value>("/settings/project-color", &body).await {
+            toast_bad(e.message);
+        }
+    });
+}
+
+/// The badge: click it for the colours.
+#[component]
+fn Badge(path: String, letter: String) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let p = path.clone();
+    let style = move || { PICKED.with(|s| s.track()); let (bg, fg) = badge_colors(&p); format!("background:{bg};color:{fg}") };
+    let root = NodeRef::<leptos::html::Span>::new();
+    agentum_ui::on_window(leptos::ev::mousedown, move |e| {
+        use wasm_bindgen::JsCast;
+        let inside = match (root.get_untracked(), e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok())) {
+            (Some(r), Some(t)) => r.contains(Some(&t)),
+            _ => false,
+        };
+        if !inside && open.get_untracked() {
+            open.set(false);
+        }
+    });
+    view! {
+        <span class="dk-badge" node_ref=root>
+            <button type="button" class="dk-init" style=style title="Project colour" aria-label="Project colour" aria-expanded=move || open.get().to_string()
+                on:click=move |e| { e.stop_propagation(); open.update(|o| *o = !*o) }>{letter}</button>
+            <Show when=move || open.get()>
+                <div class="dk-colors pk-pop" role="menu">
+                    {PALETTE.iter().map(|&(bg, _)| {
+                        let path = path.clone();
+                        let p2 = path.clone();
+                        let on = move || PICKED.with(|s| s.with(|v| v[&p2].as_str().is_some_and(|c| c.eq_ignore_ascii_case(bg))));
+                        view! {
+                            <button type="button" class=move || if on() { "dk-sw on" } else { "dk-sw" } style=format!("background:{bg}") title=bg
+                                on:click=move |_| { pick_color(path.clone(), bg); open.set(false) }/>
+                        }
+                    }).collect_view()}
+                    <button type="button" class="dk-sw-auto" on:click={ let path = path.clone(); move |_| { pick_color(path.clone(), ""); open.set(false) } }>"Automatic"</button>
+                </div>
+            </Show>
+        </span>
+    }
 }
 
 fn menu_for(t: &ThreadSummary) -> Vec<PaneAction> {
@@ -404,14 +475,13 @@ fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Sign
     let home = overview().with_untracked(|o| o.as_ref().and_then(|o| o.machines.iter().find(|m| m.id == machine).map(|m| m.home == path)).unwrap_or(false));
     let name = if home { format!("No project · {machine}") } else { name };
     let (p2, m2) = (path.clone(), machine.clone());
-    let badge = { let (bg, fg) = badge_colors(&path); format!("background:{bg};color:{fg}") };
     let letter = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "•".into());
     view! {
         <section class="dk-proj">
             <div class="dk-proj-h">
+                <Badge path=path.clone() letter=letter/>
                 <button class="dk-proj-btn" aria-expanded=move || open.get().to_string() title=path.clone()
                     on:click=move |_| { open.update(|o| *o = !*o); agentum_ui::store::set(&key, if open.get_untracked() { "" } else { "1" }) }>
-                    <span class="dk-init" style=badge>{letter}</span>
                     <span class="dk-proj-name">{name.clone()}</span>
                     <span class="dk-count">{n}</span>
                     <Icon name="chevron" size=12 class=Signal::derive(move || if open.get() || force { "dk-chev open".to_string() } else { "dk-chev".to_string() })/>

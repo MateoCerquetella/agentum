@@ -127,6 +127,7 @@ fn Shell() -> impl IntoView {
             if let Ok(d) = api_get::<Value>("/settings").await {
                 brand.set(d["brand"].as_str().filter(|b| !b.is_empty() && !b.eq_ignore_ascii_case("cerq")).unwrap_or("Agentum").to_string());
                 theme::adopt_look(&d["ui"]["look"]);
+                crate::dockside::set_project_colors(&d["ui"]["project_colors"]);
                 ui_prefs.set(d["ui"].clone());
             }
         });

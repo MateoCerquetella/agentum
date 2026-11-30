@@ -139,6 +139,24 @@ pub async fn sidebar(State(app): State<App>, Json(body): Json<Value>) -> R<Json<
     Ok(Json(json!({"ok": true, "order": order})))
 }
 
+/// A project's badge colour in the Agents sidebar ({path, color: "#RRGGBB"}; empty: automatic),
+/// for every device.
+pub async fn project_color(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {
+    let path = body["path"].as_str().filter(|p| (1..=1024).contains(&p.len())).ok_or_else(|| bad("path is the project's folder"))?;
+    let color = body["color"].as_str().unwrap_or("");
+    if !color.is_empty() && !(color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit())) {
+        return Err(bad("color is #RRGGBB, or empty for automatic"));
+    }
+    let mut st = app.db.kv_get("settings").await?.unwrap_or(json!({"env": {}, "ui": {}}));
+    if !st["ui"].is_object() { st["ui"] = json!({}); }
+    if !st["ui"]["project_colors"].is_object() { st["ui"]["project_colors"] = json!({}); }
+    let m = st["ui"]["project_colors"].as_object_mut().expect("an object");
+    if color.is_empty() { m.remove(path); } else { m.insert(path.to_string(), json!(color)); }
+    app.db.kv_set("settings", &st).await?;
+    app.emit(json!({"kind": "settings"}));
+    Ok(Json(json!({"ok": true})))
+}
+
 /// The look (Glance or Studio) and System / Light / Dark, for every device: a new browser starts
 /// in it. A device that picks again changes it everywhere.
 pub async fn look(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {

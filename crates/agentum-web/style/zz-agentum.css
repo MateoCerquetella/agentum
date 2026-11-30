@@ -93,9 +93,19 @@
 .dk-empty { padding: 20px 8px; text-align: center; color: var(--subdue); font-size: 12px; }
 .dk-proj { margin-top: 6px; }
 .dk-proj:first-child { margin-top: 0; }
-.dk-proj-h { display: flex; align-items: center; }
-.dk-proj-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--text); text-align: left; }
-.dk-proj-btn:hover { background: var(--hl); }
+.dk-proj-h { display: flex; align-items: center; border-radius: 7px; padding-left: 6px; }
+.dk-proj-h:hover { background: var(--hl); }
+.dk-proj-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 6px 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--text); text-align: left; }
+/* The badge: click it for the project's colour. */
+.dk-badge { position: relative; display: flex; }
+button.dk-init { padding: 0; font-family: inherit; cursor: pointer; transition: transform .12s ease, box-shadow .12s ease; }
+button.dk-init:hover, button.dk-init[aria-expanded="true"] { transform: scale(1.12); box-shadow: 0 0 0 2px var(--hl), 0 0 0 3px var(--base); }
+.dk-colors { position: absolute; top: calc(100% + 6px); left: -4px; z-index: 50; display: grid; grid-template-columns: repeat(7, 22px); gap: 6px; padding: 10px; width: max-content; }
+.dk-sw { width: 22px; height: 22px; padding: 0; border-radius: 6px; border: 1px solid rgb(0 0 0 / .18); cursor: pointer; transition: transform .1s ease; }
+.dk-sw:hover { transform: scale(1.12); }
+.dk-sw.on { box-shadow: 0 0 0 2px var(--hl), 0 0 0 4px var(--primary); }
+.dk-sw-auto { grid-column: 1 / -1; height: 26px; margin-top: 2px; border: 1px solid var(--border); border-radius: 6px; background: none; color: var(--base); font: inherit; font-size: 12px; cursor: pointer; }
+.dk-sw-auto:hover { color: var(--hi); border-color: var(--border-strong); }
 .dk-init { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; border: 1px solid rgb(0 0 0 / .15); box-shadow: 0 1px 2px rgb(0 0 0 / .05); background: var(--hl); color: var(--hi); font-size: 10.5px; font-weight: 600; text-transform: uppercase; }
 
 /* Dockside 0.1.8's status marks and its default palette. */
