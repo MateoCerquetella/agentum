@@ -45,6 +45,7 @@
 .send-btn { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 999px; border: 0; background: var(--hi); color: var(--bg); }
 .send-btn:disabled { opacity: .3; cursor: default; }
 .send-btn:not(:disabled):hover { background: var(--primary); color: var(--on-primary, #fff); }
+.send-btn.stop:hover { background: var(--negative); color: #fff; }
 .cbox-foot { display: flex; align-items: center; gap: 2px; padding: 6px 6px 0; min-width: 0; flex-wrap: wrap; }
 .pk-quiet { color: var(--subdue); }
 
