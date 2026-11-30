@@ -46,3 +46,9 @@ html, body { overscroll-behavior-y: none; }
   /* Pop-ups fit the screen. */
   .pick-pop, .ucard-pop { max-width: calc(100vw - 16px); }
 }
+
+/* The drawer is the screen on a phone: the scrim takes its colour too, so no grey band peeks
+   above or below it while it is open. */
+@media (max-width: 480px) {
+  .scrim { background: var(--sidebar); }
+}
