@@ -57,7 +57,8 @@ pub fn apply_saved() {
         let mobile = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
         let source = if mobile { doc.query_selector(".sidebar").ok().flatten() } else { None }.or_else(|| doc.query_selector("body").ok().flatten());
         if let Some(bg) = source.and_then(|el| web_sys::window().and_then(|w| w.get_computed_style(&el).ok().flatten())).and_then(|s| s.get_property_value("background-color").ok()).filter(|c| !c.is_empty() && c != "rgba(0, 0, 0, 0)") {
-            let _ = meta.set_attribute("content", &bg);
+            // theme-color wants an sRGB colour; Studio's tokens are oklch, which some browsers ignore.
+            let _ = meta.set_attribute("content", &crate::pages::mail::lib::rgb_of(&bg));
         }
     }
     // The tab's icon and the one iOS takes for the home screen, in the picked colour (the hub
