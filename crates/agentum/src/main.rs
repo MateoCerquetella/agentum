@@ -109,6 +109,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         .route("/api/settings/sidebar", axum::routing::put(settings::sidebar))
         .route("/api/settings/look", axum::routing::put(settings::look))
         .route("/api/settings/project-color", axum::routing::put(settings::project_color))
+        .route("/api/settings/project-order", axum::routing::put(settings::project_order))
         .route("/api/settings/geocode", get(settings::geocode))
         .route("/api/settings/test-model", post(settings::test_model))
         .route("/api/dashboard", get(widgets::get_dashboard))

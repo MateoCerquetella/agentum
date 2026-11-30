@@ -91,8 +91,13 @@
 .dk-count { font-variant-numeric: tabular-nums; color: var(--subdue); font-size: 11px; font-weight: 400; }
 .dk-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px 10px; }
 .dk-empty { padding: 20px 8px; text-align: center; color: var(--subdue); font-size: 12px; }
-.dk-proj { margin-top: 6px; }
+.dk-proj { margin-top: 6px; position: relative; }
 .dk-proj:first-child { margin-top: 0; }
+/* Dragging a project: it fades, and a line shows where it lands. */
+.dk-proj.dragging { opacity: .4; }
+.dk-proj.drop-before::before, .dk-proj.drop-after::after { content: ""; position: absolute; left: 4px; right: 4px; height: 2px; border-radius: 2px; background: var(--primary); pointer-events: none; }
+.dk-proj.drop-before::before { top: -4px; }
+.dk-proj.drop-after::after { bottom: -4px; }
 .dk-proj-h { display: flex; align-items: center; border-radius: 7px; padding-left: 6px; }
 .dk-proj-h:hover { background: var(--hl); }
 .dk-proj-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 6px 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--text); text-align: left; }

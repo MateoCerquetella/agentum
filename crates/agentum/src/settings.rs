@@ -139,6 +139,19 @@ pub async fn sidebar(State(app): State<App>, Json(body): Json<Value>) -> R<Json<
     Ok(Json(json!({"ok": true, "order": order})))
 }
 
+/// The order you dragged the Agents sidebar's projects into ({order: [path, …]}; empty: by name),
+/// for every device.
+pub async fn project_order(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {
+    let order: Vec<String> = body.get("order").and_then(|o| o.as_array()).ok_or_else(|| bad("order must be a list of project folders"))?
+        .iter().filter_map(|p| p.as_str()).filter(|p| (1..=1024).contains(&p.len())).take(500).map(String::from).collect();
+    let mut st = app.db.kv_get("settings").await?.unwrap_or(json!({"env": {}, "ui": {}}));
+    if !st["ui"].is_object() { st["ui"] = json!({}); }
+    st["ui"]["project_order"] = json!(order);
+    app.db.kv_set("settings", &st).await?;
+    app.emit(json!({"kind": "settings"}));
+    Ok(Json(json!({"ok": true})))
+}
+
 /// A project's badge colour in the Agents sidebar ({path, color: "#RRGGBB"}; empty: automatic),
 /// for every device.
 pub async fn project_color(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {

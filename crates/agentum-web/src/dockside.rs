@@ -32,16 +32,16 @@ pub fn group(all: &[ThreadSummary], now: i64, q: &str) -> Groups {
     let hit = |t: &ThreadSummary| q.is_empty() || t.title.to_lowercase().contains(&q) || t.project.to_lowercase().contains(&q) || t.branch.as_deref().unwrap_or("").to_lowercase().contains(&q);
     let open: Vec<&ThreadSummary> = all.iter().filter(|t| !t.archived && !snoozed(t, now)).collect();
     let roots: Vec<&ThreadSummary> = open.iter().copied().filter(|t| t.parent.is_none() || !open.iter().any(|p| Some(&p.id) == t.parent.as_ref())).collect();
+    // Projects by name; once you've dragged them, in your order (the ones you haven't placed yet
+    // after, by name).
     let mut projects: Vec<String> = vec![];
-    let mut newest: Vec<(String, i64)> = vec![];
     for t in &roots {
-        match newest.iter_mut().find(|(p, _)| *p == t.project) {
-            Some(x) => x.1 = x.1.max(t.created_at),
-            None => newest.push((t.project.clone(), t.created_at)),
+        if !projects.contains(&t.project) {
+            projects.push(t.project.clone());
         }
     }
-    newest.sort_by(|a, b| b.1.cmp(&a.1));
-    projects.extend(newest.into_iter().map(|(p, _)| p));
+    let saved: Vec<String> = ORDER.with(|o| o.get());
+    projects.sort_by_cached_key(|p| (saved.iter().position(|s| s == p).unwrap_or(usize::MAX), project_name(p).to_lowercase(), p.clone()));
     let mut out = vec![];
     for p in projects {
         let mut fam: Vec<(ThreadSummary, Vec<ThreadSummary>)> = roots
@@ -223,9 +223,44 @@ thread_local! {
     /// The colours picked per project path (hub settings ui.project_colors).
     static PICKED: RwSignal<Value> = agentum_ui::global(Value::Null);
 }
+thread_local! {
+    /// Your order of the projects (hub settings ui.project_order); empty: by name.
+    static ORDER: RwSignal<Vec<String>> = agentum_ui::global(vec![]);
+    /// The project being dragged, and where it would land: (over, before it).
+    static DRAG: RwSignal<Option<String>> = agentum_ui::global(None);
+    static OVER: RwSignal<Option<(String, bool)>> = agentum_ui::global(None);
+}
+
 /// app.rs hands over the hub's settings.
 pub fn set_project_colors(v: &Value) {
     PICKED.with(|p| p.set(v.clone()));
+}
+pub fn set_project_order(v: &Value) {
+    let order: Vec<String> = v.as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect();
+    ORDER.with(|o| if o.get_untracked() != order { o.set(order) });
+}
+
+fn save_order(order: Vec<String>) {
+    ORDER.with(|o| o.set(order.clone()));
+    spawn_local(async move {
+        if let Err(e) = api_put::<Value>("/settings/project-order", &json!({ "order": order })).await {
+            toast_bad(e.message);
+        }
+    });
+}
+
+/// Drop `moved` before or after `target` in the order shown now (`shown`).
+fn move_project(shown: &[String], moved: &str, target: &str, before: bool) {
+    if moved == target {
+        return;
+    }
+    let mut v: Vec<String> = shown.iter().filter(|p| *p != moved).cloned().collect();
+    let Some(i) = v.iter().position(|p| p == target) else { return };
+    v.insert(if before { i } else { i + 1 }, moved.to_string());
+    // Projects hidden now (no open thread) keep their place after the ones shown.
+    let rest: Vec<String> = ORDER.with(|o| o.get_untracked()).into_iter().filter(|p| !v.contains(p)).collect();
+    v.extend(rest);
+    save_order(v);
 }
 
 /// The project's badge colours: the one you picked, else Dockside's automatic one (FNV-1a of the
@@ -465,7 +500,62 @@ fn Slim(t: ThreadSummary, on: Signal<Option<String>>, on_r: Signal<Option<String
 }
 
 #[component]
-fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Signal<Option<String>>, on_r: Signal<Option<String>>, force: bool) -> impl IntoView {
+fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Signal<Option<String>>, on_r: Signal<Option<String>>, force: bool, shown: Vec<String>) -> impl IntoView {
+    // Drag the header to move the project; it lands before or after the one under the pointer.
+    let drag_class = {
+        let p = path.clone();
+        move || {
+            let dragging = DRAG.with(|d| d.with(|d| d.as_deref() == Some(p.as_str())));
+            let over = OVER.with(|o| o.with(|o| o.as_ref().filter(|(x, _)| *x == p).map(|(_, before)| *before)));
+            format!("dk-proj{}{}", if dragging { " dragging" } else { "" }, match over { Some(true) => " drop-before", Some(false) => " drop-after", None => "" })
+        }
+    };
+    let on_dragstart = {
+        let p = path.clone();
+        move |e: web_sys::DragEvent| {
+            if let Some(dt) = e.data_transfer() {
+                let _ = dt.set_data("text/x-agentum-project", &p);
+                dt.set_effect_allowed("move");
+            }
+            DRAG.with(|d| d.set(Some(p.clone())));
+        }
+    };
+    let on_dragover = {
+        let p = path.clone();
+        move |e: web_sys::DragEvent| {
+            let Some(moved) = DRAG.with(|d| d.get_untracked()) else { return };
+            e.prevent_default();
+            if moved == p {
+                OVER.with(|o| o.set(None));
+                return;
+            }
+            use wasm_bindgen::JsCast;
+            let before = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).map(|el| {
+                let r = el.get_bounding_client_rect();
+                (e.client_y() as f64) < r.top() + r.height().min(60.0) / 2.0
+            }).unwrap_or(true);
+            let now = Some((p.clone(), before));
+            OVER.with(|o| if o.get_untracked() != now { o.set(now) });
+        }
+    };
+    let on_drop = {
+        let p = path.clone();
+        move |e: web_sys::DragEvent| {
+            let Some(moved) = DRAG.with(|d| d.get_untracked()) else { return };
+            e.prevent_default();
+            let before = OVER.with(|o| o.get_untracked()).filter(|(x, _)| *x == p).map(|(_, b)| b).unwrap_or(true);
+            move_project(&shown, &moved, &p, before);
+            DRAG.with(|d| d.set(None));
+            OVER.with(|o| o.set(None));
+        }
+    };
+    let on_dragend = move |_| {
+        DRAG.with(|d| d.set(None));
+        OVER.with(|o| o.set(None));
+    };
+    let on_menu = move |e: web_sys::MouseEvent| {
+        agentum_ui::picker::context_menu(&e, vec![agentum_ui::nav::PaneAction::new("refresh", "Sort projects by name", || save_order(vec![]))]);
+    };
     let key = format!("agentum.dk.fold.{path}");
     let open = RwSignal::new(agentum_ui::store::get(&key).as_deref() != Some("1"));
     let name = project_name(&path);
@@ -477,8 +567,8 @@ fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Sign
     let (p2, m2) = (path.clone(), machine.clone());
     let letter = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "•".into());
     view! {
-        <section class="dk-proj">
-            <div class="dk-proj-h">
+        <section class=drag_class on:dragover=on_dragover on:drop=on_drop>
+            <div class="dk-proj-h" draggable="true" on:dragstart=on_dragstart on:dragend=on_dragend on:contextmenu=on_menu>
                 <Badge path=path.clone() letter=letter/>
                 <button class="dk-proj-btn" aria-expanded=move || open.get().to_string() title=path.clone()
                     on:click=move |_| { open.update(|o| *o = !*o); agentum_ui::store::set(&key, if open.get_untracked() { "" } else { "1" }) }>
@@ -580,7 +670,10 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
             let g = group(&o.threads, now.get(), &q);
             let total = g.projects.len() + g.snoozed.len() + g.settled.len();
             view! {
-                {g.projects.into_iter().map(|(p, fam)| view! { <Project path=p fam=fam on=on on_r=on_r force=searching/> }).collect_view()}
+                {{
+                    let shown: Vec<String> = g.projects.iter().map(|(p, _)| p.clone()).collect();
+                    g.projects.into_iter().map(|(p, fam)| view! { <Project path=p fam=fam on=on on_r=on_r force=searching shown=shown.clone()/> }).collect_view()
+                }}
                 <Shelf label="Snoozed" items=g.snoozed on=on on_r=on_r restore="snooze"/>
                 <Shelf label="Settled" items=g.settled on=on on_r=on_r restore="settle"/>
                 {(total == 0).then(|| view! { <p class="dk-empty">{if searching { "No threads found." } else { "No threads yet." }}</p> })}
