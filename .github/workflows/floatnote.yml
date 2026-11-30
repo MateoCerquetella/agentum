@@ -86,7 +86,7 @@ jobs:
       - name: Package the CI AppImage for Arch
         shell: bash
         run: |
-          pacman -Sy --noconfirm namcap
+          pacman -Sy --noconfirm fuse2 namcap
           useradd -m builder
           install -Dm644 build/floatnote/*.AppImage /home/builder/package/agentum-floatnote.AppImage
           install -m644 apps/floatnote/packaging/aur/{PKGBUILD,agentum-floatnote.desktop} LICENSE /home/builder/package/
