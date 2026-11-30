@@ -302,6 +302,7 @@ mod tests {
             snoozed_until: None,
             archived_at: None,
             title_set: false,
+            goal: Default::default(),
         }
     }
 
