@@ -42,6 +42,7 @@ static ALL: &[&dyn HubPlugin] = &[
         &agentum_plugin_themes::HUB,
     &agentum_plugin_dockside::HUB,
     &agentum_plugin_secrets::HUB,
+    &agentum_plugin_board::HUB,
 ];
 
 pub fn all() -> &'static [&'static dyn HubPlugin] {

@@ -353,8 +353,12 @@ fn Today() -> impl IntoView {
                             <span class="ic">{cards::matter_icon(&k)}</span>
                             <span class="tx"><span>{x["text"].as_str().unwrap_or("").to_string()}</span><small>{x["detail"].as_str().unwrap_or("").to_string()}{next_in}</small>
                                 {(!who.is_empty()).then(|| view! { <span class="who">{who.iter().map(|p| {
+                                    let title = p["subject"].as_str().unwrap_or("").to_string();
+                                    if let Some(th) = p["thread"].as_str().map(str::to_string) {
+                                        return view! { <a title=title on:click=move |_| navigate("code", Where::Right, &[("thread", &th)])>{p["from"].as_str().unwrap_or("").to_string()}</a> }.into_any();
+                                    }
                                     let id = p["id"].as_str().unwrap_or("").to_string();
-                                    view! { <a title=p["subject"].as_str().unwrap_or("").to_string() on:click=move |_| navigate("mail", Where::Right, &[("msg", &id), ("folder", "INBOX")])>{format!("{} · {}d", p["from"].as_str().unwrap_or(""), p["days"])}</a> }
+                                    view! { <a title=title on:click=move |_| navigate("mail", Where::Right, &[("msg", &id), ("folder", "INBOX")])>{format!("{} · {}d", p["from"].as_str().unwrap_or(""), p["days"])}</a> }.into_any()
                                 }).collect_view()}</span> })}
                             </span>
                         </li>

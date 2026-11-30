@@ -52,6 +52,19 @@ pub fn defs(access: Access, finance: bool) -> Vec<Value> {
       f("code_status", "What the user's coding agents (Agentum threads on their machines) are doing: each open thread's project, title, machine and state (working, needs the user, error, idle). Use for 'what are my agents doing', 'is the PR ready', 'what needs me in code'.", json!({}), &[]),
       f("code_task", "Hand a coding task to the Dispatcher: it starts an Agentum thread (Claude Code) in that project on the user's main machine. Use when the user asks to code, fix, build or change something in one of their projects, or writes @dispatcher. Pass the project's name as the user said it and the task as a clear brief in the user's words (goal, where, done when). It sends the task to Claude, so never put private mail, calendar or memory details in it. The user must approve.",
         json!({"project": {"type": "string", "description": "project name, e.g. agentum, website"}, "task": {"type": "string"}}), &["project", "task"]),
+      f("journal", "The user's work journal for one day: what they got done (coding threads, meetings, mail, to-dos), what was decided and what is still open. Use for 'what did I do yesterday/on Monday', 'remind me what I worked on'.",
+        json!({"day": {"type": "string", "description": "YYYY-MM-DD; today if empty"}}), &[]),
+      f("standup", "The user's standup for their daily: Yesterday (the last workday), Today and Blockers, as Markdown to read out or paste.", json!({}), &[]),
+      f("meetings_search", "Search the user's recorded meetings (from Eardrop: title, summary, notes, transcript) by words, newest first. Empty query: the latest. Returns ids for meeting_read.",
+        json!({"query": {"type": "string"}}), &[]),
+      f("meeting_read", "Read one meeting in full: summary, the user's notes and the transcript (id from meetings_search).", json!({"id": {"type": "string"}}), &["id"]),
+      f("code_read", "Read one coding thread: its project, agent, state and the latest of the conversation, including an open permission prompt or question. Use for 'what did the agent say', 'what is it asking', 'is it done'. The id comes from code_status (a title works too).",
+        json!({"thread": {"type": "string", "description": "thread id like t_ab12cd34ef, or words of its title"}}), &["thread"]),
+      f("code_reply", "Send a message to a coding agent's thread (a follow-up, a correction, 'go ahead'). It runs after the agent's current turn. It goes to the coding agent's cloud provider, so never put private mail, calendar or memory details in it. The user must approve.",
+        json!({"thread": {"type": "string"}, "text": {"type": "string", "description": "the message, in the user's words"}}), &["thread", "text"]),
+      f("code_answer", "Answer the permission prompt or question a coding thread is waiting on (see code_read). choice: allow, allow-always or deny for a permission; for a question, one of its options or the answer itself. The user must approve.",
+        json!({"thread": {"type": "string"}, "choice": {"type": "string"}, "text": {"type": "string", "description": "optional free-text answer to a question"}}), &["thread", "choice"]),
+      f("needs_me", "Everything waiting on the user right now, in one list: coding agents that need them or finished unread, people waiting for a reply, and to-dos due today or overdue. Use for 'what needs me', 'what's pending', 'what should I do next'.", json!({}), &[]),
       f("web_search", "Search the public web for current facts or when the user asks for an online lookup. Use a short public query without private details. Returns titles, links and snippets.", json!({"query": {"type": "string"}}), &["query"]),
       f("web_fetch", "Read a web page as text.", json!({"url": {"type": "string"}}), &["url"]),
     ].into_iter().filter(|tool| access.allows(tool["function"]["name"].as_str().unwrap_or_default())).collect();
@@ -63,7 +76,7 @@ pub fn defs(access: Access, finance: bool) -> Vec<Value> {
     defs
 }
 
-pub fn needs_approval(name: &str) -> bool { matches!(name, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task") }
+pub fn needs_approval(name: &str) -> bool { matches!(name, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer") }
 
 fn local_iso(v: &str) -> String { v.trim().to_string() }
 
@@ -79,8 +92,14 @@ pub async fn summary(app: &App, name: &str, a: &Value) -> String {
         "calendar_delete" => format!("Delete event {}", s(a, "id")),
         "mail_send" => format!("Send “{}” to {}", s(a, "subject"), s(a, "to")),
         "code_task" => format!("Start a coding task on {} (Claude, Opus 5.5): {}", s(a, "project"), s(a, "task")),
+        "code_reply" => format!("Send to {}: {}", thread_title(app, &s(a, "thread")), s(a, "text")),
+        "code_answer" => format!("Answer {}: {}{}", thread_title(app, &s(a, "thread")), s(a, "choice"), if s(a, "text").is_empty() { String::new() } else { format!(" ({})", s(a, "text")) }),
         _ => name.to_string(),
     }
+}
+
+fn thread_title(app: &App, key: &str) -> String {
+    crate::code::bridge::find(app, key).map(|t| format!("“{}”", t.title)).unwrap_or_else(|| key.to_string())
 }
 
 async fn calendar_name(app: &App, id: &str) -> String {
@@ -148,6 +167,24 @@ pub async fn run(app: &App, name: &str, a: &Value) -> Result<String, String> {
             "calendar_delete" => { crate::calendar::delete_event(app, &s(a, "id")).await?; Ok("Deleted.".into()) }
             "code_status" => Ok(crate::code::status_text(app).await),
             "code_task" => crate::code::start_task(app, &s(a, "project"), &s(a, "task")).await,
+            "code_read" => crate::code::bridge::read_text(app, &s(a, "thread")).await,
+            "code_reply" => crate::code::bridge::reply(app, &s(a, "thread"), &s(a, "text")).await,
+            "code_answer" => crate::code::bridge::answer(app, &s(a, "thread"), &s(a, "choice"), &s(a, "text")).await,
+            "needs_me" => needs_me(app).await,
+            "journal" => {
+                let day = chrono::NaiveDate::parse_from_str(s(a, "day").trim(), "%Y-%m-%d").unwrap_or_else(|_| chrono::Utc::now().with_timezone(&app.tz()).date_naive());
+                Ok(crate::journal::text(app, day).await)
+            }
+            "standup" => Ok(s(&crate::journal::standup(app).await, "text")),
+            "meetings_search" => {
+                let v = crate::meetings::search(app, &s(a, "query"), 12).await?;
+                Ok(if v.is_empty() { "No meetings found. (Meetings come from Eardrop: Settings → Integrations.)".into() } else { v.iter().map(|m| crate::meetings::line(app, m)).collect::<Vec<_>>().join("\n") })
+            }
+            "meeting_read" => {
+                let m = crate::meetings::get_one(app, &s(a, "id")).await?.ok_or_else(|| anyhow::anyhow!("No meeting with that id."))?;
+                let t: String = s(&m, "transcript").chars().take(12_000).collect();
+                Ok(format!("{}\n\nSummary:\n{}\n\nNotes:\n{}\n\nTranscript{}:\n{t}", crate::meetings::line(app, &m), s(&m, "summary"), s(&m, "notes"), if s(&m, "transcript").chars().count() > 12_000 { " (start)" } else { "" }))
+            }
             "mail_waiting" => {
                 let rz = crate::mail::reply_zero(app, 30).await?;
                 // No ids: the model copies them into the answer. To read one, it finds it with mail_search.
@@ -228,6 +265,30 @@ pub async fn run(app: &App, name: &str, a: &Value) -> Result<String, String> {
 }
 
 /// The finance tool only exists when this deployment points at a Sure MCP server.
+/// The needs_me tool: agents, people and to-dos waiting on the user, most urgent first.
+async fn needs_me(app: &App) -> anyhow::Result<String> {
+    let mut out = vec![];
+    let code = crate::code::bridge::today_facts(app);
+    let rows = |k: &str| code[k].as_array().cloned().unwrap_or_default().iter()
+        .map(|t| format!("- [{}] {} ({}){}", s(t, "id"), s(t, "title"), s(t, "project"), if s(t, "asking").is_empty() { String::new() } else { format!(": asking {}", s(t, "asking")) })).collect::<Vec<_>>();
+    let (needs, ready) = (rows("needs"), rows("ready"));
+    if !needs.is_empty() { out.push(format!("Coding agents waiting on the user:\n{}", needs.join("\n"))); }
+    if !ready.is_empty() { out.push(format!("Coding agents that finished, not read yet:\n{}", ready.join("\n"))); }
+    if let Ok(rz) = crate::mail::reply_zero(app, 30).await {
+        let name = |m: &Value| if s(m, "from_name").is_empty() { s(m, "from_addr") } else { s(m, "from_name") };
+        let mine: Vec<String> = rz["to_reply"].as_array().cloned().unwrap_or_default().iter().take(8).map(|m| format!("- {}: \"{}\"", name(m), s(m, "subject"))).collect();
+        if !mine.is_empty() { out.push(format!("People waiting for a reply:\n{}", mine.join("\n"))); }
+    }
+    let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive().to_string();
+    let due: Vec<String> = crate::notes::open_todos(app).await.unwrap_or_default().iter()
+        .filter(|n| n["due"].as_str().is_some_and(|d| !d.is_empty() && d.get(..10).unwrap_or(d) <= today.as_str()))
+        .take(10).map(|n| format!("- id={} | {} | due {}", s(n, "id"), s(n, "title"), s(n, "due"))).collect();
+    if !due.is_empty() { out.push(format!("To-dos due today or overdue:\n{}", due.join("\n"))); }
+    let working = code["working"].as_u64().unwrap_or(0);
+    if working > 0 { out.push(format!("({working} coding agents are working; nothing needed from the user there.)")); }
+    Ok(if out.is_empty() { "Nothing is waiting on the user.".into() } else { out.join("\n\n") })
+}
+
 pub fn finance_configured() -> bool {
     std::env::var("SURE_MCP_TOKEN").map(|t| !t.trim().is_empty()).unwrap_or(false)
 }

@@ -4,6 +4,7 @@
 //! the hub stores them (deltas only stream, they aren't kept), keeps each thread's summary, and
 //! pushes both to the browsers subscribed on `/api/ws`.
 pub mod agentd;
+pub mod bridge;
 pub mod browser;
 pub mod db;
 pub mod render;
@@ -13,7 +14,7 @@ use crate::state::App;
 use crate::util::{bad, not_found, AppError, R};
 use agentum_proto::api::*;
 use agentum_proto::machine::{CommandInfo, FsReq, GitReq, ModelInfo, QueuedAction, Req, SurfReq, UsageReply};
-use agentum_proto::{AgentKind, Event, EventKind, Input, Permission, SendMode, ThreadSpec, ThreadState};
+use agentum_proto::{AgentKind, Event, EventKind, Input, SendMode, ThreadSpec, ThreadState};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
@@ -24,6 +25,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 pub use agentd::Conn;
+pub use bridge::{start_task, status_text};
 
 /// One message on one channel, serialized once for every browser.
 pub type Out = Arc<(String, Arc<str>)>;
@@ -1040,50 +1042,6 @@ async fn call(State(app): State<App>, Json(b): Json<CallBody>) -> R<Json<Value>>
     } else {
         Err(bad("only files, git and terminals through /api/code/call"))
     }
-}
-
-/// For the Secretary's code_status tool: open threads, one line each.
-pub async fn status_text(app: &App) -> String {
-    let mut v: Vec<ThreadSummary> = app.code.threads.read().unwrap().values().filter(|t| !t.archived).cloned().collect();
-    if v.is_empty() {
-        return "No open coding threads.".into();
-    }
-    v.sort_by_key(|t| (t.attention, std::cmp::Reverse(t.updated_at)));
-    let rows: Vec<String> = v
-        .iter()
-        .take(40)
-        .map(|t| {
-            let state = match t.attention {
-                agentum_proto::Attention::NeedsYou => "needs the user",
-                agentum_proto::Attention::Working => "working",
-                agentum_proto::Attention::Ready => "finished, unread",
-                agentum_proto::Attention::Settled => "idle",
-            };
-            format!("- {} · {} · on {} · {}", t.project.rsplit('/').next().unwrap_or(""), t.title, t.machine, state)
-        })
-        .collect();
-    format!("Open coding threads ({}):\n{}", rows.len(), rows.join("\n"))
-}
-
-/// For the Secretary's code_task tool: start a Claude Code thread in a project, main machine first.
-pub async fn start_task(app: &App, project: &str, task: &str) -> anyhow::Result<String> {
-    let want = project.trim().to_lowercase();
-    let machines = agentd::machines(app).await;
-    let mut found = None;
-    for m in machines.iter().filter(|m| m.online) {
-        if let Some(p) = m.projects.iter().find(|p| p.name.to_lowercase() == want).or_else(|| m.projects.iter().find(|p| !want.is_empty() && p.name.to_lowercase().contains(&want))) {
-            found = Some((m.id.clone(), p.path.clone(), p.name.clone()));
-            break;
-        }
-    }
-    let Some((machine, path, name)) = found else {
-        let names: Vec<String> = machines.iter().flat_map(|m| m.projects.iter().map(|p| p.name.clone())).take(40).collect();
-        anyhow::bail!("No project called {project:?} on an online machine. Projects: {}", names.join(", "));
-    };
-    let t = create_thread(app, NewThread { machine: machine.clone(), project: path, agent: Some(AgentKind::ClaudeCode), permission: Permission::Edits, text: task.to_string(), ..Default::default() })
-        .await
-        .map_err(|e| anyhow::anyhow!(e.1))?;
-    Ok(format!("Started a coding thread on {name} ({machine}): {} (follow it in Code, /code?thread={}).", t.title, t.id))
 }
 
 #[allow(dead_code)]

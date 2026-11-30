@@ -10,6 +10,8 @@ mod llm;
 mod mail;
 mod notes;
 mod floatnote;
+mod journal;
+mod meetings;
 mod passkey;
 mod plugins;
 mod push;
@@ -89,6 +91,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
             wait(15).await; mail::start(a.clone());
             wait(30).await; calendar::start(a.clone());
             wait(30).await; today::start(a.clone());
+            journal::start(a.clone());
             wait(30).await; chat::start_prune(a);
         });
     }
@@ -121,6 +124,8 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         .merge(mail::routes())
         .merge(calendar::routes())
         .merge(today::routes())
+        .merge(journal::routes())
+        .merge(meetings::routes())
         .merge(chat::routes())
         .merge(creatures::routes())
         .merge(voice::routes())

@@ -3,6 +3,7 @@
 //! password) for 10 minutes, as the hub asks before it changes anything.
 mod accounts;
 mod fields;
+mod integrations;
 mod machines;
 mod passkey;
 mod plugins;
@@ -27,6 +28,7 @@ const TABS: &[(&str, &str, &str)] = &[
     ("look", "Appearance", "How Agentum looks on this device. Each device keeps its own; a new one starts with your last pick."),
     ("sidebar", "Sidebar", "The app's name, the order of your pages and Home Assistant."),
     ("security", "Security", "Your password, passkeys (Touch ID / Face ID) and signing out."),
+    ("integrations", "Integrations", "Apps that send things to Agentum, such as Eardrop's meeting notes."),
     ("machines", "Machines", "The computers your coding agents run on. Each runs agentd, which connects to this hub."),
     ("plugins", "Plugins", "Turn each plugin on or off, and set it up."),
 ];
@@ -183,7 +185,7 @@ fn Body() -> impl IntoView {
                 <h2>{move || info().1}</h2>
                 <div class="muted small" style="margin-bottom:14px">{move || info().2}</div>
                 {move || {
-                    if cx.d.with(|d| d.is_none()) && !matches!(tab.get(), "machines" | "plugins" | "security" | "memory" | "accounts") {
+                    if cx.d.with(|d| d.is_none()) && !matches!(tab.get(), "machines" | "plugins" | "security" | "memory" | "accounts" | "integrations") {
                         return view! { <div class="muted small">"Loading…"</div> }.into_any();
                     }
                     match tab.get() {
@@ -193,6 +195,7 @@ fn Body() -> impl IntoView {
                         "sidebar" => view! { <prefs::SidebarPrefs cx=cx/> }.into_any(),
                         "security" => view! { <prefs::Security/> }.into_any(),
                         "machines" => view! { <machines::Machines/> }.into_any(),
+                        "integrations" => view! { <integrations::Integrations/> }.into_any(),
                         "plugins" => view! { <plugins::Plugins/> }.into_any(),
                         sec => view! {
                             <fields::Fields cx=cx section=sec/>

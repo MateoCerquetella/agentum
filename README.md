@@ -18,6 +18,10 @@ It is all Rust: the server, the agent daemon, and the web app (Leptos compiled t
 - **Calendar** over iCloud, Google and Outlook: month, week, day and list views, recurring events,
   and to-dos beside the grid.
 - **Notes and to-dos**, a **Today** page that plans your day, and a **Dashboard** of widgets.
+- **Journal**: what you did each day (your threads, meetings, mail you sent, to-dos you finished),
+  written by your own model, and the standup for your daily (Yesterday, Today, Blockers).
+- **Meetings from Eardrop** (meeting notes recorded on your computer): each note it sends
+  arrives in the Journal and the Secretary; start coding from one with its summary as the brief.
 - **The Secretary**: a private chat on *your own* model (Ollama), with voice, that can look across
   your mail, calendar and notes. Your private life never reaches a cloud provider.
 
@@ -26,11 +30,14 @@ It is all Rust: the server, the agent daemon, and the web app (Leptos compiled t
   them live, answer their questions and permissions, queue or steer messages, and stop a turn.
 - Each thread has diffs, git, pull requests, files, an editor, terminals, side chats, scheduled
   messages, a per-project browser (Surf) and a Secrets tab for `.env` keys.
+- A **Board** of every agent's work, kanban style (Ideas, Needs you, Working, Review, Done).
 - New threads in the project checkout or a fresh worktree, a sidebar that sorts what needs you,
   each agent's subscription usage, and ⌘K to search everything that was said.
 
 **All in one**: any page opens in either half of the screen, so Mail can sit beside a coding
-thread, with its folders in the sidebar.
+thread, with its folders in the sidebar. Today's Inbox and brief show your agents that need you
+beside the mail and to-dos that do, and the Secretary can read a thread, answer an agent's question
+or tell it something (you approve what goes to an agent).
 
 **Plugins**: every tool around a thread is a plugin, a manifest plus a server part and a web part
 mounted in slots. 23 ship in [`plugins/`](plugins).

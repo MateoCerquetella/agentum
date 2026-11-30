@@ -62,7 +62,7 @@ fn unlocked_until(token: &str) -> i64 { UNLOCKED.lock().unwrap().as_ref().and_th
 pub async fn locked(app: &App, method: &Method, path: &str, h: &HeaderMap) -> bool {
     let write = method != Method::GET;
     let guarded = write && (path == "/api/settings" || path.starts_with("/api/accounts") || path.starts_with("/api/github") || path == "/api/auth/password"
-        || path == "/api/journal/config" || path.starts_with("/api/auth/passkey/register") || (method == Method::DELETE && path.starts_with("/api/auth/passkey/")));
+        || path == "/api/journal/config" || path == "/api/meetings/eardrop/token" || path.starts_with("/api/auth/passkey/register") || (method == Method::DELETE && path.starts_with("/api/auth/passkey/")));
     if !guarded || creds(app).await.is_empty() { return false; }
     auth::token_from(h).map(|t| unlocked_until(&t) == 0).unwrap_or(true)
 }

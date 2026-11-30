@@ -88,6 +88,14 @@ fn label(name: &str) -> &str {
         "mail_waiting" => "Checked who is waiting",
         "code_status" => "Asked about your coding threads",
         "code_task" => "Start a coding task",
+        "code_read" => "Read a coding thread",
+        "code_reply" => "Message a coding agent",
+        "code_answer" => "Answer a coding agent",
+        "needs_me" => "Checked what needs you",
+        "journal" => "Read your journal",
+        "standup" => "Wrote your standup",
+        "meetings_search" => "Searched your meetings",
+        "meeting_read" => "Read a meeting",
         n => n,
     }
 }
@@ -103,7 +111,7 @@ fn status_text(s: &str) -> &str {
     }
 }
 fn is_write(n: &str) -> bool {
-    matches!(n, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task")
+    matches!(n, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer")
 }
 
 fn tool_of(v: &Value) -> Tool {
@@ -981,7 +989,7 @@ fn Approval(t: Tool, st: St) -> impl IntoView {
     let s = |k: &str| a[k].as_str().unwrap_or("").to_string();
     let icon = match t.name.as_str() {
         "mail_send" => "mail",
-        "code_task" => "bot",
+        "code_task" | "code_reply" | "code_answer" => "bot",
         _ => "calendar",
     };
     let (ap1, ap2) = (t.approval.clone().unwrap_or_default(), t.approval.clone().unwrap_or_default());

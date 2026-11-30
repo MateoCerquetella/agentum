@@ -6,6 +6,7 @@ pub mod calendar;
 pub mod chat;
 pub mod dashboard;
 pub mod home;
+pub mod journal;
 pub mod login;
 pub mod mail;
 pub mod notes;
@@ -59,6 +60,7 @@ pub const PAGES: &[PageDef] = &[
     PageDef { id: "mail", title: "Mail", icon: "mail", side: Some(Side::Life), view: mail::page, plugin: None },
     PageDef { id: "calendar", title: "Calendar", icon: "calendar", side: Some(Side::Life), view: calendar::page, plugin: None },
     PageDef { id: "notes", title: "Notes", icon: "notes", side: Some(Side::Life), view: notes::page, plugin: None },
+    PageDef { id: "journal", title: "Journal", icon: "book", side: Some(Side::Life), view: journal::page, plugin: None },
     PageDef { id: "chat", title: "Secretary", icon: "lock", side: Some(Side::Life), view: chat::page, plugin: None },
     PageDef { id: "home", title: "Home", icon: "house", side: Some(Side::Life), view: home::page, plugin: None },
     PageDef { id: "code", title: "Code", icon: "bot", side: Some(Side::Work), view: crate::code::page, plugin: None },
@@ -68,7 +70,7 @@ pub const PAGES: &[PageDef] = &[
 
 /// The sidebar's default order of personal pages (Today opens from the Dashboard's brief; the
 /// Secretary has its own card).
-pub const NAV: &[&str] = &["dashboard", "mail", "calendar", "notes"];
+pub const NAV: &[&str] = &["dashboard", "mail", "calendar", "notes", "journal"];
 
 pub fn def(id: &str) -> Option<PageDef> {
     PAGES.iter().copied().find(|p| p.id == id).or_else(|| crate::plugins::page(id))

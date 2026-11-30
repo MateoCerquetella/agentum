@@ -476,12 +476,54 @@ pub fn QuickAdd(day: Option<String>, c: Tx, acts: TodoActs, #[prop(optional)] on
     }
 }
 
-/// The Inbox: to-dos without a date and mail waiting for your reply. Drop a to-do here to take its date off.
+/// The Inbox: everything waiting on you. Your agents (a question or a permission, or a turn you
+/// haven't read), to-dos without a date and mail waiting for your reply. Drop a to-do here to take
+/// its date off.
 #[component]
 pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: Signal<String>, c: Tx, acts: TodoActs) -> impl IntoView {
+    use agentum_proto::Attention;
     let over = RwSignal::new(false);
     let none = move || todos.with(|ts| ts.iter().filter(|t| t.due.is_empty() && !t.done).cloned().collect::<Vec<_>>());
     let mail = move || replies.with(|r| r.iter().take(6).cloned().collect::<Vec<_>>());
+    let ov = crate::code::store::overview();
+    let agents = move || {
+        let mut v = ov.with(|o| {
+            o.as_ref()
+                .map(|o| o.threads.iter().filter(|t| !t.archived && t.parent.is_none() && matches!(t.attention, Attention::NeedsYou | Attention::Ready)).cloned().collect::<Vec<_>>())
+                .unwrap_or_default()
+        });
+        v.sort_by_key(|t| (t.attention, std::cmp::Reverse(t.updated_at)));
+        v.truncate(8);
+        v
+    };
+    let agents_view = move || {
+        let ts = agents();
+        (!ts.is_empty()).then(|| view! {
+            <div class="td-sub3">{c.t("Your agents")}</div>
+            {ts.into_iter().map(|t| {
+                let needs = t.attention == Attention::NeedsYou;
+                let (id, id2) = (t.id.clone(), t.id.clone());
+                let project = t.project.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();
+                let small = match (&t.asking, needs) {
+                    (Some(a), _) => a.clone(),
+                    (None, true) => format!("{} · {project}", c.t("stopped")),
+                    (None, false) => format!("{} · {project} · {}", c.t("finished"), agentum_ui::fmt::ago_ms(t.updated_at)),
+                };
+                view! {
+                    <div class=if needs { "td-ib agent needs" } else { "td-ib agent" }>
+                        <Icon name="bot" size=14 class=if needs { "warm" } else { "muted" }/>
+                        <button type="button" class="ti" on:click=move |_| navigate("code", Where::Right, &[("thread", &id)])>
+                            {t.title.clone()}<small>{small}</small>
+                        </button>
+                        {(!needs).then(|| view! {
+                            <button type="button" class="td-ib-go" title=c.t("Mark it read")
+                                on:click=move |_| crate::code::patch_thread(&id2, agentum_proto::api::PatchThread { read: Some(true), ..Default::default() })>{c.t("Read")}</button>
+                        })}
+                    </div>
+                }
+            }).collect_view()}
+        })
+    };
     view! {
         <section class=move || format!("td-card rise td-inbox{}", if over.get() { " over" } else { "" }) style="--d:.4s"
             on:dragover=move |e| { if drag_has(&e) { e.prevent_default(); over.set(true) } }
@@ -495,7 +537,8 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
                     }
                 }
             }>
-            <h2><span>{move || c.t("Inbox")}</span><span>{move || { let k = none().len() + mail().len(); if k > 0 { k.to_string() } else { String::new() } }}</span></h2>
+            <h2><span>{move || c.t("Inbox")}</span><span>{move || { let k = none().len() + mail().len() + agents().len(); if k > 0 { k.to_string() } else { String::new() } }}</span></h2>
+            {agents_view}
             <QuickAdd day=None c=c acts=acts/>
             <div class="td-sub3">{move || c.t("No date")}</div>
             {move || {

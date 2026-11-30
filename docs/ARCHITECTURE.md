@@ -89,6 +89,9 @@ Like BB's: a manifest, a hub part and a web part.
   `code_fence` (```lang), `settings` (Settings → Plugins), `overlay`, `nav` (a page at `/p/<id>`),
   `css`, `themes`.
 - Settings → Plugins turns each on or off (`GET/PUT /api/plugins`).
+- Board (`plugins/board`, `/p/board`): a kanban of every thread by `Attention` (Needs you, Working,
+  Review = Ready, Done = settled this week) after an Ideas backlog in its storage; other parts hand
+  it work with `POST /api/p/board/add {title, text?, project?: {machine, path}, source?}`.
 - Secrets (`plugins/secrets`): its RPC takes a thread id (never a path) and sends `Req::Secrets`
   (`keys`, `set`, `delete` on `<cwd>/.env`) to that thread's machine. agentd answers with key names
   only; `SecretsReq`'s Debug/Display leave the value out. agentd lists `"secrets"` in
@@ -106,6 +109,26 @@ and one machine per known account in turn every 5 minutes (providers throttle th
 endpoints), attributes a thread's `RateLimits` to its machine's account, and stores them in the
 usage plugin's `limits`. agentd reports only the agents its hub names in the `/agentd` upgrade's
 `x-agentum-agents` header (an older hub can't read a newer agent kind).
+
+## Personal ↔ Coding
+
+One rule: code facts flow into the Personal side freely (it runs on your own model), and personal
+data reaches a coding agent (a cloud provider) only through text the person approves or edits.
+
+- `code/bridge.rs`: what the Personal side uses from Code. The Secretary's `code_status`,
+  `code_read` (a thread as text), `code_reply` and `code_answer` (the open permission or question;
+  both need approval in the chat, like `code_task`), and `today_facts` (agents that need you, turns
+  finished unread, how many work) for Today's brief ("what matters") and `needs_me`.
+- Today's Inbox lists your agents (needs you, finished unread) beside to-dos and mail waiting for a
+  reply, live from the web's thread store.
+- `meetings.rs`: Eardrop's webhook (`POST /hooks/eardrop`, outside /api, `Authorization: Bearer`
+  with the token from Settings → Integrations; Eardrop schema version 1, upserted by `note.id`).
+  The Secretary searches and reads meetings; the Journal lists the day's. "Start coding" puts a
+  meeting's summary in the new thread's draft (`agentum.draft.new`) for the person to edit and send.
+- `journal.rs`: a day's facts (threads worked in, meetings, mail sent, to-dos done, events), the
+  entry your model writes from them (kv `journal.<day>`, plain list without a model), and the
+  standup (Yesterday from the last workday's entry, Today, Blockers). Written again when the day's
+  facts change and at `CERQ_JOURNAL_AT` (21:00).
 
 ## Env files
 
