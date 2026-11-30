@@ -4,7 +4,10 @@
   "version": "0.1.0-beta.1",
   "identifier": "dev.agentum.floatnote",
   "build": {
-    "beforeBuildCommand": "web/build.sh native \"$PWD/web/dist\"",
+    "beforeBuildCommand": {
+      "script": "./build.sh native \"$PWD/dist\"",
+      "cwd": "web"
+    },
     "frontendDist": "web/dist"
   },
   "app": {
