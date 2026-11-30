@@ -387,8 +387,9 @@ pub fn SideFoot(collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl In
                             </button>
                         }
                     }).collect_view()}
+                    // Inside the meters' group, so a narrow footer wraps them together.
+                    <RefreshUsage size=14/>
                 </span>
-                <RefreshUsage size=14/>
             </Show>
             {move || shown.get().map(|(agent, key, left, bottom)| view! {
                 <leptos::portal::Portal>
