@@ -1,6 +1,7 @@
 //! The Code page: a new thread (machine, project, agent, model) or one thread's timeline with
 //! its composer, questions and side panel (plugins' tabs: files, git, history, terminal…).
 mod attach;
+mod mobile_nav;
 mod goal;
 pub mod rich;
 pub use agentum_ui::marks;
@@ -769,6 +770,7 @@ fn ThreadPage(id: String) -> impl IntoView {
             <div class="code-main">
                 <div class="thread-strip">{crate::plugins::thread_header(cx.clone())}</div>
                 <timeline::Timeline events=events partial=partial more_before=more_before loaded=loaded summary=summary at=at_seq on_older=Callback::new(move |_| load_older())/>
+                <mobile_nav::MobileThreadNav id=id.clone() summary=summary at=at/>
                 <Composer id=id.clone() summary=summary/>
             </div>
             {move || rail.get().map(|r| {

@@ -1,0 +1,84 @@
+/* The phone's bottom thread strip: Dockside's previous/next and swipe, above the composer. */
+.tg-nav { display: none; }
+@media (max-width: 760px) {
+  .tg-nav {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    gap: 6px;
+    align-items: center;
+    width: 100%;
+    padding: 5px 10px;
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    flex: none;
+    animation: tg-in .18s ease-out;
+  }
+}
+.tg-arrow {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--base);
+}
+.tg-arrow:not(:disabled):hover { background: var(--hl); color: var(--hi); }
+.tg-arrow:not(:disabled):active { transform: translateY(1px); }
+.tg-arrow:disabled { opacity: .28; cursor: default; }
+.tg-swipe {
+  min-width: 0;
+  min-height: 40px;
+  padding: 1px 4px;
+  border-radius: 9px;
+  overflow: hidden;
+  text-align: center;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: transform .16s ease, opacity .16s ease;
+}
+.tg-swipe.dragging { transition: none; }
+.tg-swipe:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.tg-heading { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; }
+.tg-project {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--hl);
+  color: var(--hi);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+.tg-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--hi);
+  font-size: 13px;
+  font-weight: 600;
+}
+.tg-meta {
+  display: flex;
+  justify-content: center;
+  gap: 5px;
+  margin-top: 1px;
+  overflow: hidden;
+  color: var(--subdue);
+  font-size: 11px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+.tg-status { overflow: hidden; text-overflow: ellipsis; }
+.tg-position { flex: none; font-variant-numeric: tabular-nums; }
+@keyframes tg-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
+}
