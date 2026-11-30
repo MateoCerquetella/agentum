@@ -69,6 +69,10 @@
 .thread-strip > .nudger-anchor { position: static; height: auto; flex: none; margin-left: auto !important; }
 .thread-strip .nudger-bar { position: relative; top: 0; right: 0; }
 .code-composer { padding: 6px 16px 14px; max-width: 900px; width: 100%; margin: 0 auto; }
+.goal-card { margin-bottom: 6px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 12px; }
+.goal-card > summary { cursor: pointer; font-weight: 600; }
+.goal-objective { margin: 6px 0; max-height: 6em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.goal-actions { display: flex; align-items: center; gap: 4px; }
 .timeline .msg, .timeline .thinking, .timeline .plan, .timeline .tool, .timeline .work, .timeline .ask-card, .timeline .turn-foot, .timeline .notice, .timeline .err, .timeline .working-line { max-width: 868px; }
 .code-rail { width: min(46%, 620px); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
 .rail-tabs { display: flex; align-items: center; gap: 2px; padding: 6px 6px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }

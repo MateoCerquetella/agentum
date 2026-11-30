@@ -60,6 +60,16 @@ pub fn list(agent: AgentKind, cwd: &Path, home: &Path) -> Vec<Found> {
             }
         }
         AgentKind::Codex => {
+            push(&mut out, Found {
+                info: CommandInfo {
+                    name: "goal".into(),
+                    kind: CommandKind::Builtin,
+                    origin: "builtin".into(),
+                    description: Some("Set or manage a persistent Codex goal".into()),
+                    hint: Some("<objective>".into()),
+                },
+                path: PathBuf::new(),
+            });
             let cd = codex_dir(home);
             skills(&mut out, cwd.join(".codex/skills"), "project", "");
             skills(&mut out, cwd.join(".agents/skills"), "project", "");

@@ -1,6 +1,7 @@
 //! The Code page: a new thread (machine, project, agent, model) or one thread's timeline with
 //! its composer, questions and side panel (plugins' tabs: files, git, history, terminal…).
 mod attach;
+mod goal;
 pub mod rich;
 pub use agentum_ui::marks;
 pub mod store;
@@ -977,6 +978,7 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
     let empty = move || text.get().trim().is_empty() && images.with(|v| v.is_empty());
     view! {
         <div class="code-composer">
+            <goal::GoalCard summary=summary/>
             <div class="cbox" on:dragover=attach::on_dragover on:drop=move |e| attach::on_drop(e, images)>
                 {ta.view()}
                 <attach::Thumbs images=images/>

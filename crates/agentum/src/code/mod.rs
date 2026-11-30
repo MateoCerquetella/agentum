@@ -15,7 +15,7 @@ use crate::state::App;
 use crate::util::{bad, not_found, AppError, R};
 use agentum_proto::api::*;
 use agentum_proto::machine::{CommandInfo, FsReq, GitReq, ModelInfo, QueuedAction, Req, SurfReq, UsageReply};
-use agentum_proto::{AgentKind, Event, EventKind, Input, SendMode, ThreadSpec, ThreadState};
+use agentum_proto::{AgentKind, Event, EventKind, GoalCommand, Input, SendMode, ThreadSpec, ThreadState};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
@@ -474,6 +474,7 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
                 app.code.partial.lock().unwrap().remove(thread);
             }
             EventKind::Usage { usage } => t.usage = Some(usage.clone()),
+            EventKind::Goal { goal } => t.goal = goal.clone(),
             EventKind::RateLimits { limits, plan } => {
                 let l = AgentLimits { agent: t.agent, machine: t.machine.clone(), limits: limits.clone(), at: ts, plan: plan.clone(), account: None, account_label: None, machines: vec![] };
                 remember_limits(app, l, false).await;
@@ -570,6 +571,19 @@ fn offline(m: &str) -> AppError {
     AppError(StatusCode::CONFLICT, format!("{m} is offline"))
 }
 
+fn check_goal_input<'a>(conn: &Conn, agent: AgentKind, text: &'a str, images: &[String]) -> R<Option<GoalCommand<'a>>> {
+    let command = (agent == AgentKind::Codex).then(|| GoalCommand::parse(text)).flatten();
+    if command.is_some() {
+        if !images.is_empty() {
+            return Err(bad("Goal commands accept text only"));
+        }
+        if !conn.hello.read().unwrap().features.iter().any(|f| f == "codex-goals") {
+            return Err(AppError(StatusCode::CONFLICT, format!("Update agentd on {} for native Codex goals", conn.id)));
+        }
+    }
+    Ok(command)
+}
+
 /// Call agentd on a machine (for the hub, plugins and the generic /api/code/call).
 pub async fn machine_call(app: &App, machine: &str, req: Req) -> Result<Value, String> {
     let c = app.code.conn(machine).ok_or_else(|| format!("{machine} is offline"))?;
@@ -630,9 +644,9 @@ pub async fn create_thread(app: &App, b: NewThread) -> R<ThreadSummary> {
         None => None,
     };
     let machine = parent.as_ref().map(|p| p.machine.clone()).unwrap_or(b.machine.clone());
-    if app.code.conn(&machine).is_none() {
-        return Err(offline(&machine));
-    }
+    let conn = app.code.conn(&machine).ok_or_else(|| offline(&machine))?;
+    let agent = b.agent.or(parent.as_ref().map(|p| p.agent)).unwrap_or(AgentKind::ClaudeCode);
+    let goal = check_goal_input(&conn, agent, &b.text, &b.images)?;
     let project = parent.as_ref().map(|p| p.project.clone()).unwrap_or(b.project.clone());
     if project.is_empty() {
         return Err(bad("pick a project"));
@@ -653,7 +667,6 @@ pub async fn create_thread(app: &App, b: NewThread) -> R<ThreadSummary> {
     } else if branch.is_none() {
         branch = app.code.conn(&machine).and_then(|c| c.hello.read().unwrap().projects.iter().find(|p| p.path == project).and_then(|p| p.branch.clone()));
     }
-    let agent = b.agent.or(parent.as_ref().map(|p| p.agent)).unwrap_or(AgentKind::ClaudeCode);
     let t = now();
     let title = match &parent {
         Some(p) => format!("Side chat · {}", if p.title.is_empty() { "thread" } else { &p.title }),
@@ -670,7 +683,7 @@ pub async fn create_thread(app: &App, b: NewThread) -> R<ThreadSummary> {
         cwd: cwd.clone(),
         branch,
         title,
-        state: if b.text.trim().is_empty() { ThreadState::Idle } else { ThreadState::Starting },
+        state: if b.text.trim().is_empty() || goal.is_some() { ThreadState::Idle } else { ThreadState::Starting },
         attention: agentum_proto::Attention::Working,
         unread: false,
         pinned: false,
@@ -684,6 +697,7 @@ pub async fn create_thread(app: &App, b: NewThread) -> R<ThreadSummary> {
         asking: None,
         queued: 0,
         usage: None,
+        goal: None,
         cost_usd: 0.0,
         last_seq: 0,
         snoozed_until: None,
@@ -720,7 +734,9 @@ async fn start_agent(app: &App, s: &ThreadSummary, mut input: Input, resume: Opt
         return Err(AppError(StatusCode::CONFLICT, why));
     }
     // A side chat's first message carries its parent's conversation.
-    if let (Some(pid), None) = (&s.parent, &resume) {
+    if let (Some(pid), None) = (&s.parent, &resume)
+        && !(s.agent == AgentKind::Codex && GoalCommand::parse(&input.text).is_some())
+    {
         let pid2 = pid.clone();
         let evs = app.db.call(move |c| db::events(c, &pid2, None, 60)).await?.0;
         let mut ctx = String::new();
@@ -865,9 +881,8 @@ pub async fn send(app: &App, id: &str, b: SendBody) -> R<()> {
         app.db.call(move |c| c.execute("INSERT INTO code_scheduled(thread, body, send_at) VALUES(?1,?2,?3)", rusqlite::params![id2, body, at])).await?;
         return Ok(());
     }
-    if app.code.conn(&t.machine).is_none() {
-        return Err(offline(&t.machine));
-    }
+    let conn = app.code.conn(&t.machine).ok_or_else(|| offline(&t.machine))?;
+    check_goal_input(&conn, t.agent, &b.text, &b.images)?;
     if t.archived {
         let mut t2 = t.clone();
         t2.archived = false;

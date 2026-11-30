@@ -158,6 +158,66 @@ pub enum StopReason {
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum GoalStatus {
+    Active,
+    Paused,
+    Blocked,
+    UsageLimited,
+    BudgetLimited,
+    Complete,
+}
+
+impl GoalStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Active => "Active",
+            Self::Paused => "Paused",
+            Self::Blocked => "Blocked",
+            Self::UsageLimited => "Usage limited",
+            Self::BudgetLimited => "Budget limited",
+            Self::Complete => "Complete",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadGoal {
+    pub objective: String,
+    pub status: GoalStatus,
+    pub tokens_used: u64,
+    pub token_budget: Option<u64>,
+    pub time_used_seconds: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GoalCommand<'a> {
+    Show,
+    Set(&'a str),
+    Pause,
+    Resume,
+    Clear,
+}
+
+impl<'a> GoalCommand<'a> {
+    pub fn parse(text: &'a str) -> Option<Self> {
+        let text = text.trim();
+        let name = text.split_whitespace().next()?;
+        if name != "/goal" {
+            return None;
+        }
+        Some(match text[name.len()..].trim_start() {
+            "" => Self::Show,
+            "pause" => Self::Pause,
+            "resume" => Self::Resume,
+            "clear" => Self::Clear,
+            objective => Self::Set(objective),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum AskKind {
     /// May the agent use this tool? Options are allow / allow always / deny.
@@ -238,6 +298,7 @@ pub enum EventKind {
     /// A queued message was delivered (it now starts a turn), or, with `dropped`, discarded by a stop.
     Dequeued { seq_of_user: u64, #[serde(default, skip_serializing_if = "is_false")] dropped: bool },
     TurnStarted { turn: u32 },
+    Goal { goal: Option<ThreadGoal> },
     /// Streaming text of an assistant message; `item` names the message.
     Delta { item: String, text: String },
     /// The whole assistant message (replaces its deltas).

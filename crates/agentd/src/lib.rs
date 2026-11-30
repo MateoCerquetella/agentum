@@ -154,7 +154,7 @@ impl App {
             projects: self.projects.lock().unwrap().clone(),
             threads: self.threads.live(),
             stats: machine::stats(),
-            features: vec!["secrets".into(), "usage".into(), "commands".into(), "queued".into()],
+            features: vec!["secrets".into(), "usage".into(), "commands".into(), "queued".into(), "codex-goals".into()],
         }
     }
 

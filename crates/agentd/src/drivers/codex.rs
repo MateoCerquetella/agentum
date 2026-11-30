@@ -1,7 +1,7 @@
 //! Codex: `codex app-server`, newline JSON-RPC on stdio (no "jsonrpc" field), one process per thread.
 use super::{Agent, DriverOut, Proc, Session, StartOpts, Tx, permission_options, tool_title};
 use agentum_proto::machine::{AgentAccount, ModelInfo, UsageReply};
-use agentum_proto::{AgentKind, AskKind, AskOption, EventKind, FileDiff, Input, Permission, PlanEntry, RateLimit, StopReason, ToolKind, Usage};
+use agentum_proto::{AgentKind, AskKind, AskOption, EventKind, FileDiff, GoalCommand, Input, Permission, PlanEntry, RateLimit, StopReason, ThreadGoal, ToolKind, Usage};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -101,9 +101,16 @@ impl Translator {
             }
             "turn/started" => {
                 if let Some(id) = p.get("turn").and_then(|t| t.get("id")).and_then(|i| i.as_str()) {
+                    self.turn_started();
                     self.turn_id = Some(id.to_string());
+                    out.push(ev(EventKind::TurnStarted { turn: 0 }));
                 }
             }
+            "thread/goal/updated" => match serde_json::from_value::<ThreadGoal>(p["goal"].clone()) {
+                Ok(goal) => out.push(ev(EventKind::Goal { goal: Some(goal) })),
+                Err(e) => tracing::warn!("invalid Codex goal update: {e}"),
+            },
+            "thread/goal/cleared" => out.push(ev(EventKind::Goal { goal: None })),
             "turn/completed" => {
                 let t = p.get("turn").unwrap_or(&Value::Null);
                 let stop = match s(t, "status").as_str() {
@@ -705,6 +712,37 @@ impl Session for Live {
         Ok(())
     }
 
+    async fn goal(&mut self, command: GoalCommand<'_>) -> anyhow::Result<()> {
+        let mut params = json!({"threadId": self.thread_id});
+        let method = match command {
+            GoalCommand::Show => "thread/goal/get",
+            GoalCommand::Clear => "thread/goal/clear",
+            GoalCommand::Set(objective) => {
+                params["objective"] = json!(objective);
+                params["status"] = json!("active");
+                "thread/goal/set"
+            }
+            GoalCommand::Pause | GoalCommand::Resume => {
+                params["status"] = json!(if command == GoalCommand::Pause { "paused" } else { "active" });
+                "thread/goal/set"
+            }
+        };
+        if command != GoalCommand::Show {
+            params["origin"] = json!("user");
+        }
+        let result = self.rpc.call(method, params, Duration::from_secs(30)).await?;
+        let text = match command {
+            GoalCommand::Show => {
+                let goal: Option<ThreadGoal> = serde_json::from_value(result["goal"].clone())?;
+                goal.map_or_else(|| "No goal. Use /goal <objective> to start one.".into(), |g| format!("Goal {}: {}", g.status.label().to_lowercase(), g.objective))
+            }
+            GoalCommand::Clear if result["cleared"] == false => "No goal to clear.".into(),
+            _ => return Ok(()),
+        };
+        let _ = self.out.send(DriverOut::Event(EventKind::Notice { text }));
+        Ok(())
+    }
+
     async fn steer(&mut self, input: &Input) -> anyhow::Result<bool> {
         let Some(turn) = self.tr.lock().unwrap().turn_id.clone() else { return Ok(false) };
         let p = json!({"threadId": self.thread_id, "expectedTurnId": turn, "input": input_items(input)});
@@ -792,6 +830,8 @@ mod tests {
         let mut t = Translator::new("/r", 3);
         t.turn_started();
         let (evs, _) = run(&mut t, include_str!("../../tests/fixtures/codex_turn.jsonl"));
+        let (first, evs) = evs.split_first().unwrap();
+        assert_eq!(*first, EventKind::TurnStarted { turn: 0 });
         let kinds: Vec<&str> = evs
             .iter()
             .map(|e| match e {

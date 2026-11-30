@@ -3,7 +3,7 @@
 //! REST (JSON) under `/api/code/…`; live updates on the browser's one WebSocket `/api/ws`:
 //! the page sends [`WsIn`] (subscriptions, terminal keystrokes) and receives [`WsOut`].
 use crate::machine::{AgentInfo, ModelInfo, Project, Stats};
-use crate::{AgentKind, Attention, Event, Ms, Permission, RateLimit, SendMode, ThreadId, ThreadState, Usage};
+use crate::{AgentKind, Attention, Event, Ms, Permission, RateLimit, SendMode, ThreadGoal, ThreadId, ThreadState, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -77,6 +77,8 @@ pub struct ThreadSummary {
     pub queued: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<ThreadGoal>,
     #[serde(default)]
     pub cost_usd: f64,
     pub last_seq: u64,

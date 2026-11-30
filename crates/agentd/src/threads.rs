@@ -6,7 +6,7 @@ use crate::drivers::{Agents, DriverOut, Session, StartOpts};
 use crate::machine::agent_bin;
 use crate::outbox::Outbox;
 use agentum_proto::machine::{LiveThread, ModelInfo, QueuedAction};
-use agentum_proto::{AgentKind, EventKind, Input, SendMode, StopReason, ThreadSpec, ThreadState};
+use agentum_proto::{AgentKind, EventKind, GoalCommand, Input, SendMode, StopReason, ThreadSpec, ThreadState};
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -500,6 +500,18 @@ impl Actor {
 
     async fn send(&mut self, input: Input, mode: SendMode, reply: Reply) {
         self.last_active = Instant::now();
+        if self.row.agent == AgentKind::Codex && let Some(command) = GoalCommand::parse(&input.text) {
+            if !input.images.is_empty() {
+                let _ = reply.send(Err(anyhow::anyhow!("Goal commands accept text only")));
+                return;
+            }
+            self.emit(EventKind::User { text: input.text.clone(), images: vec![], queued: false });
+            let _ = reply.send(Ok(json!({"queued": false})));
+            if let Err(e) = self.goal(command).await {
+                self.emit(EventKind::Error { message: format!("{e:#}"), fatal: false });
+            }
+            return;
+        }
         if self.row.state.busy() {
             let prepared = self.prepared(&input);
             if mode == SendMode::Steer
@@ -527,6 +539,11 @@ impl Actor {
         self.emit(EventKind::User { text: input.text.clone(), images: input.images.clone(), queued: false });
         let _ = reply.send(Ok(json!({"queued": false})));
         self.deliver(input).await;
+    }
+
+    async fn goal(&mut self, command: GoalCommand<'_>) -> anyhow::Result<()> {
+        self.ensure_session().await?;
+        self.session.as_mut().unwrap().goal(command).await
     }
 
     async fn ensure_session(&mut self) -> anyhow::Result<()> {
@@ -571,10 +588,7 @@ impl Actor {
             self.set_state(ThreadState::Error);
             return;
         }
-        self.row.turn += 1;
-        let turn = self.row.turn;
-        self.emit(EventKind::TurnStarted { turn });
-        self.set_state(ThreadState::Running);
+        self.start_turn();
         let input = self.prepared(&input);
         let r = self.session.as_mut().unwrap().send(&input).await;
         if let Err(e) = r {
@@ -582,6 +596,12 @@ impl Actor {
             self.close().await;
             self.force_end(StopReason::Error).await;
         }
+    }
+
+    fn start_turn(&mut self) {
+        self.row.turn += 1;
+        self.emit(EventKind::TurnStarted { turn: self.row.turn });
+        self.set_state(ThreadState::Running);
     }
 
     /// The agent started a turn on its own (Claude Code wakes when a background task it launched
@@ -644,6 +664,11 @@ impl Actor {
                 self.last_active = Instant::now();
                 self.agent_turn(&kind);
                 match kind {
+                    EventKind::TurnStarted { .. } => {
+                        if !self.row.state.busy() {
+                            self.start_turn();
+                        }
+                    }
                     EventKind::Session { session_id, model } => {
                         if self.row.session_id.as_deref() != Some(&session_id) {
                             self.row.session_id = Some(session_id.clone());
