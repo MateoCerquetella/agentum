@@ -1,4 +1,4 @@
-/* Agentum's BB-like layer, last so it wins: pickers and menus, BB's composer box and new-thread
+/* Agentum's own layer, last so it wins: pickers and menus, the composer box and new-thread
    home, the thread view (one header row, a thin strip, a tabbed side panel), drop zones, and the
    Dockside sidebar. Uses the look's tokens (--bg --sidebar --widget --hl --border --hi --text
    --base --subdue --primary --warm --negative --positive). */
@@ -36,7 +36,7 @@
 .pk-foot { border-top: 1px solid var(--border); margin-top: 4px; padding-top: 4px; }
 .ctx-menu { z-index: 200; min-width: 210px; }
 
-/* ── BB's composer box ── */
+/* ── The composer box ── */
 .cbox { background: var(--widget); border: 1px solid var(--border-strong); border-radius: 16px; padding: 10px 10px 8px 14px; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 1px 0 rgb(0 0 0 / .04), 0 10px 30px -18px rgb(0 0 0 / .4); transition: border-color .15s; }
 .cbox:focus-within { border-color: color-mix(in srgb, var(--primary) 55%, var(--border-strong)); }
 .cbox-text { width: 100%; border: 0 !important; background: transparent !important; padding: 2px 0 !important; resize: none; font-size: 14.5px; line-height: 1.55; color: var(--hi); min-height: 44px; max-height: 40vh; outline: none; box-shadow: none !important; field-sizing: content; }
@@ -61,10 +61,13 @@
 /* ── the thread view ── */
 .code-thread { display: flex; height: 100%; min-height: 0; }
 .code-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.thread-strip { display: flex; align-items: center; gap: 8px; padding: 0 14px; min-height: 0; max-width: 100%; overflow: hidden; }
+.thread-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 14px; min-height: 0; max-width: 100%; position: relative; z-index: 6; }
 .thread-strip:not(:empty) { padding: 6px 14px; border-bottom: 1px solid var(--border); }
 .thread-strip > * { margin: 0 !important; border: 0 !important; padding-top: 0 !important; padding-bottom: 0 !important; background: transparent !important; flex: none; max-width: 100%; }
 .thread-strip > :first-child:only-child { flex: 1; }
+/* Nudger in the strip: in the row at its right end (not hanging below it, where the strip's edge cut it off). */
+.thread-strip > .nudger-anchor { position: static; height: auto; flex: none; margin-left: auto !important; }
+.thread-strip .nudger-bar { position: relative; top: 0; right: 0; }
 .code-composer { padding: 6px 16px 14px; max-width: 900px; width: 100%; margin: 0 auto; }
 .timeline .msg, .timeline .thinking, .timeline .plan, .timeline .tool, .timeline .work, .timeline .ask-card, .timeline .turn-foot, .timeline .notice, .timeline .err, .timeline .working-line { max-width: 868px; }
 .code-rail { width: min(46%, 620px); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
@@ -169,7 +172,7 @@
 .sidebar:not([style*="--side-w"]) .dk .dk-card > .hover-card { left: 276px; }
 .timeline .limit-card { max-width: 868px; width: 100%; margin: 0 auto; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--warm) 55%, var(--border)); background: color-mix(in srgb, var(--warm) 9%, var(--widget)); color: var(--text); font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
 
-/* ── BB's model picker ── */
+/* ── The model picker ── */
 .agent-mark { flex: none; }
 .mp-pop { width: 320px; max-width: 92vw; padding: 0; overflow: hidden; }
 .mp-pop.up.right { left: auto; right: 0; }
@@ -221,12 +224,12 @@ a.dk-hit { display: block; }
 .pk-static, .pk-static:hover { cursor: default; background: transparent; color: var(--subdue); }
 .pk-chip > b { font-weight: 600; color: var(--hi); overflow: hidden; text-overflow: ellipsis; }
 
-/* The pane header's + launcher (the user's BB Action Topbar): tools and pages, drag one to a side. */
+/* The pane header's + launcher (the user's Action Topbar): tools and pages, drag one to a side. */
 .launcher .launcher-pop { left: auto; right: 0; width: 300px; }
 .launcher .launcher-pop.away { opacity: 0; pointer-events: none; }
 .launcher .pk-item[draggable="true"] { cursor: grab; }
 .launcher .pk-item .pk-sub { margin-left: auto; font-size: 11px; opacity: 0; }
 .launcher .pk-item.sel .pk-sub, .launcher .pk-item:hover .pk-sub { opacity: 1; }
 
-/* The model picker: a model's provider, muted, right after its name (as BB). */
+/* The model picker: a model's provider, muted, right after its name. */
 .mp .mp-prov { margin-left: 6px; color: var(--subdue); font-size: 12px; }
