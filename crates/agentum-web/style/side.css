@@ -269,3 +269,6 @@ html[data-theme="studio"] .side-mail-acct .count { order: 8; background: color-m
 html[data-theme="studio"] .side-mail-acct .truncate { flex: 1; min-width: 0; }
 html[data-theme="studio"] .side-mail .ml-dot { width: 8px; height: 8px; }
 html[data-theme="studio"] .dk-mail { margin: 0 0 8px; }
+/* A tall sidebar (Mail's folders open, many pages) scrolls; its rows never squeeze. Only the Agents
+   thread list gives up height, and it scrolls on its own. */
+.sidebar > :not(.dk):not(.grow) { flex-shrink: 0; }
