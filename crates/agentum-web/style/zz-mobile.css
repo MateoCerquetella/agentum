@@ -17,13 +17,15 @@ html, body { overscroll-behavior-y: none; }
   .dk-proj-new { opacity: 1; }
 }
 
-/* A thin left edge that owns the open-drawer swipe; it never scrolls with the page. */
+/* A thin left edge that owns the open-drawer swipe. It blocks Safari's back gesture for that
+   touch; the header sits above it, so the menu button stays a normal tap. */
 .edge-swipe { display: none; }
 @media (max-width: 760px) {
   .edge-swipe { display: block; position: fixed; left: 0; top: 0; bottom: 0; width: 16px; z-index: 80; touch-action: pan-y; }
   /* Headers clear the status bar and notch; the sidebar drawer too, and its footer the home bar.
-     `html[data-theme]` matches the look's own precedence (Studio sets the header and sidebar padding). */
-  html[data-theme] .pane-head { box-sizing: content-box; padding-top: var(--sat); }
+     `html[data-theme]` matches the look's own precedence (Studio sets the header and sidebar padding).
+     `pan-y` lets the header's right swipe open the drawer without the browser's back gesture. */
+  html[data-theme] .pane-head { position: relative; z-index: 85; box-sizing: content-box; padding-top: var(--sat); touch-action: pan-y; }
   /* A fixed box from the page's top to its bottom: no strip of scrim above or below. */
   html[data-theme] .sidebar { top: 0; bottom: 0; height: auto; padding-top: calc(10px + var(--sat)); padding-bottom: calc(8px + var(--sab)); padding-left: calc(8px + var(--sal)); touch-action: pan-y; }
   /* A phone is all page: white in light and dark in dark, not the frame's off-white/grey. */
