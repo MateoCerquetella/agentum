@@ -56,6 +56,7 @@ mod tests {
             last_seq: 0,
             snoozed_until: None,
             archived_at: None,
+            title_set: false,
         }
     }
 

@@ -86,6 +86,9 @@ pub struct ThreadSummary {
     /// When it was archived (settled); the sidebar's Settled shelf shows the last day's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archived_at: Option<Ms>,
+    /// The person named it (a rename): automatic titles leave it alone.
+    #[serde(default)]
+    pub title_set: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

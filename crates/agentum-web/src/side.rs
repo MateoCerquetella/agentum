@@ -15,8 +15,8 @@ pub fn SideSwitch(side: RwSignal<Side>, collapsed: RwSignal<bool>, on_set: Callb
     let ov = overview();
     let asks = move || ov.with(|o| o.as_ref().map(|o| o.threads.iter().filter(|t| !t.archived && t.attention == Attention::NeedsYou).count()).unwrap_or(0));
     view! {
-        <div class="side-switch" role="radiogroup" aria-label="Personal or coding">
-            {[(Side::Life, "Personal", "lock", "Your pages and private chats"), (Side::Work, "Coding", "bot", "Every coding thread on your machines")].into_iter().map(|(k, label, icon, title)| view! {
+        <div class="side-switch" role="radiogroup" aria-label="Personal or agents">
+            {[(Side::Life, "Personal", "lock", "Your pages and private chats"), (Side::Work, "Agents", "bot", "Every agent thread on your machines")].into_iter().map(|(k, label, icon, title)| view! {
                 <button role="radio" aria-checked=move || (side.get() == k).to_string() title=title on:click=move |_| on_set.run(k)>
                     <Icon name=icon size=16/>
                     <Show when=move || !collapsed.get()><span>{label}</span></Show>

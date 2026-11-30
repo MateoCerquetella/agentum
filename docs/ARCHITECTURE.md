@@ -26,7 +26,7 @@ browser ──HTTP + one WebSocket (/api/ws)──▶ agentum (the hub, axum + S
 ## The web app (Leptos 0.8, CSR)
 
 - `src/app.rs`: sign-in gate and the shell. URL = `/<left page>[?side=<right page>&params]`, two
-  panes. `src/side.rs`: the sidebar (Personal / Coding). `src/palette.rs`: ⌘K.
+  panes. `src/side.rs`: the sidebar (Personal / Agents). `src/palette.rs`: ⌘K.
 - `src/pages/<page>.rs` (or `src/pages/<page>/mod.rs` with submodules): `pub fn page(pane: Pane) -> AnyView`.
   Registered in `src/pages/mod.rs` (`PAGES`).
 - `src/code/`: the Code page (new thread, thread view, timeline, composer) and `store.rs` (live
@@ -110,7 +110,7 @@ endpoints), attributes a thread's `RateLimits` to its machine's account, and sto
 usage plugin's `limits`. agentd reports only the agents its hub names in the `/agentd` upgrade's
 `x-agentum-agents` header (an older hub can't read a newer agent kind).
 
-## Personal ↔ Coding
+## Personal ↔ Agents
 
 One rule: code facts flow into the Personal side freely (it runs on your own model), and personal
 data reaches a coding agent (a cloud provider) only through text the person approves or edits.
@@ -129,6 +129,11 @@ data reaches a coding agent (a cloud provider) only through text the person appr
   entry your model writes from them (kv `journal.<day>`, plain list without a model), and the
   standup (Yesterday from the last workday's entry, Today, Blockers). Written again when the day's
   facts change and at `CERQ_JOURNAL_AT` (21:00).
+
+- `code/titles.rs`: a thread's title follows the conversation. After turns 1, 3, 6 and 10 your
+  own model names it from the first request, the latest two and the agent's last answer. A rename
+  sets `title_set` (column `code_threads.title_set`) and the automatic titles leave it alone;
+  clearing the title hands it back.
 
 ## Env files
 

@@ -3,7 +3,7 @@
 **Your mail, calendar and notes, and your coding agents, in one self-hosted app.**
 
 Agentum runs on a small server you own (a Raspberry Pi is enough) and puts two things side by
-side: a private **Personal** space with an assistant that runs on your own model, and a **Coding**
+side: a private **Personal** space with an assistant that runs on your own model, and an **Agents**
 space where Claude Code, Codex, OpenCode and Cursor work on your machines while you watch and steer.
 It is all Rust: the server, the agent daemon, and the web app (Leptos compiled to WebAssembly).
 
@@ -25,7 +25,7 @@ It is all Rust: the server, the agent daemon, and the web app (Leptos compiled t
 - **The Secretary**: a private chat on *your own* model (Ollama), with voice, that can look across
   your mail, calendar and notes. Your private life never reaches a cloud provider.
 
-**Coding**
+**Agents**
 - Threads for **Claude Code, Codex, OpenCode and Cursor** on any machine running `agentd`. Watch
   them live, answer their questions and permissions, queue or steer messages, and stop a turn.
 - Each thread has diffs, git, pull requests, files, an editor, terminals, side chats, scheduled
@@ -47,7 +47,7 @@ mounted in slots. 23 ship in [`plugins/`](plugins).
 | | |
 |---|---|
 | ![A coding thread with its tool calls and a diff](docs/screenshots/coding.png) | ![Mail in dark mode](docs/screenshots/mail-dark.png) |
-| **Coding**: a thread with its tool calls and diff | **Mail**, dark |
+| **Agents**: a thread with its tool calls and diff | **Mail**, dark |
 | ![Today: the day at a glance](docs/screenshots/today.png) | ![Calendar: the week](docs/screenshots/calendar.png) |
 | **Today**: the day at a glance | **Calendar**: the week, with to-dos |
 | ![The dashboard](docs/screenshots/dashboard.png) | |
@@ -147,7 +147,7 @@ Agentum stands on other people's work, and borrows ideas from projects it is gla
 - [Odysseus](https://github.com/odysseus-dev/odysseus): the self-hosted AI workspace the first
   version was built on. Its chat, calendar and notes shaped the Personal side, and Agentum still
   accepts its sign-in sessions.
-- [BB](https://getbb.app): how the Coding side moves around threads, the sidebar (Dockside), the
+- [BB](https://getbb.app): how the Agents side moves around threads, the sidebar (Dockside), the
   new-thread composer and plugins mounted in slots.
 - [Steel](https://github.com/steel-dev/steel-browser): each project's browser (Surf).
 - [Orca](https://github.com/stablyai/orca): the notification sounds, from when Agentum's desktop app

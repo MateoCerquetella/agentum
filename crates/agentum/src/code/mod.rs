@@ -9,6 +9,7 @@ pub mod browser;
 pub mod db;
 pub mod render;
 pub mod surf;
+pub mod titles;
 
 use crate::state::App;
 use crate::util::{bad, not_found, AppError, R};
@@ -525,6 +526,9 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
         Ok(fresh) => {
             conn.ack(thread, max_seq);
             app.code.set_summary(t.clone());
+            if fresh.iter().any(|e| matches!(e.kind, EventKind::TurnDone { .. })) {
+                titles::after_turn(app, &t);
+            }
             let ch = format!("thread:{thread}");
             for e in fresh {
                 let v = view_of(app, thread, e.clone());
@@ -684,6 +688,7 @@ pub async fn create_thread(app: &App, b: NewThread) -> R<ThreadSummary> {
         last_seq: 0,
         snoozed_until: None,
         archived_at: None,
+        title_set: false,
     };
     let mut s = s;
     s.attention = db::attention_of(&s);
@@ -778,7 +783,12 @@ pub async fn patch_thread(app: &App, id: &str, p: PatchThread) -> R<ThreadSummar
     let mut t = app.code.summary(&id).ok_or_else(not_found)?;
     let mut model_changed = false;
     if let Some(v) = p.title {
-        t.title = v.trim().chars().take(200).collect();
+        // Yours from now on; clearing it hands it back to the automatic titles (code/titles.rs).
+        let v: String = v.trim().chars().take(200).collect();
+        t.title_set = !v.is_empty();
+        if !v.is_empty() {
+            t.title = v;
+        }
     }
     if let Some(v) = p.pinned {
         t.pinned = v;
