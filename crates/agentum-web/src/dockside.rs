@@ -426,11 +426,16 @@ fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Sign
 
 #[component]
 fn Shelf(label: &'static str, items: Vec<ThreadSummary>, on: Signal<Option<String>>, on_r: Signal<Option<String>>, restore: &'static str) -> impl IntoView {
-    let open = RwSignal::new(false);
+    // Kept in storage: the list redraws on every thread update, which would fold it again.
+    let key = format!("agentum.dk.shelf.{label}");
+    let open = RwSignal::new(agentum_ui::store::flag(&key));
     let n = items.len();
     (n > 0).then(|| view! {
         <section class="dk-shelf">
-            <button class="dk-shelf-h" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>
+            <button class="dk-shelf-h" aria-expanded=move || open.get().to_string() on:click=move |_| {
+                open.update(|o| *o = !*o);
+                agentum_ui::store::set(&key, if open.get_untracked() { "1" } else { "" })
+            }>
                 <span>{move || if open.get() { label.to_string() } else { format!("{label} ({n})") }}</span>
                 <span class="dk-rule"/>
                 <Icon name="chevron" size=12 class=Signal::derive(move || if open.get() { "dk-chev open".to_string() } else { "dk-chev".to_string() })/>
