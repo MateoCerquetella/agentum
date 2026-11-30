@@ -4,7 +4,11 @@ use super::Pane;
 use agentum_proto::api::WsOut;
 use agentum_ui::prelude::*;
 
+mod accounts;
 mod budget;
+mod charts;
+mod manage;
+mod reports;
 mod tx;
 
 pub fn page(_pane: Pane) -> AnyView {
@@ -55,6 +59,8 @@ fn label(day: &str) -> String {
     d.to_locale_date_string("default", &o).into()
 }
 
+const TABS: [(&str, &str); 6] = [("Overview", ""), ("Transactions", "transactions"), ("Budget", "budget"), ("Reports", "reports"), ("Categories", "categories"), ("Rules", "rules")];
+
 const RANGES: [(&str, i32); 5] = [("1M", 1), ("3M", 3), ("6M", 6), ("1Y", 12), ("All", 0)];
 
 #[component]
@@ -88,9 +94,12 @@ fn Finance() -> impl IntoView {
         }
     });
     let tab = use_param("tab");
-    let on_tx = move || tab.get().as_deref() == Some("transactions");
-    let on_budget = move || tab.get().as_deref() == Some("budget");
-    let on_overview = move || !on_tx() && !on_budget();
+    let account = use_param("account");
+    let is = move |t: &str| account.with(|a| a.as_deref().unwrap_or("").is_empty()) && tab.get().as_deref().unwrap_or("") == t;
+    let on_tx = move || is("transactions");
+    let on_budget = move || is("budget");
+    let on_overview = move || is("");
+    let adding = RwSignal::new(false);
     if let Some(p) = pane() {
         p.title.set(Some("Finance".into()));
     }
@@ -109,11 +118,16 @@ fn Finance() -> impl IntoView {
             })}
             <Show when=move || data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
                 <div class="fin-tabs" role="tablist" aria-label="Finance">
-                    <button role="tab" aria-selected=move || on_overview().to_string() class=move || if on_overview() { "on" } else { "" } on:click=move |_| set_param("tab", None)>"Overview"</button>
-                    <button role="tab" aria-selected=move || on_tx().to_string() class=move || if on_tx() { "on" } else { "" } on:click=move |_| set_param("tab", Some("transactions"))>"Transactions"</button>
-                    <button role="tab" aria-selected=move || on_budget().to_string() class=move || if on_budget() { "on" } else { "" } on:click=move |_| set_param("tab", Some("budget"))>"Budget"</button>
+                    {TABS.into_iter().map(|(name, t)| view! {
+                        <button role="tab" aria-selected=move || is(t).to_string() class=move || if is(t) { "on" } else { "" }
+                            on:click=move |_| { set_param("account", None); set_param("tab", (!t.is_empty()).then_some(t)) }>{name}</button>
+                    }).collect_view()}
                 </div>
             </Show>
+            {move || account.get().filter(|a| !a.is_empty()).map(|id| view! { <accounts::AccountPage id=id meta=meta/> })}
+            <Show when=move || is("reports")><reports::Reports currency=Signal::derive(cur)/></Show>
+            <Show when=move || is("categories")><manage::Categories/></Show>
+            <Show when=move || is("rules")><manage::Rules meta=meta/></Show>
             <Show when=move || on_tx() && data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
                 <tx::Transactions meta=meta reload_meta=Callback::new(move |_| load_meta())/>
             </Show>
@@ -173,9 +187,17 @@ fn Finance() -> impl IntoView {
                         </div>
                     }
                 })}
+                <div class="row" style="gap:8px">
+                    <button class="btn" on:click=move |_| adding.update(|a| *a = !*a)><Icon name="plus" size=14/>"Account"</button>
+                </div>
+                <Show when=move || adding.get()>
+                    <accounts::AddAccount meta=meta on_done=Callback::new(move |_| adding.set(false))/>
+                </Show>
                 <div class="fin-groups">
                     {move || {
-                        let mut accts = data.with(|d| d.as_ref().and_then(|d| d["accounts"].as_array().cloned()).unwrap_or_default());
+                        let all = data.with(|d| d.as_ref().and_then(|d| d["accounts"].as_array().cloned()).unwrap_or_default());
+                        let archived: Vec<Value> = all.iter().filter(|a| a["archived"] == true).cloned().collect();
+                        let mut accts: Vec<Value> = all.into_iter().filter(|a| a["archived"] != true).collect();
                         accts.sort_by_key(|a| (a["group_order"].as_i64().unwrap_or(9), -a["balance_e4"].as_i64().unwrap_or(0).abs()));
                         let mut groups: Vec<(String, bool, Vec<Value>)> = vec![];
                         for a in accts {
@@ -187,7 +209,7 @@ fn Finance() -> impl IntoView {
                         }
                         let c = cur();
                         let mut shown_debts = false;
-                        groups.into_iter().map(|(g, liab, items)| {
+                        let groups_view = groups.into_iter().map(|(g, liab, items)| {
                             let total: i64 = items.iter().map(|a| a["balance_e4"].as_i64().unwrap_or(0)).sum();
                             let head = (liab && !shown_debts).then(|| { shown_debts = true; view! { <div class="fin-side-h">"Debts"</div> } });
                             let c2 = c.clone();
@@ -195,15 +217,32 @@ fn Finance() -> impl IntoView {
                                 {head}
                                 <section class="fin-group">
                                     <div class="fin-group-h"><span>{g}</span><span class="grow"/><span class="fin-amt">{money(total, &c)}</span></div>
-                                    {items.into_iter().map(|a| view! {
-                                        <div class="fin-row">
+                                    {items.into_iter().map(|a| { let id = a["id"].as_str().unwrap_or("").to_string(); view! {
+                                        <button class="fin-row" on:click=move |_| set_param("account", Some(&id))>
                                             <span class="grow truncate">{a["name"].as_str().unwrap_or("").to_string()}</span>
                                             <span class="fin-amt">{money(a["balance_e4"].as_i64().unwrap_or(0), &c2)}</span>
-                                        </div>
-                                    }).collect_view()}
+                                            <Icon name="chevron-right" size=13 class="muted"/>
+                                        </button>
+                                    }}).collect_view()}
                                 </section>
                             }
-                        }).collect_view()
+                        }).collect_view();
+                        let c3 = c.clone();
+                        view! {
+                            {groups_view}
+                            {(!archived.is_empty()).then(|| view! {
+                                <div class="fin-side-h">"Archived"</div>
+                                <section class="fin-group">
+                                    {archived.into_iter().map(|a| { let id = a["id"].as_str().unwrap_or("").to_string(); view! {
+                                        <button class="fin-row archived" on:click=move |_| set_param("account", Some(&id))>
+                                            <span class="grow truncate">{a["name"].as_str().unwrap_or("").to_string()}</span>
+                                            <span class="fin-amt">{money(a["balance_e4"].as_i64().unwrap_or(0), &c3)}</span>
+                                            <Icon name="chevron-right" size=13 class="muted"/>
+                                        </button>
+                                    }}).collect_view()}
+                                </section>
+                            })}
+                        }
                     }}
                 </div>
             </Show>

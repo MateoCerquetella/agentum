@@ -60,12 +60,16 @@ struct Draft {
 }
 
 #[component]
-pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>) -> impl IntoView {
+pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>, #[prop(optional, into)] account_id: Option<String>) -> impl IntoView {
+    // On an account's page the list is that account's (balances included), its picker hidden.
+    let fixed = account_id.is_some();
     let q = RwSignal::new(String::new());
-    let account = RwSignal::new(String::new());
+    let account = RwSignal::new(account_id.unwrap_or_default());
     // Budget's "No category" row opens this with ?category=none.
     let category = RwSignal::new(use_param("category").get_untracked().unwrap_or_default());
-    let show = RwSignal::new("transactions".to_string());
+    let show = RwSignal::new(if fixed { "all" } else { "transactions" }.to_string());
+    let selected = RwSignal::new(std::collections::BTreeSet::<String>::new());
+    let bulk_cat = RwSignal::new(String::new());
     let rows = RwSignal::new(Vec::<Value>::new());
     let total = RwSignal::new(0i64);
     let busy = RwSignal::new(false);
@@ -244,8 +248,8 @@ pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>) ->
                 <div class="fin-form-grid">
                     {(m == Mode::Tx && !transfer).then(|| view! {
                         <div class="fin-dir" role="radiogroup" aria-label="Direction">
-                            <button role="radio" aria-checked=move || d.with(|f| f.out).to_string() class=move || if d.with(|f| f.out) { "on" } else { "" } on:click=move |_| d.update(|f| f.out = true)>"Money out"</button>
-                            <button role="radio" aria-checked=move || d.with(|f| !f.out).to_string() class=move || if d.with(|f| !f.out) { "on" } else { "" } on:click=move |_| d.update(|f| f.out = false)>"Money in"</button>
+                            <button role="radio" aria-checked=move || d.with(|f| f.out).to_string() class=move || { if d.with(|f| f.out) { "on" } else { "" } } on:click=move |_| d.update(|f| f.out = true)>"Money out"</button>
+                            <button role="radio" aria-checked=move || d.with(|f| !f.out).to_string() class=move || { if d.with(|f| !f.out) { "on" } else { "" } } on:click=move |_| d.update(|f| f.out = false)>"Money in"</button>
                         </div>
                     })}
                     {field(if m == Mode::Balance { "Balance" } else { "Amount" }, view! {
@@ -307,14 +311,19 @@ pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>) ->
                 view! { <span class="fin-chip none">"No category"</span> }.into_any()
             };
             let e2 = e.clone();
+            let (id1, id2, id3) = (e["id"].as_str().unwrap_or("").to_string(), e["id"].as_str().unwrap_or("").to_string(), e["id"].as_str().unwrap_or("").to_string());
             out.push(view! {
-                <button class="fin-tx" on:click=move |_| open_edit(e2.clone())>
-                    <span class="fin-tx-main">
-                        <span class="fin-tx-name truncate">{e["name"].as_str().unwrap_or("").to_string()}</span>
-                        <span class="fin-tx-sub">{e["account"].as_str().unwrap_or("").to_string()}{sub}</span>
-                    </span>
-                    <span class=cls>{shown}</span>
-                </button>
+                <div class="fin-tx-row" class:sel=move || selected.with(|s| s.contains(&id1))>
+                    <input type="checkbox" class="fin-pick" aria-label="Select" prop:checked=move || selected.with(|s| s.contains(&id3))
+                        on:change={ let id = id2.clone(); move |ev| { let on = event_target_checked(&ev); selected.update(|s| { if on { s.insert(id.clone()); } else { s.remove(&id); } }) } }/>
+                    <button class="fin-tx" on:click=move |_| open_edit(e2.clone())>
+                        <span class="fin-tx-main">
+                            <span class="fin-tx-name truncate">{e["name"].as_str().unwrap_or("").to_string()}</span>
+                            <span class="fin-tx-sub">{(!fixed).then(|| e["account"].as_str().unwrap_or("").to_string())}{sub}</span>
+                        </span>
+                        <span class=cls>{shown}</span>
+                    </button>
+                </div>
             }.into_any());
         }
         out
@@ -324,7 +333,7 @@ pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>) ->
         <div class="fin-txs">
             <div class="fin-bar">
                 <input class="fin-search grow" type="search" placeholder="Search" aria-label="Search transactions" prop:value=q on:input=move |e| q.set(event_target_value(&e))/>
-                <select aria-label="Account" prop:value=account on:change=move |e| account.set(event_target_value(&e))>
+                <select aria-label="Account" hidden=fixed prop:value=account on:change=move |e| account.set(event_target_value(&e))>
                     <option value="">"All accounts"</option>
                     {move || accounts().into_iter().map(|a| { let id = a["id"].as_str().unwrap_or("").to_string(); view! { <option value=id>{a["name"].as_str().unwrap_or("").to_string()}</option> } }).collect_view()}
                 </select>
@@ -346,6 +355,42 @@ pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>) ->
                 <span class="grow"/>
                 <span class="small subdue">{move || format!("{} of {}", rows.with(|r| r.len()), total.get())}</span>
             </div>
+            {move || {
+                let n = selected.with(|s| s.len());
+                (n > 0).then(|| view! {
+                    <div class="fin-bulk">
+                        <b>{format!("{n} selected")}</b>
+                        <select aria-label="Set category" prop:value=bulk_cat on:change=move |e| bulk_cat.set(event_target_value(&e))>
+                            <option value="">"Set category…"</option>
+                            <option value="-">"No category"</option>
+                            {cats().into_iter().map(|c| view! { <option value=c["id"].as_str().unwrap_or("").to_string()>{c["name"].as_str().unwrap_or("").to_string()}</option> }).collect_view()}
+                        </select>
+                        <button class="btn small primary" disabled=move || bulk_cat.get().is_empty() on:click=move |_| {
+                            let ids: Vec<String> = selected.get_untracked().into_iter().collect();
+                            let c = bulk_cat.get_untracked();
+                            spawn_local(async move {
+                                match api_post::<Value>("/finance/entries/bulk", &json!({"ids": ids, "category_id": if c == "-" { String::new() } else { c }})).await {
+                                    Ok(v) => { toast(format!("Categorized {}.", v["changed"])); selected.set(Default::default()); bulk_cat.set(String::new()); }
+                                    Err(e) => toast_bad(e.message),
+                                }
+                            });
+                        }>"Apply"</button>
+                        <button class="btn small ghost danger" on:click=move |_| {
+                            let ids: Vec<String> = selected.get_untracked().into_iter().collect();
+                            spawn_local(async move {
+                                if !confirm(format!("Delete {} entries?", ids.len()), "A transfer's other side goes too.", "Delete", true).await { return; }
+                                match api_post::<Value>("/finance/entries/bulk", &json!({"ids": ids, "delete": true})).await {
+                                    Ok(v) => { toast(format!("Deleted {}.", v["changed"])); selected.set(Default::default()); }
+                                    Err(e) => toast_bad(e.message),
+                                }
+                            });
+                        }>"Delete"</button>
+                        <span class="grow"/>
+                        <button class="btn small" on:click=move |_| selected.update(|s| { for r in rows.get_untracked() { if let Some(id) = r["id"].as_str() { s.insert(id.to_string()); } } })>"Select all shown"</button>
+                        <button class="btn small" on:click=move |_| selected.set(Default::default())>"Clear"</button>
+                    </div>
+                })
+            }}
             {form}
             <div class="fin-list">
                 {list}
