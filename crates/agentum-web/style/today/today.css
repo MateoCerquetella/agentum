@@ -33,7 +33,7 @@
 .td-mts .who a, .td-as .tx small a { color: var(--primary); cursor: pointer; }
 .td-mts .who a:hover { text-decoration: underline; }
 .td .mt-pay, .td .mt-busy { --tc: var(--warm); } .td .mt-now, .td .mt-next, .td .mt-free { --tc: var(--positive); }
-.td .mt-rain, .td .mt-cold, .td .mt-mail { --tc: var(--primary); } .td .mt-code { --tc: var(--warm); } .td .mt-shipped { --tc: var(--positive); } .td .mt-heat { --tc: var(--warm); }
+.td .mt-rain, .td .mt-cold, .td .mt-mail { --tc: var(--primary); } .td .mt-code { --tc: var(--warm); } .td .mt-shipped { --tc: var(--positive); } .td .mt-wa { --tc: var(--positive); } .td .mt-heat { --tc: var(--warm); }
 .td .mt-weekend, .td .mt-holiday, .td .mt-birthday { --tc: var(--negative); }
 .td-by, .td-by2 { margin-top: 10px; font-size: 11px; color: var(--subdue); text-transform: uppercase; letter-spacing: .12em; }
 .td-by2 { margin-top: 8px; }

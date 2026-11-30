@@ -58,6 +58,10 @@ pub fn defs(access: Access, finance: bool) -> Vec<Value> {
       f("meetings_search", "Search the user's recorded meetings (from Eardrop: title, summary, notes, transcript) by words, newest first. Empty query: the latest. Returns ids for meeting_read.",
         json!({"query": {"type": "string"}}), &[]),
       f("meeting_read", "Read one meeting in full: summary, the user's notes and the transcript (id from meetings_search).", json!({"id": {"type": "string"}}), &["id"]),
+      f("whatsapp_waiting", "Who is waiting on a WhatsApp reply from the user (people whose last message they haven't answered, last 14 days).", json!({}), &[]),
+      f("whatsapp_search", "Search the user's WhatsApp messages (text and voice-note transcripts) by words, newest first: who said it, when, and the message. Use for 'what did X send me', 'the address/time/price someone told me'.",
+        json!({"query": {"type": "string"}}), &["query"]),
+      f("whatsapp_read", "Read the latest messages of one WhatsApp chat, by the person's name or number.", json!({"chat": {"type": "string", "description": "name or phone number"}}), &["chat"]),
       f("code_read", "Read one coding thread: its project, agent, state and the latest of the conversation, including an open permission prompt or question. Use for 'what did the agent say', 'what is it asking', 'is it done'. The id comes from code_status (a title works too).",
         json!({"thread": {"type": "string", "description": "thread id like t_ab12cd34ef, or words of its title"}}), &["thread"]),
       f("code_reply", "Send a message to a coding agent's thread (a follow-up, a correction, 'go ahead'). It runs after the agent's current turn. It goes to the coding agent's cloud provider, so never put private mail, calendar or memory details in it. The user must approve.",
@@ -171,6 +175,9 @@ pub async fn run(app: &App, name: &str, a: &Value) -> Result<String, String> {
             "code_reply" => crate::code::bridge::reply(app, &s(a, "thread"), &s(a, "text")).await,
             "code_answer" => crate::code::bridge::answer(app, &s(a, "thread"), &s(a, "choice"), &s(a, "text")).await,
             "needs_me" => needs_me(app).await,
+            "whatsapp_waiting" => crate::whatsapp::waiting_text(app).await,
+            "whatsapp_search" => crate::whatsapp::search_text(app, &s(a, "query")).await,
+            "whatsapp_read" => crate::whatsapp::read_text(app, &s(a, "chat")).await,
             "journal" => {
                 let day = chrono::NaiveDate::parse_from_str(s(a, "day").trim(), "%Y-%m-%d").unwrap_or_else(|_| chrono::Utc::now().with_timezone(&app.tz()).date_naive());
                 Ok(crate::journal::text(app, day).await)
@@ -278,6 +285,10 @@ async fn needs_me(app: &App) -> anyhow::Result<String> {
         let name = |m: &Value| if s(m, "from_name").is_empty() { s(m, "from_addr") } else { s(m, "from_name") };
         let mine: Vec<String> = rz["to_reply"].as_array().cloned().unwrap_or_default().iter().take(8).map(|m| format!("- {}: \"{}\"", name(m), s(m, "subject"))).collect();
         if !mine.is_empty() { out.push(format!("People waiting for a reply:\n{}", mine.join("\n"))); }
+    }
+    if let Ok(w) = crate::whatsapp::waiting(app).await {
+        let lines: Vec<String> = w.iter().take(8).map(|x| format!("- {} ({} days): \"{}\"", s(x, "name"), x["days"], s(x, "text"))).collect();
+        if !lines.is_empty() { out.push(format!("Waiting on a WhatsApp reply:\n{}", lines.join("\n"))); }
     }
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive().to_string();
     let due: Vec<String> = crate::notes::open_todos(app).await.unwrap_or_default().iter()

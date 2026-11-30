@@ -354,6 +354,13 @@ fn Today() -> impl IntoView {
                             <span class="tx"><span>{x["text"].as_str().unwrap_or("").to_string()}</span><small>{x["detail"].as_str().unwrap_or("").to_string()}{next_in}</small>
                                 {(!who.is_empty()).then(|| view! { <span class="who">{who.iter().map(|p| {
                                     let title = p["subject"].as_str().unwrap_or("").to_string();
+                                    if p.get("wa").is_some() {
+                                        let name = p["from"].as_str().unwrap_or("").to_string();
+                                        return match p["wa"].as_str() {
+                                            Some(ph) => view! { <a title=title href=format!("https://wa.me/{ph}") target="_blank" rel="noopener">{name}</a> }.into_any(),
+                                            None => view! { <span title=title>{name}</span> }.into_any(),
+                                        };
+                                    }
                                     if let Some(th) = p["thread"].as_str().map(str::to_string) {
                                         return view! { <a title=title on:click=move |_| navigate("code", Where::Right, &[("thread", &th)])>{p["from"].as_str().unwrap_or("").to_string()}</a> }.into_any();
                                     }

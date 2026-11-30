@@ -23,6 +23,7 @@ mod today;
 mod util;
 mod voice;
 mod web;
+mod whatsapp;
 mod widgets;
 
 use axum::{extract::State, response::sse::{Event, KeepAlive, Sse}, routing::{get, post, put}, Json, Router};
@@ -131,6 +132,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         .merge(today::routes())
         .merge(journal::routes())
         .merge(meetings::routes())
+        .merge(whatsapp::routes())
         .merge(chat::routes())
         .merge(creatures::routes())
         .merge(voice::routes())

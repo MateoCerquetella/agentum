@@ -496,6 +496,55 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
         v.truncate(8);
         v
     };
+    // WhatsApp: people waiting on your reply (read only; Reply opens the chat in WhatsApp).
+    let wa = RwSignal::new(Vec::<Value>::new());
+    let load_wa = move || {
+        spawn_local(async move {
+            if let Ok(v) = api_get::<Vec<Value>>("/whatsapp/waiting").await {
+                let _ = wa.try_set(v);
+            }
+        })
+    };
+    load_wa();
+    subscribe(&["app"]);
+    on_ws(move |m| {
+        if let agentum_proto::api::WsOut::App { payload } = m {
+            if payload["kind"] == "whatsapp" {
+                load_wa();
+            }
+        }
+    });
+    let wa_rows = move || wa.with(|w| w.iter().take(6).cloned().collect::<Vec<_>>());
+    let wa_view = move || {
+        let ws = wa_rows();
+        (!ws.is_empty()).then(|| view! {
+            <div class="td-sub3">{c.t("Waiting on WhatsApp")}</div>
+            {ws.into_iter().map(|w| {
+                let s = |k: &str| w[k].as_str().unwrap_or("").to_string();
+                let chat = s("chat");
+                let link = w["phone"].as_str().map(|p| format!("https://wa.me/{p}"));
+                let small = format!("{} · {}", s("text"), if w["days"].as_i64().unwrap_or(0) > 0 { format!("{}d", w["days"]) } else { c.t("today") });
+                view! {
+                    <div class="td-ib wa">
+                        <Icon name="send" size=14 class="muted"/>
+                        {match link {
+                            Some(href) => view! { <a class="ti" href=href target="_blank" rel="noopener" title=c.t("Reply in WhatsApp")>{s("name")}<small>{small}</small></a> }.into_any(),
+                            None => view! { <span class="ti">{s("name")}<small>{small}</small></span> }.into_any(),
+                        }}
+                        <button type="button" class="td-ib-go" title=c.t("Not waiting: take it off the list") on:click=move |_| {
+                            let chat = chat.clone();
+                            spawn_local(async move {
+                                match api_post::<Value>("/whatsapp/done", &json!({"chat": chat})).await {
+                                    Ok(_) => load_wa(),
+                                    Err(e) => toast_bad(e.message),
+                                }
+                            })
+                        }>{c.t("Done")}</button>
+                    </div>
+                }
+            }).collect_view()}
+        })
+    };
     let agents_view = move || {
         let ts = agents();
         (!ts.is_empty()).then(|| view! {
@@ -537,8 +586,9 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
                     }
                 }
             }>
-            <h2><span>{move || c.t("Inbox")}</span><span>{move || { let k = none().len() + mail().len() + agents().len(); if k > 0 { k.to_string() } else { String::new() } }}</span></h2>
+            <h2><span>{move || c.t("Inbox")}</span><span>{move || { let k = none().len() + mail().len() + agents().len() + wa_rows().len(); if k > 0 { k.to_string() } else { String::new() } }}</span></h2>
             {agents_view}
+            {wa_view}
             <QuickAdd day=None c=c acts=acts/>
             <div class="td-sub3">{move || c.t("No date")}</div>
             {move || {

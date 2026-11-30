@@ -69,6 +69,7 @@ pub fn Integrations() -> impl IntoView {
                     },
                 }}
             </div>
+            <super::whatsapp::WhatsApp/>
         </div>
     }
 }

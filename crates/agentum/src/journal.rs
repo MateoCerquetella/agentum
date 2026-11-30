@@ -113,11 +113,12 @@ pub async fn facts(app: &App, day: NaiveDate) -> Value {
         .filter(|n| chrono::DateTime::parse_from_rfc3339(&s(n, "updated_at")).map(|d| (from..to).contains(&d.timestamp())).unwrap_or(false))
         .map(|n| json!(s(&n, "title")))
         .collect();
-    json!({"day": day.to_string(), "coding": coding(app, from, to).await, "meetings": meetings, "events": events, "mail_sent": sent, "todos_done": done})
+    json!({"day": day.to_string(), "coding": coding(app, from, to).await, "meetings": meetings, "events": events, "mail_sent": sent, "todos_done": done,
+        "whatsapp": crate::whatsapp::day(app, from, to).await})
 }
 
 fn is_empty(f: &Value) -> bool {
-    ["coding", "meetings", "events", "mail_sent", "todos_done"].iter().all(|k| f[k].as_array().is_none_or(|a| a.is_empty()))
+    ["coding", "meetings", "events", "mail_sent", "todos_done", "whatsapp"].iter().all(|k| f[k].as_array().is_none_or(|a| a.is_empty()))
 }
 
 /// The entry without a model: the facts as lines.
@@ -132,6 +133,10 @@ pub fn plain(f: &Value) -> Value {
     }
     for t in arr("todos_done") {
         done.push(t.as_str().unwrap_or("").to_string());
+    }
+    let wa: Vec<String> = arr("whatsapp").iter().map(|c| format!("{} ({})", s(c, "name"), c["messages"])).collect();
+    if !wa.is_empty() {
+        done.push(format!("WhatsApp with {}", wa.join(", ")));
     }
     let n = arr("mail_sent").len();
     if n > 0 {
@@ -161,7 +166,7 @@ async fn write(app: &App, day: NaiveDate) -> Value {
     } else {
         let lang = if app.lang_es() { "Spanish (Argentina)" } else { "English" };
         let sys = format!(
-            "You keep the user's work journal. From the facts of one day (coding threads they worked in with their agents, meetings with summaries, mail they sent, to-dos they finished, calendar events), \
+            "You keep the user's work journal. From the facts of one day (coding threads they worked in with their agents, meetings with summaries, WhatsApp chats, mail they sent, to-dos they finished, calendar events), \
 write in {lang}, speaking to the user as \"you\", a JSON object and nothing else: \
 {{\"summary\": one sentence about the day, \"done\": [what got done, one short line each, starting with [project] when there is one], \
 \"decided\": [decisions and promises from the meetings], \"open\": [what is left: unfinished threads, follow-ups, what someone waits on]}}. \

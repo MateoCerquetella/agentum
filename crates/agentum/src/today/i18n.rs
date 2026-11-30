@@ -45,6 +45,7 @@ fn table(l: Lang, key: &str) -> Option<&'static str> {
         "agents_need_1" => "An agent needs you", "agents_need_n" => "{n} agents need you",
         "agents_ready_1" => "An agent finished", "agents_ready_n" => "{n} agents finished", "agents_ready_d" => "not read yet",
         "agents_working" => "{n} still working",
+        "wa_waiting_one" => "{name} is waiting on WhatsApp", "wa_waiting_n" => "{n} people are waiting on WhatsApp",
         _ => return None,
     };
     if l == Lang::En { return Some(en); }
@@ -69,6 +70,7 @@ fn table(l: Lang, key: &str) -> Option<&'static str> {
         "agents_need_1" => "Un agente te necesita", "agents_need_n" => "{n} agentes te necesitan",
         "agents_ready_1" => "Un agente terminó", "agents_ready_n" => "{n} agentes terminaron", "agents_ready_d" => "sin leer",
         "agents_working" => "{n} siguen trabajando",
+        "wa_waiting_one" => "{name} espera tu respuesta en WhatsApp", "wa_waiting_n" => "{n} personas esperan tu respuesta en WhatsApp",
         _ => en,
     })
 }

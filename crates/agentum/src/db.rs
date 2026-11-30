@@ -56,4 +56,4 @@ CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, text TEXT, category TE
 CREATE TABLE IF NOT EXISTS chat_files (id TEXT PRIMARY KEY, name TEXT, kind TEXT, size INTEGER, text TEXT, created_at TEXT);
 "#;
 
-pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> { c.execute_batch(SCHEMA)?; c.execute_batch(crate::meetings::SCHEMA) }
+pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> { c.execute_batch(SCHEMA)?; c.execute_batch(crate::meetings::SCHEMA)?; c.execute_batch(crate::whatsapp::SCHEMA) }

@@ -24,3 +24,7 @@
 .ag-order-row { gap: 8px; padding: 3px 6px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--widget); }
 .ag-order-row .icon-btn:disabled { opacity: .35; }
 @media (prefers-reduced-motion: reduce) { .ag-switch span, .ag-switch span::after { transition: none; } }
+/* WhatsApp: the link QR on white (scannable in dark mode too), the groups to pick */
+.wa-qr { background: #fff; padding: 8px; border-radius: var(--radius); line-height: 0; }
+.wa-qr svg { width: 232px; height: 232px; display: block; }
+.wa-groups { max-height: 200px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius); }

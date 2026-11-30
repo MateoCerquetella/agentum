@@ -8,6 +8,7 @@ mod machines;
 mod passkey;
 mod plugins;
 mod prefs;
+mod whatsapp;
 
 use super::Pane;
 use agentum_ui::prelude::*;
@@ -28,7 +29,7 @@ const TABS: &[(&str, &str, &str)] = &[
     ("look", "Appearance", "How Agentum looks on this device. Each device keeps its own; a new one starts with your last pick."),
     ("sidebar", "Sidebar", "The app's name, the order of your pages and Home Assistant."),
     ("security", "Security", "Your password, passkeys (Touch ID / Face ID) and signing out."),
-    ("integrations", "Integrations", "Apps that send things to Agentum, such as Eardrop's meeting notes."),
+    ("integrations", "Integrations", "Apps that send things to Agentum: Eardrop's meeting notes and WhatsApp."),
     ("machines", "Machines", "The computers your coding agents run on. Each runs agentd, which connects to this hub."),
     ("plugins", "Plugins", "Turn each plugin on or off, and set it up."),
 ];

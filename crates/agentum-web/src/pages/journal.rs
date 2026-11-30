@@ -213,8 +213,10 @@ fn Journal() -> impl IntoView {
         let f = &e["facts"];
         let sent: Vec<String> = f["mail_sent"].as_array().cloned().unwrap_or_default().iter().map(|m| format!("{} · {} · to {}", m["time"].as_str().unwrap_or(""), m["subject"].as_str().unwrap_or(""), m["to"].as_str().unwrap_or(""))).collect();
         let todos = strs(&f["todos_done"]);
-        (!sent.is_empty() || !todos.is_empty()).then(|| view! {
+        let wa: Vec<String> = f["whatsapp"].as_array().cloned().unwrap_or_default().iter().map(|c| format!("{} · {} messages", c["name"].as_str().unwrap_or(""), c["messages"])).collect();
+        (!sent.is_empty() || !todos.is_empty() || !wa.is_empty()).then(|| view! {
             <section class="card jr-card jr-cols">
+                {list("WhatsApp", wa)}
                 {list("Mail you sent", sent)}
                 {list("To-dos done", todos)}
             </section>

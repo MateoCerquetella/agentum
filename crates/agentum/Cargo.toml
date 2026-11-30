@@ -37,6 +37,7 @@ syntect = { version = "5", default-features = false, features = ["default-syntax
 anyhow = "1"
 axum = { version = "0.8", features = ["macros", "multipart", "ws"] }
 base64 = "0.22"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 rand = "0.9"
