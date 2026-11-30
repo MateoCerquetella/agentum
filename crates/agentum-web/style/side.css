@@ -211,34 +211,18 @@ html[data-theme="studio"] .side-mail-acct:hover, html[data-theme="studio"] .side
 .side-bot-face { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 99px; background: color-mix(in oklch, var(--primary) 14%, transparent); color: var(--primary); transition: transform .3s ease-out; }
 .side-bot-main:hover .side-bot-face { transform: translateY(-2px) scale(1.06); }
 
-/* The footer: the meters, then you (Settings) and the look. */
-.dock-foot { flex-direction: column; align-items: stretch; gap: 4px; }
-.dock-usage { display: flex; align-items: center; gap: 2px; }
-.dock-usage .dock-meters { flex: 1; justify-content: flex-start; flex-wrap: wrap; gap: 2px; }
-.side-me { display: flex; align-items: center; gap: 4px; }
-.side-person { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 0; border-radius: 12px; background: transparent; box-shadow: none; text-align: left; color: var(--text); }
-.side-person:hover, .side-person.on { background: var(--hl); }
-.side-avatar { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 99px; color: #fff; font-size: 13px; font-weight: 600; text-transform: uppercase; user-select: none; }
-.side-person-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
-.side-person-text b { font-size: 14px; font-weight: 500; color: var(--hi); }
-.side-person-text span { font-size: 12px; color: var(--subdue); }
-.side-me .mode-switch { flex: none; align-self: center; margin: 0; }
-.dock-foot.collapsed .side-me { flex-direction: column; }
-.dock-foot.collapsed .side-person { flex: none; padding: 6px; }
+/* The footer, one line: you (Settings), each account's limits and their refresh, the look. */
+.dock-foot { flex-wrap: nowrap; gap: 4px; }
+.dock-foot:not(.collapsed) .dock-meters { flex: 1; min-width: 0; flex-wrap: nowrap; justify-content: flex-start; gap: 0; }
+.side-person { flex: none; display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 99px; background: transparent; box-shadow: none; cursor: pointer; }
+.side-person:hover .side-avatar, .side-person.on .side-avatar { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px color-mix(in oklch, var(--hi) 25%, transparent); }
+.side-avatar { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 99px; color: #fff; font-size: 12px; font-weight: 600; text-transform: uppercase; user-select: none; transition: box-shadow .15s; }
 
 /* Studio: the factory's measures (Tailwind's), element by element. */
 html[data-theme="studio"] .sidebar .brand { gap: 8px; padding: 0 8px; }
 html[data-theme="studio"] .sidebar .brand img { width: 24px; height: 24px; border-radius: 8px; }
 html[data-theme="studio"] .nav-search { font-weight: 400; }
 html[data-theme="studio"] .side-new { background: var(--primary); color: var(--primary-foreground); }
-/* Personal and Coding: two rows like Inbox and Board, the picked one raised. */
-html[data-theme="studio"] .side-switch { flex-direction: column; gap: 2px; margin: 0; padding: 0; border-radius: 0; background: transparent; }
-html[data-theme="studio"] .side-switch button { justify-content: flex-start; gap: 10px; height: auto; padding: 6px 10px; border-radius: 12px; font-size: 14px; line-height: 20px; font-weight: 500; transition: background-color .15s, color .15s; }
-html[data-theme="studio"] .side-switch button svg { width: 18px; height: 18px; }
-html[data-theme="studio"] .side-switch button:not([aria-checked="true"]):hover { background: color-mix(in oklch, var(--foreground) 5%, transparent); }
-html[data-theme="studio"] .side-badge { position: static; margin-left: auto; height: 20px; min-width: 20px; padding: 0 6px; background: var(--foreground); color: var(--background); font-size: 11px; font-weight: 500; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums; }
-html[data-theme="studio"] .sidebar.collapsed .side-switch button { justify-content: center; padding: 8px 0; }
-html[data-theme="studio"] .sidebar.collapsed .side-badge { position: absolute; top: 1px; right: 4px; height: 16px; min-width: 16px; padding: 0 4px; font-size: 10px; line-height: 16px; }
 /* Section labels: "Bots" in the factory, 13px, sentence case. */
 html[data-theme="studio"] :is(.dk-head, .dock-chats-head) { margin: 16px 0 4px; padding: 0 10px; height: auto; font-size: 13px; line-height: 19.5px; font-weight: 500; letter-spacing: inherit; text-transform: none; color: var(--muted-foreground); }
 html[data-theme="studio"] .dk-shelf-h { padding: 2px 10px 4px; font-size: 13px; color: var(--muted-foreground); }
@@ -265,11 +249,5 @@ html[data-theme="studio"] .side-bot:not(.on) .side-bot-main:hover { background: 
 html[data-theme="studio"] .side-bot.on .side-bot-main { background: var(--background); box-shadow: var(--elevation-raised); }
 html[data-theme="studio"] .side-bot-text b { font-size: 15px; line-height: 22.5px; font-weight: 500; }
 html[data-theme="studio"] .side-bot-text span { font-size: 13px; line-height: 19.5px; }
-/* The footer: no rule above it; you, then System / Light / Dark. */
-html[data-theme="studio"] .dock-foot { padding-top: 12px; border-top: 0; }
-html[data-theme="studio"] .side-person:hover { background: color-mix(in oklch, var(--foreground) 5%, transparent); }
-html[data-theme="studio"] .side-person.on { background: var(--background); box-shadow: var(--elevation-raised); }
-html[data-theme="studio"] .side-person-text b { color: var(--foreground); }
-html[data-theme="studio"] .side-person-text span { color: var(--muted-foreground); }
-html[data-theme="studio"] .side-me .mode-switch { padding: 2px; border-radius: 8px; }
-html[data-theme="studio"] .side-me .mode-switch button { width: 24px; height: 24px; border-radius: 6px; }
+/* The footer: no rule above it. */
+html[data-theme="studio"] .dock-foot { padding-top: 10px; border-top: 0; }

@@ -370,9 +370,13 @@ pub fn SideFoot(user: String, collapsed: RwSignal<bool>, settings_on: Signal<boo
         shown.set(Some((agent, key, r.left().min(vw - 330.0).max(8.0), vh - r.top() + 8.0)));
     };
     view! {
+        // One line, as the factory's footer: you (Settings), each account's limits, the look.
         <div class=move || if collapsed.get() { "dock-foot collapsed" } else { "dock-foot" }>
-            <Show when=move || !collapsed.get() && !meters().is_empty()>
-              <div class="dock-usage">
+            <button class=move || if settings_on.get() { "side-person on" } else { "side-person" } title=format!("{who} · Settings") aria-label="Settings"
+                on:click=move |_| navigate("settings", Where::Replace, &[])>
+                <span class="side-avatar" style=format!("background:oklch(0.55 0.12 {hue})")>{initial}</span>
+            </button>
+            <Show when=move || !collapsed.get()>
                 <span class="dock-meters">
                     {move || meters().into_iter().map(|(agent, key, n, who, win, pct)| {
                         let (k1, k2, k3, k4) = (key.clone(), key.clone(), key.clone(), key);
@@ -393,18 +397,8 @@ pub fn SideFoot(user: String, collapsed: RwSignal<bool>, settings_on: Signal<boo
                     // Inside the meters' group, so a narrow footer wraps them together.
                     <RefreshUsage size=14/>
                 </span>
-              </div>
             </Show>
-            // You, as the factory's footer: your initial and name (opens Settings), then the look.
-            <div class="side-me">
-                <button class=move || if settings_on.get() { "side-person on" } else { "side-person" } title="Settings" on:click=move |_| navigate("settings", Where::Replace, &[])>
-                    <span class="side-avatar" style=format!("background:oklch(0.55 0.12 {hue})")>{initial}</span>
-                    <Show when=move || !collapsed.get()>
-                        <span class="side-person-text"><b class="truncate">{who.clone()}</b><span class="truncate">"Settings · accounts, look, security"</span></span>
-                    </Show>
-                </button>
-                {move || if collapsed.get() { view! { <ModeSwitch compact=true/> }.into_any() } else { view! { <ModeSwitch/> }.into_any() }}
-            </div>
+            <ModeSwitch compact=true/>
             {move || shown.get().map(|(agent, key, left, bottom)| view! {
                 <leptos::portal::Portal>
                     <div class="pick-pop ucard-pop" node_ref=card role="dialog" aria-label="Usage" style=format!("left:{left}px;bottom:{bottom}px")>
