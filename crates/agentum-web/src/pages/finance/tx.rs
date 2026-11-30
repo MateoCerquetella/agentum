@@ -63,7 +63,8 @@ struct Draft {
 pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>) -> impl IntoView {
     let q = RwSignal::new(String::new());
     let account = RwSignal::new(String::new());
-    let category = RwSignal::new(String::new());
+    // Budget's "No category" row opens this with ?category=none.
+    let category = RwSignal::new(use_param("category").get_untracked().unwrap_or_default());
     let show = RwSignal::new("transactions".to_string());
     let rows = RwSignal::new(Vec::<Value>::new());
     let total = RwSignal::new(0i64);

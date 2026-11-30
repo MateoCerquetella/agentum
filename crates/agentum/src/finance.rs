@@ -47,6 +47,8 @@ pub fn routes() -> Router<App> {
         .route("/api/finance/entries/{id}", put(update_entry).delete(delete_entry))
         .route("/api/finance/transfers", post(create_transfer))
         .route("/api/finance/categories", post(create_category))
+        .route("/api/finance/budget", get(budget).put(set_budget))
+        .route("/api/finance/budget/copy", post(copy_budget))
         .route("/api/finance/import/sure", post(import_sure))
         .route("/api/finance/import", get(last_import))
 }
@@ -725,6 +727,167 @@ async fn create_category(State(app): State<App>, Json(b): Json<Value>) -> R<Json
     Ok(Json(json!({"id": id, "name": name, "kind": kind})))
 }
 
+
+// ---- Budgets: a month's plan per category, and what was spent ----
+
+/// Transaction kinds a budget counts, as Sure: not moves between your own accounts or card
+/// payments (that money was already counted), not one-off events; loan payments do count.
+pub const BUDGET_KINDS: &[&str] = &["standard", "loan_payment"];
+
+/// "2026-11" → (first day, last day).
+pub fn month_bounds(m: &str) -> Option<(NaiveDate, NaiveDate)> {
+    let first = NaiveDate::parse_from_str(&format!("{}-01", m.get(..7)?), "%Y-%m-%d").ok()?;
+    let next = first.checked_add_months(chrono::Months::new(1))?;
+    Some((first, next.pred_opt()?))
+}
+
+/// Net per category over [from, to] for the kinds a budget counts: (category, net). Positive is
+/// money out (spending, refunds already taken off), negative money in.
+fn net_by_category(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate) -> rusqlite::Result<Vec<(Option<String>, i64, i64)>> {
+    let kinds = BUDGET_KINDS.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(",");
+    let mut st = c.prepare(&format!(
+        "SELECT category_id, SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END)
+         FROM fin_entries WHERE date >= ?1 AND date <= ?2 AND kind IN ({kinds}) AND excluded = 0 GROUP BY category_id"
+    ))?;
+    let v = st.query_map(params![from.to_string(), to.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect();
+    v
+}
+
+/// A month's budget: each category with what was planned, what was spent (net of refunds) and the
+/// average of the six months before; uncategorized spending; income; totals.
+pub fn budget_month(c: &rusqlite::Connection, month: &str) -> rusqlite::Result<Option<Value>> {
+    use rusqlite::OptionalExtension;
+    let Some((from, to)) = month_bounds(month) else { return Ok(None) };
+    let budget: Option<(String, Option<i64>)> = c.query_row("SELECT id, income FROM fin_budgets WHERE start_date=?1", [from.to_string()], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+    let planned: BTreeMap<String, i64> = match &budget {
+        Some((id, _)) => c.prepare("SELECT category_id, amount FROM fin_budget_categories WHERE budget_id=?1")?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?,
+        None => BTreeMap::new(),
+    };
+    let now: BTreeMap<Option<String>, (i64, i64)> = net_by_category(c, from, to)?.into_iter().map(|(k, o, i)| (k, (o, i))).collect();
+    let six_from = from.checked_sub_months(chrono::Months::new(6)).unwrap_or(from);
+    let past: BTreeMap<Option<String>, i64> = net_by_category(c, six_from, from.pred_opt().unwrap_or(from))?.into_iter().map(|(k, o, i)| (k, o - i)).collect();
+    let mut cats = vec![];
+    let (mut total_planned, mut total_spent, mut income) = (0i64, 0i64, 0i64);
+    let mut st = c.prepare("SELECT id, name, color, kind FROM fin_categories ORDER BY name COLLATE NOCASE")?;
+    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, String>(3)?)))? {
+        let (id, name, color, kind) = row?;
+        // As Sure: money out of a category is spending (refunds taken off), money in is income,
+        // whatever the category is called. A category that only takes money in stays off the plan.
+        let (out, inn) = now.get(&Some(id.clone())).copied().unwrap_or((0, 0));
+        let spent = out - inn;
+        if kind == "income" && out == 0 && planned.get(&id).copied().unwrap_or(0) == 0 {
+            income += inn;
+            continue;
+        }
+        let plan = planned.get(&id).copied().unwrap_or(0);
+        total_planned += plan;
+        total_spent += spent.max(0);
+        // Income that landed in a spending category (a refund bigger than the spending) isn't spending.
+        if spent < 0 {
+            income += -spent;
+        }
+        cats.push(json!({"id": id, "name": name, "color": color, "budgeted_e4": plan, "spent_e4": spent.max(0),
+            "avg_e4": past.get(&Some(id.clone())).copied().unwrap_or(0).max(0) / 6}));
+    }
+    let (un_out, un_in) = now.get(&None).copied().unwrap_or((0, 0));
+    income += un_in;
+    total_spent += un_out;
+    let prev = from.pred_opt().map(|d| d.format("%Y-%m").to_string());
+    let next = to.succ_opt().map(|d| d.format("%Y-%m").to_string());
+    Ok(Some(json!({
+        "month": from.format("%Y-%m").to_string(), "from": from.to_string(), "to": to.to_string(), "prev": prev, "next": next,
+        "categories": cats, "uncategorized_e4": un_out, "budgeted_e4": total_planned, "spent_e4": total_spent,
+        "income_e4": income, "expected_income_e4": budget.and_then(|b| b.1),
+        "has_plan": !planned.is_empty() && planned.values().any(|v| *v != 0),
+    })))
+}
+
+#[derive(Deserialize)]
+struct MonthQ {
+    month: Option<String>,
+}
+
+async fn budget(State(app): State<App>, Query(q): Query<MonthQ>) -> R<Json<Value>> {
+    let month = q.month.unwrap_or_else(|| chrono::Utc::now().with_timezone(&app.tz()).format("%Y-%m").to_string());
+    let v = app.db.call(move |c| budget_month(c, &month)).await?.ok_or_else(|| bad("month as YYYY-MM"))?;
+    Ok(Json(v))
+}
+
+/// The month's budget row, made if it isn't there yet.
+fn month_budget(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate) -> rusqlite::Result<String> {
+    use rusqlite::OptionalExtension;
+    if let Some(id) = c.query_row("SELECT id FROM fin_budgets WHERE start_date=?1", [from.to_string()], |r| r.get(0)).optional()? {
+        return Ok(id);
+    }
+    let currency: String = c.query_row("SELECT currency FROM fin_accounts ORDER BY position LIMIT 1", [], |r| r.get(0)).unwrap_or_else(|_| "USD".into());
+    let id = new_id();
+    c.execute("INSERT INTO fin_budgets (id, start_date, end_date, currency) VALUES (?1,?2,?3,?4)", params![id, from.to_string(), to.to_string(), currency])?;
+    Ok(id)
+}
+
+/// Plan a category for a month ({month, category_id, amount}) or the month's expected income
+/// ({month, expected_income}). An empty amount removes the plan.
+async fn set_budget(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let (from, to) = month_bounds(&s(&b, "month")).ok_or_else(|| bad("month as YYYY-MM"))?;
+    let amount = |k: &str| -> Result<Option<i64>, AppError> {
+        match &b[k] {
+            Value::Null => Ok(None),
+            Value::String(x) if x.trim().is_empty() => Ok(None),
+            v => money(v).map(|a| Some(a.abs())).ok_or_else(|| bad("amount as a number, like 250")),
+        }
+    };
+    let (cat, plan, income) = (opt(&b, "category_id"), amount("amount")?, if b.get("expected_income").is_some() { Some(amount("expected_income")?) } else { None });
+    let month = s(&b, "month");
+    let v = app
+        .db
+        .call(move |c| {
+            let id = month_budget(c, from, to)?;
+            if let Some(cat) = &cat {
+                match plan {
+                    Some(a) => c.execute("INSERT INTO fin_budget_categories (budget_id, category_id, amount) VALUES (?1,?2,?3) ON CONFLICT(budget_id, category_id) DO UPDATE SET amount=excluded.amount", params![id, cat, a])?,
+                    None => c.execute("DELETE FROM fin_budget_categories WHERE budget_id=?1 AND category_id=?2", params![id, cat])?,
+                };
+            }
+            if let Some(inc) = income {
+                c.execute("UPDATE fin_budgets SET income=?2 WHERE id=?1", params![id, inc])?;
+            }
+            budget_month(c, &month)
+        })
+        .await?;
+    app.emit(json!({"kind": "finance"}));
+    Ok(Json(v.unwrap_or(Value::Null)))
+}
+
+/// Start a month from the latest earlier month that has a plan: its amounts and expected income.
+async fn copy_budget(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let (from, to) = month_bounds(&s(&b, "month")).ok_or_else(|| bad("month as YYYY-MM"))?;
+    let month = s(&b, "month");
+    let v = app
+        .db
+        .call(move |c| -> rusqlite::Result<Result<Value, String>> {
+            use rusqlite::OptionalExtension;
+            let src: Option<(String, String, Option<i64>)> = c
+                .query_row(
+                    "SELECT b.id, b.start_date, b.income FROM fin_budgets b WHERE b.start_date < ?1 AND EXISTS (SELECT 1 FROM fin_budget_categories bc WHERE bc.budget_id=b.id AND bc.amount<>0) ORDER BY b.start_date DESC LIMIT 1",
+                    [from.to_string()],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let Some((src, src_month, income)) = src else { return Ok(Err("no earlier month has a budget to copy".into())) };
+            let id = month_budget(c, from, to)?;
+            c.execute("DELETE FROM fin_budget_categories WHERE budget_id=?1", [&id])?;
+            c.execute("INSERT INTO fin_budget_categories (budget_id, category_id, amount, rollover) SELECT ?1, category_id, amount, rollover FROM fin_budget_categories WHERE budget_id=?2 AND amount<>0", params![id, src])?;
+            c.execute("UPDATE fin_budgets SET income=?2 WHERE id=?1", params![id, income])?;
+            let mut v = budget_month(c, &month)?.unwrap_or(Value::Null);
+            v["copied_from"] = json!(src_month.get(..7).unwrap_or(""));
+            Ok(Ok(v))
+        })
+        .await?
+        .map_err(bad)?;
+    app.emit(json!({"kind": "finance"}));
+    Ok(Json(v))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -772,6 +935,40 @@ mod tests {
         assert_eq!(transfer_kind("OtherLiability"), "cc_payment");
         assert_eq!(transfer_kind("Loan"), "loan_payment");
         assert_eq!(transfer_kind("Depository"), "funds_movement");
+    }
+
+    #[test]
+    fn a_budget_counts_spending_net_of_refunds_and_not_transfers() {
+        let mut c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        c.execute_batch("INSERT INTO fin_accounts (id, name, kind, currency, created_at) VALUES ('a','Checking','Depository','USD',0), ('l','Car loan','Loan','USD',0);
+            INSERT INTO fin_categories (id, name, kind) VALUES ('food','Food','expense'), ('pay','Payroll','income'), ('loan','Loan Payments','expense');").unwrap();
+        let add = |c: &rusqlite::Connection, id: &str, date: &str, amt: &str, kind: &str, cat: Option<&str>| {
+            c.execute("INSERT INTO fin_entries (id, account_id, date, amount, currency, name, kind, category_id, created_at) VALUES (?1,'a',?2,?3,'USD','x',?4,?5,0)",
+                params![id, date, parse_money(amt).unwrap(), kind, cat]).unwrap();
+        };
+        add(&c, "1", "2026-11-03", "120", "standard", Some("food"));
+        add(&c, "2", "2026-11-09", "-20", "standard", Some("food")); // a refund
+        add(&c, "3", "2026-11-10", "-3000", "standard", Some("pay"));
+        add(&c, "4", "2026-11-11", "500", "funds_movement", None); // to savings: not spending
+        add(&c, "5", "2026-11-12", "300", "loan_payment", Some("loan")); // counts
+        add(&c, "6", "2026-11-13", "40", "standard", None); // uncategorized
+        add(&c, "7", "2026-10-15", "60", "standard", Some("food")); // last month: the average
+        add(&c, "8", "2026-12-01", "999", "standard", Some("food")); // next month: not here
+        let id = month_budget(&c, d("2026-11-01"), d("2026-11-30")).unwrap();
+        c.execute("INSERT INTO fin_budget_categories (budget_id, category_id, amount) VALUES (?1,'food',2000000)", [&id]).unwrap();
+        let b = budget_month(&c, "2026-11").unwrap().unwrap();
+        let food = b["categories"].as_array().unwrap().iter().find(|x| x["id"] == "food").unwrap().clone();
+        assert_eq!(food["spent_e4"], 1_000_000);
+        assert_eq!(food["budgeted_e4"], 2_000_000);
+        assert_eq!(food["avg_e4"], 100_000);
+        assert_eq!(b["uncategorized_e4"], 400_000);
+        assert_eq!(b["spent_e4"], 1_000_000 + 3_000_000 + 400_000);
+        assert_eq!(b["income_e4"], 30_000_000);
+        assert_eq!(b["prev"], "2026-10");
+        assert_eq!(b["next"], "2026-12");
+        assert!(b["categories"].as_array().unwrap().iter().all(|x| x["id"] != "pay"));
+        assert_eq!(month_bounds("2026-02"), Some((d("2026-02-01"), d("2026-02-28"))));
     }
 
     #[test]

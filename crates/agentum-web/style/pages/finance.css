@@ -61,3 +61,32 @@
 .fin-chip.none { opacity: .7; font-style: italic; }
 .fin-dot-c { width: 7px; height: 7px; border-radius: 99px; display: inline-block; }
 .fin-amt.in { color: var(--positive, #2e9e5b); }
+/* Budget. */
+.bud { display: flex; flex-direction: column; gap: 14px; }
+.bud-head { display: flex; align-items: center; gap: 6px; }
+.bud-month { font-size: 16px; color: var(--hi); min-width: 150px; text-align: center; font-weight: 600; }
+.bud-sum { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.fin-mid.neg { color: var(--negative); }
+.bud-split { display: flex; flex-direction: column; gap: 8px; }
+.bud-stack { display: flex; height: 12px; border-radius: 99px; overflow: hidden; gap: 2px; background: var(--hl); }
+.bud-stack i { display: block; min-width: 3px; }
+.bud-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text); }
+.bud-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.bud-legend b { font-weight: 500; color: var(--subdue); font-variant-numeric: tabular-nums; }
+.bud-start { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 12px 14px; border: 1px dashed var(--border-strong); border-radius: 12px; }
+.bud-list { padding: 4px 0; }
+.bud-row { display: flex; flex-direction: column; gap: 5px; padding: 10px 14px; width: 100%; text-align: left; border: 0; background: transparent; box-shadow: none; border-radius: 0; color: var(--text); }
+.bud-row + .bud-row { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.bud-un:hover { background: var(--hl); }
+.bud-line { display: flex; align-items: center; gap: 6px; font-size: 13.5px; }
+.bud-spent { font-variant-numeric: tabular-nums; color: var(--hi); }
+.bud-spent.over { color: var(--negative); }
+.bud-plan { border: 0; background: transparent; box-shadow: none; padding: 1px 6px; border-radius: 6px; font-variant-numeric: tabular-nums; color: var(--text); font-size: 13.5px; }
+.bud-plan:hover { background: var(--hl); color: var(--hi); }
+.bud-plan.none { color: var(--primary); }
+.bud-input { width: 96px; padding: 2px 6px; font-size: 13.5px; text-align: right; }
+.bud-bar { height: 6px; border-radius: 99px; background: var(--hl); overflow: hidden; }
+.bud-bar i { display: block; height: 100%; border-radius: 99px; }
+.bud-meta { min-height: 14px; }
+.bud-rest summary { cursor: pointer; font-size: 12.5px; color: var(--subdue); padding: 4px 2px 8px; }
+@media (max-width: 760px) { .bud-sum { grid-template-columns: repeat(3, minmax(0, 1fr)); } .bud-sum .fin-mid { font-size: 15px; } }
