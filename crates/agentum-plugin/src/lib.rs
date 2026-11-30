@@ -159,6 +159,8 @@ pub mod web {
     pub struct ComposerCx {
         /// None: the composer of a new thread.
         pub thread: Option<String>,
+        /// The thread's summary, live (None for a new thread).
+        pub summary: Signal<Option<ThreadSummary>>,
         pub text: RwSignal<String>,
         /// Send what is in the composer with these options (the plugin may set `send_at`, `mode`).
         pub send: Callback<SendBody>,

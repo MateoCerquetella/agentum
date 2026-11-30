@@ -93,7 +93,6 @@ dependencies = [
  "agentum-plugin-scheduled-send",
  "agentum-plugin-secrets",
  "agentum-plugin-side-chat",
- "agentum-plugin-sticky-prompt",
  "agentum-plugin-terminal",
  "agentum-plugin-themes",
  "agentum-plugin-timestamps",
@@ -496,24 +495,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agentum-plugin-sticky-prompt"
-version = "0.1.0-beta.1"
-dependencies = [
- "agentum-plugin",
- "agentum-proto",
- "agentum-ui",
- "async-trait",
- "gloo-timers",
- "js-sys",
- "leptos",
- "serde",
- "serde_json",
- "tokio",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "agentum-plugin-terminal"
 version = "0.1.0-beta.1"
 dependencies = [
@@ -634,7 +615,6 @@ dependencies = [
  "agentum-plugin-scheduled-send",
  "agentum-plugin-secrets",
  "agentum-plugin-side-chat",
- "agentum-plugin-sticky-prompt",
  "agentum-plugin-terminal",
  "agentum-plugin-themes",
  "agentum-plugin-timestamps",

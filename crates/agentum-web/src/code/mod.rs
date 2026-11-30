@@ -935,7 +935,7 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
             });
         })
     };
-    let cx = ComposerCx { thread: Some(id.clone()), text, send };
+    let cx = ComposerCx { thread: Some(id.clone()), summary, text, send };
     // The model chip changes the thread's model (and effort) for the next turns.
     let agent = RwSignal::new(summary.get_untracked().map(|s| s.agent).unwrap_or(AgentKind::ClaudeCode));
     let model = RwSignal::new(summary.get_untracked().and_then(|s| s.model));

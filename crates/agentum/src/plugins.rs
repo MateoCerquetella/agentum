@@ -27,7 +27,6 @@ static ALL: &[&dyn HubPlugin] = &[
         &agentum_plugin_terminal::HUB,
         &agentum_plugin_hover_cards::HUB,
         &agentum_plugin_timestamps::HUB,
-        &agentum_plugin_sticky_prompt::HUB,
         &agentum_plugin_nudger::HUB,
         &agentum_plugin_scheduled_send::HUB,
         &agentum_plugin_side_chat::HUB,

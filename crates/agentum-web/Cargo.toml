@@ -15,7 +15,6 @@ agentum-plugin-history = { path = "../../plugins/history", features = ["web"] }
 agentum-plugin-terminal = { path = "../../plugins/terminal", features = ["web"] }
 agentum-plugin-hover-cards = { path = "../../plugins/hover-cards", features = ["web"] }
 agentum-plugin-timestamps = { path = "../../plugins/timestamps", features = ["web"] }
-agentum-plugin-sticky-prompt = { path = "../../plugins/sticky-prompt", features = ["web"] }
 agentum-plugin-nudger = { path = "../../plugins/nudger", features = ["web"] }
 agentum-plugin-scheduled-send = { path = "../../plugins/scheduled-send", features = ["web"] }
 agentum-plugin-side-chat = { path = "../../plugins/side-chat", features = ["web"] }

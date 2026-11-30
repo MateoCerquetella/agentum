@@ -141,10 +141,10 @@ impl WebPlugin for Plugin {
         Some(
             view! {
                 <div class="sched">
-                    <button class=move || if open.get() { "btn sched-btn on" } else { "btn sched-btn" } aria-expanded=move || open.get().to_string()
+                    <button class=move || if open.get() { "cbox-icon sched-btn on" } else { "cbox-icon sched-btn" } aria-expanded=move || open.get().to_string()
                         title=move || { let n = items.with(|i| i.len()); if n > 0 { format!("Send later · {n} scheduled here") } else { "Send later".to_string() } }
                         on:click=move |_| open.update(|o| *o = !*o)>
-                        <Icon name="clock" size=14/>
+                        <Icon name="clock" size=15/>
                         <Show when=move || items.with(|i| !i.is_empty())><span class="sched-n">{move || items.with(|i| i.len())}</span></Show>
                     </button>
                     <Show when=move || open.get()>

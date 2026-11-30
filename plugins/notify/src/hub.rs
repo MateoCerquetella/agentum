@@ -38,19 +38,16 @@ impl HubPlugin for Plugin {
 
     async fn on_event(&self, cx: &Ctx, t: &ThreadSummary, e: &Event) {
         // `sound`: which one open pages play (web.rs): needs you, done, failed.
-        // The thread's name is the title; the status ("Done · 2m 05s · $0.03") a line of its own.
+        // The thread's name is the title; the status ("Done · 2m 05s") a line of its own.
         let (status, body, sound) = match &e.kind {
             EventKind::Ask { kind, title, .. } if cx.setting("on_ask").await != false => {
                 let what = if *kind == AskKind::Permission { "Asks permission" } else { "Has a question" };
                 (what.to_string(), title.clone(), "ask")
             }
-            EventKind::TurnDone { stop, duration_ms, cost_usd, .. } if *stop != StopReason::Interrupted && cx.setting("on_done").await != false => {
+            EventKind::TurnDone { stop, duration_ms, .. } if *stop != StopReason::Interrupted && cx.setting("on_done").await != false => {
                 let mut facts = vec![if *stop == StopReason::End { "Done".to_string() } else { "Failed".to_string() }];
                 if *duration_ms >= 1000 {
                     facts.push(took(*duration_ms));
-                }
-                if let Some(c) = cost_usd.filter(|c| *c > 0.0) {
-                    facts.push(if c < 0.1 { format!("${c:.3}") } else { format!("${c:.2}") });
                 }
                 (facts.join(" · "), t.preview.chars().take(160).collect(), if *stop == StopReason::End { "done" } else { "failed" })
             }
