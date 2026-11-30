@@ -256,10 +256,17 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let config_dir = app.path().app_config_dir()?;
     let device: Device =
         serde_json::from_value(floatnote_core::load_state(&config_dir.join("device.json"))?)?;
-    let notes_dir = device
+    let notes_dir = match device
         .notes_dir
         .or_else(|| std::env::var_os("FLOATNOTE_DIR").map(PathBuf::from))
-        .unwrap_or(app.path().document_dir()?.join("Notes"));
+    {
+        Some(dir) => dir,
+        None => app
+            .path()
+            .document_dir()
+            .or_else(|_| app.path().home_dir().map(|home| home.join("Documents")))?
+            .join("Notes"),
+    };
     let hub = device.hub.and_then(|config| {
         match floatnote_core::hub::Hub::new(&config.origin, config.key, config.ca.as_deref()) {
             Ok(hub) => Some(hub),
