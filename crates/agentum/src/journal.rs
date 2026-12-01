@@ -23,7 +23,9 @@ pub fn start(app: App) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(90)).await;
         loop {
-            tick(&app).await;
+            if crate::plugins::app_on(&app, "journal").await {
+                tick(&app).await;
+            }
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });

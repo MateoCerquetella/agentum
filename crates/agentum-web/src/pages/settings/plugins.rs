@@ -1,10 +1,11 @@
-//! Plugins, by group: each one on or off (`PUT /api/plugins/<id> {enabled}`), its plain settings
+//! The Plugins page (`/plugins`), by group: Agentum's own apps, then the plugins; each one on or off (`PUT /api/plugins/<id> {enabled}`), its plain settings
 //! from its manifest (`{settings: {key: value}}`), and the settings view a plugin draws itself.
 use agentum_plugin::{Group, Manifest, SettingDef, SettingKind};
 use agentum_ui::prelude::*;
 use std::collections::BTreeMap;
 
-const GROUPS: [(Group, &str, &str); 4] = [
+const GROUPS: [(Group, &str, &str); 5] = [
+    (Group::Apps, "Apps", "Agentum's own apps. Turn one off to remove it from the sidebar and stop its sync; its data stays for when you turn it on again."),
     (Group::Code, "Code", "Git, pull requests, files, the editor, history, terminals."),
     (Group::Thread, "Around a thread", "Hover cards, timestamps, drafts, nudges, side chats."),
     (Group::Usage, "Usage & limits", "Usage, context, limits, notifications."),

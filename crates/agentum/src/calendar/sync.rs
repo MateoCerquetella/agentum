@@ -430,8 +430,10 @@ pub fn start(app: App) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         loop {
-            let r = sync(&app, false).await;
-            if let Some(e) = r["result"]["errors"].as_array().filter(|e| !e.is_empty()) { tracing::info!("calendar sync: {} errors", e.len()); }
+            if crate::plugins::app_on(&app, "calendar").await {
+                let r = sync(&app, false).await;
+                if let Some(e) = r["result"]["errors"].as_array().filter(|e| !e.is_empty()) { tracing::info!("calendar sync: {} errors", e.len()); }
+            }
             let old = crate::util::now_ts() - 366 * 86400;
             let _ = app.db.call(move |c| c.execute("DELETE FROM calendar_done WHERE ts < ?1", [old])).await;
             tokio::time::sleep(std::time::Duration::from_secs(600)).await;

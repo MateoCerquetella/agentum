@@ -1,4 +1,4 @@
-//! Settings: the tabs on the left (`?tab=…`, so the palette can open Plugins or Machines), the
+//! Settings: the tabs on the left (`?tab=…`, so the palette can open Machines), the
 //! tab's body on the right. With a passkey set up, Settings opens with Touch ID / Face ID (or the
 //! password) for 10 minutes, as the hub asks before it changes anything.
 mod accounts;
@@ -6,7 +6,7 @@ mod fields;
 mod integrations;
 mod machines;
 mod passkey;
-mod plugins;
+pub mod plugins;
 mod prefs;
 mod whatsapp;
 
@@ -31,7 +31,6 @@ const TABS: &[(&str, &str, &str)] = &[
     ("security", "Security", "Your password, passkeys (Touch ID / Face ID) and signing out."),
     ("integrations", "Integrations", "Apps that send things to Agentum: Eardrop's meeting notes and WhatsApp."),
     ("machines", "Machines", "The computers your coding agents run on. Each runs agentd, which connects to this hub."),
-    ("plugins", "Plugins", "Turn each plugin on or off, and set it up."),
 ];
 
 pub fn page(_pane: Pane) -> AnyView {
@@ -186,7 +185,7 @@ fn Body() -> impl IntoView {
                 <h2>{move || info().1}</h2>
                 <div class="muted small" style="margin-bottom:14px">{move || info().2}</div>
                 {move || {
-                    if cx.d.with(|d| d.is_none()) && !matches!(tab.get(), "machines" | "plugins" | "security" | "memory" | "accounts" | "integrations") {
+                    if cx.d.with(|d| d.is_none()) && !matches!(tab.get(), "machines" | "security" | "memory" | "accounts" | "integrations") {
                         return view! { <div class="muted small">"Loading…"</div> }.into_any();
                     }
                     match tab.get() {
@@ -197,7 +196,6 @@ fn Body() -> impl IntoView {
                         "security" => view! { <prefs::Security/> }.into_any(),
                         "machines" => view! { <machines::Machines/> }.into_any(),
                         "integrations" => view! { <integrations::Integrations/> }.into_any(),
-                        "plugins" => view! { <plugins::Plugins/> }.into_any(),
                         sec => view! {
                             <fields::Fields cx=cx section=sec/>
                             {(sec == "voice").then(|| view! { <prefs::VoiceStatus/> })}

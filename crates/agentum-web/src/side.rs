@@ -41,6 +41,7 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
             on.push("home");
         }
         on.extend(crate::plugins::nav_pages());
+        on.retain(|p| !crate::plugins::app_off(p));
         let saved: Vec<String> = prefs.with(|p| p["sidebar"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default());
         let mut out: Vec<&'static str> = saved.iter().filter_map(|s| on.iter().copied().find(|p| p == s)).collect();
         for p in on {
@@ -106,6 +107,11 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
                 })}
             })}
         </For>
+        <button class=move || if left.get() == "plugins" || right.get().as_deref() == Some("plugins") { "nav on" } else { "nav" } title="Plugins: choose the apps and plugins you use"
+            on:click=move |e| navigate("plugins", if e.alt_key() || e.meta_key() { Where::Right } else { Where::Replace }, &[])>
+            <Icon name="puzzle"/>
+            <Show when=move || !collapsed.get()><span>"Plugins"</span></Show>
+        </button>
     }
 }
 

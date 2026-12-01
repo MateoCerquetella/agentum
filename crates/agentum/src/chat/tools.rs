@@ -17,7 +17,8 @@ impl Access {
     }
 }
 
-pub fn defs(access: Access, finance: bool) -> Vec<Value> {
+/// `off`: the apps that are off (their tools are left out).
+pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
     if access == Access::Private { return vec![]; }
     let f = |name: &str, desc: &str, props: Value, req: &[&str]| json!({"type": "function", "function": {"name": name, "description": desc,
         "parameters": {"type": "object", "properties": props, "required": req}}});
@@ -72,7 +73,8 @@ pub fn defs(access: Access, finance: bool) -> Vec<Value> {
       f("web_search", "Search the public web for current facts or when the user asks for an online lookup. Use a short public query without private details. Returns titles, links and snippets.", json!({"query": {"type": "string"}}), &["query"]),
       f("web_fetch", "Read a web page as text.", json!({"url": {"type": "string"}}), &["url"]),
     ].into_iter().filter(|tool| access.allows(tool["function"]["name"].as_str().unwrap_or_default())).collect();
-    if finance && access.allows("finance") {
+    defs.retain(|tool| agentum_plugin::tool_app(tool["function"]["name"].as_str().unwrap_or_default()).is_none_or(|a| !off.contains(&a)));
+    if finance && access.allows("finance") && !off.contains(&"finance") {
         defs.push(f("finance", "Read the user's money data from their own self-hosted Sure app: cash and account balances, net worth, spending, income, budgets, transactions, holdings, recurring bills and subscriptions, merchants, categories, tags. Read-only. Call it instead of guessing or telling the user to check an app. For 'how much cash do I have' use action=cash. Pass action plus optional args (e.g. {\"start_date\":\"2026-11-01\",\"end_date\":\"2026-11-30\"} for transactions, {\"months\":3} where supported).",
             json!({"action": {"type": "string", "description": "cash | overview | accounts | balance_sheet | income_statement | budget | transactions | holdings | recurring | merchants | categories | tags | uncategorized | rules | bills | insights"},
                    "args": {"type": "object", "description": "optional filters for Sure, such as start_date, end_date, months, account_ids"}}), &["action"]));

@@ -32,8 +32,10 @@ pub fn start(app: App) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         loop {
-            brief::tick(&app).await;
-            if let Err(e) = assist::tick(&app).await { tracing::warn!("assist: {e:#}"); }
+            if crate::plugins::app_on(&app, "today").await {
+                brief::tick(&app).await;
+                if let Err(e) = assist::tick(&app).await { tracing::warn!("assist: {e:#}"); }
+            }
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });

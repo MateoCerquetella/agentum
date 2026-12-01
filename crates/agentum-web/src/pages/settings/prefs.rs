@@ -75,6 +75,7 @@ pub fn SidebarPrefs(cx: Ctx) -> impl IntoView {
         if u["ha_url"].as_str().is_some_and(|h| !h.is_empty()) {
             on.push("home");
         }
+        on.retain(|p| !crate::plugins::app_off(p));
         let saved: Vec<String> = u["sidebar"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
         let mut out: Vec<&'static str> = saved.iter().filter_map(|s| on.iter().copied().find(|p| p == s)).collect();
         for p in on {

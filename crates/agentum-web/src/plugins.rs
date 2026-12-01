@@ -1,5 +1,5 @@
-//! Every plugin's web part, and the slots the app draws them in. A plugin that is turned off in
-//! Settings → Plugins draws nothing.
+//! Every plugin's web part, and the slots the app draws them in. A plugin that is turned off on
+//! the Plugins page draws nothing; neither does one of Agentum's own apps.
 use crate::pages::PageDef;
 use agentum_plugin::web::{RailTab, ThreadCx, WebPlugin};
 use agentum_proto::api::{EventView, ThreadSummary};
@@ -103,7 +103,11 @@ pub fn themes() -> Vec<(&'static str, &'static str, &'static str)> {
     all().iter().filter(|p| off.with_untracked(|o| !o.iter().any(|x| x == p.manifest().id))).flat_map(|p| p.themes().iter().copied()).collect()
 }
 pub fn settings_sections() -> Vec<(&'static agentum_plugin::Manifest, Option<AnyView>)> {
-    all().iter().map(|p| (p.manifest(), p.settings())).collect()
+    agentum_plugin::APPS.iter().map(|m| (m, None)).chain(all().iter().map(|p| (p.manifest(), p.settings()))).collect()
+}
+/// Is this page one of Agentum's own apps that is turned off (live)?
+pub fn app_off(page: &str) -> bool {
+    agentum_plugin::APPS.iter().any(|m| m.id == page) && off().with(|o| o.iter().any(|x| x == page))
 }
 
 /// Plugin pages: /p/<id>.
