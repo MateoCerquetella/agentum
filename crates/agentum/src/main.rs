@@ -103,7 +103,8 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
     }
 
     let api = Router::new()
-        .route("/api/health", get(|| async { Json(json!({"ok": true})) }))
+        // `commit`: the git commit this hub was built from (deploy/install-hub.sh sets it; "" otherwise).
+        .route("/api/health", get(|| async { Json(json!({"ok": true, "commit": option_env!("AGENTUM_COMMIT").unwrap_or("")})) }))
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/me", get(auth::me))

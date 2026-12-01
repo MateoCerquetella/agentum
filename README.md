@@ -92,7 +92,10 @@ rustup target add wasm32-unknown-unknown x86_64-unknown-linux-musl aarch64-unkno
 cargo install wasm-bindgen-cli --version <the wasm-bindgen version in Cargo.lock>
 # plus wasm-opt (binaryen), brotli, cargo-zigbuild and zig
 deploy/build.sh        # dist/agentum-<arch>, dist/agentd-<arch>
+deploy/install-hub.sh  # install the hub from origin/main (refuses a build without the live commit)
 ```
+
+Every change goes to `main`, and every install comes from it. New threads branch from `origin/main`.
 
 ## Run
 
