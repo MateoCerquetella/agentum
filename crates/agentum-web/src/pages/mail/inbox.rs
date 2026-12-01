@@ -95,7 +95,7 @@ pub fn Inbox(msgs: List, f: RwSignal<Filter>, set_f: Callback<Filter>, with_nav:
             threads(&ms)
         })
     });
-    let grouped = move || f.with(|x| x.folder == "inbox" && x.cat.is_empty() && x.q.is_empty());
+    let grouped = move || f.with(|x| x.folder == "inbox" && x.cat.is_empty() && x.tag.is_empty() && x.q.is_empty());
     let groups = Memo::new(move |_| {
         if !grouped() {
             return None;
@@ -159,10 +159,16 @@ pub fn Inbox(msgs: List, f: RwSignal<Filter>, set_f: Callback<Filter>, with_nav:
                     <button type="button" class="ml-chip" aria-pressed=move || f.with(|x| x.unread).to_string() on:click=move |_| set(|x| x.unread = !x.unread)>
                         <Icon name="circle" size=12 class="fill"/>"Unread "<b>{unread_n}</b>
                     </button>
-                    <button type="button" class="ml-chip" aria-pressed=move || f.with(|x| x.cat.is_empty()).to_string() on:click=move |_| set(|x| x.cat.clear())>"All"</button>
+                    <button type="button" class="ml-chip" aria-pressed=move || f.with(|x| x.cat.is_empty()).to_string() on:click=move |_| set(|x| { x.cat.clear(); x.tag.clear(); })>"All"</button>
                     {CAT.iter().map(|(k, l)| { let k = *k; view! {
-                        <button type="button" class="ml-chip" aria-pressed=move || f.with(|x| x.cat == k).to_string() on:click=move |_| { let mut x = f.get_untracked(); x.cat = k.into(); set_f.run(x) }>{*l}</button>
+                        <button type="button" class="ml-chip" aria-pressed=move || f.with(|x| x.cat == k).to_string() on:click=move |_| { let mut x = f.get_untracked(); x.cat = k.into(); x.tag.clear(); set_f.run(x) }>{*l}</button>
                     }}).collect_view()}
+                    <Show when=move || !f.with(|x| x.tag.is_empty())>
+                        <button type="button" class="ml-chip ml-tag-chip" aria-pressed="true" title="Clear the tag filter"
+                            on:click=move |_| set(|x| x.tag.clear())>
+                            <Icon name="tag" size=12/>{move || f.with(|x| x.tag.clone())}<Icon name="x" size=11/>
+                        </button>
+                    </Show>
                 </div>
             </Show>
             <Show when=move || all.with(|a| !a.is_empty())>
@@ -258,8 +264,15 @@ pub fn Row(t: Thread, set: List, #[prop(optional)] extra: Option<AnyView>, #[pro
     });
     let tt = t.clone();
     let open = move |_| {
-        c.focus.set(Some(tt.key.clone()));
-        c.open(Reading { item: tt.item(), thread: Some(tt.clone()), set, then: None });
+        // The open row is a toggle: click it again to close the reader.
+        let same = c.reading.with(|r| r.as_ref().is_some_and(|r| r.item.key() == tt.key));
+        if same && c.front.get_untracked() == "reader" {
+            c.reading.set(None);
+            c.front.set("compose");
+        } else {
+            c.focus.set(Some(tt.key.clone()));
+            c.open(Reading { item: tt.item(), thread: Some(tt.clone()), set, then: None });
+        }
     };
     let act = {
         let t = t.clone();
@@ -277,6 +290,8 @@ pub fn Row(t: Thread, set: List, #[prop(optional)] extra: Option<AnyView>, #[pro
     };
     let reply = c.reply_ids.with_untracked(|r| r.contains(&t.m.msgid));
     let lab = label(&t.m.category);
+    let tags = t.m.labels.clone();
+    let more_tags = tags.len().saturating_sub(3);
     let unread = t.m.unread;
     let starred = t.m.starred;
     let code = x.code.clone();
@@ -303,7 +318,9 @@ pub fn Row(t: Thread, set: List, #[prop(optional)] extra: Option<AnyView>, #[pro
                     <button type="button" class="mr-chip mr-code" title="Copy code" on:click=move |e| { e.stop_propagation(); copy_text(&cd); toast(format!("Copied {cd}")) }>{code.clone()}<Icon name="copy" size=12/></button>
                 }})}
                 {reply.then(|| view! { <span class="mr-chip mr-reply">"Expects a reply"</span> })}
-                {lab.map(|(l, k)| view! { <span class=format!("mr-lab l-{k}")>{l}</span> })}
+                {lab.map(|(l, k)| view! { <span class=format!("mr-lab l-{k}") title=format!("AI label: {l}")><Icon name="sparkle" size=10/>{l}</span> })}
+                {tags.iter().take(3).map(|l| view! { <span class="mr-tag" title=format!("Tag: {l}")>{l.clone()}</span> }).collect_view()}
+                {(more_tags > 0).then(|| view! { <span class="mr-tag mr-tag-more">{format!("+{more_tags}")}</span> })}
                 {extra}
             </span>
             <span class="mr-time">{when(t.m.ts)}</span>

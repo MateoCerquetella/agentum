@@ -22,9 +22,18 @@
 
 .ml-main { flex: 1; min-height: 0; display: flex; position: relative; --list: 100%; }
 .ml-wide .ml-main { --list: clamp(340px, 38%, 480px); }
-.ml-mid .ml-main { --list: 42%; }
+.ml-mid .ml-main { --list: min(clamp(220px, 48%, 380px), calc(100% - 260px)); }
+/* A mid-width pane that is only a sidebar keeps the whole width for the list until a mail opens. */
+.ml-mid:not(.ml-open) .ml-main { --list: 100%; }
 .ml-list { flex: 0 0 var(--list); width: var(--list); min-width: 0; overflow-y: auto; padding: 10px 12px 24px; }
 .ml-in:not(.ml-narrow) .ml-list { border-right: 1px solid var(--border); }
+.ml-mid:not(.ml-open) .ml-list { border-right: 0; }
+/* The divider between the list and the open email: drag it, or focus and use ←/→. */
+.ml-split { position: absolute; top: 0; bottom: 0; left: var(--list); width: 11px; transform: translateX(-5.5px); z-index: 4; cursor: col-resize; touch-action: none; }
+.ml-split::after { content: ""; position: absolute; top: 0; bottom: 0; left: 5px; width: 1px; background: var(--border); transition: background .12s, width .12s, left .12s; }
+.ml-split:hover::after, .ml-split.dragging::after, .ml-split:focus-visible::after { left: 4px; width: 3px; border-radius: 2px; background: color-mix(in srgb, var(--primary) 70%, var(--border)); }
+.ml-split:focus-visible { outline: none; }
+.ml-resizing, .ml-resizing * { cursor: col-resize !important; user-select: none !important; }
 .ml-body { flex: 1; min-width: 0; overflow: auto; padding: 12px 16px 32px; }
 .ml-pane { position: absolute; inset: 0; background: var(--bg); display: flex; flex-direction: column; min-width: 0; z-index: 2; }
 .ml-in:not(.ml-narrow) .ml-pane { left: var(--list); }
@@ -93,15 +102,28 @@
 .mr-subj { color: var(--base); }
 .mr.unread .mr-subj { color: var(--hi); }
 .mr-snip::before { content: " — "; }
-.mr-tags { grid-area: tags; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
-.mr-chip { font-size: 11.5px; line-height: 18px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--border); color: var(--hi); background: color-mix(in srgb, var(--hi) 5%, transparent); font-variant-numeric: tabular-nums; }
+.mr-tags { grid-area: tags; display: flex; align-items: center; gap: 8px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.mr-chip { flex: none; font-size: 11.5px; line-height: 18px; padding: 0 7px; border-radius: 6px; border: 1px solid var(--border); color: var(--hi); background: color-mix(in srgb, var(--hi) 5%, transparent); font-variant-numeric: tabular-nums; }
 button.mr-code { display: inline-flex; align-items: center; gap: 5px; letter-spacing: .06em; cursor: copy; }
 button.mr-code:hover { border-color: var(--primary); color: var(--primary); }
 .mr-reply { color: var(--primary); border-color: color-mix(in srgb, var(--primary) 45%, transparent); background: color-mix(in srgb, var(--primary) 10%, transparent); }
-.mr-lab { font-size: 11.5px; color: var(--subdue); }
-.mr-lab.l-fin, .mr-lab.l-cal { color: var(--positive); }
-.mr-lab.l-sec, .mr-lab.l-cold { color: var(--negative); }
-.mr-lab.l-note { color: color-mix(in srgb, var(--primary) 70%, var(--subdue)); }
+.mr-lab { display: inline-flex; align-items: center; gap: 3px; flex: none; font-size: 11px; line-height: 17px; color: var(--subdue); }
+.mr-lab svg { opacity: .75; }
+.mr-tag { flex: none; max-width: 120px; overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 17px; padding: 0 6px; border-radius: 5px; border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border)); color: color-mix(in srgb, var(--primary) 62%, var(--hi)); background: color-mix(in srgb, var(--primary) 7%, transparent); white-space: nowrap; }
+.mr-tag-more { color: var(--subdue); border-color: var(--border); background: transparent; }
+.ml-ai-lab { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; border: 1px solid var(--border); border-radius: 99px; font-size: 11.5px; line-height: 18px; color: var(--subdue); }
+.ml-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 3px; }
+.ml-tag { display: inline-flex; align-items: center; gap: 4px; max-width: 180px; padding: 1px 4px 1px 7px; border-radius: 99px; border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--border)); background: color-mix(in srgb, var(--primary) 8%, transparent); color: color-mix(in srgb, var(--primary) 62%, var(--hi)); font-size: 11.5px; line-height: 18px; }
+.ml-tag .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ml-tag-x { display: grid; place-items: center; width: 15px; height: 15px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: inherit; opacity: .55; cursor: pointer; }
+.ml-tag-x:hover { opacity: 1; background: color-mix(in srgb, var(--primary) 16%, transparent); }
+.ml-tags .pk-chip { height: 21px; padding: 0 6px; border: 1px dashed color-mix(in srgb, var(--primary) 35%, var(--border)); border-radius: 99px; font-size: 11.5px; color: var(--subdue); }
+.ml-tags .pk-chip:hover, .ml-tags .pk-chip[aria-expanded="true"] { color: var(--primary); border-color: var(--primary); background: transparent; }
+.ml-tags .pk-pop { min-width: 230px; }
+.ml-tags .pk-foot .pk-search { width: calc(100% - 4px); box-sizing: border-box; }
+.mr-lab.l-fin, .mr-lab.l-cal, .ml-ai-lab.l-fin, .ml-ai-lab.l-cal { color: var(--positive); }
+.mr-lab.l-sec, .mr-lab.l-cold, .ml-ai-lab.l-sec, .ml-ai-lab.l-cold { color: var(--negative); }
+.mr-lab.l-note, .ml-ai-lab.l-note { color: color-mix(in srgb, var(--primary) 70%, var(--subdue)); }
 .mr-time { grid-area: time; min-width: 44px; text-align: right; font-size: 11.5px; color: var(--subdue); font-variant-numeric: tabular-nums; }
 .mr.unread .mr-time { color: var(--hi); }
 /* Pointing at a row: its actions take the time's place. */
@@ -113,10 +135,15 @@ button.mr-code:hover { border-color: var(--primary); color: var(--primary); }
 /* Narrow lists: sender + time, then subject + chips. */
 @container rows (max-width: 640px) {
   .mr { grid-template-columns: 16px 28px minmax(0, 1fr) auto; grid-template-areas: "pick av who time" "pick av line tags"; padding: 8px 10px 8px 8px; }
-  .mr-lab { display: none; }
   .mr-tags { gap: 5px; }
 }
 @container rows (max-width: 420px) { .mr-reply, .mr-snip { display: none; } }
+/* A narrow list gets a third line for chips, so they can't squeeze the sender and subject. */
+@container rows (max-width: 360px) {
+  .mr { grid-template-areas: "pick av who time" "pick av line line" "pick av tags tags"; }
+}
+/* In a narrow list the AI label stays; user tag chips would crowd it out. */
+@container rows (max-width: 260px) { .mr-tag, .mr-tag-more { display: none; } }
 
 /* Reader */
 .ml-reader, .ml-compose { background: var(--bg); flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 10px 14px 12px; overflow: auto; }

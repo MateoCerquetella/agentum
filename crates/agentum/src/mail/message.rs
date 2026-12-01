@@ -225,7 +225,9 @@ pub async fn read(app: &App, account: &str, folder: &str, uid: u32, mark_seen: b
     let a = account::account(app, account).await?;
     let seen = super::cache::count(app, r"SELECT count(*) FROM msg WHERE account=?1 AND folder=?2 AND uid=?3 AND flags LIKE '%\Seen%'", args(&[&a.id, &folder, &(uid as i64)])).await? > 0;
     let mark = mark_seen && !seen;
-    if let Some(v) = cached(app, &a.id, folder, uid).await {
+    if let Some(mut v) = cached(app, &a.id, folder, uid).await {
+        // Tags live in the cache (they can change without the body being fetched again).
+        v["labels"] = json!(super::cache::labels_of(app, &a.id, folder, uid.into()).await);
         if mark {
             mark_seen_cached(app, &a.id, folder, uid).await;
             let (app, folder) = (app.clone(), folder.to_string());
@@ -242,13 +244,16 @@ pub async fn read(app: &App, account: &str, folder: &str, uid: u32, mark_seen: b
         return Ok(v);
     }
     let mut s = imap::connect(app, &a).await?;
-    let r = async {
+    let mut r = async {
         if mark { imap::select(&mut s, folder).await?; } else { imap::examine(&mut s, folder).await?; }
         full(&mut s, &a.id, folder, uid).await
     }.await;
     if let Ok(v) = &r {
         remember(app, &a.id, folder, uid, v).await;
         if mark { mark_seen_cached(app, &a.id, folder, uid).await; } // the mail server's \Seen follows the answer, below
+    }
+    if let Ok(v) = r.as_mut() {
+        v["labels"] = json!(super::cache::labels_of(app, &a.id, folder, uid.into()).await);
     }
     // Opening answers at once; marking it read on the mail server and logging out happen after.
     let store = mark && r.is_ok();

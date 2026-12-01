@@ -4,7 +4,7 @@
 use crate::state::App;
 use rusqlite::types::{ToSql, Value as Sql, ValueRef};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, Default)]
 pub struct Msg {
@@ -53,6 +53,53 @@ pub fn num(r: &rusqlite::Row, i: usize) -> i64 {
     }
 }
 
+/// The tokens of a cached `labels` string: `a "Two words" \Inbox`.
+pub fn parse_labels(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let (mut quoted, mut escaped) = (false, false);
+    for ch in raw.chars() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+        } else if ch == '\\' && quoted {
+            escaped = true;
+        } else if ch == '"' {
+            quoted = !quoted;
+        } else if ch.is_whitespace() && !quoted {
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// The labels people see: no IMAP system flags (`\Inbox`, `\Sent`).
+pub fn user_labels(raw: &str) -> Vec<String> {
+    parse_labels(raw).into_iter().filter(|l| !l.starts_with('\\')).collect()
+}
+
+pub fn join_labels(labels: &[String]) -> String {
+    labels
+        .iter()
+        .map(|l| if l.chars().any(char::is_whitespace) || l.contains('"') || l.contains('\\') { format!("\"{}\"", l.replace('\\', "\\\\").replace('"', "\\\"")) } else { l.clone() })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A tag people can type: one line, no quotes or backslashes, at most 40 characters.
+pub fn clean_label(name: &str) -> Option<String> {
+    let n: String = name.trim().chars().filter(|c| !c.is_control() && !matches!(c, '"' | '\\')).take(40).collect();
+    let n = n.trim().to_string();
+    (!n.is_empty()).then_some(n)
+}
+
 pub const COLS: &str = "account,folder,uid,uidvalidity,msgid,in_reply_to,refs,thrid,from_name,from_addr,to_addrs,cc_addrs,subject,ts,flags,labels,list_unsub,list_unsub_post,list_id,precedence,auto_submitted,ctype,category,ai,extra";
 
 impl Msg {
@@ -70,6 +117,7 @@ impl Msg {
     pub fn extra_json(&self) -> Value {
         self.extra.as_deref().and_then(|e| serde_json::from_str(e).ok()).unwrap_or(Value::Null)
     }
+    pub fn label_list(&self) -> Vec<String> { user_labels(&self.labels) }
     /// ViewMsg, the list shape the UI and the other modules use.
     pub fn view(&self, names: &HashMap<String, String>) -> Value {
         json!({
@@ -78,6 +126,7 @@ impl Msg {
             "subject": self.subject, "ts": self.ts, "unread": !self.seen(), "answered": self.flags.contains("\\Answered"),
             "starred": self.flags.contains("\\Flagged"), "category": self.category, "unsubscribe": !self.list_unsub.is_empty(),
             "to": self.to_addrs.split(',').take(3).collect::<Vec<_>>().join(", "), "thrid": self.thrid, "extra": self.extra_json(),
+            "labels": self.label_list(),
         })
     }
     pub fn insert(&self, c: &rusqlite::Connection) -> rusqlite::Result<usize> {
@@ -135,4 +184,64 @@ pub async fn json_rows(app: &App, sql: &str, a: Vec<Sql>) -> anyhow::Result<Vec<
 pub async fn count(app: &App, sql: &str, a: Vec<Sql>) -> anyhow::Result<i64> {
     let sql = sql.to_string();
     app.db.call(move |c| c.query_row(&sql, rusqlite::params_from_iter(a), |r| Ok(num(r, 0)))).await
+}
+
+/// The tags people see on one cached message.
+pub async fn labels_of(app: &App, account: &str, folder: &str, uid: i64) -> Vec<String> {
+    let (aid, f) = (account.to_string(), folder.to_string());
+    let raw: Option<String> = app.db.call(move |c| {
+        use rusqlite::OptionalExtension;
+        c.query_row("SELECT labels FROM msg WHERE account=?1 AND folder=?2 AND uid=?3", rusqlite::params![aid, f, uid], |r| Ok(txt(r, 0))).optional()
+    }).await.ok().flatten();
+    user_labels(&raw.unwrap_or_default())
+}
+
+/// Add or remove one tag on a cached message; the mail server is told separately.
+/// `name` is the tag's canonical spelling, so different spellings become one tag.
+pub async fn set_label(app: &App, account: &str, folder: &str, uid: i64, add: bool, name: &str) -> anyhow::Result<()> {
+    let (aid, f, n) = (account.to_string(), folder.to_string(), name.to_string());
+    app.db.call(move |c| {
+        use rusqlite::OptionalExtension;
+        let raw: Option<String> = c.query_row("SELECT labels FROM msg WHERE account=?1 AND folder=?2 AND uid=?3", rusqlite::params![aid, f, uid], |r| Ok(txt(r, 0))).optional()?;
+        let mut v = parse_labels(&raw.unwrap_or_default());
+        v.retain(|x| !x.eq_ignore_ascii_case(&n));
+        if add { v.push(n); }
+        let joined = join_labels(&v);
+        c.execute("UPDATE msg SET labels=?1 WHERE account=?2 AND folder=?3 AND uid=?4", rusqlite::params![joined, aid, f, uid])?;
+        Ok(())
+    }).await
+}
+
+/// Every tag in the cache, with how many messages carry it.
+pub async fn all_labels(app: &App) -> anyhow::Result<Vec<(String, u64)>> {
+    let rows = json_rows(app, "SELECT labels FROM msg WHERE labels != ''", vec![]).await?;
+    let mut map: BTreeMap<String, (String, u64)> = BTreeMap::new();
+    for r in &rows {
+        for l in user_labels(r["labels"].as_str().unwrap_or("")) {
+            let e = map.entry(l.to_lowercase()).or_insert_with(|| (l, 0));
+            e.1 += 1;
+        }
+    }
+    Ok(map.into_values().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_round_trip_and_system_flags_stay_out_of_the_ui() {
+        let raw = r#"a "Two words" \Inbox "say \"hi\"""#;
+        assert_eq!(parse_labels(raw), vec!["a", "Two words", "\\Inbox", "say \"hi\""]);
+        assert_eq!(user_labels(raw), vec!["a", "Two words", "say \"hi\""]);
+        assert_eq!(parse_labels(&join_labels(&parse_labels(raw))), parse_labels(raw));
+    }
+
+    #[test]
+    fn a_tag_is_one_short_line() {
+        assert_eq!(clean_label("  Cabin  "), Some("Cabin".into()));
+        assert_eq!(clean_label("a\nb"), Some("ab".into()));
+        assert_eq!(clean_label("x\"y\\z"), Some("xyz".into()));
+        assert_eq!(clean_label("   "), None);
+    }
 }
