@@ -1,0 +1,41 @@
+/* The Plugins page: Browse / Installed, a search, and a grid of small cards (like BB's). */
+.pl-wrap { max-width: 1040px; margin: 0 auto; padding: 22px 24px 48px; }
+.pl-title { margin: 0; }
+.pl-sub { margin: 4px 0 18px; }
+.pl-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+.pl-tabs { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--sidebar); }
+.pl-tabs button { border: 0; background: transparent; color: var(--base); font: inherit; font-size: 12.5px; padding: 5px 12px; border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.pl-tabs button[aria-selected="true"] { background: var(--widget); color: var(--hi); box-shadow: 0 0 0 1px var(--border); }
+.pl-count { font-size: 11px; color: var(--subdue); }
+.pl-tools { display: flex; gap: 8px; flex: 1 1 320px; max-width: 520px; }
+.pl-search { flex: 1; display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--widget); color: var(--subdue); }
+.pl-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; padding: 7px 0; }
+.pl-search:focus-within { border-color: var(--primary); }
+.pl-cat { border: 1px solid var(--border); border-radius: 8px; background: var(--widget); color: var(--text); font: inherit; font-size: 12.5px; padding: 0 8px; }
+.pl-group { margin-bottom: 22px; }
+.pl-group h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--hi); }
+.pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr)); gap: 8px; }
+.pl-card { display: flex; flex-direction: column; gap: 6px; min-height: 80px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--widget); cursor: pointer; text-align: left; transition: border-color .12s, background .12s; }
+.pl-card:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
+.pl-card:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.pl-card.fixed { cursor: default; }
+.pl-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pl-ico { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--hl); color: var(--hi); }
+.pl-ico.big { width: 40px; height: 40px; border-radius: 10px; }
+.pl-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; color: var(--hi); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-act { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; border: 1px solid var(--border); background: transparent; color: var(--base); cursor: pointer; }
+.pl-act:hover { color: var(--hi); border-color: var(--primary); }
+.pl-act.done { border-color: transparent; color: var(--positive); }
+.pl-act.done:hover { color: var(--negative, #e06c75); border-color: transparent; }
+.pl-act.fixed, .pl-act.fixed:hover { color: var(--subdue); cursor: default; }
+.pl-desc { font-size: 12px; line-height: 1.45; color: var(--base); min-height: 2lh; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pl-meta { margin-top: auto; font-size: 11px; color: var(--subdue); }
+.pl-empty { padding: 40px 0; text-align: center; color: var(--subdue); font-size: 13px; }
+.pl-scrim { position: fixed; inset: 0; background: rgb(0 0 0 / .28); z-index: 90; }
+.pl-detail { position: fixed; top: 0; right: 0; bottom: 0; width: min(420px, 100vw); z-index: 91; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 18px 18px 28px; background: var(--bg); border-left: 1px solid var(--border); box-shadow: -8px 0 24px rgb(0 0 0 / .18); }
+.pl-detail-head { display: flex; align-items: center; gap: 12px; }
+.pl-detail-name { font-size: 15px; font-weight: 600; color: var(--hi); }
+.pl-detail-desc { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text); }
+.pl-detail > .btn { align-self: flex-start; }
+.pl-settings { border-top: 1px solid var(--border); padding-top: 6px; }
+@media (max-width: 760px) { .pl-wrap { padding: 16px 14px 40px; } .pl-tools { max-width: none; } }

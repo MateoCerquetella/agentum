@@ -62,24 +62,25 @@ pub struct Manifest {
     pub settings: &'static [SettingDef],
 }
 
-const fn app(id: &'static str, name: &'static str, description: &'static str, icon: &'static str) -> Manifest {
-    Manifest { id, name, description, icon, group: Group::Apps, default_on: true, settings: &[] }
+const fn app(id: &'static str, name: &'static str, description: &'static str, icon: &'static str, default_on: bool) -> Manifest {
+    Manifest { id, name, description, icon, group: Group::Apps, default_on, settings: &[] }
 }
 
 /// Agentum's own apps. Each is optional like a plugin: one that is off leaves the sidebar, stops its
 /// background sync and its Secretary tools, and keeps its data for when it is on again. The id is
-/// the app's page.
+/// the app's page. A new install starts with the Dashboard only (Agents, the coding side, is always
+/// there); you install the rest from the Plugins page.
 pub static APPS: &[Manifest] = &[
-    app("dashboard", "Dashboard", "Your widgets and the morning brief.", "dashboard"),
-    app("today", "Today", "The day's brief and suggestions.", "today"),
-    app("mail", "Mail", "Your inboxes, replies waiting and mail search.", "mail"),
-    app("calendar", "Calendar", "Your calendars, synced from your accounts.", "calendar"),
-    app("notes", "Notes", "Your Markdown notes and to-dos.", "notes"),
-    app("finance", "Finance", "Balances, spending and budgets from your Sure app.", "money"),
-    app("journal", "Journal", "What you got done each day, and your standup.", "book"),
-    app("home", "Home", "Home Assistant, once its address is set.", "house"),
-    app("whatsapp", "WhatsApp", "Who is waiting on a reply, and message search.", "chat"),
-    app("meetings", "Meetings", "Your recorded meetings from Eardrop.", "mic"),
+    app("dashboard", "Dashboard", "Your widgets and the morning brief.", "dashboard", true),
+    app("today", "Today", "The day's brief and suggestions.", "today", false),
+    app("mail", "Mail", "Your inboxes, replies waiting and mail search.", "mail", false),
+    app("calendar", "Calendar", "Your calendars, synced from your accounts.", "calendar", false),
+    app("notes", "Notes", "Your Markdown notes and to-dos.", "notes", false),
+    app("finance", "Finance", "Your accounts, spending and budgets; statements read from your mail.", "money", false),
+    app("journal", "Journal", "What you got done each day, and your standup.", "book", false),
+    app("home", "Home", "Home Assistant, once its address is set.", "house", false),
+    app("whatsapp", "WhatsApp", "Who is waiting on a reply, and message search.", "chat", false),
+    app("meetings", "Meetings", "Your recorded meetings from Eardrop.", "mic", false),
 ];
 
 /// The app (from [`APPS`]) a Secretary tool belongs to.

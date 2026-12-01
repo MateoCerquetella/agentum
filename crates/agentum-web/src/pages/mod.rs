@@ -99,9 +99,9 @@ pub fn def(id: &str) -> Option<PageDef> {
 fn plugins_page(_: Pane) -> AnyView {
     view! {
         <div style="height:100%;overflow-y:auto">
-            <div style="padding:20px 24px 40px;max-width:760px;margin:0 auto">
-                <h2>"Plugins"</h2>
-                <div class="muted small" style="margin-bottom:18px">"Choose what Agentum runs: its own apps and the plugins for coding threads."</div>
+            <div class="pl-wrap">
+                <h2 class="pl-title">"Plugins"</h2>
+                <div class="muted small pl-sub">"Install what you use. Agents and the Dashboard come with Agentum; everything else is yours to add."</div>
                 <settings::plugins::Plugins/>
             </div>
         </div>
