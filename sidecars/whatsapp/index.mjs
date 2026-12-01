@@ -37,7 +37,17 @@ let me = null;
 let generation = 0;
 let retry = 0;
 /** For /status and the logs: what came in, what the hub took, what it refused. */
-const stats = { received: 0, forwarded: 0, rejected: 0, last_event: null };
+const stats = { received: 0, forwarded: 0, rejected: 0, last_event: null, skipped: {} };
+/** Why an event wasn't passed on, counted by kind only (never its content). */
+const skip = (why) => {
+	stats.skipped[why] = (stats.skipped[why] ?? 0) + 1;
+};
+const whyNot = (msg) => {
+	if (msg?.messageStubType) return `stub ${msg.messageStubType}`;
+	if (!msg?.message) return 'no content (not decrypted?)';
+	const k = Object.keys(msg.message).filter((x) => x !== 'messageContextInfo')[0] ?? 'empty';
+	return `not kept: ${k}`;
+};
 const seen = () => {
 	stats.last_event = new Date().toISOString();
 	sawEvent = true;
@@ -129,8 +139,18 @@ async function forward(messages, { history = false } = {}) {
 	for (const msg of messages) {
 		stats.received++;
 		const rec = parseMessage(msg);
-		if (!rec || !counts(rec.chat)) continue;
-		if (history && rec.ts < since) continue;
+		if (!rec) {
+			skip(chatKind(msg?.key?.remoteJid) === null ? 'status, channel or broadcast' : whyNot(msg));
+			continue;
+		}
+		if (!counts(rec.chat)) {
+			skip(rec.chat_kind === 'group' ? 'group not picked' : 'left out');
+			continue;
+		}
+		if (history && rec.ts < since) {
+			skip('history older than the import window');
+			continue;
+		}
 		// Voice notes from history only for the last 3 days: older media links have often expired.
 		let r = history && rec.ts < Date.now() / 1000 - 3 * 86400 ? rec : await withAudio(msg, rec);
 		if (r.audio && r.audio.b64.length > AUDIO_BYTES) {
