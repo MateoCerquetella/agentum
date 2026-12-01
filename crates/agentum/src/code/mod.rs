@@ -373,20 +373,6 @@ async fn scheduled(app: &App) {
     }
 }
 
-/// A machine (re)connected: threads the hub thinks are running there but agentd doesn't have
-/// are interrupted (agentd restarted).
-pub async fn machine_online(app: &App, machine: &str) {
-    let live: Vec<String> = app.code.conn(machine).map(|c| c.hello.read().unwrap().threads.iter().filter(|t| t.state.busy()).map(|t| t.thread.clone()).collect()).unwrap_or_default();
-    let stale: Vec<ThreadSummary> = app.code.threads.read().unwrap().values().filter(|t| t.machine == machine && t.state.busy() && !live.contains(&t.id)).cloned().collect();
-    for mut t in stale {
-        t.state = ThreadState::Interrupted;
-        t.attention = db::attention_of(&t);
-        let t2 = t.clone();
-        let _ = app.db.call(move |c| db::save_thread(c, &t2)).await;
-        app.code.set_summary(t);
-    }
-}
-
 fn view_of(app: &App, thread: &str, e: Event) -> EventView {
     let src = match &e.kind {
         EventKind::User { text, .. } | EventKind::Message { text, .. } => Some(text.clone()),
@@ -488,7 +474,8 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
             }
             EventKind::State { state } => {
                 t.state = *state;
-                if !state.busy() {
+                // Only a waiting turn has an open question.
+                if *state != ThreadState::Waiting {
                     t.asking = None;
                 }
             }

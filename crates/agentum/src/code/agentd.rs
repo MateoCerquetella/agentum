@@ -1,7 +1,8 @@
 //! agentd's connection: `GET /agentd` (WebSocket), `Authorization: Bearer <machine token>`.
 //! One per machine; the hub sends requests and acks, agentd sends events, replies and output.
 use crate::state::App;
-use agentum_proto::api::{Machine, WsOut};
+use agentum_proto::ThreadState;
+use agentum_proto::api::{Machine, ThreadSummary, WsOut};
 use agentum_proto::machine::{FromAgentd, Hello, Reply, Req, ToAgentd};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
@@ -107,6 +108,65 @@ fn machine_view(id: String, name: String, main: bool, online: bool, last_seen: O
     Machine { id, name, online, last_seen, hostname: h.hostname, os: h.os, arch: h.arch, version: h.version, home: h.home, agents: h.agents, projects: h.projects, stats: h.stats, main }
 }
 
+/// What a connection's first Hello says of one thread, applied to the hub's summary: the reported
+/// state wins (a restarted hub had marked it interrupted while agentd kept working), a question
+/// that is no longer open goes, and a busy thread it no longer has is interrupted (agentd
+/// restarted: the turn, its question and its queue are gone). True if the summary changed.
+fn adopt_reported(t: &mut ThreadSummary, reported: Option<ThreadState>) -> bool {
+    let mut changed = false;
+    match reported {
+        Some(s) => {
+            if s != t.state {
+                t.state = s;
+                changed = true;
+            }
+            if s != ThreadState::Waiting && t.asking.take().is_some() {
+                changed = true;
+            }
+            // Working threads come back (the sidebar's snooze wakes for them); a thread that isn't
+            // working has nothing queued.
+            if s.busy() && t.snoozed_until.take().is_some() {
+                changed = true;
+            }
+            if !s.busy() && t.queued > 0 {
+                t.queued = 0;
+                changed = true;
+            }
+        }
+        None if t.state.busy() => {
+            t.state = ThreadState::Interrupted;
+            t.asking = None;
+            t.queued = 0;
+            changed = true;
+        }
+        None => {}
+    }
+    if changed {
+        t.attention = super::db::attention_of(t);
+    }
+    changed
+}
+
+/// A machine (re)connected: its first Hello is the truth about the threads it runs. agentd sends
+/// it before resending unacked events, so it is never older than what the hub already stored.
+async fn machine_online(app: &App, machine: &str) {
+    let reported: HashMap<String, ThreadState> = app
+        .code
+        .conn(machine)
+        .map(|c| c.hello.read().unwrap().threads.iter().map(|t| (t.thread.clone(), t.state)).collect())
+        .unwrap_or_default();
+    let mine: Vec<ThreadSummary> = app.code.threads.read().unwrap().values().filter(|t| t.machine == machine).cloned().collect();
+    for mut t in mine {
+        let state = reported.get(&t.id).copied();
+        if !adopt_reported(&mut t, state) {
+            continue;
+        }
+        let t2 = t.clone();
+        let _ = app.db.call(move |c| super::db::save_thread(c, &t2)).await;
+        app.code.set_summary(t);
+    }
+}
+
 async fn publish_machine(app: &App, id: &str) {
     if let Some(m) = machines(app).await.into_iter().find(|m| m.id == id) {
         app.code.publish("machines", &WsOut::Machine { machine: m });
@@ -163,7 +223,6 @@ async fn run(app: App, id: String, sock: WebSocket) {
                 if h.protocol != agentum_proto::PROTOCOL {
                     tracing::warn!("agentd {id} speaks protocol {} (hub: {})", h.protocol, agentum_proto::PROTOCOL);
                 }
-                let live = h.threads.clone();
                 *conn.hello.write().unwrap() = h.clone();
                 let (id2, js, now) = (id.clone(), serde_json::to_string(&h).unwrap_or_default(), chrono::Utc::now().timestamp_millis());
                 let _ = app.db.call(move |c| c.execute("UPDATE code_machines SET hello=?2, last_seen=?3 WHERE id=?1", rusqlite::params![id2, js, now])).await;
@@ -173,9 +232,7 @@ async fn run(app: App, id: String, sock: WebSocket) {
                         drop(old);
                     }
                     tracing::info!("agentd {id} connected ({} {}, {} projects)", h.os, h.arch, h.projects.len());
-                    // Threads agentd knows but the hub has fewer events of: ask for nothing, agentd resends unacked.
-                    let _ = live;
-                    super::machine_online(&app, &id).await;
+                    machine_online(&app, &id).await;
                 }
                 publish_machine(&app, &id).await;
             }
@@ -208,4 +265,95 @@ async fn run(app: App, id: String, sock: WebSocket) {
     let _ = app.db.call(move |c| c.execute("UPDATE code_machines SET last_seen=?2 WHERE id=?1", rusqlite::params![id2, now])).await;
     tracing::info!("agentd {id} disconnected");
     publish_machine(&app, &id).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentum_proto::{AgentKind, Attention, Permission};
+
+    fn thread(state: ThreadState) -> ThreadSummary {
+        ThreadSummary {
+            id: "t_1".into(),
+            machine: "jupiter".into(),
+            agent: AgentKind::ClaudeCode,
+            model: None,
+            effort: None,
+            permission: Permission::default(),
+            project: "/p".into(),
+            cwd: "/p".into(),
+            branch: None,
+            title: "A thread".into(),
+            state,
+            attention: agentum_proto::api::attention(state, false, false),
+            unread: false,
+            pinned: false,
+            archived: false,
+            order: 0.0,
+            section: None,
+            parent: None,
+            created_at: 0,
+            updated_at: 0,
+            preview: String::new(),
+            asking: None,
+            queued: 0,
+            usage: None,
+            cost_usd: 0.0,
+            last_seq: 0,
+            snoozed_until: None,
+            archived_at: None,
+        }
+    }
+
+    #[test]
+    fn a_reconnected_hub_takes_the_state_agentd_reports() {
+        // The hub restarted mid-turn and marked it interrupted; agentd kept working.
+        let mut t = thread(ThreadState::Interrupted);
+        assert!(adopt_reported(&mut t, Some(ThreadState::Running)));
+        assert_eq!((t.state, t.attention), (ThreadState::Running, Attention::Working));
+        // The same state changes nothing (and publishes nothing).
+        assert!(!adopt_reported(&mut t, Some(ThreadState::Running)));
+    }
+
+    #[test]
+    fn a_question_agentd_no_longer_has_goes() {
+        let mut t = thread(ThreadState::Running);
+        t.asking = Some("May I run this?".into());
+        assert!(adopt_reported(&mut t, Some(ThreadState::Running)));
+        assert_eq!((t.state, t.asking), (ThreadState::Running, None));
+        // A waited-on question stays.
+        t.asking = Some("Which one?".into());
+        assert!(adopt_reported(&mut t, Some(ThreadState::Waiting)));
+        assert_eq!((t.state, t.attention, t.asking.as_deref()), (ThreadState::Waiting, Attention::NeedsYou, Some("Which one?")));
+    }
+
+    #[test]
+    fn a_busy_thread_agentd_does_not_have_is_interrupted() {
+        let mut t = thread(ThreadState::Waiting);
+        t.asking = Some("May I?".into());
+        t.queued = 2;
+        t.snoozed_until = Some(1);
+        assert!(adopt_reported(&mut t, None));
+        assert_eq!((t.state, t.asking, t.queued), (ThreadState::Interrupted, None, 0));
+        // A thread agentd says nothing about and the hub didn't think was busy is left alone.
+        let mut idle = thread(ThreadState::Idle);
+        assert!(!adopt_reported(&mut idle, None));
+    }
+
+    #[test]
+    fn working_wakes_a_snooze() {
+        let mut t = thread(ThreadState::Idle);
+        t.snoozed_until = Some(1);
+        assert!(adopt_reported(&mut t, Some(ThreadState::Running)));
+        assert_eq!((t.state, t.snoozed_until), (ThreadState::Running, None));
+    }
+
+    #[test]
+    fn a_finished_thread_has_nothing_queued() {
+        let mut t = thread(ThreadState::Interrupted);
+        t.queued = 2;
+        t.asking = Some("May I?".into());
+        assert!(adopt_reported(&mut t, Some(ThreadState::Idle)));
+        assert_eq!((t.state, t.queued, t.asking), (ThreadState::Idle, 0, None));
+    }
 }
