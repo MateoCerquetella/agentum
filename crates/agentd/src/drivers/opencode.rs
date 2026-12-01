@@ -594,8 +594,15 @@ impl Agent for OpencodeAgent {
                 r.get("data").map(|d| s(d, "id")).filter(|i| !i.is_empty()).ok_or_else(|| anyhow::anyhow!("opencode gave no session id"))?
             }
         };
-        // Plugins' instructions: an API-managed instruction entry (replaced on every start).
-        if let Some(i) = &opts.instructions {
+        // Plugins' instructions: an API-managed instruction entry (replaced on every start). The
+        // server is shared by every thread, so its shell doesn't have this thread's environment:
+        // the values (the project's browser endpoint) go in the instructions instead.
+        let env_note: Vec<String> = opts.env.iter().map(|(k, v)| format!("- ${k} is {v} (your shell doesn't have it set: use this value)")).collect();
+        let instructions = match (&opts.instructions, env_note.is_empty()) {
+            (Some(i), false) => Some(format!("{i}\n\n# Environment for this thread\n{}", env_note.join("\n"))),
+            (i, _) => i.clone(),
+        };
+        if let Some(i) = &instructions {
             let path = format!("/api/experimental/session/{sid}/instructions/entries/agentum");
             if let Err(e) = server.call("PUT", &path, Some(&json!({"value": i}))).await {
                 tracing::info!("opencode: no instruction entries? ({e})");

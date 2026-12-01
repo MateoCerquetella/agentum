@@ -125,7 +125,7 @@ fn ProjectBrowser(machine: String, project: String) -> impl IntoView {
                                 <Icon name="globe" size=22 class="muted"/>
                                 <b>{if asleep { format!("{}'s browser is asleep", name_of(&p)) } else { format!("{} has no browser yet", name_of(&p)) }}</b>
                                 <p class="small subdue">
-                                    {format!("A Chromium of this project's own on {m}: its agents drive it, you watch it here and type what they mustn't see (passwords, codes). Sign-ins are kept.")}
+                                    {format!("A Chromium of this project's own on {m}: its agents drive it, you watch it here and type what they mustn't see (passwords, codes). Sign-ins are kept. It starts by itself when an agent needs it.")}
                                 </p>
                                 <button class="btn primary" on:click=move |_| start()><Icon name="bolt" size=14/>{if asleep { "Wake it" } else { "Start the browser" }}</button>
                             </div>

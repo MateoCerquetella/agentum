@@ -720,6 +720,11 @@ pub async fn create_thread(app: &App, b: NewThread) -> R<ThreadSummary> {
     Ok(app.code.summary(&s.id).unwrap_or(s))
 }
 
+/// Where a thread waits to hand its conversation to the agent it was switched to.
+fn handoff_key(id: &str) -> String {
+    format!("code.handoff.{id}")
+}
+
 /// Start (or resume) the agent of a thread with this first input.
 async fn start_agent(app: &App, s: &ThreadSummary, mut input: Input, resume: Option<String>) -> R<()> {
     if let Err(why) = crate::plugins::before_turn(app, s, &input.text).await {
@@ -750,11 +755,27 @@ async fn start_agent(app: &App, s: &ThreadSummary, mut input: Input, resume: Opt
         let tail: String = ctx.chars().rev().take(12_000).collect::<Vec<_>>().into_iter().rev().collect();
         input.text = format!("You are a side chat about another coding thread in this same directory. Answer questions about it; don't change files unless asked. Its conversation so far:\n{tail}\n\n---\n\n{}", input.text);
     }
+    // The first turn after a switch to another agent: the conversation so far, for it only.
+    let handoff = app.db.kv_get(&handoff_key(&s.id)).await?.is_some() && resume.is_none();
+    if handoff {
+        let id2 = s.id.clone();
+        let evs = app.db.call(move |c| db::events(c, &id2, None, 400)).await?.0;
+        let past = bridge::transcript(&evs, 16_000);
+        let seed = format!("This thread was started with another coding agent and you continue it now, in the same directory. Its conversation so far (history, for context; the request to act on is the message above):\n{past}");
+        input.context = Some(match input.context.take() {
+            Some(c) => format!("{c}\n\n{seed}"),
+            None => seed,
+        });
+    }
     let instructions = crate::plugins::instructions(app, s).await;
     let spec = ThreadSpec { agent: Some(s.agent), model: s.model.clone(), effort: s.effort.clone(), permission: s.permission, cwd: s.cwd.clone(), instructions: instructions.clone() };
     let req = Req::Start { thread: s.id.clone(), spec, resume, input: Some(input), last_seq: s.last_seq };
     match machine_call(app, &s.machine, req).await {
         Ok(_) => {
+            if handoff {
+                let k = handoff_key(&s.id);
+                app.db.call(move |c| c.execute("DELETE FROM kv WHERE k=?1", [k]).map(|_| ())).await?;
+            }
             app.code.instructions.lock().unwrap().insert(s.id.clone(), instructions);
             let id = s.id.clone();
             app.db.call(move |c| db::set_started(c, &id)).await?;
@@ -798,6 +819,20 @@ pub async fn patch_thread(app: &App, id: &str, p: PatchThread) -> R<ThreadSummar
     let id = id.to_string();
     let mut t = app.code.summary(&id).ok_or_else(not_found)?;
     let mut model_changed = false;
+    // Another agent continues the thread (its model and effort come with it, or its defaults).
+    let switched = p.agent.filter(|a| *a != t.agent);
+    if let Some(a) = switched {
+        if t.state.busy() {
+            return Err(bad("Wait for the turn to end (or stop it) before switching to another agent"));
+        }
+        let conn = app.code.conn(&t.machine).ok_or_else(|| offline(&t.machine))?;
+        if !conn.hello.read().unwrap().features.iter().any(|f| f == "switch-agent") {
+            return Err(bad(&format!("agentd on {} is too old to switch agents: update it", t.machine)));
+        }
+        t.agent = a;
+        t.model = None;
+        t.effort = None;
+    }
     if let Some(v) = p.title {
         // Yours from now on; clearing it hands it back to the automatic titles (code/titles.rs).
         let v: String = v.trim().chars().take(200).collect();
@@ -845,6 +880,17 @@ pub async fn patch_thread(app: &App, id: &str, p: PatchThread) -> R<ThreadSummar
     let t2 = t.clone();
     app.db.call(move |c| db::save_thread(c, &t2)).await?;
     app.code.set_summary(t.clone());
+    if switched.is_some() {
+        // The last agent's session is done with: its process closes, and the next turn starts the
+        // new agent with the conversation so far (start_agent).
+        let id2 = id.clone();
+        app.db.call(move |c| c.execute("UPDATE code_threads SET session_id=NULL WHERE id=?1", [id2]).map(|_| ())).await?;
+        app.db.kv_set(&handoff_key(&id), &json!(true)).await?;
+        if let Some(c) = app.code.conn(&t.machine) {
+            c.fire(Req::Sleep { thread: id.clone() });
+        }
+        return Ok(t);
+    }
     if model_changed {
         if let (Some(c), Some(m)) = (app.code.conn(&t.machine), t.model.clone()) {
             c.fire(Req::SetModel { thread: id, model: m, effort: t.effort.clone() });
@@ -894,6 +940,10 @@ pub async fn send(app: &App, id: &str, b: SendBody) -> R<()> {
     let input = Input { text: b.text.clone(), images: b.images.clone(), context };
     let id2 = id.to_string();
     if !app.db.call(move |c| db::started(c, &id2)).await? {
+        return start_agent(app, &t, input, None).await;
+    }
+    // Switched to another agent: start it (a new session, given the conversation so far).
+    if !t.state.busy() && app.db.kv_get(&handoff_key(id)).await?.is_some() {
         return start_agent(app, &t, input, None).await;
     }
     if !t.state.busy() {

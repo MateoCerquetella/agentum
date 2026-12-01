@@ -7,8 +7,13 @@
 //! the viewer through this daemon's own connection ([`Surfs::get`], [`Surfs::open`]) and only
 //! its two viewer paths. No port is opened to the network.
 //!
-//! A container that exists is the project's browser being on: stopped after `idle_hours` unused,
-//! it starts again with the project's next agent. Stop (the person's) removes the container.
+//! A container that exists is the project's browser being on: stopped after `idle_hours` unused.
+//! Stop (the person's) removes the container.
+//!
+//! Agents get a fixed endpoint per project (`AGENTUM_SURF_CDP`, a port on 127.0.0.1 this daemon
+//! listens on): the first connection starts the browser (wakes or creates it) and every connection
+//! is forwarded to it. So the browser is there whenever an agent needs it, without anyone pressing
+//! Start, and a browser recreated on other ports keeps the same endpoint.
 use crate::db::Db;
 use agentum_proto::machine::{FromAgentd, SockMsg, SurfInfo};
 use anyhow::{Context, bail};
@@ -37,7 +42,18 @@ pub struct Surfs {
     socks: Mutex<HashMap<String, mpsc::UnboundedSender<Message>>>,
     /// One create/start/stop at a time.
     lock: tokio::sync::Mutex<()>,
+    /// Each project's agent endpoint: browser id → the port it listens on.
+    proxies: Mutex<HashMap<String, u16>>,
+    /// Agent connections open through each endpoint (open is use: the idle stop waits).
+    conns: Mutex<HashMap<String, usize>>,
+    /// Why Docker can't run the browser here (None: it can), and when that was learnt (a "no"
+    /// is asked again later).
+    docker_ok: Mutex<Option<(Option<String>, Instant)>>,
 }
+
+/// The agent endpoints' ports: 45000-46999, one per project, from its id when free.
+const PROXY_BASE: u16 = 45000;
+const PROXY_SPAN: u16 = 2000;
 
 /// The id of a project's browser: 12 hex of the sha256 of its canonical path.
 pub fn id_of(project: &Path) -> String {
@@ -101,7 +117,31 @@ impl Surfs {
             used: Mutex::new(HashMap::new()),
             socks: Mutex::new(HashMap::new()),
             lock: tokio::sync::Mutex::new(()),
+            proxies: Mutex::new(HashMap::new()),
+            conns: Mutex::new(HashMap::new()),
+            docker_ok: Mutex::new(None),
         }
+    }
+
+    /// Docker answers and runs on this machine: a `docker` pointed at another machine's daemon (a
+    /// context over ssh) would start the browser there, where this machine's agents can't reach
+    /// its ports. Asked again after 5 minutes when it couldn't.
+    pub async fn docker_here(&self) -> anyhow::Result<()> {
+        if let Some((why, at)) = self.docker_ok.lock().unwrap().clone()
+            && (why.is_none() || at.elapsed() < Duration::from_secs(300))
+        {
+            return why.map_or(Ok(()), |w| Err(anyhow::anyhow!(w)));
+        }
+        let why = match docker(&["info", "--format", "{{.Name}}"], Duration::from_secs(10)).await {
+            Err(e) => Some(format!("{e:#}")),
+            Ok(name) => {
+                let here = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+                let (name, here) = (name.trim().to_lowercase(), here.trim().to_lowercase());
+                (!here.is_empty() && name != here).then(|| format!("Docker here runs on {name}, not on this machine ({here}): the browser needs Docker on this machine"))
+            }
+        };
+        *self.docker_ok.lock().unwrap() = Some((why.clone(), Instant::now()));
+        why.map_or(Ok(()), |w| Err(anyhow::anyhow!(w)))
     }
 
     fn touch(&self, id: &str) {
@@ -147,7 +187,13 @@ impl Surfs {
         let p = allowed.check(project)?;
         anyhow::ensure!(p.is_dir(), "{project}: not a directory");
         let p = p.canonicalize()?;
-        let id = id_of(&p);
+        self.wake(&id_of(&p), &p).await
+    }
+
+    /// The browser of `project` (canonical, its id `id`) running and answering: reused, started
+    /// or created.
+    async fn wake(&self, id: &str, p: &Path) -> anyhow::Result<SurfInfo> {
+        let id = id.to_string();
         let info = {
             let _g = self.lock.lock().await;
             match self.find(&id).await? {
@@ -158,10 +204,10 @@ impl Surfs {
                         // Its ports may have been taken meanwhile: a new container, same profile.
                         tracing::info!("surf {id}: start failed ({e:#}); recreating it");
                         self.remove(&id).await?;
-                        self.create(&id, &p).await?
+                        self.create(&id, p).await?
                     }
                 },
-                None => self.create(&id, &p).await?,
+                None => self.create(&id, p).await?,
             }
         };
         self.touch(&id);
@@ -173,6 +219,12 @@ impl Surfs {
     }
 
     async fn create(&self, id: &str, project: &Path) -> anyhow::Result<SurfInfo> {
+        // The image first, on its own: a first download can take long on a slow link, and a
+        // `docker run` cut short by its timeout would throw that download away.
+        if docker(&["image", "inspect", &self.image], Duration::from_secs(20)).await.is_err() {
+            tracing::info!("surf {id}: downloading the browser image (first time on this machine)");
+            docker(&["pull", &self.image], Duration::from_secs(3 * 3600)).await.context("downloading the browser image")?;
+        }
         let name = format!("{PREFIX}{id}");
         let volume = format!("{name}-profile");
         // A profile left by a container that was killed keeps Chromium's lock files: clear them.
@@ -206,7 +258,7 @@ impl Surfs {
                 self.image.clone(),
             ];
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            match docker(&a, Duration::from_secs(900)).await {
+            match docker(&a, Duration::from_secs(180)).await {
                 Ok(_) => {
                     tracing::info!("surf {id}: started for {} on 127.0.0.1:{api} (CDP {cdp})", project.display());
                     return Ok(SurfInfo { id: id.into(), project: project.to_string_lossy().into(), state: "starting".into(), status: String::new(), api_port: api, cdp_port: cdp, cdp_url: format!("ws://127.0.0.1:{api}/"), last_used: None });
@@ -365,30 +417,77 @@ impl Surfs {
         }
     }
 
-    /// The environment of an agent starting in `cwd`: the project's browser, woken if it slept.
-    pub async fn env_for(&self, cwd: &Path) -> Vec<(String, String)> {
+    /// The environment of an agent starting in `cwd`: its project's browser endpoint (the browser
+    /// itself starts on the first connection). Nothing when this machine can't run Docker.
+    pub async fn env_for(self: &Arc<Self>, cwd: &Path) -> Vec<(String, String)> {
         let Some(project) = project_of(cwd).await else { return vec![] };
-        let id = id_of(&project);
-        let s = match self.find(&id).await {
-            Ok(Some(s)) => s,
-            _ => return vec![],
-        };
-        if s.state != "running" {
-            let woke = {
-                let _g = self.lock.lock().await;
-                docker(&["start", &format!("{PREFIX}{id}")], Duration::from_secs(60)).await
-            };
-            if let Err(e) = woke {
-                tracing::info!("surf {id}: couldn't wake it for an agent: {e:#}");
-                return vec![];
-            }
-            tracing::info!("surf {id}: woken for an agent in {}", project.display());
-            if let Err(e) = ready(s.api_port, s.cdp_port, Duration::from_secs(25)).await {
-                tracing::info!("surf {id}: woke, but not ready: {e:#}");
-            }
+        if let Err(e) = self.docker_here().await {
+            tracing::debug!("surf: no browser for agents here: {e:#}");
+            return vec![];
         }
-        self.touch(&id);
-        vec![("AGENTUM_SURF_CDP".into(), s.cdp_url.clone()), ("AGENTUM_SURF_DEVTOOLS".into(), format!("http://127.0.0.1:{}", s.cdp_port))]
+        let id = id_of(&project);
+        let Some(port) = self.endpoint(&id, &project).await else { return vec![] };
+        let mut env = vec![("AGENTUM_SURF_CDP".to_string(), format!("ws://127.0.0.1:{port}/"))];
+        if let Ok(Some(s)) = self.find(&id).await {
+            env.push(("AGENTUM_SURF_DEVTOOLS".into(), format!("http://127.0.0.1:{}", s.cdp_port)));
+        }
+        env
+    }
+
+    /// The project's agent endpoint, listening from the first time an agent there asks for it.
+    async fn endpoint(self: &Arc<Self>, id: &str, project: &Path) -> Option<u16> {
+        if let Some(p) = self.proxies.lock().unwrap().get(id) {
+            return Some(*p);
+        }
+        let start = u32::from_str_radix(&id[..6], 16).unwrap_or(0) % PROXY_SPAN as u32;
+        for k in 0..200u32 {
+            let port = PROXY_BASE + ((start + k) % PROXY_SPAN as u32) as u16;
+            let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await else { continue };
+            {
+                let mut m = self.proxies.lock().unwrap();
+                if let Some(p) = m.get(id) {
+                    return Some(*p);
+                }
+                m.insert(id.to_string(), port);
+            }
+            tracing::info!("surf {id}: agent endpoint for {} on 127.0.0.1:{port}", project.display());
+            tokio::spawn(self.clone().forward(listener, id.to_string(), project.to_path_buf()));
+            return Some(port);
+        }
+        tracing::warn!("surf {id}: no free port for its agent endpoint");
+        None
+    }
+
+    /// Each connection to a project's endpoint: start the browser, then pass bytes both ways
+    /// (CDP's WebSocket and the HTTP before it alike).
+    async fn forward(self: Arc<Self>, listener: tokio::net::TcpListener, id: String, project: PathBuf) {
+        loop {
+            let mut client = match listener.accept().await {
+                Ok((c, _)) => c,
+                Err(e) => {
+                    tracing::warn!("surf {id}: endpoint accept: {e}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    continue;
+                }
+            };
+            let (me, id, project) = (self.clone(), id.clone(), project.clone());
+            tokio::spawn(async move {
+                let info = match me.wake(&id, &project).await {
+                    Ok(s) => s,
+                    Err(e) => {
+                        tracing::info!("surf {id}: couldn't start it for an agent: {e:#}");
+                        return;
+                    }
+                };
+                let Ok(mut up) = tokio::net::TcpStream::connect(("127.0.0.1", info.api_port)).await else { return };
+                *me.conns.lock().unwrap().entry(id.clone()).or_default() += 1;
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut up).await;
+                if let Some(n) = me.conns.lock().unwrap().get_mut(&id) {
+                    *n = n.saturating_sub(1);
+                }
+                me.touch(&id);
+            });
+        }
     }
 
     /// Every minute: browsers unused for `idle_hours` stop (an agent running in the project, or
@@ -406,6 +505,10 @@ impl Surfs {
                 if let Some(p) = project_of(Path::new(&cwd)).await {
                     self.touch(&id_of(&p));
                 }
+            }
+            let open: Vec<String> = self.conns.lock().unwrap().iter().filter(|(_, n)| **n > 0).map(|(id, _)| id.clone()).collect();
+            for id in open {
+                self.touch(&id);
             }
             if hours <= 0.0 {
                 continue;
@@ -458,5 +561,49 @@ mod tests {
         assert!(!viewer_path("/v1/sessions/debug?x=1 HTTP/1.1\r\n", "/v1/sessions/debug"));
         assert!(viewer_path("/v1/sessions/cast?pageId=AB12", "/v1/sessions/cast"));
         assert!(!viewer_path("/v1/sessions/release", "/v1/sessions/cast"));
+    }
+}
+
+#[cfg(test)]
+mod wake_test {
+    use super::*;
+
+    /// The agent endpoint starts a project's browser on the first connection (needs Docker;
+    /// creates and then removes a throwaway project's container). `cargo test -p agentd -- --ignored wake`.
+    #[tokio::test]
+    #[ignore]
+    async fn endpoint_wakes_the_browser() {
+        let dir = std::env::temp_dir().join(format!("surf-wake-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("t.db")).unwrap();
+        let (tx, _rx) = mpsc::channel(16);
+        let surfs = Arc::new(Surfs::new(db, tx, None).await);
+        let env = surfs.env_for(&dir).await;
+        let url = env.iter().find(|(k, _)| k == "AGENTUM_SURF_CDP").map(|(_, v)| v.clone()).expect("no endpoint");
+        let port: u16 = url.trim_start_matches("ws://127.0.0.1:").trim_end_matches('/').parse().unwrap();
+        let project = dir.canonicalize().unwrap();
+        let id = id_of(&project);
+        assert!(surfs.find(&id).await.unwrap().is_none(), "no browser before the first connection");
+        let t0 = Instant::now();
+        // As Playwright's connectOverCDP: a WebSocket to the endpoint, then a CDP call.
+        let r: anyhow::Result<String> = async {
+            let (mut ws, _) = tokio::time::timeout(Duration::from_secs(180), tokio_tungstenite::connect_async(url.as_str())).await??;
+            ws.send(Message::text(r#"{"id":1,"method":"Browser.getVersion"}"#)).await?;
+            while let Some(m) = tokio::time::timeout(Duration::from_secs(30), ws.next()).await? {
+                if let Message::Text(t) = m? && t.contains("\"id\":1") {
+                    return Ok(t.to_string());
+                }
+            }
+            bail!("closed without an answer")
+        }
+        .await;
+        let took = t0.elapsed();
+        let running = surfs.find(&id).await.unwrap().map(|s| s.state);
+        let _ = surfs.stop(&project.to_string_lossy()).await;
+        let _ = docker(&["volume", "rm", &format!("{PREFIX}{id}-profile")], Duration::from_secs(30)).await;
+        let r = r.expect("no CDP answer through the endpoint");
+        println!("endpoint {url}: answered in {took:?}, browser {running:?}: {}", crate::util::truncate(&r, 200));
+        assert!(r.contains("product"), "not a CDP answer: {r}");
+        assert_eq!(running.as_deref(), Some("running"));
     }
 }
