@@ -1,0 +1,17 @@
+{
+  "name": "floatnote",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "dependencies": {
+    "@tiptap/core": "^3.34.0",
+    "@tiptap/pm": "^3.34.0",
+    "@tiptap/starter-kit": "^3.34.0",
+    "@tiptap/extension-list": "^3.34.0",
+    "@tiptap/extensions": "^3.34.0",
+    "@tiptap/markdown": "^3.34.0"
+  },
+  "devDependencies": {
+    "happy-dom": "^20.0.0"
+  }
+}

@@ -7,6 +7,16 @@ use agentum_ui::prelude::*;
 #[component]
 pub fn Appearance() -> impl IntoView {
     let look = theme::look_signal();
+    let haptics = RwSignal::new(agentum_ui::store::get("agentum.haptics").as_deref() != Some("off"));
+    let set_haptics = move |on: bool| {
+        haptics.set(on);
+        agentum_ui::store::set("agentum.haptics", if on { "on" } else { "off" });
+        if let Some(w) = web_sys::window() {
+            if let Ok(f) = js_sys::Reflect::get(&w, &"agentumHaptics".into()).and_then(|f| wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(f)) {
+                let _ = f.call1(&w, &on.into());
+            }
+        }
+    };
     view! {
         <div class="col" style="gap:12px">
             <div class="set-looks" role="radiogroup" aria-label="Look">
@@ -24,6 +34,15 @@ pub fn Appearance() -> impl IntoView {
                 }).collect_view()}
             </div>
             <ModeSwitch labels=true/>
+            <div class="set-row">
+                <div class="set-label">"Haptics"<div class="small subdue">"A tick on taps, the thread strip and swipes. Saved on this device."</div></div>
+                <div class="set-ctl row">
+                    <label class="ag-switch" title=move || if haptics.get() { "On: click to turn off" } else { "Off: click to turn on" }>
+                        <input type="checkbox" role="switch" aria-label="Haptics" prop:checked=move || haptics.get() on:change=move |e| set_haptics(event_target_checked(&e))/>
+                        <span/>
+                    </label>
+                </div>
+            </div>
             <div class="small subdue">"Saved on this device, and a new device starts with it. Every page follows. System follows your device’s light or dark mode."</div>
             <div class="col" style="gap:8px;margin-top:8px">
                 <span class="hi">"App icon"</span>

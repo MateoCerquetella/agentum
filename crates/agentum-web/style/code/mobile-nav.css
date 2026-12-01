@@ -82,3 +82,17 @@
   from { opacity: 0; transform: translateY(5px); }
   to { opacity: 1; transform: none; }
 }
+
+/* The thread page itself follows the strip: next slides left, previous slides right. */
+.code-thread.thread-out-next { animation: thread-out-next .16s ease-in both; }
+.code-thread.thread-out-prev { animation: thread-out-prev .16s ease-in both; }
+.code-thread.thread-in-next { animation: thread-in-next .22s ease-out both; }
+.code-thread.thread-in-prev { animation: thread-in-prev .22s ease-out both; }
+@keyframes thread-out-next { to { opacity: .3; transform: translateX(-22px); } }
+@keyframes thread-out-prev { to { opacity: .3; transform: translateX(22px); } }
+@keyframes thread-in-next { from { opacity: .3; transform: translateX(22px); } to { opacity: 1; transform: none; } }
+@keyframes thread-in-prev { from { opacity: .3; transform: translateX(-22px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .code-thread.thread-out-next, .code-thread.thread-out-prev,
+  .code-thread.thread-in-next, .code-thread.thread-in-prev { animation: none; }
+}

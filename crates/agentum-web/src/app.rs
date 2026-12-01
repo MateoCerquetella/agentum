@@ -61,7 +61,6 @@ fn Shell() -> impl IntoView {
     let mobile_open = RwSignal::new(false);
     let drawer_gesture = StoredValue::new_local(None::<(i32, i32)>);
     let head_start = StoredValue::new_local(None::<(i32, i32)>);
-    let edge_touch = StoredValue::new_local(None::<(f64, f64)>);
     let palette = crate::palette::shown();
     let side = RwSignal::new(side_of(&left.get_untracked()).unwrap_or(if store::get("agentum.side").as_deref() == Some("work") { Side::Work } else { Side::Life }));
     let brand = RwSignal::new("Agentum".to_string());
@@ -411,39 +410,6 @@ fn Shell() -> impl IntoView {
     view! {
         <div class=move || if hidden.get() { "shell side-hidden" } else { "shell" }>
             <Show when=move || mobile_open.get()><div class="scrim" on:click=move |_| mobile_open.set(false)/></Show>
-            <Show when=move || !mobile_open.get()>
-                <div class="edge-swipe" aria-hidden="true"
-                    on:touchstart=move |e: web_sys::TouchEvent| {
-                        edge_touch.set_value(None);
-                        if e.touches().length() != 1 {
-                            return;
-                        }
-                        let Some(t) = e.touches().get(0) else { return };
-                        let (x, y) = (t.client_x() as f64, t.client_y() as f64);
-                        if x > 24.0 {
-                            return;
-                        }
-                        // Block Safari's back gesture for this touch; the swipe opens the drawer.
-                        e.prevent_default();
-                        edge_touch.set_value(Some((x, y)));
-                    }
-                    on:touchmove=move |e: web_sys::TouchEvent| {
-                        if edge_touch.get_value().is_some() {
-                            e.prevent_default();
-                        }
-                    }
-                    on:touchend=move |e: web_sys::TouchEvent| {
-                        let Some((x0, y0)) = edge_touch.get_value() else { return };
-                        edge_touch.set_value(None);
-                        let Some(t) = e.changed_touches().get(0) else { return };
-                        let (dx, dy) = (t.client_x() as f64 - x0, t.client_y() as f64 - y0);
-                        if dx >= 56.0 && dx > dy.abs() * 2.0 {
-                            agentum_ui::ui::haptic("light");
-                            mobile_open.set(true);
-                        }
-                    }
-                    on:touchcancel=move |_| edge_touch.set_value(None)/>
-            </Show>
             <nav class=move || format!("sidebar{}{}", if collapsed.get() { " collapsed" } else { "" }, if mobile_open.get() { " open" } else { "" })
                 style=move || { if side_w.get() > 0 && !collapsed.get() { format!("--side-w:{}px", side_w.get()) } else { String::new() } }>
                 <Show when=move || !collapsed.get()>

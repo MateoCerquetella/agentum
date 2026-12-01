@@ -457,7 +457,7 @@ async fn search(State(app): State<App>, Query(q): Query<SQ>) -> R<Json<Value>> {
     // Your floatnote notes first, then to-dos.
     let (d, t2) = (crate::floatnote::dir(&app), term.clone());
     let mut notes: Vec<Value> = tokio::task::spawn_blocking(move || crate::floatnote::search_in(&d, &t2, 5)).await.unwrap_or_default()
-        .into_iter().map(|h| json!({"id": h["id"], "title": h["title"], "note_type": "note", "file": true})).collect();
+        .into_iter().map(|h| json!({"id": h.id, "title": h.title, "note_type": "note", "file": true})).collect();
     notes.extend(crate::notes::all(&app, false).await.unwrap_or_default().into_iter()
         .filter(|n| s(n, "title").to_lowercase().contains(&lt) || s(n, "content").to_lowercase().contains(&lt)).take(6 - notes.len().min(5)));
     Ok(Json(json!({"chats": chats, "mail": mail, "events": events, "notes": notes})))

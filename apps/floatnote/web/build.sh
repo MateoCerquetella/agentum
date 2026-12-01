@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+platform=${1:?expected browser or native}
+out=${2:?expected absolute output directory}
+mkdir -p "$out"
+if [[ "$platform" == browser ]]; then
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    hash() { sha256sum "$1" | cut -c1-10; }
+    bun build src/main.js --loader .html:text --minify --outfile "$scratch/editor.js" >&2
+    editor=floatnote-$(hash "$scratch/editor.js").js
+    style=floatnote-$(hash src/style.css).css
+    sed -e "s|./editor-main.js|./$editor|" -e "s|/assets/floatnote.css|/assets/$style|" src/browser.js > "$scratch/panel.js"
+    cp src/style.css "$out/$style"
+    panel=floatnote-panel-$(hash "$scratch/panel.js").js
+    mv "$scratch/editor.js" "$out/$editor"
+    mv "$scratch/panel.js" "$out/$panel"
+    printf '%s\n' "$panel"
+else
+    bun build src/native.js --loader .html:text --minify --outfile "$out/floatnote.js"
+    cp src/native.html "$out/index.html"
+    cp src/style.css "$out/floatnote.css"
+fi

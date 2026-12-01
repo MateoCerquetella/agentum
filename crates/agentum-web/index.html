@@ -45,7 +45,8 @@
         var IOS = { light: [1, 0], medium: [1, 0], heavy: [1, 0], success: [2, 80], error: [3, 60], selection: [1, 0] };
         var IOS_DEVICE = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && navigator.platform === 'MacIntel');
         var CAN_VIBRATE = typeof navigator.vibrate === 'function';
-        var label = null, inside = false;
+        var label = null, inside = false, ON = true;
+        try { ON = localStorage.getItem('agentum.haptics') !== 'off'; } catch (e) {}
 
         function ensure() {
           if (label || !document.body) return label;
@@ -61,6 +62,7 @@
           return label;
         }
         function haptic(pattern) {
+          if (!ON) return;
           pattern = VIBRATE[pattern] ? pattern : 'light';
           if (inside) return;
           inside = true;
@@ -75,6 +77,19 @@
           inside = false;
         }
         window.agentumHaptic = haptic;
+        // Settings → Appearance → Haptics. On iOS, removing the switch overlays is what
+        // actually stops the native ticks; turning it back on rebuilds them.
+        window.agentumHaptics = function (on) {
+          ON = !!on;
+          try { localStorage.setItem('agentum.haptics', ON ? 'on' : 'off'); } catch (e) {}
+          if (!IOS_DEVICE) return;
+          if (!ON) {
+            var els = document.querySelectorAll('input[data-haptic-overlay]');
+            for (var i = 0; i < els.length; i++) els[i].remove();
+          } else if (document.body) {
+            scan(document.body);
+          }
+        };
 
         function patternFor(host) {
           var set = host.closest('[data-haptic]'), want = set && set.getAttribute('data-haptic');
@@ -89,7 +104,7 @@
           if (!matchMedia('(pointer: coarse)').matches && !(navigator.maxTouchPoints > 0)) return;
           var TAPPABLE = '[data-haptic],button:not(:disabled),[role=button],[role=tab],[role=radio],[role=switch],[role=menuitem],[role=option],a[href],input[type=checkbox],input[type=radio],select,summary';
           document.addEventListener('click', function (e) {
-            if (inside) return;
+            if (inside || !ON) return;
             var t = e.target && e.target.closest && e.target.closest(TAPPABLE);
             if (!t || t.id === 'agentum-haptic') return;
             var want = patternFor(t);
@@ -103,7 +118,7 @@
         var TAPPABLE = 'button,[role=button],[role=tab],[role=radio],[role=switch],[role=menuitem],[role=option],a[href]';
         var SKIP = { INPUT: 1, TEXTAREA: 1, SELECT: 1, OPTION: 1, LABEL: 1, SUMMARY: 1 };
         function attach(host) {
-          if (SKIP[host.tagName] || host.disabled || host.isContentEditable) return;
+          if (!ON || SKIP[host.tagName] || host.disabled || host.isContentEditable) return;
           if (host.querySelector(':scope > input[' + OVERLAY + ']')) return;
           if (host.closest('[data-haptic="none"],[data-no-haptic],[aria-disabled="true"],[inert]')) return;
           var cs = getComputedStyle(host);
@@ -152,6 +167,7 @@
   </head>
   <body>
     <div id="root"></div>
+    <script type="module" src="/assets/{{FLOATNOTE}}"></script>
     <script type="module">import init from '/assets/{{JS}}'; init({ module_or_path: '/assets/{{WASM}}' });</script>
   </body>
 </html>
