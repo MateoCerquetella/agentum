@@ -94,6 +94,8 @@ pub fn WhatsApp() -> impl IntoView {
         let picked: Vec<String> = cfg["picked"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
         let groups = v["groups"].as_array().cloned().unwrap_or_default();
         let voice = cfg["voice"] != false;
+        let keep = cfg["keep_days"].as_i64().unwrap_or(90);
+        let left_out: Vec<(String, String)> = cfg["left_out_names"].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or(k).to_string())).collect()).unwrap_or_default();
         view! {
             <div class="row" style="gap:8px;align-items:center">
                 <span class="ag-dot" style=if state == "open" { "background:var(--positive)" } else { "background:var(--warm)" }/>
@@ -136,6 +138,29 @@ pub fn WhatsApp() -> impl IntoView {
                     <input type="checkbox" prop:checked=voice on:change=move |_| save(json!({"voice": !voice}))/>
                     "Write out voice notes (your speech server, Settings → Voice)"
                 </label>
+                <div class="small subdue" style="margin-top:6px">"Keep messages for"</div>
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                    {[(30i64, "30 days"), (90, "90 days"), (365, "1 year"), (0, "Forever")].into_iter().map(|(d, label)| {
+                        let on = keep == d;
+                        view! { <button class=if on { "chip on" } else { "chip" } on:click=move |_| save(json!({"keep_days": d}))>{label}</button> }
+                    }).collect_view()}
+                </div>
+                {(!left_out.is_empty()).then(|| view! {
+                    <div class="small subdue" style="margin-top:6px">"Left out (never kept)"</div>
+                    <div class="col" style="gap:4px">
+                        {left_out.iter().map(|(id, name)| {
+                            let id = id.clone();
+                            view! {
+                                <div class="row small" style="gap:8px">
+                                    <span class="grow">{name.clone()}</span>
+                                    <button class="btn ghost small" on:click=move |_| { let id = id.clone(); spawn_local(async move {
+                                        match api_post::<Value>("/whatsapp/let_in", &json!({"chat": id})).await { Ok(_) => load(), Err(e) => toast_bad(e.message) }
+                                    }) }>"Let back in"</button>
+                                </div>
+                            }
+                        }).collect_view()}
+                    </div>
+                })}
             </div>
             <div class="row" style="gap:8px">
                 <button class="btn ghost small danger" disabled=move || busy.get()

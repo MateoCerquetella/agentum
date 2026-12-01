@@ -13,8 +13,8 @@ fn today() -> String {
 
 /// The "Add account" form.
 #[component]
-pub fn AddAccount(meta: RwSignal<Option<Value>>, on_done: Callback<()>) -> impl IntoView {
-    let (name, kind, balance, date, inst) = (RwSignal::new(String::new()), RwSignal::new("Depository".to_string()), RwSignal::new(String::new()), RwSignal::new(today()), RwSignal::new(String::new()));
+pub fn AddAccount(meta: RwSignal<Option<Value>>, on_done: Callback<()>, #[prop(optional)] debt: bool) -> impl IntoView {
+    let (name, kind, balance, date, inst) = (RwSignal::new(String::new()), RwSignal::new(if debt { "CreditCard" } else { "Depository" }.to_string()), RwSignal::new(String::new()), RwSignal::new(today()), RwSignal::new(String::new()));
     let busy = RwSignal::new(false);
     let kinds = move || meta.with(|m| m.as_ref().and_then(|m| m["kinds"].as_array().cloned()).unwrap_or_default());
     let owes = move || kinds().into_iter().find(|k| k["kind"].as_str() == Some(kind.get().as_str())).is_some_and(|k| k["liability"] == true);
@@ -34,7 +34,7 @@ pub fn AddAccount(meta: RwSignal<Option<Value>>, on_done: Callback<()>) -> impl 
     };
     view! {
         <div class="fin-form">
-            <div class="fin-form-h"><b>"New account"</b><span class="grow"/><button class="icon-btn" aria-label="Close" on:click=move |_| on_done.run(())><Icon name="x" size=14/></button></div>
+            <div class="fin-form-h"><b>{if debt { "New debt" } else { "New asset" }}</b><span class="grow"/><button class="icon-btn" aria-label="Close" on:click=move |_| on_done.run(())><Icon name="x" size=14/></button></div>
             <div class="fin-form-grid">
                 <label class="fin-f"><span>"Name"</span><input placeholder="Checking, Visa, Car…" prop:value=name on:input=move |e| name.set(event_target_value(&e))/></label>
                 <label class="fin-f"><span>"Kind"</span>
@@ -209,6 +209,9 @@ pub fn AccountPage(id: String, meta: RwSignal<Option<Value>>) -> impl IntoView {
                 <section class="rep-card"><h3>"Money in and out"</h3>
                     <Bars labels=Signal::derive(move || flows.get().0) series=Signal::derive(move || flows.get().1) currency=cur/>
                 </section>
+            </Show>
+            <Show when=move || get("liability") == true>
+                <super::cards::Statements account_id=id_s.get_value() currency=cur/>
             </Show>
             <h3 class="acct-h">"Activity"</h3>
             <super::tx::Transactions meta=meta reload_meta=Callback::new(|_| ()) account_id=id.clone()/>

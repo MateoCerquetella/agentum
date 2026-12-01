@@ -63,7 +63,8 @@ pub fn types() -> Value {
       "calendar": {"label":"Calendar","fields":[]},
       "mail": {"label":"Mail numbers","fields":[]},
       "brief": {"label":"Morning brief","fields":[]},
-      "usage": {"label":"Agent usage","fields":[]}
+      "usage": {"label":"Agent usage","fields":[]},
+      "finance": {"label":"Finance","fields":[]}
     })
 }
 
