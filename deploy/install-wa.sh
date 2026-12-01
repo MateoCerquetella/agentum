@@ -26,5 +26,8 @@ lock_new=$(sha256sum "$S/package-lock.json" | cut -c1-64)
 scp -q "$S/index.mjs" "$S/parse.mjs" "$S/package.json" "$S/package-lock.json" "$HOST:/opt/agentum/wa/"
 npm_ci="true"
 [ "$lock_live" = "$lock_new" ] || npm_ci="PATH=$NODE_BIN:\$PATH npm ci --omit=dev --no-audit --no-fund --allow-git=all > /root/agentum-wa-npm.log 2>&1"
-ssh -oBatchMode=yes "$HOST" "set -e; cd /opt/agentum/wa; $npm_ci; echo $head > COMMIT; chmod -R a+rX /opt/agentum/wa; ./node --check index.mjs; systemctl restart agentum-wa; sleep 8; systemctl is-active agentum-wa"
+# mercury's login shell is fish: the remote steps run in bash, read from stdin (no heredoc: a full
+# /tmp here makes heredocs fail silently).
+printf '%s\n' "set -e" "cd /opt/agentum/wa" "$npm_ci" "echo $head > COMMIT" "chmod -R a+rX /opt/agentum/wa" \
+  "./node --check index.mjs" "systemctl restart agentum-wa" "sleep 8" "systemctl is-active agentum-wa" | ssh -oBatchMode=yes "$HOST" bash -s
 echo "installed agentum-wa $head"
