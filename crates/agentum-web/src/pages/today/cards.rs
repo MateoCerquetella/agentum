@@ -25,6 +25,7 @@ pub fn matter_icon(k: &str) -> &'static str {
         "code" => "◆",
         "shipped" => "✓",
         "wa" => "✆",
+        "promise" => "✧",
         "weekend" | "holiday" => "★",
         "birthday" => "✦",
         _ => "·",

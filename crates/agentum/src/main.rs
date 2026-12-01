@@ -98,6 +98,8 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
             wait(30).await; calendar::start(a.clone());
             wait(30).await; today::start(a.clone());
             journal::start(a.clone());
+            finance::start(a.clone());
+            whatsapp::start(a.clone());
             wait(30).await; chat::start_prune(a);
         });
     }

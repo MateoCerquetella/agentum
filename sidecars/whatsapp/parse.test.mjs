@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chatKind, phoneOf, parseMessage } from './parse.mjs';
+import { chatKind, phoneOf, parseMessage, textOf, preferPn } from './parse.mjs';
 
 const key = (remoteJid, extra = {}) => ({ remoteJid, id: 'ABC', fromMe: false, ...extra });
 
@@ -37,4 +37,26 @@ test('reactions, receipts, edits and status updates are not kept', () => {
 	assert.equal(parseMessage({ key: key('5491122334455@s.whatsapp.net'), message: { protocolMessage: { type: 0 } } }), null);
 	assert.equal(parseMessage({ key: key('status@broadcast'), message: { conversation: 'my story' } }), null);
 	assert.equal(parseMessage({ key: key('5491122334455@s.whatsapp.net'), message: null }), null);
+});
+
+test('a reply keeps what it quotes; businesses are marked', () => {
+	const r = parseMessage({ key: key('5491122334455@s.whatsapp.net', { fromMe: true }), messageTimestamp: 1,
+		message: { extendedTextMessage: { text: 'dale, mañana', contextInfo: { stanzaId: 'Q1', quotedMessage: { conversation: '¿me mandás la factura?' } } } } });
+	assert.equal(r.quoted_id, 'Q1');
+	assert.equal(r.quoted, '¿me mandás la factura?');
+	const b = parseMessage({ key: key('5491100000000@s.whatsapp.net'), verifiedBizName: 'Banco X', messageTimestamp: 1, message: { conversation: 'Tu código es 482913' } });
+	assert.equal(b.business, true);
+	assert.equal(textOf({ ephemeralMessage: { message: { extendedTextMessage: { text: 'editado' } } } }), 'editado');
+});
+
+test('a person new-style @lid id becomes their number when WhatsApp gives it', () => {
+	assert.equal(preferPn('111@lid', '5491122334455@s.whatsapp.net'), '5491122334455@s.whatsapp.net');
+	assert.equal(preferPn('111@lid', undefined, new Map([['111@lid', '5491100000000@s.whatsapp.net']])), '5491100000000@s.whatsapp.net');
+	assert.equal(preferPn('111@lid'), '111@lid');
+	assert.equal(preferPn('120363@g.us', 'x@s.whatsapp.net'), '120363@g.us');
+	const r = parseMessage({ key: { remoteJid: '111@lid', remoteJidAlt: '5491122334455@s.whatsapp.net', id: 'L1', fromMe: false }, pushName: 'Ana', messageTimestamp: 1, message: { conversation: 'hola' } });
+	assert.equal(r.chat, '5491122334455@s.whatsapp.net');
+	assert.equal(r.sender, '5491122334455@s.whatsapp.net');
+	const g = parseMessage({ key: { remoteJid: '120363@g.us', participant: '222@lid', participantAlt: '5491100000001@s.whatsapp.net', id: 'G1' }, messageTimestamp: 1, message: { conversation: 'hola grupo' } });
+	assert.equal(g.sender, '5491100000001@s.whatsapp.net');
 });

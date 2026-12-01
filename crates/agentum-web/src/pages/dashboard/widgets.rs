@@ -98,6 +98,7 @@ pub fn body(w: &Value) -> AnyView {
         "search" => view! { <SearchW o=o/> }.into_any(),
         "bookmarks" => bookmarks(&o).into_any(),
         "usage" => view! { <crate::side::UsageW/> }.into_any(),
+        "finance" => view! { <crate::pages::finance::FinanceW/> }.into_any(),
         t => {
             let t = t.to_string();
             let every = match t.as_str() { "monitor" => Some(60), "markets" | "watchlist" => Some(300), "weather" => Some(900), _ => None };

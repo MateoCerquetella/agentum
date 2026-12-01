@@ -1,0 +1,1099 @@
+//! WhatsApp, read only. `sidecars/whatsapp` (agentum-wa, Baileys) is linked like WhatsApp Web and
+//! POSTs what it hears to `/hooks/whatsapp` (Bearer `AGENTUM_WA_TOKEN`, outside /api, no session).
+//! Here we keep people's chats (and the groups you pick), transcribe voice notes with your speech
+//! server, and answer who is waiting on you. It all stays on the hub for your own model: Today's
+//! Inbox and brief, the Secretary (whatsapp_* tools) and the Journal. Nothing is ever sent.
+//!
+//! The service's control port (`AGENTUM_WA_URL`, default http://127.0.0.1:7011, same token) takes
+//! Settings → Integrations' Link and Unlink.
+use crate::{state::App, util::*};
+use axum::{extract::State, http::HeaderMap, routing::{get, post, put}, Json, Router};
+use rusqlite::params;
+use serde_json::{json, Value};
+use std::sync::Mutex;
+
+pub mod review;
+
+pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS wa_chats (id TEXT PRIMARY KEY, name TEXT, phone TEXT, is_group INTEGER NOT NULL DEFAULT 0,
+    last_ts INTEGER NOT NULL DEFAULT 0, last_from_me INTEGER NOT NULL DEFAULT 0, last_text TEXT, done_ts INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS wa_messages (chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, from_me INTEGER NOT NULL, sender TEXT,
+    sender_name TEXT, kind TEXT, text TEXT, transcript TEXT, PRIMARY KEY(chat, id));
+CREATE INDEX IF NOT EXISTS wa_messages_ts ON wa_messages(ts);
+CREATE TABLE IF NOT EXISTS wa_audio (chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, b64 TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat, id));";
+
+/// The tables, and the columns added since (archived/muted/business chats, quoted replies, calls).
+pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+    c.execute_batch(SCHEMA)?;
+    c.execute_batch("CREATE TABLE IF NOT EXISTS wa_calls (id TEXT PRIMARY KEY, chat TEXT NOT NULL, ts INTEGER NOT NULL, video INTEGER NOT NULL DEFAULT 0, status TEXT, done INTEGER NOT NULL DEFAULT 0)")?;
+    for (table, col, ty) in [("wa_chats", "archived", "INTEGER NOT NULL DEFAULT 0"), ("wa_chats", "mute_end", "INTEGER NOT NULL DEFAULT 0"), ("wa_chats", "is_business", "INTEGER NOT NULL DEFAULT 0"), ("wa_messages", "quoted", "TEXT")] {
+        let has = c.prepare(&format!("PRAGMA table_info({table})"))?.query_map([], |r| r.get::<_, String>(1))?.filter_map(Result::ok).any(|n| n == col);
+        if !has {
+            c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}"))?;
+        }
+    }
+    review::migrate(c)
+}
+
+/// Never kept: verification codes ("tu código es 482913", "123-456 is your code"). The message
+/// stays as "🔒 code hidden" so the chat still reads right, and the sender counts as a business.
+pub fn is_code(text: &str) -> bool {
+    static CODE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)((c[óo]digo|code|verificaci[óo]n|verification|otp|token|clave|pin|passcode|contraseña)[^\d\n]{0,40}\b(\d{4,8}|\d{3}[- ]\d{3,4})\b|\b(\d{4,8}|\d{3}[- ]\d{3,4})\b[^\n]{0,40}(es tu c[óo]digo|is your (verification |security |login )?code|c[óo]digo de (verificaci[óo]n|seguridad|acceso)))").unwrap()
+    });
+    static SHARE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)(no (lo |la )?compartas|don'?t share|never share|nunca compartas)").unwrap());
+    static DIGITS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b\d{4,8}\b").unwrap());
+    let lower = text.to_lowercase();
+    if ["código postal", "codigo postal", "zip code", "postal code"].iter().any(|p| lower.contains(p)) {
+        return false;
+    }
+    CODE.is_match(text) || (SHARE.is_match(text) && DIGITS.is_match(text))
+}
+
+/// Card numbers (13–19 digits that pass Luhn) as "•••• 1234".
+pub fn mask_cards(text: &str) -> String {
+    static CARD: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\b(?:\d[ -]?){12,18}\d\b").unwrap());
+    CARD.replace_all(text, |c: &regex::Captures| {
+        let digits: Vec<u32> = c[0].chars().filter_map(|x| x.to_digit(10)).collect();
+        let luhn = digits.iter().rev().enumerate().map(|(i, d)| if i % 2 == 1 { let x = d * 2; if x > 9 { x - 9 } else { x } } else { *d }).sum::<u32>() % 10 == 0;
+        if (13..=19).contains(&digits.len()) && luhn { format!("•••• {}", digits[digits.len() - 4..].iter().map(|d| d.to_string()).collect::<String>()) } else { c[0].to_string() }
+    })
+    .into_owned()
+}
+
+/// The link as the service last said: {state: idle|pairing|connecting|open|logged_out, me, qr}.
+static LINK: Mutex<Option<Value>> = Mutex::new(None);
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/hooks/whatsapp", post(hook))
+        .route("/api/whatsapp", get(overview))
+        .route("/api/whatsapp/config", put(set_config))
+        .route("/api/whatsapp/pair", post(|State(a): State<App>| async move { control(&a, "pair").await.map(Json) }))
+        .route("/api/whatsapp/logout", post(|State(a): State<App>| async move { control(&a, "logout").await.map(Json) }))
+        .route("/api/whatsapp/delete", post(delete_all))
+        .route("/api/whatsapp/waiting", get(|State(a): State<App>| async move { Ok::<_, AppError>(Json(json!(waiting(&a).await?))) }))
+        .route("/api/whatsapp/done", post(done))
+        .route("/api/whatsapp/chats", get(chats_api))
+        .route("/api/whatsapp/chat", get(chat_api))
+        .route("/api/whatsapp/recap", get(recap_api))
+        .route("/api/whatsapp/leave_out", post(leave_out))
+        .route("/api/whatsapp/let_in", post(let_in))
+        .route("/api/whatsapp/calls", get(|State(a): State<App>| async move { Ok::<_, AppError>(Json(json!(missed_calls(&a).await?))) }))
+        .route("/api/whatsapp/calls/{id}/done", post(call_done))
+        .route("/api/whatsapp/business", post(set_business))
+        .route("/api/whatsapp/draft", post(draft))
+        .merge(review::routes())
+}
+
+fn token() -> Option<String> {
+    std::env::var("AGENTUM_WA_TOKEN").ok().filter(|t| t.len() >= 24)
+}
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// What counts: {groups: "dms" | "pick" | "all", picked: [group id], voice: bool, keep_days: 30 | 90 |
+/// 365 | 0 (forever), left_out: [chat id] (never kept)}.
+pub async fn config(app: &App) -> Value {
+    let c = app.db.kv_get("whatsapp.config").await.ok().flatten().unwrap_or(json!({}));
+    json!({"groups": c["groups"].as_str().filter(|g| ["dms", "pick", "all"].contains(g)).unwrap_or("dms"),
+        "picked": c["picked"].as_array().cloned().unwrap_or_default(), "voice": c["voice"].as_bool().unwrap_or(true),
+        "keep_days": c["keep_days"].as_i64().filter(|d| [0, 30, 90, 365].contains(d)).unwrap_or(90),
+        "left_out": c["left_out"].as_array().cloned().unwrap_or_default(), "left_out_names": c["left_out_names"].as_object().cloned().unwrap_or_default()})
+}
+
+/// Whether a chat counts under `cfg`: people always; groups when picked, or all of them.
+pub fn counts(cfg: &Value, chat: &str) -> bool {
+    if cfg["left_out"].as_array().is_some_and(|l| l.iter().any(|x| x.as_str() == Some(chat))) {
+        return false;
+    }
+    if chat.ends_with("@g.us") {
+        return match cfg["groups"].as_str() {
+            Some("all") => true,
+            Some("pick") => cfg["picked"].as_array().is_some_and(|p| p.iter().any(|x| x.as_str() == Some(chat))),
+            _ => false,
+        };
+    }
+    chat.ends_with("@s.whatsapp.net") || chat.ends_with("@lid")
+}
+
+/// The phone number in "5491122334455@s.whatsapp.net" (none for an @lid id or a group).
+pub fn phone_of(jid: &str) -> Option<String> {
+    let d = jid.strip_suffix("@s.whatsapp.net")?.split(':').next()?;
+    (d.len() >= 6 && d.len() <= 16 && d.bytes().all(|b| b.is_ascii_digit())).then(|| d.to_string())
+}
+
+/// How a message reads in a list: its text, its transcript, or what it is.
+pub fn shown(kind: &str, text: &str, transcript: &str) -> String {
+    let t = if !text.trim().is_empty() { text.trim().to_string() } else if !transcript.trim().is_empty() { format!("🎤 {}", transcript.trim()) } else { String::new() };
+    if !t.is_empty() {
+        return t.chars().take(300).collect();
+    }
+    match kind {
+        "audio" => "🎤 voice note",
+        "image" => "📷 photo",
+        "video" => "🎬 video",
+        "document" => "📄 document",
+        "sticker" => "sticker",
+        "location" => "📍 location",
+        "contact" => "👤 contact",
+        _ => "message",
+    }
+    .into()
+}
+
+async fn hook(State(app): State<App>, h: HeaderMap, Json(b): Json<Value>) -> R<Json<Value>> {
+    let want = token().ok_or_else(|| AppError(axum::http::StatusCode::UNAUTHORIZED, "AGENTUM_WA_TOKEN isn't set on the hub".into()))?;
+    let got = h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    if !same(got, &want) {
+        return Err(AppError(axum::http::StatusCode::UNAUTHORIZED, "unauthorized".into()));
+    }
+    let cfg = config(&app).await;
+    match s(&b, "type").as_str() {
+        "qr" => set_link(&app, json!({"state": "pairing", "qr": s(&b, "qr")})),
+        "status" => {
+            let st = s(&b, "state");
+            if st == "open" {
+                let _ = app.db.kv_set("whatsapp.me", &b["me"]).await;
+            }
+            if st == "logged_out" {
+                let _ = app.db.kv_set("whatsapp.me", &Value::Null).await;
+                // Unlinked from the phone (not by Unlink here): tell the person.
+                if s(&b, "by") == "phone" {
+                    crate::push::send_all(&app, json!({"title": "WhatsApp unlinked", "body": "Agentum isn't reading WhatsApp anymore. Link it again in Settings → Integrations.", "tag": "agentum-whatsapp", "url": "/settings?tab=integrations"})).await;
+                }
+            }
+            set_link(&app, json!({"state": st}));
+        }
+        "messages" => store(&app, &cfg, b["messages"].as_array().cloned().unwrap_or_default()).await?,
+        "reaction" | "edit" | "delete" if counts(&cfg, &s(&b, "chat")) => change(&app, &b).await?,
+        "chat_state" => chat_state(&app, b["chats"].as_array().cloned().unwrap_or_default()).await?,
+        "call" => calls_in(&app, &cfg, b["calls"].as_array().cloned().unwrap_or_default()).await?,
+        "contacts" | "groups" => names(&app, b[if s(&b, "type") == "groups" { "groups" } else { "contacts" }].as_array().cloned().unwrap_or_default()).await?,
+        _ => {}
+    }
+    Ok(Json(json!({"ok": true, "config": cfg})))
+}
+
+fn set_link(app: &App, v: Value) {
+    *LINK.lock().unwrap() = Some(json!({"state": v["state"], "qr": v["qr"], "at": now_ts()}));
+    app.emit(json!({"kind": "whatsapp"}));
+}
+
+/// Keep new messages (what counts), move each chat's last message, transcribe voice notes.
+async fn store(app: &App, cfg: &Value, msgs: Vec<Value>) -> anyhow::Result<()> {
+    let keep: Vec<Value> = msgs.into_iter().filter(|m| counts(cfg, &s(m, "chat")) && !s(m, "id").is_empty()).collect();
+    if keep.is_empty() {
+        return Ok(());
+    }
+    let rows = keep.clone();
+    let fresh: Vec<(String, String)> = app
+        .db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            let mut fresh = vec![];
+            for m in &rows {
+                let (chat, id, ts) = (s(m, "chat"), s(m, "id"), m["ts"].as_i64().unwrap_or(0));
+                let from_me = m["from_me"].as_bool().unwrap_or(false);
+                let code = is_code(&s(m, "text"));
+                let text: String = if code { "🔒 code hidden".into() } else { mask_cards(&s(m, "text")).chars().take(8000).collect() };
+                let kind = if code { "code".to_string() } else { s(m, "kind") };
+                let n = tx.execute(
+                    "INSERT OR IGNORE INTO wa_messages(chat, id, ts, from_me, sender, sender_name, kind, text, quoted) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    params![chat, id, ts, from_me as i64, m["sender"].as_str(), m["sender_name"].as_str(), kind, text, m["quoted"].as_str().map(|q| mask_cards(q).chars().take(300).collect::<String>())],
+                )?;
+                if n == 0 {
+                    continue;
+                }
+                fresh.push((chat.clone(), id));
+                let group = chat.ends_with("@g.us");
+                // A person's chat is named after them (their WhatsApp name) until a contact name comes.
+                let name = if !group && !from_me { m["sender_name"].as_str().map(String::from) } else { None };
+                tx.execute(
+                    "INSERT INTO wa_chats(id, name, phone, is_group, last_ts, last_from_me, last_text) VALUES(?1,?2,?3,?4,?5,?6,?7)
+                     ON CONFLICT(id) DO UPDATE SET name=coalesce(wa_chats.name, excluded.name),
+                       last_from_me=CASE WHEN excluded.last_ts>=wa_chats.last_ts THEN excluded.last_from_me ELSE wa_chats.last_from_me END,
+                       last_text=CASE WHEN excluded.last_ts>=wa_chats.last_ts THEN excluded.last_text ELSE wa_chats.last_text END,
+                       last_ts=max(wa_chats.last_ts, excluded.last_ts)",
+                    params![chat, name, phone_of(&chat), group as i64, ts, from_me as i64, shown(&kind, &text, "")],
+                )?;
+                // Verified businesses, and anyone who sends you codes, aren't people waiting on you.
+                if !from_me && (code || m["business"].as_bool().unwrap_or(false)) {
+                    tx.execute("UPDATE wa_chats SET is_business=1 WHERE id=?1", [&chat])?;
+                }
+            }
+            tx.commit()?;
+            Ok(fresh)
+        })
+        .await?;
+    if fresh.is_empty() {
+        return Ok(());
+    }
+    app.emit(json!({"kind": "whatsapp"}));
+    {
+        let app = app.clone();
+        tokio::spawn(async move { review::analyze_pending(&app).await });
+    }
+    if cfg["voice"].as_bool().unwrap_or(true) {
+        // Kept until the speech server has written them out (it may be asleep), at most 3 days.
+        let audio: Vec<(String, String, i64, String)> = keep
+            .iter()
+            .filter(|m| m["audio"]["b64"].is_string() && fresh.iter().any(|(c, i)| *c == s(m, "chat") && *i == s(m, "id")))
+            .map(|m| (s(m, "chat"), s(m, "id"), m["ts"].as_i64().unwrap_or(0), s(&m["audio"], "b64")))
+            .collect();
+        if !audio.is_empty() {
+            app.db
+                .call(move |c| {
+                    for (chat, id, ts, b64) in &audio {
+                        c.execute("INSERT OR IGNORE INTO wa_audio(chat, id, ts, b64) VALUES(?1,?2,?3,?4)", params![chat, id, ts, b64])?;
+                    }
+                    Ok(())
+                })
+                .await?;
+            let app = app.clone();
+            tokio::spawn(async move { transcribe_pending(&app).await });
+        }
+    }
+    Ok(())
+}
+
+/// Contact and group names: a saved contact name wins over the person's own WhatsApp name.
+async fn names(app: &App, v: Vec<Value>) -> anyhow::Result<()> {
+    app.db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            for x in &v {
+                let (id, name) = (s(x, "id"), s(x, "name"));
+                if id.is_empty() || name.trim().is_empty() {
+                    continue;
+                }
+                tx.execute(
+                    "INSERT INTO wa_chats(id, name, phone, is_group) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET name=excluded.name",
+                    params![id, name.trim(), phone_of(&id), id.ends_with("@g.us") as i64],
+                )?;
+            }
+            tx.commit()
+        })
+        .await?;
+    Ok(())
+}
+
+/// A reply that only closes a conversation ("ok", "gracias", "👍") isn't someone waiting on you.
+pub fn is_ack(text: &str) -> bool {
+    const ACKS: [&str; 30] = [
+        "ok", "oki", "okey", "okay", "okk", "dale", "gracias", "graciass", "thanks", "thx", "ty", "genial", "perfecto", "perfect", "great", "buenisimo", "buenísimo",
+        "joya", "listo", "jaja", "jajaja", "jajajaja", "jeje", "haha", "lol", "de", "nada", "bueno", "va", "sii",
+    ];
+    let words: Vec<String> = text.split_whitespace().map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()).filter(|w| !w.is_empty()).collect();
+    words.is_empty() || (words.len() <= 3 && words.iter().all(|w| ACKS.contains(&w.as_str()) || w.starts_with("jaja")))
+}
+
+/// People whose last message (in the last 14 days) you haven't answered, newest first.
+pub async fn waiting(app: &App) -> anyhow::Result<Vec<Value>> {
+    let since = now_ts() - 14 * 86400;
+    let rows: Vec<Value> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare(
+                "SELECT id, coalesce(name, phone, id), phone, last_ts, coalesce(last_text,'') FROM wa_chats
+                 WHERE is_group=0 AND last_from_me=0 AND last_ts>?1 AND done_ts<last_ts AND is_business=0 AND archived=0
+                   AND NOT (mute_end=-1 OR mute_end>?2) ORDER BY last_ts DESC LIMIT 40",
+            )?;
+            let v = st
+                .query_map([since, now_ts()], |r| {
+                    Ok(json!({"chat": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "phone": r.get::<_, Option<String>>(2)?, "ts": r.get::<_, i64>(3)?, "text": r.get::<_, String>(4)?}))
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(v)
+        })
+        .await?;
+    let now = now_ts();
+    Ok(rows
+        .into_iter()
+        .filter(|w| !is_ack(&s(w, "text")))
+        .map(|mut w| {
+            w["days"] = json!((now - w["ts"].as_i64().unwrap_or(now)) / 86400);
+            w["name"] = json!(pretty_name(&s(&w, "name")));
+            w
+        })
+        .take(20)
+        .collect())
+}
+
+/// "5491122334455@s.whatsapp.net" or a bare number as "+5491122334455"; names as they are.
+fn pretty_name(n: &str) -> String {
+    let base = n.split('@').next().unwrap_or(n);
+    if !base.is_empty() && base.bytes().all(|b| b.is_ascii_digit()) { format!("+{base}") } else { base.to_string() }
+}
+
+async fn done(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let chat = s(&b, "chat");
+    app.db.call(move |c| c.execute("UPDATE wa_chats SET done_ts=last_ts WHERE id=?1", [chat])).await?;
+    app.emit(json!({"kind": "whatsapp"}));
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn overview(State(app): State<App>) -> R<Json<Value>> {
+    let link = LINK.lock().unwrap().clone().unwrap_or(json!({"state": "unknown"}));
+    let qr_svg = link["qr"].as_str().filter(|q| !q.is_empty() && link["state"] == "pairing").and_then(|q| {
+        qrcode::QrCode::new(q.as_bytes()).ok().map(|code| code.render::<qrcode::render::svg::Color>().min_dimensions(232, 232).quiet_zone(true).build())
+    });
+    let me = app.db.kv_get("whatsapp.me").await.ok().flatten().unwrap_or(Value::Null);
+    let (chats, msgs, last, groups): (i64, i64, Option<i64>, Vec<Value>) = app
+        .db
+        .call(|c| {
+            let (a, b, l) = c.query_row("SELECT (SELECT count(*) FROM wa_chats WHERE last_ts>0), (SELECT count(*) FROM wa_messages), (SELECT max(ts) FROM wa_messages)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+            let mut st = c.prepare("SELECT id, coalesce(name, id) FROM wa_chats WHERE is_group=1 ORDER BY name LIMIT 300")?;
+            let g = st.query_map([], |r| Ok(json!({"id": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?})))?.filter_map(Result::ok).collect();
+            Ok((a, b, l, g))
+        })
+        .await?;
+    Ok(Json(json!({"token_set": token().is_some(), "state": link["state"], "qr_svg": qr_svg, "me": me, "chats": chats, "messages": msgs, "last": last,
+        "groups": groups, "config": config(&app).await})))
+}
+
+async fn set_config(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let mut c = config(&app).await;
+    if let Some(g) = b["groups"].as_str().filter(|g| ["dms", "pick", "all"].contains(g)) {
+        c["groups"] = json!(g);
+    }
+    if let Some(p) = b["picked"].as_array() {
+        c["picked"] = json!(p.iter().filter_map(|x| x.as_str()).filter(|x| x.ends_with("@g.us")).take(200).collect::<Vec<_>>());
+    }
+    if let Some(v) = b["voice"].as_bool() {
+        c["voice"] = json!(v);
+    }
+    if let Some(d) = b["keep_days"].as_i64().filter(|d| [0, 30, 90, 365].contains(d)) {
+        c["keep_days"] = json!(d);
+    }
+    app.db.kv_set("whatsapp.config", &c).await?;
+    Ok(Json(c))
+}
+
+/// Link (shows a QR) or Unlink, through the service's control port.
+async fn control(app: &App, what: &str) -> R<Value> {
+    let tok = token().ok_or_else(|| bad("WhatsApp isn't installed on the hub (AGENTUM_WA_TOKEN isn't set)."))?;
+    let base = std::env::var("AGENTUM_WA_URL").unwrap_or_else(|_| "http://127.0.0.1:7011".into());
+    let r = app
+        .http
+        .post(format!("{}/{what}", base.trim_end_matches('/')))
+        .bearer_auth(tok)
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|_| bad("The WhatsApp service (agentum-wa) isn't running."))?;
+    if !r.status().is_success() {
+        return Err(bad(format!("The WhatsApp service answered {}.", r.status())));
+    }
+    if what == "pair" {
+        set_link(app, json!({"state": "pairing"}));
+    }
+    Ok(r.json().await.unwrap_or(json!({"ok": true})))
+}
+
+async fn delete_all(State(app): State<App>) -> R<Json<Value>> {
+    app.db.call(|c| c.execute_batch("DELETE FROM wa_messages; DELETE FROM wa_chats;")).await?;
+    app.emit(json!({"kind": "whatsapp"}));
+    Ok(Json(json!({"ok": true})))
+}
+
+// ---- for the Secretary, the brief and the Journal
+
+fn when(app: &App, ts: i64) -> String {
+    chrono::DateTime::from_timestamp(ts, 0).map(|d| d.with_timezone(&app.tz()).format("%a %d %b %H:%M").to_string()).unwrap_or_default()
+}
+
+/// whatsapp_waiting: one line per person.
+pub async fn waiting_text(app: &App) -> anyhow::Result<String> {
+    let w = waiting(app).await?;
+    if w.is_empty() {
+        return Ok("Nobody is waiting on a WhatsApp reply.".into());
+    }
+    Ok(w.iter().map(|x| format!("- {} ({} days): \"{}\"", s(x, "name"), x["days"], s(x, "text"))).collect::<Vec<_>>().join("\n"))
+}
+
+/// whatsapp_search: messages (text or voice-note transcript) with every word, newest first.
+pub async fn search_text(app: &App, q: &str) -> anyhow::Result<String> {
+    let words: Vec<String> = q.split_whitespace().filter(|w| w.chars().count() >= 2).take(6).map(|w| format!("%{}%", w.replace(['%', '_'], ""))).collect();
+    if words.is_empty() {
+        return Ok("Say what to look for.".into());
+    }
+    let rows: Vec<(String, i64, bool, String, String, String)> = app
+        .db
+        .call(move |c| {
+            let cond = (1..=words.len()).map(|i| format!("(m.text LIKE ?{i} OR m.transcript LIKE ?{i})")).collect::<Vec<_>>().join(" AND ");
+            let mut st = c.prepare(&format!(
+                "SELECT coalesce(ch.name, ch.phone, m.chat), m.ts, m.from_me, coalesce(m.sender_name,''), m.kind, coalesce(nullif(m.text,''), m.transcript, '')
+                 FROM wa_messages m LEFT JOIN wa_chats ch ON ch.id=m.chat WHERE {cond} ORDER BY m.ts DESC LIMIT 25"
+            ))?;
+            let v = st
+                .query_map(rusqlite::params_from_iter(words.iter()), |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(3)?, r.get(4)?, r.get(5)?)))?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(v)
+        })
+        .await?;
+    if rows.is_empty() {
+        return Ok("No WhatsApp messages found.".into());
+    }
+    Ok(rows
+        .iter()
+        .map(|(chat, ts, me, who, kind, text)| {
+            format!("- {} · {} · {}: {}", pretty_name(chat), when(app, *ts), if *me { "you".to_string() } else if who.is_empty() { pretty_name(chat) } else { who.clone() }, shown(kind, text, ""))
+        })
+        .collect::<Vec<_>>()
+        .join("\n"))
+}
+
+/// whatsapp_read: the latest messages of one chat (by name, number or id).
+pub async fn read_text(app: &App, who: &str) -> anyhow::Result<String> {
+    let k = who.trim().to_string();
+    let like = format!("%{}%", k.trim_start_matches('+').replace(['%', '_'], ""));
+    let chat: Option<(String, String)> = app
+        .db
+        .call(move |c| {
+            use rusqlite::OptionalExtension;
+            c.query_row(
+                "SELECT id, coalesce(name, phone, id) FROM wa_chats WHERE id=?1 OR name LIKE ?2 OR phone LIKE ?2 ORDER BY (id=?1) DESC, last_ts DESC LIMIT 1",
+                params![k, like],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+        })
+        .await?;
+    let Some((id, name)) = chat else { return Ok(format!("No WhatsApp chat with {who:?}.")) };
+    let rows: Vec<(i64, bool, String, String, String, String)> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare("SELECT ts, from_me, coalesce(sender_name,''), kind, coalesce(text,''), coalesce(transcript,'') FROM wa_messages WHERE chat=?1 ORDER BY ts DESC LIMIT 40")?;
+            let v = st.query_map([id], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await?;
+    let lines: Vec<String> = rows.iter().rev().map(|(ts, me, who, kind, text, tr)| format!("{} {}: {}", when(app, *ts), if *me { "You" } else if who.is_empty() { "Them" } else { who }, shown(kind, text, tr))).collect();
+    Ok(format!("WhatsApp with {} (latest {}):\n{}", pretty_name(&name), lines.len(), lines.join("\n")))
+}
+
+/// For the Journal: the chats you were in during [from, to), with their lines (newest 12 each).
+pub async fn day(app: &App, from: i64, to: i64) -> Vec<Value> {
+    let rows: Vec<(String, i64, bool, String, String, String, String)> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare(
+                "SELECT coalesce(ch.name, ch.phone, m.chat), m.ts, m.from_me, coalesce(m.sender_name,''), m.kind, coalesce(m.text,''), coalesce(m.transcript,'')
+                 FROM wa_messages m LEFT JOIN wa_chats ch ON ch.id=m.chat WHERE m.ts>=?1 AND m.ts<?2 ORDER BY m.chat, m.ts",
+            )?;
+            let v = st.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await
+        .unwrap_or_default();
+    let mut out: Vec<Value> = vec![];
+    for (chat, _, me, who, kind, text, tr) in rows {
+        let line = format!("{}: {}", if me { "You".to_string() } else if who.is_empty() { pretty_name(&chat) } else { who }, shown(&kind, &text, &tr).chars().take(200).collect::<String>());
+        match out.last_mut().filter(|c| c["chat"] == json!(chat)) {
+            Some(c) => c["lines"].as_array_mut().unwrap().push(json!(line)),
+            None => out.push(json!({"chat": chat, "lines": [line]})),
+        }
+    }
+    for c in out.iter_mut() {
+        let n = c["lines"].as_array().map_or(0, |a| a.len());
+        c["messages"] = json!(n);
+        c["name"] = json!(pretty_name(&s(c, "chat")));
+        if let Some(a) = c["lines"].as_array_mut() {
+            a.drain(..a.len().saturating_sub(12));
+        }
+        c.as_object_mut().map(|o| o.remove("chat"));
+    }
+    out.sort_by_key(|c| std::cmp::Reverse(c["messages"].as_u64().unwrap_or(0)));
+    out.truncate(15);
+    out
+}
+
+// ---- what else WhatsApp tells us: reactions, edits, deletions, archived/muted, calls
+
+/// The chat's last message again (after a deletion or an edit).
+fn relast(c: &rusqlite::Connection, chat: &str) -> rusqlite::Result<()> {
+    use rusqlite::OptionalExtension;
+    let last: Option<(i64, i64, String, String, String)> = c
+        .query_row("SELECT ts, from_me, coalesce(kind,''), coalesce(text,''), coalesce(transcript,'') FROM wa_messages WHERE chat=?1 ORDER BY ts DESC LIMIT 1", [chat], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .optional()?;
+    match last {
+        Some((ts, me, kind, text, tr)) => c.execute("UPDATE wa_chats SET last_ts=?2, last_from_me=?3, last_text=?4 WHERE id=?1", params![chat, ts, me, shown(&kind, &text, &tr)])?,
+        None => c.execute("UPDATE wa_chats SET last_ts=0, last_from_me=0, last_text=NULL WHERE id=?1", [chat])?,
+    };
+    Ok(())
+}
+
+/// Your reaction answers their message; an edit changes the words (read again for review); a
+/// deletion removes the message and what was found in it.
+async fn change(app: &App, b: &Value) -> anyhow::Result<()> {
+    let (kind, chat) = (s(b, "type"), s(b, "chat"));
+    let (id, target, ts) = (s(b, "id"), s(b, "target"), b["ts"].as_i64().unwrap_or_else(now_ts));
+    let text = mask_cards(&s(b, "text"));
+    app.db
+        .call(move |c| {
+            match kind.as_str() {
+                // A 👍 after their last message: not waiting until they write again.
+                "reaction" => {
+                    c.execute("UPDATE wa_chats SET done_ts=max(done_ts, ?2) WHERE id=?1 AND last_from_me=0 AND last_ts<=?2", params![chat, ts])?;
+                }
+                "edit" if !is_code(&text) => {
+                    c.execute("UPDATE wa_messages SET text=?3, analyzed=0 WHERE chat=?1 AND id=?2", params![chat, id, text.chars().take(8000).collect::<String>()])?;
+                    relast(c, &chat)?;
+                }
+                "delete" => {
+                    c.execute("DELETE FROM wa_messages WHERE chat=?1 AND id=?2", params![chat, id])?;
+                    c.execute("DELETE FROM wa_audio WHERE chat=?1 AND id=?2", params![chat, id])?;
+                    c.execute("UPDATE wa_items SET status='dismissed' WHERE chat=?1 AND msg_id=?2 AND status='open'", params![chat, id])?;
+                    relast(c, &chat)?;
+                }
+                _ => {}
+            }
+            let _ = target;
+            Ok(())
+        })
+        .await?;
+    app.emit(json!({"kind": "whatsapp"}));
+    Ok(())
+}
+
+/// Archived and muted, as on the phone (`mute_end`: unix seconds, -1 for always).
+async fn chat_state(app: &App, v: Vec<Value>) -> anyhow::Result<()> {
+    app.db
+        .call(move |c| {
+            for x in &v {
+                let id = s(x, "id");
+                if let Some(a) = x["archived"].as_bool() {
+                    c.execute("UPDATE wa_chats SET archived=?2 WHERE id=?1", params![id, a as i64])?;
+                }
+                if let Some(m) = x["mute_end"].as_i64() {
+                    let m = if m > 100_000_000_000 { m / 1000 } else { m };
+                    c.execute("UPDATE wa_chats SET mute_end=?2 WHERE id=?1", params![id, m])?;
+                }
+            }
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
+async fn calls_in(app: &App, cfg: &Value, v: Vec<Value>) -> anyhow::Result<()> {
+    let v: Vec<Value> = v.into_iter().filter(|c| counts(cfg, &s(c, "chat")) && !s(c, "id").is_empty()).collect();
+    if v.is_empty() {
+        return Ok(());
+    }
+    app.db
+        .call(move |c| {
+            for x in &v {
+                c.execute(
+                    "INSERT OR IGNORE INTO wa_calls(id, chat, ts, video, status) VALUES(?1,?2,?3,?4,?5)",
+                    params![s(x, "id"), s(x, "chat"), x["ts"].as_i64().unwrap_or_else(now_ts), x["video"].as_bool().unwrap_or(false) as i64, s(x, "status")],
+                )?;
+                c.execute("INSERT OR IGNORE INTO wa_chats(id, phone, is_group) VALUES(?1,?2,0)", params![s(x, "chat"), phone_of(&s(x, "chat"))])?;
+            }
+            Ok(())
+        })
+        .await?;
+    app.emit(json!({"kind": "whatsapp"}));
+    Ok(())
+}
+
+/// Calls you missed or declined in the last 3 days, unless you wrote to them since (or said done).
+pub async fn missed_calls(app: &App) -> anyhow::Result<Vec<Value>> {
+    let since = now_ts() - 3 * 86400;
+    let rows: Vec<Value> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare(
+                "SELECT k.id, k.chat, coalesce(ch.name, ch.phone, k.chat), ch.phone, k.ts, k.video, k.status FROM wa_calls k LEFT JOIN wa_chats ch ON ch.id=k.chat
+                 WHERE k.done=0 AND k.ts>?1 AND coalesce(ch.is_business,0)=0
+                   AND NOT EXISTS (SELECT 1 FROM wa_messages m WHERE m.chat=k.chat AND m.from_me=1 AND m.ts>k.ts)
+                 ORDER BY k.ts DESC LIMIT 10",
+            )?;
+            let v = st
+                .query_map([since], |r| {
+                    Ok(json!({"id": r.get::<_, String>(0)?, "chat": r.get::<_, String>(1)?, "name": pretty_name(&r.get::<_, String>(2)?), "phone": r.get::<_, Option<String>>(3)?,
+                        "ts": r.get::<_, i64>(4)?, "video": r.get::<_, i64>(5)? != 0, "status": r.get::<_, Option<String>>(6)?}))
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(v)
+        })
+        .await?;
+    Ok(rows)
+}
+
+async fn call_done(State(app): State<App>, axum::extract::Path(id): axum::extract::Path<String>) -> R<Json<Value>> {
+    app.db.call(move |c| c.execute("UPDATE wa_calls SET done=1 WHERE id=?1", [id])).await?;
+    app.emit(json!({"kind": "whatsapp"}));
+    Ok(Json(json!({"ok": true})))
+}
+
+/// "This is a business" / "It's a person": a business never waits on you.
+async fn set_business(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let (chat, yes) = (s(&b, "chat"), b["business"].as_bool().unwrap_or(true));
+    app.db.call(move |c| c.execute("UPDATE wa_chats SET is_business=?2 WHERE id=?1", params![chat, yes as i64])).await?;
+    app.emit(json!({"kind": "whatsapp"}));
+    Ok(Json(json!({"ok": true})))
+}
+
+/// A reply your model drafts, for you to edit and send from WhatsApp yourself (wa.me?text=):
+/// {text, open} (`open` is the wa.me link with the text when the number is known).
+async fn draft(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    if !crate::llm::configured(&app) {
+        return Err(bad("Drafts need your model (Settings → Your model)."));
+    }
+    let chat = s(&b, "chat");
+    let hint: String = s(&b, "hint").chars().take(300).collect();
+    let c2 = chat.clone();
+    let (name, phone, msgs): (String, Option<String>, Vec<(i64, bool, String, String, String)>) = app
+        .db
+        .call(move |c| {
+            use rusqlite::OptionalExtension;
+            let (name, phone): (String, Option<String>) =
+                c.query_row("SELECT coalesce(name, phone, id), phone FROM wa_chats WHERE id=?1", [&c2], |r| Ok((r.get(0)?, r.get(1)?))).optional()?.unwrap_or_default();
+            let mut st = c.prepare("SELECT ts, from_me, kind, coalesce(text,''), coalesce(transcript,'') FROM wa_messages WHERE chat=?1 ORDER BY ts DESC LIMIT 25")?;
+            let v = st.query_map([&c2], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?, r.get(3)?, r.get(4)?)))?.filter_map(Result::ok).collect();
+            Ok((name, phone, v))
+        })
+        .await?;
+    if msgs.is_empty() {
+        return Err(not_found());
+    }
+    let who = pretty_name(&name);
+    let talk: Vec<String> = msgs.iter().rev().map(|(ts, me, k, t, tr)| format!("{} {}: {}", when(&app, *ts), if *me { "You" } else { who.as_str() }, shown(k, t, tr))).collect();
+    let sys = format!("You draft the user's next WhatsApp reply to {who}. Write it as the user would: the same language and tone as the user's own lines in this chat (Rioplatense Spanish if they write it), short, no greeting unless they use one. \
+Answer only what's pending; never promise anything new or invent facts, dates or amounts. Never commit the user to a time (\"ya\", \"ahora\", \"mañana\") they didn't give here or in their own lines: write [cuándo] / [when] for them to fill in. If something is unclear, ask about it. Output only the reply text.{}", if hint.is_empty() { String::new() } else { format!(" The user wants to say: {hint}") });
+    let out = crate::llm::complete(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": talk.join("\n")})], 200, crate::llm::Prio::Fg)
+        .await
+        .ok_or_else(|| bad("Your model didn't answer; try again."))?;
+    let text: String = out.trim().trim_matches('"').chars().take(1000).collect();
+    let open = phone.map(|p| format!("https://wa.me/{p}?text={}", url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>()));
+    Ok(Json(json!({"text": text, "open": open})))
+}
+
+// ---- in the background: voice notes waiting for the speech server, and what's older than you keep
+
+/// Every 10 minutes: write out waiting voice notes; every 6 hours: forget what's past `keep_days`.
+pub fn start(app: App) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        let mut n: u64 = 0;
+        loop {
+            transcribe_pending(&app).await;
+            review::analyze_pending(&app).await;
+            if n % 36 == 0 {
+                if let Err(e) = prune(&app).await {
+                    tracing::warn!("whatsapp prune: {e:#}");
+                }
+            }
+            n += 1;
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+        }
+    });
+}
+
+/// Voice notes the speech server hasn't written out yet, one at a time (oldest first). One that
+/// fails waits for the next round; after 3 days (or 30 tries) its audio is dropped.
+pub async fn transcribe_pending(app: &App) {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let old = now_ts() - 3 * 86400;
+    let _ = app.db.call(move |c| c.execute("DELETE FROM wa_audio WHERE ts<?1 OR tries>=30", [old])).await;
+    let rows: Vec<(String, String, String)> = app
+        .db
+        .call(|c| {
+            let mut st = c.prepare("SELECT chat, id, b64 FROM wa_audio ORDER BY ts LIMIT 50")?;
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await
+        .unwrap_or_default();
+    for (chat, id, b64) in rows {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(&b64).unwrap_or_default();
+        let r = if bytes.len() < 100 { Err("empty".to_string()) } else { crate::voice::transcribe_bytes(app, bytes, "audio/ogg").await };
+        let (c2, i2) = (chat.clone(), id.clone());
+        match r {
+            Ok(t) => {
+                let shown_text = shown("audio", "", &t);
+                let _ = app
+                    .db
+                    .call(move |c| {
+                        c.execute("UPDATE wa_messages SET transcript=?3 WHERE chat=?1 AND id=?2", params![c2, i2, t])?;
+                        c.execute("UPDATE wa_chats SET last_text=?2 WHERE id=?1 AND last_ts=(SELECT ts FROM wa_messages WHERE chat=?1 AND id=?3)", params![c2, shown_text, i2])?;
+                        c.execute("DELETE FROM wa_audio WHERE chat=?1 AND id=?2", params![c2, i2])
+                    })
+                    .await;
+                app.emit(json!({"kind": "whatsapp"}));
+                let app2 = app.clone();
+                tokio::spawn(async move { review::analyze_pending(&app2).await });
+            }
+            Err(e) => {
+                tracing::debug!("voice note {id}: {e}");
+                let _ = app.db.call(move |c| c.execute("UPDATE wa_audio SET tries=tries+1 WHERE chat=?1 AND id=?2", params![c2, i2])).await;
+                break; // the speech server is away: try again next round
+            }
+        }
+    }
+    BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Forget messages older than `keep_days` (0 = keep them), and people left with nothing.
+pub async fn prune(app: &App) -> anyhow::Result<()> {
+    let days = config(app).await["keep_days"].as_i64().unwrap_or(90);
+    if days <= 0 {
+        return Ok(());
+    }
+    let before = now_ts() - days * 86400;
+    let n = app
+        .db
+        .call(move |c| {
+            let n = c.execute("DELETE FROM wa_messages WHERE ts<?1", [before])?;
+            c.execute("DELETE FROM wa_chats WHERE is_group=0 AND id NOT IN (SELECT DISTINCT chat FROM wa_messages)", [])?;
+            Ok(n)
+        })
+        .await?;
+    if n > 0 {
+        tracing::info!("whatsapp: forgot {n} messages older than {days} days");
+    }
+    Ok(())
+}
+
+/// Leave a chat out of Agentum: what was kept of it goes, and nothing of it is kept again.
+async fn leave_out(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let chat = s(&b, "chat");
+    if chat.is_empty() {
+        return Err(bad("which chat?"));
+    }
+    let mut c = config(&app).await;
+    let mut l: Vec<Value> = c["left_out"].as_array().cloned().unwrap_or_default();
+    if !l.iter().any(|x| x.as_str() == Some(chat.as_str())) {
+        l.push(json!(chat));
+    }
+    // Keep its name so Settings can list it ("let back in").
+    let name: Option<String> = {
+        let ch = chat.clone();
+        app.db.call(move |c| { use rusqlite::OptionalExtension; c.query_row("SELECT coalesce(name, phone, id) FROM wa_chats WHERE id=?1", [ch], |r| r.get(0)).optional() }).await?
+    };
+    let mut names = c["left_out_names"].as_object().cloned().unwrap_or_default();
+    names.insert(chat.clone(), json!(pretty_name(&name.unwrap_or_else(|| chat.clone()))));
+    c["left_out"] = json!(l);
+    let mut stored = app.db.kv_get("whatsapp.config").await?.unwrap_or(json!({}));
+    stored["left_out"] = c["left_out"].clone();
+    stored["left_out_names"] = json!(names);
+    app.db.kv_set("whatsapp.config", &stored).await?;
+    let ch = chat.clone();
+    app.db
+        .call(move |c| {
+            c.execute("DELETE FROM wa_messages WHERE chat=?1", [&ch])?;
+            c.execute("DELETE FROM wa_audio WHERE chat=?1", [&ch])?;
+            c.execute("DELETE FROM wa_chats WHERE id=?1", [&ch])
+        })
+        .await?;
+    let _ = app.db.kv_set(&format!("whatsapp.person.{chat}"), &Value::Null).await;
+    app.emit(json!({"kind": "whatsapp"}));
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn let_in(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let chat = s(&b, "chat");
+    let mut stored = app.db.kv_get("whatsapp.config").await?.unwrap_or(json!({}));
+    if let Some(l) = stored["left_out"].as_array_mut() {
+        l.retain(|x| x.as_str() != Some(chat.as_str()));
+    }
+    if let Some(n) = stored["left_out_names"].as_object_mut() {
+        n.remove(&chat);
+    }
+    app.db.kv_set("whatsapp.config", &stored).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+// ---- the WhatsApp page: chats, one person, the day's recap
+
+#[derive(serde::Deserialize)]
+struct ChatsQ {
+    q: Option<String>,
+}
+/// Chats with something kept, newest first; `q` filters by name, number or message words.
+async fn chats_api(State(app): State<App>, axum::extract::Query(q): axum::extract::Query<ChatsQ>) -> R<Json<Value>> {
+    let like = format!("%{}%", q.q.unwrap_or_default().trim().trim_start_matches('+').replace(['%', '_'], ""));
+    let since = now_ts() - 14 * 86400;
+    let rows: Vec<Value> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare(
+                "SELECT ch.id, coalesce(ch.name, ch.phone, ch.id), ch.phone, ch.is_group, ch.last_ts, ch.last_from_me, coalesce(ch.last_text,''), ch.done_ts,
+                   (SELECT count(*) FROM wa_messages m WHERE m.chat=ch.id), ch.archived, ch.is_business, ch.mute_end
+                 FROM wa_chats ch WHERE ch.last_ts>0 AND (?1='%%' OR ch.name LIKE ?1 OR ch.phone LIKE ?1
+                   OR EXISTS (SELECT 1 FROM wa_messages m WHERE m.chat=ch.id AND (m.text LIKE ?1 OR m.transcript LIKE ?1)))
+                 ORDER BY ch.last_ts DESC LIMIT 200",
+            )?;
+            let v = st
+                .query_map([like], |r| {
+                    let (last_ts, from_me, done): (i64, i64, i64) = (r.get(4)?, r.get(5)?, r.get(7)?);
+                    let (archived, business, mute): (i64, i64, i64) = (r.get(9)?, r.get(10)?, r.get(11)?);
+                    let quiet = archived != 0 || business != 0 || mute == -1 || mute > now_ts();
+                    Ok(json!({"id": r.get::<_, String>(0)?, "name": pretty_name(&r.get::<_, String>(1)?), "phone": r.get::<_, Option<String>>(2)?,
+                        "group": r.get::<_, i64>(3)? != 0, "ts": last_ts, "from_me": from_me != 0, "text": r.get::<_, String>(6)?, "messages": r.get::<_, i64>(8)?,
+                        "waiting": from_me == 0 && last_ts > since && done < last_ts && !quiet, "archived": archived != 0, "business": business != 0}))
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(v)
+        })
+        .await?;
+    Ok(Json(json!(rows.into_iter().map(|mut x| { if x["waiting"] == true && is_ack(&s(&x, "text")) { x["waiting"] = json!(false); } x }).collect::<Vec<_>>())))
+}
+
+/// Recaps being written right now (one at a time per key).
+static WRITING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+fn write_soon<F: std::future::Future<Output = ()> + Send + 'static>(key: String, f: F) {
+    {
+        let mut w = WRITING.lock().unwrap();
+        if w.contains(&key) {
+            return;
+        }
+        w.push(key.clone());
+    }
+    tokio::spawn(async move {
+        f.await;
+        WRITING.lock().unwrap().retain(|k| *k != key);
+    });
+}
+fn lang(app: &App) -> &'static str {
+    if app.lang_es() { "Spanish (Argentina)" } else { "English" }
+}
+/// The model's JSON answer, from the first `{` to the last `}`.
+fn json_of(text: &str) -> Option<Value> {
+    let (a, b) = (text.find('{')?, text.rfind('}')?);
+    serde_json::from_str(text.get(a..=b)?).ok()
+}
+fn lines(v: &Value, k: &str, n: usize) -> Vec<String> {
+    v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().chars().take(240).collect::<String>()).filter(|x| !x.is_empty()).take(n).collect()).unwrap_or_default()
+}
+
+#[derive(serde::Deserialize)]
+struct ChatQ {
+    id: String,
+}
+/// One person: who, their messages (latest 80, oldest first) and a recap your model writes from
+/// the last weeks (kept until a new message comes): {week, agreed: [], open: []}.
+async fn chat_api(State(app): State<App>, axum::extract::Query(q): axum::extract::Query<ChatQ>) -> R<Json<Value>> {
+    let id = q.id.clone();
+    let head: Option<(String, Option<String>, i64, bool)> = app
+        .db
+        .call(move |c| { use rusqlite::OptionalExtension; c.query_row("SELECT coalesce(name, phone, id), phone, last_ts, is_business FROM wa_chats WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0))).optional() })
+        .await?;
+    let Some((name, phone, last_ts, business)) = head else { return Err(not_found()) };
+    let id = q.id.clone();
+    let msgs: Vec<Value> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare("SELECT ts, from_me, coalesce(sender_name,''), kind, coalesce(text,''), coalesce(transcript,''), quoted FROM wa_messages WHERE chat=?1 ORDER BY ts DESC LIMIT 80")?;
+            let v = st
+                .query_map([id], |r| {
+                    let (kind, text, tr): (String, String, String) = (r.get(3)?, r.get(4)?, r.get(5)?);
+                    Ok(json!({"ts": r.get::<_, i64>(0)?, "from_me": r.get::<_, i64>(1)? != 0, "who": r.get::<_, String>(2)?, "kind": kind, "text": shown(&kind, &text, &tr), "voice": kind == "audio",
+                        "quoted": r.get::<_, Option<String>>(6)?}))
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(v)
+        })
+        .await?;
+    let mut msgs = msgs;
+    msgs.reverse();
+    let key = format!("whatsapp.person.{}", q.id);
+    let kept = app.db.kv_get(&key).await.ok().flatten().filter(|k| k["last_ts"].as_i64() == Some(last_ts));
+    let writing = kept.is_none() && crate::llm::configured(&app) && !msgs.is_empty();
+    if writing {
+        let (app2, name2, msgs2) = (app.clone(), pretty_name(&name), msgs.clone());
+        write_soon(key.clone(), async move {
+            let mut talk: Vec<String> = msgs2.iter().rev().take(60).rev().map(|m| format!("{} {}: {}", when(&app2, m["ts"].as_i64().unwrap_or(0)), if m["from_me"] == true { "You".to_string() } else { name2.clone() }, s(m, "text"))).collect();
+            if msgs2.last().is_some_and(|m| m["from_me"] != true) {
+                talk.push(format!("(The last message is {name2}'s and the user hasn't answered it yet.)"));
+            }
+            let sys = format!("You help the user keep track of their WhatsApp conversation with {name2}. From the messages (oldest first), write in {}, speaking to the user as \"you\", a JSON object and nothing else: \
+{{\"week\": one or two sentences on what you two are talking about lately, \"agreed\": [plans, dates, places and promises settled, one short line each], \"open\": [what is still pending or unanswered, and by whom]}}. \
+Use only the messages; never invent anything; empty lists are fine. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Something the other person asked for, with no \"You:\" answer after it, is still waiting on the user: say so (\"X asked for …, still waiting on you\"), never that it was done. Requests without an answer from you belong in \"open\", not \"agreed\".", lang(&app2));
+            let out = crate::llm::complete_long(&app2, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": talk.join("\n")})], 500, crate::llm::Prio::Bg).await;
+            if let Some(v) = out.as_deref().and_then(json_of) {
+                let open = lines(&v, "open", 8);
+                let agreed: Vec<String> = lines(&v, "agreed", 8).into_iter().filter(|a| !open.iter().any(|o| overlap(a, o))).collect();
+                let r = json!({"last_ts": last_ts, "week": v["week"].as_str().unwrap_or("").chars().take(400).collect::<String>(), "agreed": agreed, "open": open});
+                let _ = app2.db.kv_set(&key, &r).await;
+                app2.emit(json!({"kind": "whatsapp"}));
+            }
+        });
+    }
+    Ok(Json(json!({"id": q.id, "name": pretty_name(&name), "phone": phone, "business": business, "messages": msgs, "recap": kept, "writing": writing})))
+}
+
+#[derive(serde::Deserialize)]
+struct DayQ {
+    day: Option<String>,
+}
+/// The day's WhatsApp: {day, summary, people: [{chat, name, line, waiting, messages}], writing,
+/// by_model}. The people come from what's kept; your model writes the sentence and each line.
+async fn recap_api(State(app): State<App>, axum::extract::Query(q): axum::extract::Query<DayQ>) -> R<Json<Value>> {
+    let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
+    let day = q.day.as_deref().and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).unwrap_or(today);
+    let from = crate::journal::day_start(&app, day);
+    let chats = day_chats(&app, from, from + 86400).await;
+    let waiting: Vec<String> = waiting(&app).await.unwrap_or_default().iter().map(|w| s(w, "chat")).collect();
+    let sig = format!("{:x}", { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); json!(chats).to_string().hash(&mut h); h.finish() });
+    let key = format!("whatsapp.recap.{day}");
+    let kept = app.db.kv_get(&key).await.ok().flatten().filter(|k| k["sig"] == json!(sig));
+    let by_line: std::collections::HashMap<String, String> = kept
+        .as_ref()
+        .and_then(|k| k["people"].as_array())
+        .map(|a| a.iter().map(|p| (s(p, "name"), s(p, "line"))).collect())
+        .unwrap_or_default();
+    let people: Vec<Value> = chats
+        .iter()
+        .map(|c| {
+            let name = s(c, "name");
+            let line = by_line.get(&name).cloned().unwrap_or_else(|| c["lines"].as_array().and_then(|a| a.last()).and_then(|l| l.as_str()).unwrap_or("").to_string());
+            json!({"chat": c["chat"], "name": name, "line": line, "messages": c["messages"], "waiting": waiting.contains(&s(c, "chat"))})
+        })
+        .collect();
+    let writing = kept.is_none() && !chats.is_empty() && crate::llm::configured(&app);
+    if writing {
+        let app2 = app.clone();
+        let facts = json!(chats.iter().map(|c| json!({"name": c["name"], "lines": c["lines"], "waiting_on_the_user": waiting.contains(&s(c, "chat"))})).collect::<Vec<_>>()).to_string();
+        let sig2 = sig.clone();
+        write_soon(key.clone(), async move {
+            let sys = format!("You write the user's WhatsApp recap of one day. From each chat's lines (\"You:\" is the user), write in {}, speaking to the user as \"you\", a JSON object and nothing else: \
+{{\"people\": [{{\"name\": exactly as given, \"line\": one short line on what was said, decided or asked}}]}}. \
+Use only the lines; never invent anything. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Something the other person asked for, with no \"You:\" answer after it, is still waiting on the user: say so (\"X asked for …, still waiting on you\"), never that it was done.", lang(&app2));
+            let out = crate::llm::complete_long(&app2, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": facts})], 900, crate::llm::Prio::Bg).await;
+            if let Some(v) = out.as_deref().and_then(json_of) {
+                let people: Vec<Value> = v["people"].as_array().cloned().unwrap_or_default().iter().map(|p| json!({"name": s(p, "name"), "line": s(p, "line").chars().take(240).collect::<String>()})).collect();
+                let r = json!({"sig": sig2, "people": people, "at": now_ts()});
+                let _ = app2.db.kv_set(&key, &r).await;
+                app2.emit(json!({"kind": "whatsapp"}));
+            }
+        });
+    }
+    let summary = counted(app.lang_es(), &people);
+    Ok(Json(json!({"day": day.to_string(), "summary": summary, "people": people,
+        "writing": writing, "by_model": kept.is_some()})))
+}
+
+/// The day's top line, counted (a small model gets the who-did-what of a whole day wrong):
+/// "3 chats · 2 waiting on you: Ana, Carla".
+pub fn counted(es: bool, people: &[Value]) -> String {
+    let waiting: Vec<String> = people.iter().filter(|p| p["waiting"] == true).map(|p| s(p, "name")).collect();
+    let n = people.len();
+    let chats = if es { format!("{n} {}", if n == 1 { "chat" } else { "chats" }) } else { format!("{n} {}", if n == 1 { "chat" } else { "chats" }) };
+    match (waiting.len(), es) {
+        (0, true) => format!("{chats} · nadie espera tu respuesta"),
+        (0, false) => format!("{chats} · nobody waiting on you"),
+        (w, true) => format!("{chats} · {w} {} tu respuesta: {}", if w == 1 { "espera" } else { "esperan" }, waiting.join(", ")),
+        (w, false) => format!("{chats} · {w} waiting on you: {}", waiting.join(", ")),
+    }
+}
+
+/// Two lines about the same thing: at least two longer words in common ("light bill").
+pub fn overlap(a: &str, b: &str) -> bool {
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(String::from).collect::<std::collections::HashSet<_>>();
+    let (x, y) = (words(a), words(b));
+    let stop = ["will", "that", "with", "your", "still", "waiting", "asked", "para", "que", "está", "sigue", "espera"];
+    x.intersection(&y).filter(|w| !stop.contains(&w.as_str())).count() >= 2
+}
+
+/// The day's chats with their ids (the Journal's `day` without them): [{chat, name, messages, lines}].
+async fn day_chats(app: &App, from: i64, to: i64) -> Vec<Value> {
+    let ids: Vec<(String, String)> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare("SELECT DISTINCT m.chat, coalesce(ch.name, ch.phone, m.chat) FROM wa_messages m LEFT JOIN wa_chats ch ON ch.id=m.chat WHERE m.ts>=?1 AND m.ts<?2")?;
+            let v = st.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await
+        .unwrap_or_default();
+    let by_name: std::collections::HashMap<String, String> = ids.into_iter().map(|(id, n)| (pretty_name(&n), id)).collect();
+    day(app, from, to).await.into_iter().map(|mut c| { c["chat"] = json!(by_name.get(&s(&c, "name")).cloned().unwrap_or_default()); c }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_counts() {
+        let dms = json!({"groups": "dms", "picked": []});
+        assert!(counts(&dms, "5491122334455@s.whatsapp.net") && counts(&dms, "123@lid"));
+        assert!(!counts(&dms, "120363@g.us") && !counts(&dms, "status@broadcast"));
+        let pick = json!({"groups": "pick", "picked": ["120363@g.us"]});
+        assert!(counts(&pick, "120363@g.us") && !counts(&pick, "999@g.us"));
+        assert!(counts(&json!({"groups": "all"}), "999@g.us"));
+    }
+
+    #[test]
+    fn numbers_names_and_what_a_message_shows() {
+        assert_eq!(phone_of("5491122334455:3@s.whatsapp.net").as_deref(), Some("5491122334455"));
+        assert_eq!(phone_of("123@lid"), None);
+        assert_eq!(pretty_name("5491122334455@s.whatsapp.net"), "+5491122334455");
+        assert_eq!(pretty_name("Ana"), "Ana");
+        assert_eq!(shown("audio", "", "llego a las 7"), "🎤 llego a las 7");
+        assert_eq!(shown("audio", "", ""), "🎤 voice note");
+        assert_eq!(shown("image", "la factura", ""), "la factura");
+    }
+
+    #[test]
+    fn codes_are_never_kept_and_cards_are_masked() {
+        for t in ["Tu código de verificación es 482913", "482-913 is your verification code", "WhatsApp code: 123-456", "Código de seguridad: 7731. No lo compartas", "PIN 9921 para retirar"] {
+            assert!(is_code(t), "{t}");
+        }
+        for t in ["nos vemos a las 21", "te paso el 1234 de Corrientes", "son $15.000", "mi código postal es 1414", "no lo compartas, es sorpresa"] {
+            assert!(!is_code(t), "{t}");
+        }
+        assert_eq!(mask_cards("la tarjeta es 4111 1111 1111 1111, vence 12/28"), "la tarjeta es •••• 1111, vence 12/28");
+        assert_eq!(mask_cards("CBU 0170099220000067797370"), "CBU 0170099220000067797370");
+    }
+
+    #[test]
+    fn left_out_chats_never_count() {
+        let cfg = json!({"groups": "all", "left_out": ["5491@s.whatsapp.net", "1203@g.us"]});
+        assert!(!counts(&cfg, "5491@s.whatsapp.net") && !counts(&cfg, "1203@g.us"));
+        assert!(counts(&cfg, "5492@s.whatsapp.net") && counts(&cfg, "999@g.us"));
+    }
+
+    #[test]
+    fn the_models_json_is_read_leniently() {
+        let v = json_of("Here: {\"week\": \"Planning Saturday.\", \"agreed\": [\"Sat 21:00\", 3, \" \"], \"open\": []} ok").unwrap();
+        assert_eq!(lines(&v, "agreed", 8), vec!["Sat 21:00".to_string()]);
+        assert!(json_of("no json").is_none());
+    }
+
+    #[test]
+    fn the_days_line_is_counted_and_agreed_never_repeats_open() {
+        let p = vec![json!({"name": "Ana", "waiting": true}), json!({"name": "Juan", "waiting": false}), json!({"name": "Carla", "waiting": true})];
+        assert_eq!(counted(false, &p), "3 chats · 2 waiting on you: Ana, Carla");
+        assert_eq!(counted(true, &p[1..2]), "1 chat · nadie espera tu respuesta");
+        assert!(overlap("You will bring Ana's light bill for her formal process.", "Ana asked for the light bill, still waiting on you"));
+        assert!(!overlap("You will bring the dessert", "Ana asked for the light bill"));
+    }
+
+    #[test]
+    fn a_closing_reply_is_not_waiting() {
+        for t in ["ok", "Dale!", "gracias 🙏", "👍", "jajajaja", "ok gracias", "listo, gracias"] {
+            assert!(is_ack(t), "{t}");
+        }
+        for t in ["¿venís el sábado?", "ok, mandame la factura", "can you call me?"] {
+            assert!(!is_ack(t), "{t}");
+        }
+    }
+}

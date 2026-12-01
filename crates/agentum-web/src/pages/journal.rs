@@ -11,12 +11,12 @@ pub fn page(_pane: Pane) -> AnyView {
     view! { <Journal/> }.into_any()
 }
 
-fn today() -> String {
+pub(crate) fn today() -> String {
     let d = js_sys::Date::new_0();
     format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
 }
 /// `day` moved by `n` days.
-fn shift(day: &str, n: i32) -> String {
+pub(crate) fn shift(day: &str, n: i32) -> String {
     let p: Vec<u32> = day.split('-').filter_map(|x| x.parse().ok()).collect();
     if p.len() != 3 {
         return today();
@@ -24,7 +24,7 @@ fn shift(day: &str, n: i32) -> String {
     let d = js_sys::Date::new_with_year_month_day(p[0], p[1] as i32 - 1, p[2] as i32 + n);
     format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
 }
-fn label(day: &str) -> String {
+pub(crate) fn label(day: &str) -> String {
     let p: Vec<u32> = day.split('-').filter_map(|x| x.parse().ok()).collect();
     if p.len() != 3 {
         return day.to_string();

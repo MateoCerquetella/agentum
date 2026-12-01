@@ -42,9 +42,11 @@ pub fn report(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate, today: N
         .collect::<Result<_, _>>()?;
     // Net per (month, category): out minus in.
     let mut net: BTreeMap<(usize, Option<String>), (i64, i64)> = BTreeMap::new();
-    let mut st = c.prepare(&format!("SELECT date, category_id, amount FROM {} WHERE date >= ?1 AND date <= ?2", super::extras::counted_sql()))?;
-    for row in st.query_map(params![from.to_string(), end.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?)))? {
-        let (d, cat, amt) = row?;
+    let fx = super::fx::Fx::load(c)?;
+    let mut st = c.prepare(&format!("SELECT date, category_id, amount, currency FROM {} WHERE date >= ?1 AND date <= ?2", super::extras::counted_sql()))?;
+    for row in st.query_map(params![from.to_string(), end.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))? {
+        let (d, cat, amt, cur) = row?;
+        let amt = fx.to_base(amt, &cur);
         let Some(i) = idx(&d) else { continue };
         let e = net.entry((i, cat)).or_default();
         if amt > 0 { e.0 += amt } else { e.1 += -amt }
@@ -79,7 +81,7 @@ pub fn report(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate, today: N
     sources.sort_by_key(|c| -c["total_e4"].as_i64().unwrap_or(0));
     // Assets and debts at each month's end (today for this month), archived accounts left out.
     let archived: std::collections::BTreeSet<String> = c.prepare("SELECT id FROM fin_accounts WHERE status='disabled'")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-    let series: Vec<(String, Vec<(NaiveDate, i64)>)> = load_flows(c)?.into_iter().filter(|a| !archived.contains(&a.0)).map(|(_, _, kind, _, flows)| { let s = daily_balances(&kind, &flows, today); (kind, s) }).collect();
+    let series: Vec<(String, Vec<(NaiveDate, i64)>)> = load_flows(c)?.into_iter().filter(|a| !archived.contains(&a.0)).map(|(_, _, kind, cur, flows)| { let s = daily_balances(&kind, &flows, today).into_iter().map(|(d, v)| (d, fx.to_base(v, &cur))).collect(); (kind, s) }).collect();
     let at = |day: NaiveDate| -> (i64, i64) {
         let (mut a, mut d) = (0, 0);
         for (kind, s) in &series {

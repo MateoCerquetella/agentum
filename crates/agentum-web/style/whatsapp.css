@@ -1,0 +1,40 @@
+/* WhatsApp: chats on the left; the day's recap or one person on the right. Read only. */
+.wa { display: grid; grid-template-columns: minmax(220px, 300px) minmax(0, 1fr); height: 100%; min-height: 0; }
+.wa-list { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+.wa-search { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); color: var(--subdue); }
+.wa-search input { flex: 1; border: 0; background: transparent; color: var(--text); outline: none; font-size: 13px; }
+.wa-rows { overflow-y: auto; flex: 1; }
+.wa-pad { padding: 14px; }
+.wa-row { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; padding: 9px 12px; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); background: transparent; color: inherit; cursor: pointer; }
+.wa-row:hover, .wa-row.on { background: var(--hl); }
+.wa-row.waiting b::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--warm); vertical-align: middle; }
+.wa-row-top { display: flex; align-items: baseline; gap: 8px; }
+.wa-row-top b { flex: 1; color: var(--hi); font-weight: 550; font-size: 13.5px; min-width: 0; }
+.wa-row-top small, .wa-row-text { color: var(--subdue); font-size: 12px; }
+.wa-main { overflow-y: auto; padding: 18px 22px 60px; display: flex; flex-direction: column; gap: 12px; max-width: 860px; }
+.wa-head { display: flex; align-items: center; gap: 8px; }
+.wa-head h1 { font-size: 19px; margin: 0; color: var(--hi); font-weight: 600; }
+.wa-card { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.wa-say { margin: 0; color: var(--hi); font-size: 14.5px; line-height: 1.45; }
+.wa-people { display: flex; flex-direction: column; }
+.wa-person { display: flex; flex-direction: column; gap: 3px; text-align: left; padding: 9px 0; border: 0; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); background: transparent; color: inherit; cursor: pointer; }
+.wa-person:first-child { border-top: 0; }
+.wa-person:hover b { color: var(--primary); }
+.wa-person .chip.warm { color: var(--warm); border-color: color-mix(in srgb, var(--warm) 40%, var(--border)); }
+.wa-line { color: var(--text); font-size: 13.5px; }
+.wa-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
+.wa-h { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--subdue); margin-bottom: 4px; }
+.wa-ul { margin: 0; padding-left: 18px; font-size: 13.5px; color: var(--text); display: flex; flex-direction: column; gap: 3px; }
+.wa-msgs { display: flex; flex-direction: column; gap: 6px; }
+.wa-msg { align-self: flex-start; max-width: 78%; background: var(--widget); border: 1px solid var(--border); border-radius: 12px 12px 12px 4px; padding: 7px 10px; display: flex; flex-direction: column; gap: 2px; }
+.wa-msg.mine { align-self: flex-end; background: color-mix(in srgb, var(--positive) 14%, var(--widget)); border-radius: 12px 12px 4px 12px; }
+.wa-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; color: var(--text); }
+.wa-msg small { color: var(--subdue); font-size: 11px; align-self: flex-end; }
+@media (max-width: 760px) { .wa { grid-template-columns: 1fr; } .wa-list { max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--border); } }
+.wa-review { border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
+.wa-item { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+.wa-item:first-of-type { border-top: 0; }
+.wa-row.quiet { opacity: .62; }
+.wa-tag { font-size: 10.5px; color: var(--subdue); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
+.wa-quote { font-size: 12px; color: var(--subdue); border-left: 2px solid var(--border-strong); padding-left: 6px; margin-bottom: 2px; overflow-wrap: anywhere; }
+.wa-draft { width: 100%; resize: vertical; font: inherit; font-size: 13.5px; padding: 8px 10px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg); color: var(--text); }

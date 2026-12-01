@@ -10,6 +10,17 @@ export function chatKind(jid) {
 	return null; // @newsletter, @broadcast, @call…
 }
 
+/**
+ * A person's id in phone form when WhatsApp gives it (Baileys 7: `key.remoteJidAlt` /
+ * `participantAlt`, or a LID → number mapping seen earlier), so a chat doesn't split between its
+ * @lid and its number, and Reply can open wa.me. Groups and numbers stay as they are.
+ */
+export function preferPn(jid, alt, lidToPn) {
+	if (!jid || jid.endsWith('@s.whatsapp.net') || jid.endsWith('@g.us')) return jid;
+	if (alt?.endsWith('@s.whatsapp.net')) return alt;
+	return lidToPn?.get?.(jid) ?? jid;
+}
+
 /** The phone number in a person's id ("5491122334455@s.whatsapp.net"); none for an @lid id. */
 export function phoneOf(jid) {
 	if (!jid || !jid.endsWith('@s.whatsapp.net')) return null;
@@ -24,14 +35,29 @@ function seconds(ts) {
 	return Number.isFinite(n) ? n : 0;
 }
 
+/** The words of a message (its text or caption), for edits and quotes. */
+export function textOf(message) {
+	const m = normalizeMessageContent(message);
+	if (!m) return '';
+	return (m.conversation ?? m.extendedTextMessage?.text ?? m.imageMessage?.caption ?? m.videoMessage?.caption ?? m.documentMessage?.caption ?? '').toString();
+}
+
+/** What a reply quotes: {quoted_id, quoted} (the quoted words, short), or nothing. */
+function quotedOf(m, type) {
+	const ctx = m?.[type]?.contextInfo;
+	if (!ctx?.quotedMessage) return {};
+	const q = textOf(ctx.quotedMessage).slice(0, 300);
+	return { quoted_id: ctx.stanzaId ?? null, quoted: q || (ctx.quotedMessage.audioMessage ? '🎤 voice note' : '…') };
+}
+
 const SKIP = ['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'pollUpdateMessage', 'keepInChatMessage', 'pinInChatMessage', 'encReactionMessage'];
 
 /**
  * A Baileys message as Agentum keeps it:
  * {id, chat, chat_kind, ts, from_me, sender, sender_name, kind, text, seconds?, voice?}
  */
-export function parseMessage(msg) {
-	const jid = msg?.key?.remoteJid;
+export function parseMessage(msg, lidToPn) {
+	const jid = preferPn(msg?.key?.remoteJid, msg?.key?.remoteJidAlt, lidToPn);
 	const chat_kind = chatKind(jid);
 	if (!chat_kind || !msg.key.id) return null;
 	const m = normalizeMessageContent(msg.message);
@@ -39,8 +65,9 @@ export function parseMessage(msg) {
 	const type = Object.keys(m).find((k) => k !== 'messageContextInfo');
 	if (!type || SKIP.includes(type)) return null;
 	const from_me = Boolean(msg.key.fromMe);
-	const sender = chat_kind === 'group' ? (msg.key.participant ?? msg.participant ?? null) : from_me ? null : jid;
-	const base = { id: msg.key.id, chat: jid, chat_kind, ts: seconds(msg.messageTimestamp), from_me, sender, sender_name: from_me ? null : (msg.pushName ?? null) };
+	const sender = chat_kind === 'group' ? preferPn(msg.key.participant ?? msg.participant ?? null, msg.key.participantAlt, lidToPn) : from_me ? null : jid;
+	const base = { id: msg.key.id, chat: jid, chat_kind, ts: seconds(msg.messageTimestamp), from_me, sender, sender_name: from_me ? null : (msg.pushName ?? null),
+		...(msg.verifiedBizName ? { business: true } : {}), ...quotedOf(m, type) };
 	const cap = (t) => (t ?? '').toString().slice(0, 8000);
 	switch (type) {
 		case 'conversation':
