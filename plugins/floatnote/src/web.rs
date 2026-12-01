@@ -4,8 +4,11 @@ use agentum_ui::prelude::*;
 pub struct Plugin;
 pub static WEB: Plugin = Plugin;
 
-/// Where CI publishes the newest desktop builds from main (fixed names; see .github/workflows/floatnote.yml).
-const RELEASE: &str = "https://github.com/MateoCerquetella/agentum/releases/download/floatnote-latest";
+/// The installer: it finds the newest floatnote-* release (CI publishes one per Floatnote change on
+/// main; see .github/workflows/floatnote.yml) and installs the right file from it.
+const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum/main/apps/floatnote/packaging/install.sh | sh";
+/// Every Floatnote build, newest first, with its files.
+const DOWNLOADS: &str = "https://github.com/MateoCerquetella/agentum/releases?q=floatnote&expanded=true";
 
 impl WebPlugin for Plugin {
     fn manifest(&self) -> &'static agentum_plugin::Manifest {
@@ -32,16 +35,13 @@ pub fn panel() -> AnyView {
 /// updates when run again), or the files themselves. This computer's system comes first.
 #[component]
 fn DesktopApp() -> impl IntoView {
-    let command = format!("curl -fsSL {RELEASE}/install.sh | sh");
+    let command = INSTALL;
     let os = agentum_ui::ui::device_os();
-    let downloads: [(&str, &str, &str); 3] = [
-        ("mac", "Mac (Apple Silicon or Intel)", "Agentum-Floatnote-macos-universal.dmg"),
-        ("linux", "Linux (AppImage)", "Agentum-Floatnote-linux-x86_64.AppImage"),
-        ("linux", "Arch Linux (pacman -U)", "agentum-floatnote-x86_64.pkg.tar.zst"),
-    ];
-    let mut ordered = downloads.to_vec();
-    ordered.sort_by_key(|d| d.0 != os);
-    let cmd2 = command.clone();
+    let file = match os {
+        "mac" => "Agentum-Floatnote-macos-universal.dmg",
+        "linux" => "the AppImage, or the .pkg.tar.zst on Arch",
+        _ => "the file for your system",
+    };
     view! {
         <div class="fn-install">
             <div class="fn-install-head">
@@ -55,17 +55,12 @@ fn DesktopApp() -> impl IntoView {
             <div class="fn-install-cmd">
                 <code>{command}</code>
                 <button type="button" class="btn" on:click=move |_| {
-                    if agentum_ui::ui::copy_text(&cmd2) { toast("Copied. Paste it in a terminal.") } else { toast_bad("Couldn't copy here: select the command instead.") }
+                    if agentum_ui::ui::copy_text(command) { toast("Copied. Paste it in a terminal.") } else { toast_bad("Couldn't copy here: select the command instead.") }
                 }><Icon name="copy" size=13/>"Copy"</button>
             </div>
-            <div class="small subdue">"Or download it:"</div>
-            <div class="fn-install-files">
-                {ordered.into_iter().map(|(sys, label, file)| view! {
-                    <a class=if sys == os { "fn-file mine" } else { "fn-file" } href=format!("{RELEASE}/{file}") rel="noopener">
-                        <Icon name="download" size=13/>{label}
-                    </a>
-                }).collect_view()}
-            </div>
+            <a class="fn-file" href=DOWNLOADS target="_blank" rel="noopener">
+                <Icon name="download" size=13/>"Or download it: the newest Floatnote build, "{file}
+            </a>
             <div class="small subdue">"Mac shortcut: Cmd+Shift+'. Linux: Ctrl+Shift+' (on Hyprland, bind agentum-floatnote-toggle)."</div>
         </div>
     }

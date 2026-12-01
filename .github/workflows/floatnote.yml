@@ -142,8 +142,9 @@ jobs:
           if-no-files-found: error
 
   publish:
-    # Each Floatnote change on main replaces the downloads of the floatnote-latest release under fixed
-    # names, so Agentum's links and install.sh always get the newest build. Not the repo's "Latest".
+    # Each Floatnote change on main becomes its own release, floatnote-<run number>, with its files
+    # under fixed names. The repo's releases are immutable (files can't be added once published), so
+    # gh creates each one whole. install.sh finds the newest floatnote-* release. Not the repo's "Latest".
     if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.handoff_fixture) }}
     needs: [bundle, aur]
     runs-on: ubuntu-24.04
@@ -157,11 +158,12 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: build
-      - name: Publish the downloads to floatnote-latest
+      - name: Publish this build as a release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          tag="floatnote-${GITHUB_RUN_NUMBER}"
           mkdir out
           cp build/floatnote-macos-universal/*.dmg out/Agentum-Floatnote-macos-universal.dmg
           cp build/floatnote-linux-x86_64/*.AppImage out/Agentum-Floatnote-linux-x86_64.AppImage
@@ -171,15 +173,12 @@ jobs:
           (cd out && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
           notes="Floatnote from ${GITHUB_SHA::8} on main.
 
-          Install or update on a Mac or Linux machine:
+          Install or update on a Mac or Linux machine (it always takes the newest Floatnote release):
 
-              curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/floatnote-latest/install.sh | sh"
-          if gh release view floatnote-latest >/dev/null 2>&1; then
-            gh release edit floatnote-latest --notes "$notes"
-          else
-            gh release create floatnote-latest --title "Floatnote (newest from main)" --notes "$notes" --target "$GITHUB_SHA" --prerelease --latest=false
-          fi
-          gh release upload floatnote-latest out/* --clobber
+              curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/apps/floatnote/packaging/install.sh | sh"
+          # With files, gh creates a draft, uploads them, then publishes: an immutable release, whole.
+          gh release create "$tag" out/* --title "Floatnote build ${GITHUB_RUN_NUMBER}" --notes "$notes" \
+            --target "$GITHUB_SHA" --prerelease --latest=false
 
   handoff-fixture:
     if: ${{ inputs.handoff_fixture }}

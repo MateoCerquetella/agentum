@@ -1,18 +1,29 @@
 #!/bin/sh
 # Install or update Agentum Floatnote on this Mac or Linux machine, from the newest build on main.
 #
-#   curl -fsSL https://github.com/MateoCerquetella/agentum/releases/download/floatnote-latest/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum/main/apps/floatnote/packaging/install.sh | sh
 #
 # Works from any shell (fish included: the pipe runs it in sh). Run it again to update.
+# It takes the newest floatnote-* release (CI publishes one per Floatnote change on main).
 # macOS: one universal app (Apple Silicon and Intel), installed to /Applications (or ~/Applications) and opens it.
 # Linux (x86_64): installs the AppImage, a launcher and the shortcut toggle to ~/.local/bin, and a
 # desktop entry that also opens agentum-floatnote:// links. Nothing needs sudo.
 set -eu
 
-BASE=${FLOATNOTE_BASE:-https://github.com/MateoCerquetella/agentum/releases/download/floatnote-latest}
+REPO=MateoCerquetella/agentum
 say() { printf '%s\n' "$*"; }
 die() { printf 'Floatnote install: %s\n' "$*" >&2; exit 1; }
 command -v curl >/dev/null 2>&1 || die "needs curl"
+
+# FLOATNOTE_BASE points at a folder of the files instead (for testing).
+if [ -z "${FLOATNOTE_BASE:-}" ]; then
+    tag=$(curl -fsSL "https://api.github.com/repos/$REPO/releases?per_page=50" |
+        grep -o '"tag_name": *"floatnote-[0-9][0-9]*"' | head -n 1 | sed 's/.*"\(floatnote-[0-9]*\)"/\1/') ||
+        die "couldn't reach GitHub to find the newest Floatnote"
+    [ -n "$tag" ] || die "no Floatnote release found on GitHub yet"
+    say "Floatnote $tag"
+fi
+BASE=${FLOATNOTE_BASE:-https://github.com/$REPO/releases/download/${tag:-}}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/floatnote.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT INT TERM
