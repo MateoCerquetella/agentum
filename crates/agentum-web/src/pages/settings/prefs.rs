@@ -7,6 +7,16 @@ use agentum_ui::prelude::*;
 #[component]
 pub fn Appearance() -> impl IntoView {
     let look = theme::look_signal();
+    let haptics = RwSignal::new(agentum_ui::store::get("agentum.haptics").as_deref() != Some("off"));
+    let set_haptics = move |on: bool| {
+        haptics.set(on);
+        agentum_ui::store::set("agentum.haptics", if on { "on" } else { "off" });
+        if let Some(w) = web_sys::window() {
+            if let Ok(f) = js_sys::Reflect::get(&w, &"agentumHaptics".into()).and_then(|f| wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(f)) {
+                let _ = f.call1(&w, &on.into());
+            }
+        }
+    };
     view! {
         <div class="col" style="gap:12px">
             <div class="set-looks" role="radiogroup" aria-label="Look">
@@ -24,7 +34,30 @@ pub fn Appearance() -> impl IntoView {
                 }).collect_view()}
             </div>
             <ModeSwitch labels=true/>
+            <div class="set-row">
+                <div class="set-label">"Haptics"<div class="small subdue">"A tick on taps, the thread strip and swipes. Saved on this device."</div></div>
+                <div class="set-ctl row">
+                    <label class="ag-switch" title=move || if haptics.get() { "On: click to turn off" } else { "Off: click to turn on" }>
+                        <input type="checkbox" role="switch" aria-label="Haptics" prop:checked=move || haptics.get() on:change=move |e| set_haptics(event_target_checked(&e))/>
+                        <span/>
+                    </label>
+                </div>
+            </div>
             <div class="small subdue">"Saved on this device, and a new device starts with it. Every page follows. System follows your device’s light or dark mode."</div>
+            <div class="col" style="gap:8px;margin-top:8px">
+                <span class="hi">"App icon"</span>
+                <div class="set-icons" role="radiogroup" aria-label="App icon colour">
+                    {theme::ICONS.iter().map(|&(k, name)| {
+                        let on = move || { look.track(); theme::icon() == k };
+                        view! {
+                            <button type="button" role="radio" title=name aria-label=name aria-checked=move || on().to_string() class=move || if on() { "set-icon on" } else { "set-icon" } on:click=move |_| theme::set_icon(k)>
+                                <img src=format!("/icons/{k}/icon-192.png") alt="" width="40" height="40"/>
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+                <div class="small subdue">"The tab’s icon and the installed app’s. A phone takes the new one the next time the app updates; on iPhone, add it to the Home Screen again."</div>
+            </div>
         </div>
     }
 }

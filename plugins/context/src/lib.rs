@@ -4,7 +4,7 @@ use agentum_plugin::{Group, Manifest};
 pub static MANIFEST: Manifest = Manifest {
     id: "context",
     name: "Context",
-    description: "How full the thread's context is, and compacting it.",
+    description: "A ring by Send: how full the thread's context is, and compacting it.",
     icon: "gauge",
     group: Group::Usage,
     default_on: true,

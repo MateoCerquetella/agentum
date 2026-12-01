@@ -39,12 +39,14 @@ async fn check() {
         return;
     }
     let latest = fresh[0].clone();
+    use agentum_ui::ui::{notice, Notice};
     if fresh.len() == 1 {
-        let text = format!("{}: {}", latest.who(), if latest.subject.is_empty() { "(no subject)" } else { &latest.subject });
+        let subject = if latest.subject.is_empty() { "(no subject)".to_string() } else { latest.subject.clone() };
         let id = format!("{}:{}", latest.account, latest.uid);
-        agentum_ui::ui::toast_action(text, move || navigate("mail", Where::Replace, &[("msg", &id), ("folder", "INBOX")]));
+        notice(Notice { status: "New email".into(), title: latest.who().to_string(), body: subject, icon: "mail", tone: "info" }, Some(Box::new(move || navigate("mail", Where::Replace, &[("msg", &id), ("folder", "INBOX")]))));
     } else {
-        agentum_ui::ui::toast_action(format!("{} new emails", fresh.len()), || navigate("mail", Where::Replace, &[]));
+        let who: Vec<String> = fresh.iter().take(3).map(|m| m.who().to_string()).collect();
+        notice(Notice { status: "New email".into(), title: format!("{} new emails", fresh.len()), body: format!("From {}", who.join(", ")), icon: "mail", tone: "info" }, Some(Box::new(|| navigate("mail", Where::Replace, &[]))));
     }
 }
 

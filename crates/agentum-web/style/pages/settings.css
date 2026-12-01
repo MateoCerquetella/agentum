@@ -26,3 +26,8 @@
 .set-lock svg { color: var(--primary); }
 .set-lock form { margin-top: 6px; }
 
+.set-icons { display: flex; flex-wrap: wrap; gap: 8px; }
+.set-icon { padding: 3px; border-radius: 13px; border: 2px solid transparent; background: none; line-height: 0; cursor: pointer; transition: transform .12s ease, border-color .12s ease; }
+.set-icon img { border-radius: 10px; display: block; }
+.set-icon:hover { transform: translateY(-1px); }
+.set-icon.on { border-color: var(--primary); }

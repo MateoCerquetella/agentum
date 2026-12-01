@@ -139,15 +139,49 @@ pub async fn sidebar(State(app): State<App>, Json(body): Json<Value>) -> R<Json<
     Ok(Json(json!({"ok": true, "order": order})))
 }
 
+/// The order you dragged the Agents sidebar's projects into ({order: [path, …]}; empty: by name),
+/// for every device.
+pub async fn project_order(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {
+    let order: Vec<String> = body.get("order").and_then(|o| o.as_array()).ok_or_else(|| bad("order must be a list of project folders"))?
+        .iter().filter_map(|p| p.as_str()).filter(|p| (1..=1024).contains(&p.len())).take(500).map(String::from).collect();
+    let mut st = app.db.kv_get("settings").await?.unwrap_or(json!({"env": {}, "ui": {}}));
+    if !st["ui"].is_object() { st["ui"] = json!({}); }
+    st["ui"]["project_order"] = json!(order);
+    app.db.kv_set("settings", &st).await?;
+    app.emit(json!({"kind": "settings"}));
+    Ok(Json(json!({"ok": true})))
+}
+
+/// A project's badge colour in the Agents sidebar ({path, color: "#RRGGBB"}; empty: automatic),
+/// for every device.
+pub async fn project_color(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {
+    let path = body["path"].as_str().filter(|p| (1..=1024).contains(&p.len())).ok_or_else(|| bad("path is the project's folder"))?;
+    let color = body["color"].as_str().unwrap_or("");
+    if !color.is_empty() && !(color.len() == 7 && color.starts_with('#') && color[1..].chars().all(|c| c.is_ascii_hexdigit())) {
+        return Err(bad("color is #RRGGBB, or empty for automatic"));
+    }
+    let mut st = app.db.kv_get("settings").await?.unwrap_or(json!({"env": {}, "ui": {}}));
+    if !st["ui"].is_object() { st["ui"] = json!({}); }
+    if !st["ui"]["project_colors"].is_object() { st["ui"]["project_colors"] = json!({}); }
+    let m = st["ui"]["project_colors"].as_object_mut().expect("an object");
+    if color.is_empty() { m.remove(path); } else { m.insert(path.to_string(), json!(color)); }
+    app.db.kv_set("settings", &st).await?;
+    app.emit(json!({"kind": "settings"}));
+    Ok(Json(json!({"ok": true})))
+}
+
 /// The look (Glance or Studio) and System / Light / Dark, for every device: a new browser starts
 /// in it. A device that picks again changes it everywhere.
 pub async fn look(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {
     // Glance, Studio, or a look a plugin adds (the web app only adopts ids it knows).
     let theme = body["theme"].as_str().filter(|t| (1..=32).contains(&t.len()) && t.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')).ok_or_else(|| bad("theme is a look's id, like glance or studio"))?;
     let mode = body["mode"].as_str().filter(|m| ["system", "light", "dark"].contains(m)).ok_or_else(|| bad("mode is system, light or dark"))?;
+    // The app icon's colour (web.rs serves it); an old page that doesn't send one keeps it.
+    let icon = body["icon"].as_str().filter(|c| crate::web::ICON_COLORS.contains(c));
     let mut st = app.db.kv_get("settings").await?.unwrap_or(json!({"env": {}, "ui": {}}));
     if !st["ui"].is_object() { st["ui"] = json!({}); }
-    st["ui"]["look"] = json!({"theme": theme, "mode": mode});
+    let icon = icon.map(str::to_string).or_else(|| st["ui"]["look"]["icon"].as_str().map(str::to_string)).unwrap_or_else(|| "teal".into());
+    st["ui"]["look"] = json!({"theme": theme, "mode": mode, "icon": icon});
     app.db.kv_set("settings", &st).await?;
     app.emit(json!({"kind": "settings"}));
     Ok(Json(json!({"ok": true})))

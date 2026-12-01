@@ -1,0 +1,17 @@
+{
+  "name": "agentum-wa",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agentum's WhatsApp link: one linked device (Baileys), read only, passing messages to the hub.",
+  "type": "module",
+  "main": "index.mjs",
+  "scripts": {
+    "start": "node index.mjs",
+    "test": "node --test"
+  },
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "baileys": "^6.7.18",
+    "pino": "^9.6.0"
+  }
+}

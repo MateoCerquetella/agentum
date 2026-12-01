@@ -27,7 +27,6 @@ static ALL: &[&dyn HubPlugin] = &[
         &agentum_plugin_terminal::HUB,
         &agentum_plugin_hover_cards::HUB,
         &agentum_plugin_timestamps::HUB,
-        &agentum_plugin_sticky_prompt::HUB,
         &agentum_plugin_nudger::HUB,
         &agentum_plugin_scheduled_send::HUB,
         &agentum_plugin_side_chat::HUB,
@@ -43,6 +42,7 @@ static ALL: &[&dyn HubPlugin] = &[
     &agentum_plugin_dockside::HUB,
     &agentum_plugin_floatnote::HUB,
     &agentum_plugin_secrets::HUB,
+    &agentum_plugin_board::HUB,
 ];
 
 pub fn all() -> &'static [&'static dyn HubPlugin] {
@@ -106,9 +106,18 @@ impl HubCtx for PluginCtx {
         self.app.code.publish(&format!("plugin:{}", self.m.id), &WsOut::Plugin { plugin: self.m.id.to_string(), payload });
     }
     async fn notify(&self, title: &str, body: &str, url: &str) {
-        let msg = json!({"title": title, "body": body, "url": url, "tag": format!("agentum-{}", self.m.id)});
-        crate::push::send_all(&self.app, msg.clone()).await;
-        self.app.emit(json!({"kind": "toast", "title": title, "body": body, "url": url}));
+        self.notify_as("info", "", title, body, url).await
+    }
+    async fn notify_as(&self, kind: &str, status: &str, title: &str, body: &str, url: &str) {
+        // A push has no colour: its status leads the body's first line.
+        let push_body = match (status.is_empty(), body.is_empty()) {
+            (true, _) => body.to_string(),
+            (false, true) => status.to_string(),
+            (false, false) => format!("{status}\n{body}"),
+        };
+        let msg = json!({"title": title, "body": push_body, "url": url, "tag": format!("agentum-{}:{url}", self.m.id)});
+        crate::push::send_all(&self.app, msg).await;
+        self.app.emit(json!({"kind": "toast", "title": title, "body": body, "url": url, "status": status, "tone": kind}));
     }
 }
 

@@ -15,8 +15,8 @@ pub fn SideSwitch(side: RwSignal<Side>, collapsed: RwSignal<bool>, on_set: Callb
     let ov = overview();
     let asks = move || ov.with(|o| o.as_ref().map(|o| o.threads.iter().filter(|t| !t.archived && t.attention == Attention::NeedsYou).count()).unwrap_or(0));
     view! {
-        <div class="side-switch" role="radiogroup" aria-label="Personal or coding">
-            {[(Side::Life, "Personal", "lock", "Your pages and private chats"), (Side::Work, "Coding", "bot", "Every coding thread on your machines")].into_iter().map(|(k, label, icon, title)| view! {
+        <div class="side-switch" role="radiogroup" aria-label="Personal or agents">
+            {[(Side::Life, "Personal", "lock", "Your pages and private chats"), (Side::Work, "Agents", "bot", "Every agent thread on your machines")].into_iter().map(|(k, label, icon, title)| view! {
                 <button role="radio" aria-checked=move || (side.get() == k).to_string() title=title on:click=move |_| on_set.run(k)>
                     <Icon name=icon size=16/>
                     <Show when=move || !collapsed.get()><span>{label}</span></Show>
@@ -71,11 +71,12 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
     };
     view! {
         <Show when=move || !collapsed.get()>
-            <div class="side-bot">
+            // (New private chat: the + beside Go to….)
+            <div class=move || if left.get() == "chat" || right.get().as_deref() == Some("chat") { "side-bot on" } else { "side-bot" }>
                 <button class="side-bot-main" title="The Secretary: your private chats, on your own model" on:click=move |_| navigate("chat", Where::Replace, &[])>
+                    <span class="side-bot-face"><Icon name="bot" size=20/></span>
                     <span class="side-bot-text"><b>"Secretary"</b><span class="truncate">"Private · on your model"</span></span>
                 </button>
-                <button class="icon-btn side-bot-plus" title="New private chat" on:click=move |_| navigate("chat", Where::Replace, &[("chat", "")])><Icon name="plus" size=16/></button>
             </div>
             <crate::pages::chat::side::PersonalChats/>
             <div class="nav-label side-pages">"Pages"</div>
@@ -290,7 +291,7 @@ pub fn UsageW() -> impl IntoView {
     }
 }
 
-/// Settings, the look, each account's limits (a meter opens its card) and their refresh, sign out.
+/// Each account's limits (a meter opens its card) and their refresh, then Settings and the look.
 #[component]
 pub fn SideFoot(collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl IntoView {
     let ov = overview();
@@ -365,10 +366,8 @@ pub fn SideFoot(collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl In
         shown.set(Some((agent, key, r.left().min(vw - 330.0).max(8.0), vh - r.top() + 8.0)));
     };
     view! {
+        // One line: each account's limits, then Settings and the look.
         <div class=move || if collapsed.get() { "dock-foot collapsed" } else { "dock-foot" }>
-            <button class=move || if settings_on.get() { "icon-btn on" } else { "icon-btn" } title="Settings" on:click=move |_| navigate("settings", Where::Replace, &[])><Icon name="settings" size=16/></button>
-            <ModeSwitch compact=true/>
-            <Show when=move || !collapsed.get()><span class="grow"/></Show>
             <Show when=move || !collapsed.get()>
                 <span class="dock-meters">
                     {move || meters().into_iter().map(|(agent, key, n, who, win, pct)| {
@@ -391,6 +390,9 @@ pub fn SideFoot(collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl In
                     <RefreshUsage size=14/>
                 </span>
             </Show>
+            <button class=move || if settings_on.get() { "icon-btn on" } else { "icon-btn" } title="Settings" aria-label="Settings"
+                on:click=move |_| navigate("settings", Where::Replace, &[])><Icon name="settings" size=16/></button>
+            <ModeSwitch compact=true/>
             {move || shown.get().map(|(agent, key, left, bottom)| view! {
                 <leptos::portal::Portal>
                     <div class="pick-pop ucard-pop" node_ref=card role="dialog" aria-label="Usage" style=format!("left:{left}px;bottom:{bottom}px")>

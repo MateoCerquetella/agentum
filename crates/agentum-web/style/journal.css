@@ -1,0 +1,19 @@
+/* Journal: a day, its standup, the entry your model wrote, meetings from Eardrop, your agents. */
+.jr { max-width: 880px; margin: 0 auto; padding: 18px 20px 60px; display: flex; flex-direction: column; gap: 14px; }
+.jr-bar { display: flex; align-items: center; gap: 8px; }
+.jr-bar h1 { font-size: 20px; margin: 0; color: var(--hi); font-weight: 600; text-transform: capitalize; }
+.jr-card { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+.jr-say { margin: 0; color: var(--hi); font-size: 15px; line-height: 1.45; }
+.jr-h { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--subdue); margin-bottom: 4px; }
+.jr-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; color: var(--text); font-size: 13.5px; line-height: 1.4; }
+.jr-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; }
+.jr-standup { border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); }
+.jr-by { margin-top: 2px; }
+.jr-meet { border-top: 1px solid var(--border); padding: 8px 0 2px; }
+.jr-meet:first-of-type { border-top: 0; }
+.jr-meet summary { display: flex; gap: 10px; align-items: baseline; cursor: pointer; list-style: none; }
+.jr-meet summary::-webkit-details-marker { display: none; }
+.jr-t { font-variant-numeric: tabular-nums; color: var(--subdue); font-size: 12.5px; min-width: 40px; }
+.jr-sum { white-space: pre-wrap; font: inherit; font-size: 13px; color: var(--text); background: var(--hl); border-radius: var(--radius); padding: 10px 12px; margin: 8px 0; }
+.jr-row { display: flex; align-items: center; gap: 10px; text-align: left; width: 100%; border: 0; background: transparent; padding: 7px 0; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); color: inherit; cursor: pointer; }
+.jr-row:hover .hi { color: var(--primary); }

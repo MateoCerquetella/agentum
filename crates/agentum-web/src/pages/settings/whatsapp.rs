@@ -1,0 +1,156 @@
+//! Settings → Integrations → WhatsApp: link it like WhatsApp Web (scan the QR code the hub draws),
+//! choose which chats count, voice notes on or off, unlink, or delete what was kept. Read only.
+use agentum_proto::api::WsOut;
+use agentum_ui::prelude::*;
+
+#[component]
+pub fn WhatsApp() -> impl IntoView {
+    let info = RwSignal::new(None::<Value>);
+    let busy = RwSignal::new(false);
+    let load = move || {
+        spawn_local(async move {
+            match api_get::<Value>("/whatsapp").await {
+                Ok(v) => {
+                    let _ = info.try_set(Some(v));
+                }
+                Err(e) => toast_bad(e.message),
+            }
+        })
+    };
+    load();
+    subscribe(&["app"]);
+    on_ws(move |m| {
+        if let WsOut::App { payload } = m {
+            if payload["kind"] == "whatsapp" {
+                load();
+            }
+        }
+    });
+    let act = move |path: &'static str, ask: Option<(&'static str, &'static str, &'static str)>| {
+        spawn_local(async move {
+            if let Some((t, b, ok)) = ask {
+                if !confirm(t.to_string(), b, ok, true).await {
+                    return;
+                }
+            }
+            busy.set(true);
+            match api_post::<Value>(path, &json!({})).await {
+                Ok(_) => load(),
+                Err(e) => toast_bad(e.message),
+            }
+            busy.set(false);
+        })
+    };
+    let save = move |patch: Value| {
+        spawn_local(async move {
+            match api::<Value>("/whatsapp/config", "PUT", Some(&patch)).await {
+                Ok(c) => info.update(|i| {
+                    if let Some(i) = i {
+                        i["config"] = c;
+                    }
+                }),
+                Err(e) => toast_bad(e.message),
+            }
+        })
+    };
+    let body = move || {
+        let Some(v) = info.get() else { return view! { <div class="muted small">"Loading…"</div> }.into_any() };
+        if v["token_set"] != true {
+            return view! { <div class="small muted">"Not installed on the hub yet: the WhatsApp service (agentum-wa) and AGENTUM_WA_TOKEN in the hub's env file."</div> }.into_any();
+        }
+        let state = v["state"].as_str().unwrap_or("").to_string();
+        if state == "pairing" {
+            return match v["qr_svg"].as_str().map(str::to_string) {
+                Some(svg) => view! {
+                    <div class="row" style="gap:16px;align-items:center;flex-wrap:wrap">
+                        <div class="wa-qr" inner_html=svg/>
+                        <div class="col small" style="gap:6px;max-width:320px">
+                            <b>"Scan with your phone"</b>
+                            <span>"WhatsApp → Settings → Linked devices → Link a device. The code changes every few seconds."</span>
+                            <button class="btn ghost small" disabled=move || busy.get() on:click=move |_| act("/whatsapp/logout", None)>"Cancel"</button>
+                        </div>
+                    </div>
+                }
+                .into_any(),
+                None => view! { <div class="small muted">"Getting a code from WhatsApp…"</div> }.into_any(),
+            };
+        }
+        if state != "open" && !v["me"].is_object() {
+            return view! {
+                <div class="row" style="gap:10px;align-items:center">
+                    <button class="btn primary" disabled=move || busy.get() on:click=move |_| act("/whatsapp/pair", None)><Icon name="link" size=13/>"Link WhatsApp"</button>
+                    {(state == "connecting").then(|| view! { <span class="small subdue">"Connecting…"</span> })}
+                </div>
+            }
+            .into_any();
+        }
+        let me = &v["me"];
+        let phone = me["id"].as_str().and_then(|i| i.split(['@', ':']).next()).map(|p| format!(" · +{p}")).unwrap_or_default();
+        let who = format!("{}{phone}", me["name"].as_str().unwrap_or("Linked"));
+        let last = v["last"].as_i64().map(|t| format!(" · last {} ago", ago(t))).unwrap_or_default();
+        let stats = format!("{} chats · {} messages{last}", v["chats"], v["messages"]);
+        let cfg = v["config"].clone();
+        let groups_mode = cfg["groups"].as_str().unwrap_or("dms").to_string();
+        let picked: Vec<String> = cfg["picked"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let groups = v["groups"].as_array().cloned().unwrap_or_default();
+        let voice = cfg["voice"] != false;
+        view! {
+            <div class="row" style="gap:8px;align-items:center">
+                <span class="ag-dot" style=if state == "open" { "background:var(--positive)" } else { "background:var(--warm)" }/>
+                <b class="grow">{who}</b>
+                <span class="small subdue">{if state == "open" { stats } else { format!("{state} · {stats}") }}</span>
+            </div>
+            <div class="col" style="gap:6px">
+                <div class="small subdue">"Which chats count"</div>
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                    {[("dms", "People only"), ("pick", "People + groups I pick"), ("all", "Everything")].into_iter().map(|(k, label)| {
+                        let on = groups_mode == k;
+                        view! { <button class=if on { "chip on" } else { "chip" } on:click=move |_| save(json!({"groups": k}))>{label}</button> }
+                    }).collect_view()}
+                </div>
+                {(groups_mode == "pick").then(|| {
+                    let picked = picked.clone();
+                    view! {
+                        <div class="wa-groups">
+                            {if groups.is_empty() { view! { <span class="small muted">"Your groups appear here once WhatsApp has sent them."</span> }.into_any() } else {
+                                groups.iter().map(|g| {
+                                    let id = g["id"].as_str().unwrap_or("").to_string();
+                                    let on = picked.contains(&id);
+                                    let all = picked.clone();
+                                    view! {
+                                        <label class="row small" style="gap:6px">
+                                            <input type="checkbox" prop:checked=on on:change=move |_| {
+                                                let mut p = all.clone();
+                                                if on { p.retain(|x| x != &id) } else { p.push(id.clone()) }
+                                                save(json!({"picked": p}))
+                                            }/>
+                                            {g["name"].as_str().unwrap_or("").to_string()}
+                                        </label>
+                                    }
+                                }).collect_view().into_any()
+                            }}
+                        </div>
+                    }
+                })}
+                <label class="row small" style="gap:6px">
+                    <input type="checkbox" prop:checked=voice on:change=move |_| save(json!({"voice": !voice}))/>
+                    "Write out voice notes (your speech server, Settings → Voice)"
+                </label>
+            </div>
+            <div class="row" style="gap:8px">
+                <button class="btn ghost small danger" disabled=move || busy.get()
+                    on:click=move |_| act("/whatsapp/logout", Some(("Unlink WhatsApp?", "Agentum stops reading new messages. What it kept stays until you delete it.", "Unlink")))>"Unlink"</button>
+                <button class="btn ghost small danger" disabled=move || busy.get()
+                    on:click=move |_| act("/whatsapp/delete", Some(("Delete what Agentum kept from WhatsApp?", "Every chat and message here goes. WhatsApp itself isn't touched.", "Delete")))>"Delete kept messages"</button>
+            </div>
+        }
+        .into_any()
+    };
+    view! {
+        <div class="card col" style="padding:14px;gap:10px">
+            <div class="row"><Icon name="send" size=15/><b class="grow">"WhatsApp"</b><span class="small subdue">"read only"</span></div>
+            <div class="small muted">"Linked like WhatsApp Web. Agentum keeps your chats on this hub for your own model: who is waiting on you (Today), the Secretary, the Journal, voice notes as text. It never sends a message, marks a chat read or shows you online. It's an unofficial link, so WhatsApp may break it."</div>
+            {body}
+        </div>
+    }
+}

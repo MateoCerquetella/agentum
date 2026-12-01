@@ -4,7 +4,8 @@
 //! it wakes early if it works or asks) and **settle** (archive; shown for a day). Side chats sit
 //! under their thread. Drag a card (or New thread) to a half to open it there; ⌘-click opens it on the right.
 use crate::code::store::{self, overview};
-use crate::code::{agent_icon, patch_thread, tomorrow_9};
+use crate::code::{patch_thread, tomorrow_9};
+use agentum_ui::marks::AgentMark;
 use agentum_proto::api::{PatchThread, ThreadSummary};
 use agentum_proto::{Attention, ThreadState};
 use agentum_ui::nav::Where;
@@ -14,7 +15,7 @@ fn project_name(path: &str) -> String {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_string()
 }
 
-fn snoozed(t: &ThreadSummary, now: i64) -> bool {
+pub(crate) fn snoozed(t: &ThreadSummary, now: i64) -> bool {
     !t.archived && t.snoozed_until.is_some_and(|u| u > now)
 }
 
@@ -31,16 +32,16 @@ pub fn group(all: &[ThreadSummary], now: i64, q: &str) -> Groups {
     let hit = |t: &ThreadSummary| q.is_empty() || t.title.to_lowercase().contains(&q) || t.project.to_lowercase().contains(&q) || t.branch.as_deref().unwrap_or("").to_lowercase().contains(&q);
     let open: Vec<&ThreadSummary> = all.iter().filter(|t| !t.archived && !snoozed(t, now)).collect();
     let roots: Vec<&ThreadSummary> = open.iter().copied().filter(|t| t.parent.is_none() || !open.iter().any(|p| Some(&p.id) == t.parent.as_ref())).collect();
+    // Projects by name; once you've dragged them, in your order (the ones you haven't placed yet
+    // after, by name).
     let mut projects: Vec<String> = vec![];
-    let mut newest: Vec<(String, i64)> = vec![];
     for t in &roots {
-        match newest.iter_mut().find(|(p, _)| *p == t.project) {
-            Some(x) => x.1 = x.1.max(t.created_at),
-            None => newest.push((t.project.clone(), t.created_at)),
+        if !projects.contains(&t.project) {
+            projects.push(t.project.clone());
         }
     }
-    newest.sort_by(|a, b| b.1.cmp(&a.1));
-    projects.extend(newest.into_iter().map(|(p, _)| p));
+    let saved: Vec<String> = ORDER.with(|o| o.get());
+    projects.sort_by_cached_key(|p| (saved.iter().position(|s| s == p).unwrap_or(usize::MAX), project_name(p).to_lowercase(), p.clone()));
     let mut out = vec![];
     for p in projects {
         let mut fam: Vec<(ThreadSummary, Vec<ThreadSummary>)> = roots
@@ -77,28 +78,258 @@ fn needs_you(t: &ThreadSummary) -> bool {
     t.attention == Attention::NeedsYou
 }
 
-/// The glyph before a title: working (spins), needs you (filled), unread (a ring), else the agent.
+/// Dockside's working spinner. The list is rebuilt on every thread update (and on a click), so a
+/// plain CSS spin restarted at 0° each time and looked stuck or jumped. Once the span is in the
+/// page its animation is pinned to the page timeline's origin, so every spinner shares one phase
+/// and a rebuilt one carries on exactly where the old one was.
 #[component]
-fn Glyph(t: ThreadSummary) -> impl IntoView {
-    if needs_you(&t) {
-        let failed = t.state == ThreadState::Error;
-        view! { <span class=if failed { "dk-g dk-g-fail" } else { "dk-g dk-g-ask" } title=if failed { "Stopped with an error" } else { "Needs you" }/> }.into_any()
-    } else if working(&t) {
-        view! { <span class="dk-g dk-g-work" title="Working"/> }.into_any()
-    } else if t.unread {
-        view! { <span class="dk-g dk-g-unread" title="Unread"/> }.into_any()
+fn Spinner(#[prop(into)] class: String, size: u32) -> impl IntoView {
+    view! { <span node_ref=pinned() class=class title=Mark::Working.label()><Icon name="loading" size=size/></span> }
+}
+
+/// A span whose looping animation is pinned to the page timeline once it is in the page: after the
+/// list's rebuild is attached (a microtask, so before it paints), once more a frame later if not.
+fn pinned() -> NodeRef<leptos::html::Span> {
+    let el = NodeRef::<leptos::html::Span>::new();
+    el.on_load(|el| {
+        let el: web_sys::Element = el.into();
+        spawn_local(async move {
+            if !pin_to_timeline(&el) {
+                request_animation_frame(move || {
+                    pin_to_timeline(&el);
+                });
+            }
+        })
+    });
+    el
+}
+
+thread_local! {
+    /// Threads whose unread tick has already popped in (the list rebuilds on every update).
+    static POPPED: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+}
+
+/// Whether the unread tick should pop now: only the first time a thread is drawn unread, and again
+/// only after it has been read.
+fn first_unread(id: &str, unread: bool) -> bool {
+    POPPED.with(|p| {
+        let mut p = p.borrow_mut();
+        if unread {
+            p.insert(id.to_string())
+        } else {
+            p.remove(id);
+            false
+        }
+    })
+}
+
+/// Whether it found an animation to pin.
+fn pin_to_timeline(el: &web_sys::Element) -> bool {
+    use js_sys::{Array, Function, Reflect};
+    use wasm_bindgen::{JsCast, JsValue};
+    let Some(get) = Reflect::get(el, &"getAnimations".into()).ok().and_then(|f| f.dyn_into::<Function>().ok()) else { return true };
+    let Some(list) = get.call0(el).ok().and_then(|l| l.dyn_into::<Array>().ok()) else { return true };
+    for a in list.iter() {
+        let _ = Reflect::set(&a, &"startTime".into(), &JsValue::from_f64(0.0));
+    }
+    list.length() > 0
+}
+
+/// Dockside's status for a thread family, most urgent first.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    Failed,
+    NeedsYou,
+    Working,
+    Unread,
+    Inactive,
+    Stale,
+}
+
+const STALE_MS: i64 = 7 * 24 * 3600 * 1000;
+
+fn mark_of(ts: &[&ThreadSummary], now: i64) -> Mark {
+    if ts.iter().any(|t| needs_you(t) && t.state == ThreadState::Error) {
+        Mark::Failed
+    } else if ts.iter().any(|t| needs_you(t)) {
+        Mark::NeedsYou
+    } else if ts.iter().any(|t| working(t)) {
+        Mark::Working
+    } else if ts.iter().any(|t| t.unread) {
+        Mark::Unread
+    } else if now - ts.iter().map(|t| t.updated_at).max().unwrap_or(now) >= STALE_MS {
+        Mark::Stale
     } else {
-        view! { <span class="dk-g dk-g-agent"><Icon name=agent_icon(t.agent) size=12/></span> }.into_any()
+        Mark::Inactive
     }
 }
 
-fn status_label(t: &ThreadSummary) -> String {
-    if needs_you(t) {
-        if t.state == ThreadState::Error { "Failed".into() } else { "Needs you".into() }
-    } else if working(t) {
-        "Working".into()
-    } else {
-        ago_ms(t.updated_at)
+impl Mark {
+    fn label(self) -> &'static str {
+        match self {
+            Mark::Failed => "Failed: work stopped with an error and may need attention.",
+            Mark::NeedsYou => "Needs you: waiting for your response before work can continue.",
+            Mark::Working => "Working: work is actively running in this thread.",
+            Mark::Unread => "Unread: this thread has activity you have not read.",
+            Mark::Inactive => "Inactive: no work is currently active.",
+            Mark::Stale => "Stale: no activity for seven days or more.",
+        }
+    }
+    fn receded(self) -> bool {
+        matches!(self, Mark::Inactive | Mark::Stale)
+    }
+}
+
+/// Dockside's status mark: the spinner, a filled circle with a cut-out (!, x or a tick), or a
+/// clock/hourglass for a quiet thread. `dot` draws a quiet child as Dockside does, a faint dot.
+#[component]
+fn StatusMark(mark: Mark, #[prop(into)] id: String, #[prop(optional)] dot: bool) -> impl IntoView {
+    let title = mark.label();
+    let pop = first_unread(&id, mark == Mark::Unread);
+    let filled = |kind: &'static str, cut: &'static str| {
+        let id = format!("dk-cut-{kind}");
+        // The pulses (needs you, failed) keep one phase across rebuilds; the tick pops only once.
+        let el = if kind == "unread" { NodeRef::new() } else { pinned() };
+        view! {
+            <span node_ref=el class=format!("dk-mark dk-mark-{kind}{}", if pop { " pop" } else { "" }) title=title>
+                <svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true">
+                    <mask id=id.clone()><rect width="20" height="20" fill="white"/><path d=cut fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></mask>
+                    <circle cx="10" cy="10" r="8.5" fill="currentColor" mask=format!("url(#{id})")/>
+                </svg>
+            </span>
+        }
+        .into_any()
+    };
+    match mark {
+        Mark::Working => view! { <Spinner class="dk-mark dk-mark-working" size=16/> }.into_any(),
+        Mark::Failed => filled("failed", "m7 7 6 6m0-6-6 6"),
+        Mark::NeedsYou => filled("needs-you", "M10 5.5v5M10 14h0"),
+        Mark::Unread => filled("unread", "m6.3 10 2.4 2.5 5-5"),
+        Mark::Inactive if dot => view! { <span class="dk-mark" title=title><i class="dk-mark-dot"/></span> }.into_any(),
+        Mark::Inactive => view! { <span class="dk-mark dk-mark-inactive" title=title><Icon name="clock" size=14/></span> }.into_any(),
+        Mark::Stale => view! { <span class="dk-mark dk-mark-stale" title=title><Icon name="hourglass" size=14/></span> }.into_any(),
+    }
+}
+
+/// Project badge colours, with the text colour that reads best on each.
+const PALETTE: [(&str, &str); 14] = [
+    ("#2563EB", "#FFFFFF"), ("#7C3AED", "#FFFFFF"), ("#C026D3", "#FFFFFF"), ("#DB2777", "#FFFFFF"),
+    ("#DC2626", "#FFFFFF"), ("#EA580C", "#000000"), ("#CA8A04", "#000000"), ("#16A34A", "#000000"),
+    ("#059669", "#000000"), ("#0891B2", "#000000"), ("#0284C7", "#000000"), ("#4F46E5", "#FFFFFF"),
+    ("#475569", "#FFFFFF"), ("#E5E7EB", "#000000"),
+];
+
+thread_local! {
+    /// The colours picked per project path (hub settings ui.project_colors).
+    static PICKED: RwSignal<Value> = agentum_ui::global(Value::Null);
+}
+thread_local! {
+    /// Your order of the projects (hub settings ui.project_order); empty: by name.
+    static ORDER: RwSignal<Vec<String>> = agentum_ui::global(vec![]);
+    /// The project being dragged, and where it would land: (over, before it).
+    static DRAG: RwSignal<Option<String>> = agentum_ui::global(None);
+    static OVER: RwSignal<Option<(String, bool)>> = agentum_ui::global(None);
+}
+
+/// app.rs hands over the hub's settings.
+pub fn set_project_colors(v: &Value) {
+    PICKED.with(|p| p.set(v.clone()));
+}
+pub fn set_project_order(v: &Value) {
+    let order: Vec<String> = v.as_array().into_iter().flatten().filter_map(|p| p.as_str().map(str::to_string)).collect();
+    ORDER.with(|o| if o.get_untracked() != order { o.set(order) });
+}
+
+fn save_order(order: Vec<String>) {
+    ORDER.with(|o| o.set(order.clone()));
+    spawn_local(async move {
+        if let Err(e) = api_put::<Value>("/settings/project-order", &json!({ "order": order })).await {
+            toast_bad(e.message);
+        }
+    });
+}
+
+/// Drop `moved` before or after `target` in the order shown now (`shown`).
+fn move_project(shown: &[String], moved: &str, target: &str, before: bool) {
+    if moved == target {
+        return;
+    }
+    let mut v: Vec<String> = shown.iter().filter(|p| *p != moved).cloned().collect();
+    let Some(i) = v.iter().position(|p| p == target) else { return };
+    v.insert(if before { i } else { i + 1 }, moved.to_string());
+    // Projects hidden now (no open thread) keep their place after the ones shown.
+    let rest: Vec<String> = ORDER.with(|o| o.get_untracked()).into_iter().filter(|p| !v.contains(p)).collect();
+    v.extend(rest);
+    save_order(v);
+}
+
+/// The project's badge colours: the one you picked, else Dockside's automatic one (FNV-1a of the
+/// path; the first 12).
+fn badge_colors(project: &str) -> (&'static str, &'static str) {
+    let picked = PICKED.with(|p| p.with(|v| v[project].as_str().and_then(|c| PALETTE.iter().find(|x| x.0.eq_ignore_ascii_case(c)).copied())));
+    if let Some(c) = picked {
+        return c;
+    }
+    let mut h: u32 = 0x811c9dc5;
+    for c in project.encode_utf16() {
+        h ^= c as u32;
+        h = h.wrapping_mul(0x01000193);
+    }
+    PALETTE[h as usize % 12]
+}
+
+fn pick_color(path: String, color: &str) {
+    let body = json!({"path": path, "color": color});
+    // Shown at once; the hub tells every page (settings event).
+    PICKED.with(|p| p.update(|v| {
+        if !v.is_object() {
+            *v = json!({});
+        }
+        if color.is_empty() { v.as_object_mut().map(|o| o.remove(&path)); } else { v[&path] = json!(color); }
+    }));
+    spawn_local(async move {
+        if let Err(e) = api_put::<Value>("/settings/project-color", &body).await {
+            toast_bad(e.message);
+        }
+    });
+}
+
+/// The badge: click it for the colours.
+#[component]
+fn Badge(path: String, letter: String) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let p = path.clone();
+    let style = move || { PICKED.with(|s| s.track()); let (bg, fg) = badge_colors(&p); format!("background:{bg};color:{fg}") };
+    let root = NodeRef::<leptos::html::Span>::new();
+    agentum_ui::on_window(leptos::ev::mousedown, move |e| {
+        use wasm_bindgen::JsCast;
+        let inside = match (root.get_untracked(), e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok())) {
+            (Some(r), Some(t)) => r.contains(Some(&t)),
+            _ => false,
+        };
+        if !inside && open.get_untracked() {
+            open.set(false);
+        }
+    });
+    view! {
+        <span class="dk-badge" node_ref=root>
+            <button type="button" class="dk-init" style=style title="Project colour" aria-label="Project colour" aria-expanded=move || open.get().to_string()
+                on:click=move |e| { e.stop_propagation(); open.update(|o| *o = !*o) }>{letter}</button>
+            <Show when=move || open.get()>
+                <div class="dk-colors pk-pop" role="menu">
+                    {PALETTE.iter().map(|&(bg, _)| {
+                        let path = path.clone();
+                        let p2 = path.clone();
+                        let on = move || PICKED.with(|s| s.with(|v| v[&p2].as_str().is_some_and(|c| c.eq_ignore_ascii_case(bg))));
+                        view! {
+                            <button type="button" class=move || if on() { "dk-sw on" } else { "dk-sw" } style=format!("background:{bg}") title=bg
+                                on:click=move |_| { pick_color(path.clone(), bg); open.set(false) }/>
+                        }
+                    }).collect_view()}
+                    <button type="button" class="dk-sw-auto" on:click={ let path = path.clone(); move |_| { pick_color(path.clone(), ""); open.set(false) } }>"Automatic"</button>
+                </div>
+            </Show>
+        </span>
     }
 }
 
@@ -138,6 +369,22 @@ fn open_thread(e: &leptos::ev::MouseEvent, id: &str) {
     navigate("code", if e.meta_key() || e.ctrl_key() || e.alt_key() { Where::Right } else { Where::Replace }, &[("thread", id)]);
 }
 
+/// The row link under a pointer event, and its thread.
+fn hit_thread(e: &leptos::ev::PointerEvent) -> Option<String> {
+    use wasm_bindgen::JsCast;
+    e.target()?.dyn_into::<web_sys::Element>().ok()?.closest("a.dk-hit[data-thread]").ok()??.get_attribute("data-thread")
+}
+
+/// A row's link only handles the keyboard (Enter). A mouse click on a row is caught by the list
+/// itself in pointerdown/pointerup: the list redraws on every thread update, so a working row is
+/// often replaced between press and release and the browser drops the click.
+fn row_click(e: leptos::ev::MouseEvent, id: &str) {
+    e.prevent_default();
+    if e.detail() == 0 {
+        open_thread(&e, id)
+    }
+}
+
 /// One root thread (two lines) and its side chats.
 #[component]
 fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Option<String>>, on_r: Signal<Option<String>>) -> impl IntoView {
@@ -162,32 +409,47 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Option<String>>, 
     let t_menu = t.clone();
     let has_kids = !kids.is_empty();
     let kids_open = RwSignal::new(true);
+    let n_kids = kids.len();
+    let mark = mark_of(&std::iter::once(&t).chain(kids.iter()).collect::<Vec<_>>(), agentum_ui::fmt::now_ms());
+    let agent = t.agent;
     view! {
         <li class="dk-li">
-            <div class=move || format!("dk-card{}{}", if is_on.get() { " on" } else { "" }, if t.unread || needs_you(&t) { " unread" } else { "" })
+            <div class=move || format!("dk-card{}{}{}", if is_on.get() { " on" } else { "" }, if t.unread { " unread" } else { "" }, if mark.receded() { " receded" } else { "" })
                 draggable="true"
                 on:dragstart=move |e| agentum_ui::dnd::start(&e, "code", &[("thread", &id_drag)])
                 on:contextmenu=move |e| context_menu(&e, menu_for(&t_menu))
                 on:mouseenter=move |_| timer.set_value(Some(gloo_timers::callback::Timeout::new(500, move || { let _ = hover.try_set(true); })))
                 on:mouseleave=move |_| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); }>
-                <a class="dk-hit" href=format!("/code?thread={}", id_click) aria-label=title.clone() draggable="false"
-                    on:click=move |e: leptos::ev::MouseEvent| { if e.button() == 0 { e.prevent_default(); open_thread(&e, &id_click) } }/>
-                <Glyph t=t.clone()/>
+                <a class="dk-hit" href=format!("/code?thread={}", id_click) data-thread=id_click.clone() aria-label=title.clone() draggable="false"
+                    on:click=move |e: leptos::ev::MouseEvent| row_click(e, &id_click)/>
                 <div class="dk-body">
                     <div class="dk-l1">
                         <span class="dk-title">{title.clone()}</span>
                         {t.pinned.then(|| view! { <Icon name="pin" size=11 class="dk-pin"/> })}
                     </div>
-                    <div class="dk-l2">{meta}{badges}{has_kids.then(|| view! { <span class="dk-kidsn" title="Side chats">{kids.len()}</span> })}</div>
+                    <div class="dk-l2">{meta}{badges}</div>
                 </div>
                 <div class="dk-right">
-                    <span class=if can_park { "dk-status can-park" } else { "dk-status" }>{status_label(&t)}</span>
+                    <div class="dk-r1">
+                    <span class=if can_park { "dk-status can-park" } else { "dk-status" }>{ago_ms(t.updated_at)}</span>
                     {can_park.then(|| view! {
                         <span class="dk-park">
                             <button class="icon-btn" title="Snooze until tomorrow 09:00" on:click=move |_| patch_thread(&id_snooze, PatchThread { snoozed_until: Some(Some(tomorrow_9())), ..Default::default() })><Icon name="alarm" size=13/></button>
                             <button class="icon-btn" title="Settle (done; archived, shown for a day)" on:click=move |_| patch_thread(&id_settle, PatchThread { archived: Some(true), ..Default::default() })><Icon name="check" size=13/></button>
                         </span>
                     })}
+                    </div>
+                    <div class="dk-r2">
+                        {has_kids.then(|| view! {
+                            <button class="dk-kids-btn" aria-expanded=move || kids_open.get().to_string() title=move || if kids_open.get() { format!("Hide {n_kids} side chats") } else { format!("Show {n_kids} side chats") }
+                                on:click=move |_| kids_open.update(|o| *o = !*o)>
+                                <Icon name="chevron" size=12 class=Signal::derive(move || if kids_open.get() { "dk-chev open".to_string() } else { "dk-chev".to_string() })/>
+                                <span>{n_kids}</span>
+                            </button>
+                        })}
+                        <span class=format!("dk-agent um-{}", agent.id())><AgentMark agent=agent size=13/></span>
+                        <StatusMark mark=mark id=id.clone()/>
+                    </div>
                 </div>
                 {move || hover.get().then(|| {
                     let views = crate::plugins::thread_hover(&t_hover);
@@ -221,11 +483,12 @@ fn Slim(t: ThreadSummary, on: Signal<Option<String>>, on_r: Signal<Option<String
         <li class=move || if is_on.get() { "dk-slim on" } else { "dk-slim" } draggable="true"
             on:dragstart=move |e| agentum_ui::dnd::start(&e, "code", &[("thread", &id_d)])
             on:contextmenu=move |e| context_menu(&e, menu_for(&t_menu))>
-            <a class="dk-hit" href=format!("/code?thread={}", id_c) draggable="false"
-                on:click=move |e: leptos::ev::MouseEvent| { if e.button() == 0 { e.prevent_default(); open_thread(&e, &id_c) } }/>
-            <Glyph t=t.clone()/>
+            <a class="dk-hit" href=format!("/code?thread={}", id_c) data-thread=id_c.clone() draggable="false"
+                on:click=move |e: leptos::ev::MouseEvent| row_click(e, &id_c)/>
+            <span class=format!("dk-agent um-{}", t.agent.id())><AgentMark agent=t.agent size=13/></span>
             <span class="dk-title">{if t.title.is_empty() { "New thread".to_string() } else { t.title.clone() }}</span>
             <span class="dk-status">{when}</span>
+            <StatusMark mark=mark_of(&[&t], agentum_ui::fmt::now_ms()) id=id.clone() dot=true/>
             {restore.map(|r| view! {
                 <button class="icon-btn dk-restore" title=if r == "snooze" { "Wake it now" } else { "Unsettle" }
                     on:click=move |_| patch_thread(&id_r, if r == "snooze" { PatchThread { snoozed_until: Some(None), ..Default::default() } } else { PatchThread { archived: Some(false), ..Default::default() } })>
@@ -237,12 +500,65 @@ fn Slim(t: ThreadSummary, on: Signal<Option<String>>, on_r: Signal<Option<String
 }
 
 #[component]
-fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Signal<Option<String>>, on_r: Signal<Option<String>>, force: bool) -> impl IntoView {
+fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Signal<Option<String>>, on_r: Signal<Option<String>>, force: bool, shown: Vec<String>) -> impl IntoView {
+    // Drag the header to move the project; it lands before or after the one under the pointer.
+    let drag_class = {
+        let p = path.clone();
+        move || {
+            let dragging = DRAG.with(|d| d.with(|d| d.as_deref() == Some(p.as_str())));
+            let over = OVER.with(|o| o.with(|o| o.as_ref().filter(|(x, _)| *x == p).map(|(_, before)| *before)));
+            format!("dk-proj{}{}", if dragging { " dragging" } else { "" }, match over { Some(true) => " drop-before", Some(false) => " drop-after", None => "" })
+        }
+    };
+    let on_dragstart = {
+        let p = path.clone();
+        move |e: web_sys::DragEvent| {
+            if let Some(dt) = e.data_transfer() {
+                let _ = dt.set_data("text/x-agentum-project", &p);
+                dt.set_effect_allowed("move");
+            }
+            DRAG.with(|d| d.set(Some(p.clone())));
+        }
+    };
+    let on_dragover = {
+        let p = path.clone();
+        move |e: web_sys::DragEvent| {
+            let Some(moved) = DRAG.with(|d| d.get_untracked()) else { return };
+            e.prevent_default();
+            if moved == p {
+                OVER.with(|o| o.set(None));
+                return;
+            }
+            use wasm_bindgen::JsCast;
+            let before = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).map(|el| {
+                let r = el.get_bounding_client_rect();
+                (e.client_y() as f64) < r.top() + r.height().min(60.0) / 2.0
+            }).unwrap_or(true);
+            let now = Some((p.clone(), before));
+            OVER.with(|o| if o.get_untracked() != now { o.set(now) });
+        }
+    };
+    let on_drop = {
+        let p = path.clone();
+        move |e: web_sys::DragEvent| {
+            let Some(moved) = DRAG.with(|d| d.get_untracked()) else { return };
+            e.prevent_default();
+            let before = OVER.with(|o| o.get_untracked()).filter(|(x, _)| *x == p).map(|(_, b)| b).unwrap_or(true);
+            move_project(&shown, &moved, &p, before);
+            DRAG.with(|d| d.set(None));
+            OVER.with(|o| o.set(None));
+        }
+    };
+    let on_dragend = move |_| {
+        DRAG.with(|d| d.set(None));
+        OVER.with(|o| o.set(None));
+    };
+    let on_menu = move |e: web_sys::MouseEvent| {
+        agentum_ui::picker::context_menu(&e, vec![agentum_ui::nav::PaneAction::new("refresh", "Sort projects by name", || save_order(vec![]))]);
+    };
     let key = format!("agentum.dk.fold.{path}");
     let open = RwSignal::new(agentum_ui::store::get(&key).as_deref() != Some("1"));
     let name = project_name(&path);
-    let all: Vec<&ThreadSummary> = fam.iter().flat_map(|(r, k)| std::iter::once(r).chain(k.iter())).collect();
-    let (asks, work, unread) = (all.iter().any(|t| needs_you(t)), all.iter().any(|t| working(t)), all.iter().any(|t| t.unread));
     let n = fam.len();
     let machine = fam.first().map(|(r, _)| r.machine.clone()).unwrap_or_default();
     // A thread started with No project works in its machine's home folder.
@@ -251,18 +567,13 @@ fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Sign
     let (p2, m2) = (path.clone(), machine.clone());
     let letter = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "•".into());
     view! {
-        <section class="dk-proj">
-            <div class="dk-proj-h">
+        <section class=drag_class on:dragover=on_dragover on:drop=on_drop>
+            <div class="dk-proj-h" draggable="true" on:dragstart=on_dragstart on:dragend=on_dragend on:contextmenu=on_menu>
+                <Badge path=path.clone() letter=letter/>
                 <button class="dk-proj-btn" aria-expanded=move || open.get().to_string() title=path.clone()
                     on:click=move |_| { open.update(|o| *o = !*o); agentum_ui::store::set(&key, if open.get_untracked() { "" } else { "1" }) }>
-                    <span class="dk-init">{letter}</span>
                     <span class="dk-proj-name">{name.clone()}</span>
                     <span class="dk-count">{n}</span>
-                    <span class="dk-dots">
-                        {asks.then(|| view! { <span class="dk-dot ask"/> })}
-                        {work.then(|| view! { <span class="dk-dot work"/> })}
-                        {unread.then(|| view! { <span class="dk-dot unread"/> })}
-                    </span>
                     <Icon name="chevron" size=12 class=Signal::derive(move || if open.get() || force { "dk-chev open".to_string() } else { "dk-chev".to_string() })/>
                 </button>
                 <button class="icon-btn dk-proj-new" title=format!("New thread in {name} · drag to a side of the window") draggable="true"
@@ -337,6 +648,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
             }
         }
     });
+    let press = StoredValue::new(None::<(String, i32, i32)>);
     let on = Signal::derive(move || l_thread.get());
     let on_r = Signal::derive(move || r_thread.get());
     let dock_on = move || crate::plugins::is_on("dockside");
@@ -358,7 +670,10 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
             let g = group(&o.threads, now.get(), &q);
             let total = g.projects.len() + g.snoozed.len() + g.settled.len();
             view! {
-                {g.projects.into_iter().map(|(p, fam)| view! { <Project path=p fam=fam on=on on_r=on_r force=searching/> }).collect_view()}
+                {{
+                    let shown: Vec<String> = g.projects.iter().map(|(p, _)| p.clone()).collect();
+                    g.projects.into_iter().map(|(p, fam)| view! { <Project path=p fam=fam on=on on_r=on_r force=searching shown=shown.clone()/> }).collect_view()
+                }}
                 <Shelf label="Snoozed" items=g.snoozed on=on on_r=on_r restore="snooze"/>
                 <Shelf label="Settled" items=g.settled on=on on_r=on_r restore="settle"/>
                 {(total == 0).then(|| view! { <p class="dk-empty">{if searching { "No threads found." } else { "No threads yet." }}</p> })}
@@ -367,17 +682,9 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
         })
     };
     view! {
-        <Show when=move || !collapsed.get() fallback=move || view! {
-            <button class="nav" title="New thread · drag to a side of the window" draggable="true" on:dragstart=move |e| agentum_ui::dnd::start(&e, "code", &[("thread", "")]) on:click=move |_| navigate("code", Where::Replace, &[("thread", "")])><Icon name="plus"/></button>
-        }>
+        // (New thread and Go to…: the sidebar's top row, app.rs.)
+        <Show when=move || !collapsed.get()>
             <div class="dk">
-                <div class="dk-top">
-                    <button class="dk-new" title="New thread · drag to a side of the window" draggable="true" on:dragstart=move |e| agentum_ui::dnd::start(&e, "code", &[("thread", "")]) on:click=move |_| navigate("code", Where::Replace, &[("thread", "")])>
-                        <Icon name="plus-circle" size=16/><span>"New thread"</span>
-                    </button>
-                    <span class="dk-machines" title="Machines online">{move || ov.with(|o| o.as_ref().map(|o| format!("{}/{}", o.machines.iter().filter(|m| m.online).count(), o.machines.len())).unwrap_or_default())}</span>
-                    <button class="icon-btn" title="Go to… a thread, what was said, a page (⌘K)" on:click=move |_| crate::palette::shown().set(true)><Icon name="search" size=15/></button>
-                </div>
                 // Mail open beside a thread: its folders here too (one sidebar, whichever side).
                 <Show when=move || mail_open.get()>
                     <div class="dk-mail">
@@ -385,10 +692,21 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                         <crate::pages::mail::side::Folders/>
                     </div>
                 </Show>
-                <div class="dk-head"><Icon name="folder" size=13/><span>{move || if dock_on() { "Projects" } else { "Threads" }}</span>
+                <div class="dk-head"><span>{move || if dock_on() { "Projects" } else { "Threads" }}</span>
                     <span class="dk-count">{move || ov.with(|o| o.as_ref().map(|o| group(&o.threads, now.get(), "").projects.len()).unwrap_or(0))}</span>
                 </div>
-                <div class="dk-scroll">
+                <div class="dk-scroll"
+                    on:pointerdown=move |e| press.set_value((e.button() == 0).then(|| hit_thread(&e).map(|id| (id, e.client_x(), e.client_y()))).flatten())
+                    on:pointerup=move |e| {
+                        // A press and release on the same row, without dragging, opens it.
+                        if let Some((id, x, y)) = press.get_value() {
+                            press.set_value(None);
+                            if e.button() == 0 && hit_thread(&e).as_deref() == Some(id.as_str()) && (e.client_x() - x).abs() + (e.client_y() - y).abs() < 6 {
+                                open_thread(&e, &id)
+                            }
+                        }
+                    }
+                    on:pointercancel=move |_| press.set_value(None)>
                     {list}
                 </div>
             </div>

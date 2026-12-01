@@ -10,8 +10,11 @@ mod legacy;
 mod llm;
 mod mail;
 mod notes;
+mod finance;
 mod floatnote;
 mod floatnote_device;
+mod journal;
+mod meetings;
 mod passkey;
 mod plugins;
 mod push;
@@ -22,6 +25,7 @@ mod today;
 mod util;
 mod voice;
 mod web;
+mod whatsapp;
 mod widgets;
 
 use axum::{extract::State, response::sse::{Event, KeepAlive, Sse}, routing::{get, post, put}, Json, Router};
@@ -93,6 +97,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
             wait(15).await; mail::start(a.clone());
             wait(30).await; calendar::start(a.clone());
             wait(30).await; today::start(a.clone());
+            journal::start(a.clone());
             wait(30).await; chat::start_prune(a);
         });
     }
@@ -109,6 +114,8 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         .route("/api/settings", get(settings::get).post(settings::post))
         .route("/api/settings/sidebar", axum::routing::put(settings::sidebar))
         .route("/api/settings/look", axum::routing::put(settings::look))
+        .route("/api/settings/project-color", axum::routing::put(settings::project_color))
+        .route("/api/settings/project-order", axum::routing::put(settings::project_order))
         .route("/api/settings/geocode", get(settings::geocode))
         .route("/api/settings/test-model", post(settings::test_model))
         .route("/api/dashboard", get(widgets::get_dashboard))
@@ -126,6 +133,10 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         .merge(mail::routes())
         .merge(calendar::routes())
         .merge(today::routes())
+        .merge(journal::routes())
+        .merge(meetings::routes())
+        .merge(whatsapp::routes())
+        .merge(finance::routes())
         .merge(chat::routes())
         .merge(creatures::routes())
         .merge(voice::routes())
@@ -133,6 +144,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         .merge(code::routes())
         .merge(plugins::routes());
 
+    let api = web::ICON_FILES.iter().fold(api, |r, f| r.route(&format!("/{f}"), get(web::icon)));
     let router = api
         .fallback(web::static_handler)
         .layer(axum::middleware::from_fn_with_state(app.clone(), auth::guard))

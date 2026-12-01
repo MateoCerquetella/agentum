@@ -1,0 +1,235 @@
+// agentum-wa: Agentum's WhatsApp link. One linked device (like WhatsApp Web) through Baileys, the
+// same library Bandely uses. It only reads: it never marks a chat read, never shows you online and
+// never sends a message. Everything it hears goes to the hub's POST /hooks/whatsapp (Bearer token);
+// the hub keeps it, decides what counts (people only, or groups too) and answers with that choice.
+//
+// Environment (see deploy/agentum-wa.env.example):
+//   AGENTUM_WA_HUB    the hub, e.g. http://192.168.88.250:7000
+//   AGENTUM_WA_TOKEN  shared with the hub (same variable in the hub's env file)
+//   AGENTUM_WA_DIR    where the link's keys live (default ./data; keep it private)
+//   AGENTUM_WA_PORT   this service's control port on 127.0.0.1 (default 7011): /status, /pair, /logout
+//   AGENTUM_WA_HISTORY_DAYS  how far back the first link imports (default 30)
+import { createServer } from 'node:http';
+import { mkdir, rm, access } from 'node:fs/promises';
+import { join } from 'node:path';
+import P from 'pino';
+import { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason, downloadMediaMessage } from 'baileys';
+import { parseMessage, chatKind } from './parse.mjs';
+
+const HUB = (process.env.AGENTUM_WA_HUB ?? '').replace(/\/$/, '');
+const TOKEN = process.env.AGENTUM_WA_TOKEN ?? '';
+const DIR = process.env.AGENTUM_WA_DIR ?? './data';
+const PORT = Number(process.env.AGENTUM_WA_PORT ?? 7011);
+const HISTORY_DAYS = Number(process.env.AGENTUM_WA_HISTORY_DAYS ?? 30);
+if (!HUB || TOKEN.length < 24) {
+	console.error('agentum-wa: set AGENTUM_WA_HUB and AGENTUM_WA_TOKEN (24+ characters)');
+	process.exit(1);
+}
+const AUTH = join(DIR, 'auth');
+const logger = P({ level: process.env.AGENTUM_WA_LOG ?? 'warn' });
+
+/** What the hub last said counts: {groups: 'dms'|'pick'|'all', picked: [jid], voice: bool}. */
+let config = { groups: 'dms', picked: [], voice: true };
+/** idle (not linked, not pairing) | pairing | connecting | open */
+let state = 'idle';
+let sock = null;
+let me = null;
+let generation = 0;
+let retry = 0;
+
+const counts = (jid) => {
+	const k = chatKind(jid);
+	return k === 'dm' || (k === 'group' && (config.groups === 'all' || (config.groups === 'pick' && config.picked.includes(jid))));
+};
+
+// ---- to the hub, in order, retried while it's away (bounded)
+const queue = [];
+let sending = false;
+async function post(event) {
+	queue.push(event);
+	if (queue.length > 2000) queue.splice(0, queue.length - 2000);
+	if (sending) return;
+	sending = true;
+	try {
+		while (queue.length) {
+			try {
+				const r = await fetch(`${HUB}/hooks/whatsapp`, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json', authorization: `Bearer ${TOKEN}` },
+					body: JSON.stringify(queue[0]),
+					signal: AbortSignal.timeout(30_000)
+				});
+				if (r.status === 401) {
+					console.error('agentum-wa: the hub refused the token; check AGENTUM_WA_TOKEN on both sides');
+				}
+				if (r.ok) {
+					const body = await r.json().catch(() => ({}));
+					if (body?.config) config = { ...config, ...body.config };
+				}
+				if (r.ok || (r.status >= 400 && r.status < 500)) queue.shift();
+				else await new Promise((res) => setTimeout(res, 10_000));
+			} catch {
+				await new Promise((res) => setTimeout(res, 10_000));
+			}
+		}
+	} finally {
+		sending = false;
+	}
+}
+
+/** Voice notes (and short audios) as base64 for the hub to transcribe; at most 10 minutes. */
+async function withAudio(msg, rec) {
+	if (rec.kind !== 'audio' || !config.voice || (rec.seconds ?? 0) > 600) return rec;
+	try {
+		const buf = await downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+		if (buf.length <= 8 * 1024 * 1024) return { ...rec, audio: { mime: 'audio/ogg', b64: buf.toString('base64') } };
+	} catch (e) {
+		logger.warn({ err: String(e) }, 'voice note download failed');
+	}
+	return rec;
+}
+
+async function forward(messages, { history = false } = {}) {
+	const since = Date.now() / 1000 - HISTORY_DAYS * 86400;
+	const out = [];
+	for (const msg of messages) {
+		const rec = parseMessage(msg);
+		if (!rec || !counts(rec.chat)) continue;
+		if (history && rec.ts < since) continue;
+		// Voice notes from history only for the last 3 days: older media links have often expired.
+		out.push(history && rec.ts < Date.now() / 1000 - 3 * 86400 ? rec : await withAudio(msg, rec));
+		if (out.length >= 100) await post({ type: 'messages', history, messages: out.splice(0) });
+	}
+	if (out.length) await post({ type: 'messages', history, messages: out });
+}
+
+async function linked() {
+	try {
+		await access(join(AUTH, 'creds.json'));
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+async function connect() {
+	const gen = ++generation;
+	await mkdir(AUTH, { recursive: true, mode: 0o700 });
+	const { state: auth, saveCreds } = await useMultiFileAuthState(AUTH);
+	const first = !auth.creds.registered;
+	// WhatsApp refuses an outdated web version (405): ask for the current one, as Bandely does.
+	const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
+	if (gen !== generation) return;
+	state = first ? 'pairing' : 'connecting';
+	const s = makeWASocket({
+		version,
+		auth,
+		logger,
+		printQRInTerminal: false,
+		markOnlineOnConnect: false, // you don't show as online because Agentum is linked
+		syncFullHistory: first,
+		connectTimeoutMs: 60_000,
+		defaultQueryTimeoutMs: 60_000,
+		shouldIgnoreJid: (jid) => chatKind(jid) === null
+	});
+	sock = s;
+	const live = () => gen === generation && sock === s;
+	let shownQr = false;
+
+	s.ev.on('creds.update', saveCreds);
+	s.ev.on('connection.update', async (u) => {
+		if (!live()) return;
+		if (u.qr) {
+			shownQr = true;
+			state = 'pairing';
+			await post({ type: 'qr', qr: u.qr });
+		}
+		if (u.connection === 'open') {
+			state = 'open';
+			retry = 0;
+			me = { id: s.user?.id ?? null, name: s.user?.name ?? null };
+			await post({ type: 'status', state: 'open', me });
+			// Group names, so the hub can offer them to pick.
+			s.groupFetchAllParticipating()
+				.then((g) => post({ type: 'groups', groups: Object.values(g).map((x) => ({ id: x.id, name: x.subject ?? '' })) }))
+				.catch(() => {});
+		}
+		if (u.connection === 'close') {
+			const code = u.lastDisconnect?.error?.output?.statusCode;
+			console.error(`agentum-wa: connection closed (${code ?? '-'}: ${u.lastDisconnect?.error?.message ?? 'no reason'}) while ${state}`);
+			sock = null;
+			if (code === DisconnectReason.loggedOut) {
+				// Unlinked from the phone: forget the keys, wait for "Link WhatsApp" again.
+				await rm(AUTH, { recursive: true, force: true }).catch(() => {});
+				state = 'idle';
+				me = null;
+				await post({ type: 'status', state: 'logged_out' });
+				return;
+			}
+			if (state === 'pairing' && !(await linked()) && (shownQr || retry >= 3)) {
+				// The QR codes ran out without a scan (or WhatsApp keeps hanging up): stop until asked again.
+				retry = 0;
+				state = 'idle';
+				await post({ type: 'status', state: 'idle' });
+				return;
+			}
+			state = 'connecting';
+			await post({ type: 'status', state: 'connecting' });
+			const wait = Math.min(60_000, 2000 * 2 ** retry++);
+			// Unless a newer connect or a logout happened meanwhile.
+			setTimeout(() => {
+				if (gen === generation) connect().catch(fail);
+			}, wait);
+		}
+	});
+	s.ev.on('messages.upsert', async ({ messages }) => {
+		if (live()) await forward(messages);
+	});
+	s.ev.on('messaging-history.set', async ({ messages, contacts }) => {
+		if (!live()) return;
+		if (contacts?.length) await post({ type: 'contacts', contacts: contacts.map((c) => ({ id: c.id, name: c.name ?? c.notify ?? c.verifiedName ?? null })) });
+		if (messages?.length) await forward(messages, { history: true });
+	});
+	const names = (contacts) => {
+		const v = contacts.filter((c) => c?.id && (c.name || c.notify)).map((c) => ({ id: c.id, name: c.name ?? c.notify }));
+		if (v.length) post({ type: 'contacts', contacts: v });
+	};
+	s.ev.on('contacts.upsert', names);
+	s.ev.on('contacts.update', names);
+}
+
+function fail(e) {
+	console.error('agentum-wa:', e?.message ?? e);
+	state = 'idle';
+}
+
+// ---- control, on 127.0.0.1 only, with the same token
+createServer(async (req, res) => {
+	const reply = (code, body) => {
+		res.writeHead(code, { 'content-type': 'application/json' });
+		res.end(JSON.stringify(body));
+	};
+	if (req.headers.authorization !== `Bearer ${TOKEN}`) return reply(401, { error: 'unauthorized' });
+	if (req.method === 'GET' && req.url === '/status') return reply(200, { state, me, linked: await linked() });
+	if (req.method === 'POST' && req.url === '/pair') {
+		if (state === 'idle') connect().catch(fail);
+		return reply(200, { ok: true, state });
+	}
+	if (req.method === 'POST' && req.url === '/logout') {
+		generation++;
+		const s = sock;
+		sock = null;
+		await s?.logout().catch(() => {});
+		await rm(AUTH, { recursive: true, force: true }).catch(() => {});
+		state = 'idle';
+		me = null;
+		await post({ type: 'status', state: 'logged_out' });
+		return reply(200, { ok: true });
+	}
+	reply(404, { error: 'not found' });
+}).listen(PORT, '127.0.0.1', () => console.log(`agentum-wa: control on 127.0.0.1:${PORT}`));
+
+// Linked before? Connect now. Otherwise wait for "Link WhatsApp" in Settings → Integrations.
+await mkdir(DIR, { recursive: true, mode: 0o700 });
+if (await linked()) connect().catch(fail);
+else post({ type: 'status', state: 'idle' });

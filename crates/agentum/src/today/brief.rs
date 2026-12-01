@@ -241,6 +241,8 @@ pub fn matters_of(cfg: &Cfg, b: &Value, t_now: i64) -> Vec<Value> {
         out.push(json!({"k": "mail", "text": L::t(l, if n == 1 { "waiting_1" } else { "waiting_n" }, &[("n", &n.to_string())]),
             "detail": L::t(l, "oldest", &[("n", &mail["oldest_to_reply_days"].as_i64().unwrap_or(0).to_string())]), "who": mail.get("waiting").cloned().unwrap_or(json!([]))}));
     }
+    out.extend(code_matters(l, &b["code"]));
+    out.extend(wa_matters(l, &b["whatsapp"]));
     for u in &up {
         let k = s(u, "kind");
         if k == "weekend" || ((k == "birthday" || k == "holiday") && inn(u) <= 7) {
@@ -252,6 +254,44 @@ pub fn matters_of(cfg: &Cfg, b: &Value, t_now: i64) -> Vec<Value> {
     }
     out.truncate(7);
     out
+}
+
+/// Your agents in what matters: the ones waiting on you, then the ones that finished unread.
+/// `who` links each thread (the page opens it beside Today).
+fn code_matters(l: Lang, code: &Value) -> Vec<Value> {
+    let s = super::s;
+    let list = |k: &str| code[k].as_array().cloned().unwrap_or_default();
+    let who = |v: &[Value]| v.iter().map(|t| json!({"thread": t["id"], "from": t["title"], "subject": t["asking"].as_str().unwrap_or(&s(t, "project"))})).collect::<Vec<_>>();
+    let n = |v: &[Value], one: &str, many: &str| L::t(l, if v.len() == 1 { one } else { many }, &[("n", &v.len().to_string())]);
+    let working = code["working"].as_u64().unwrap_or(0);
+    let busy = if working > 0 { L::t(l, "agents_working", &[("n", &working.to_string())]) } else { String::new() };
+    let mut out = vec![];
+    let needs = list("needs");
+    if !needs.is_empty() {
+        let first = needs[0]["asking"].as_str().map(String::from).unwrap_or_else(|| s(&needs[0], "title"));
+        let detail = [first, busy.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+        out.push(json!({"k": "code", "text": n(&needs, "agents_need_1", "agents_need_n"), "detail": detail, "who": who(&needs)}));
+    }
+    let ready = list("ready");
+    if !ready.is_empty() {
+        let detail = [L::t0(l, "agents_ready_d"), if needs.is_empty() { busy } else { String::new() }].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+        out.push(json!({"k": "shipped", "text": n(&ready, "agents_ready_1", "agents_ready_n"), "detail": detail, "who": who(&ready)}));
+    }
+    out
+}
+
+/// People waiting on a WhatsApp reply; `who` opens each chat in WhatsApp (wa.me) when the number is known.
+fn wa_matters(l: Lang, w: &Value) -> Vec<Value> {
+    let s = super::s;
+    let v = w.as_array().cloned().unwrap_or_default();
+    if v.is_empty() {
+        return vec![];
+    }
+    let text = if v.len() == 1 { L::t(l, "wa_waiting_one", &[("name", &s(&v[0], "name"))]) } else { L::t(l, "wa_waiting_n", &[("n", &v.len().to_string())]) };
+    let oldest = v.iter().filter_map(|x| x["days"].as_i64()).max().unwrap_or(0);
+    let detail = if v.len() == 1 { s(&v[0], "text").chars().take(80).collect() } else { L::t(l, "oldest", &[("n", &oldest.to_string())]) };
+    let who: Vec<Value> = v.iter().take(6).map(|x| json!({"wa": x["phone"], "from": x["name"], "subject": x["text"]})).collect();
+    vec![json!({"k": "wa", "text": text, "detail": detail, "who": who})]
 }
 
 /// What the headline is about, by part of the day.
@@ -330,6 +370,8 @@ async fn build_inner(app: &App, notify: bool) -> Value {
         "part": p, "greeting": L::t0(l, p), "weather": weather(app).await});
     fill_calendar(app, &mut b, today).await;
     b["mail"] = mail_facts(app).await;
+    b["code"] = crate::code::bridge::today_facts(app);
+    b["whatsapp"] = json!(crate::whatsapp::waiting(app).await.unwrap_or_default());
     let t_now = (t.hour() * 60 + t.minute()) as i64;
     b["matters"] = json!(matters(app, &b, t_now));
     b["matters_sig"] = json!(b["matters"].as_array().unwrap().iter().map(|x| x["text"].clone()).collect::<Vec<_>>());
@@ -375,6 +417,8 @@ pub async fn get(app: &App) -> Value {
         cal_changed = true;
     }
     b["mail"] = mail_facts(app).await;
+    b["code"] = crate::code::bridge::today_facts(app);
+    b["whatsapp"] = json!(crate::whatsapp::waiting(app).await.unwrap_or_default());
     b["matters"] = json!(matters(app, &b, (t.hour() * 60 + t.minute()) as i64));
     let changed = b["matters"].as_array().map(|a| a.iter().map(|x| x["text"].clone()).collect::<Vec<_>>()) != prev["matters_sig"].as_array().cloned();
     b["greeting"] = json!(L::t0(l, p));
@@ -421,6 +465,32 @@ mod tests {
         let got = matters_of(&cfg, &b, 21 * 60);
         assert_eq!(got[0]["k"], "free");
         assert_eq!(got[0]["detail"], "tomorrow 09:00 · X · 1 things");
+    }
+
+    #[test]
+    fn agents_in_what_matters() {
+        let code = json!({"needs": [{"id": "t_1", "title": "Fix login", "project": "app", "asking": "Run cargo test"}], "ready": [{"id": "t_2", "title": "Docs", "project": "site", "asking": null}], "working": 2});
+        let got = code_matters(Lang::En, &code);
+        assert_eq!(got[0]["text"], "An agent needs you");
+        assert_eq!(got[0]["detail"], "Run cargo test · 2 still working");
+        assert_eq!(got[0]["who"][0]["thread"], "t_1");
+        assert_eq!(got[1]["text"], "An agent finished");
+        assert_eq!(got[1]["detail"], "not read yet");
+        assert_eq!(got[1]["who"][0]["subject"], "site");
+        assert!(code_matters(Lang::En, &json!({"needs": [], "ready": [], "working": 3})).is_empty());
+    }
+
+    #[test]
+    fn whatsapp_in_what_matters() {
+        let one = json!([{"chat": "5491@s.whatsapp.net", "name": "Ana", "phone": "5491", "text": "¿venís el sábado?", "days": 2}]);
+        let got = wa_matters(Lang::En, &one);
+        assert_eq!(got[0]["text"], "Ana is waiting on WhatsApp");
+        assert_eq!(got[0]["detail"], "¿venís el sábado?");
+        assert_eq!(got[0]["who"][0]["wa"], "5491");
+        let two = json!([{"name": "Ana", "days": 2}, {"name": "Juan", "days": 5}]);
+        assert_eq!(wa_matters(Lang::En, &two)[0]["text"], "2 people are waiting on WhatsApp");
+        assert_eq!(wa_matters(Lang::En, &two)[0]["detail"], "oldest 5 days");
+        assert!(wa_matters(Lang::En, &json!([])).is_empty());
     }
 
     #[test]

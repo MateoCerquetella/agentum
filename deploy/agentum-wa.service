@@ -1,0 +1,29 @@
+# WhatsApp for Agentum (sidecars/whatsapp): one linked device, read only, passing messages to the hub.
+# Copy the folder to /opt/agentum/wa (then `npm ci --omit=dev` there), this file to
+# /etc/systemd/system/agentum-wa.service, and settings to /etc/agentum-wa.env (see the example).
+# The hub needs the same AGENTUM_WA_TOKEN in /etc/agentum.env. Link it in Settings → Integrations.
+[Unit]
+Description=Agentum WhatsApp link
+After=network-online.target agentum.service
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/agentum/wa
+# A Node 20+ binary any user can run (on a host with Node only under /root, copy it in and
+# override ExecStart with a drop-in).
+ExecStart=/usr/bin/env node index.mjs
+DynamicUser=yes
+EnvironmentFile=/etc/agentum-wa.env
+Environment=AGENTUM_WA_DIR=/var/lib/agentum-wa NODE_ENV=production
+Restart=always
+RestartSec=5
+MemoryMax=300M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+StateDirectory=agentum-wa
+StateDirectoryMode=0700
+
+[Install]
+WantedBy=multi-user.target

@@ -1,10 +1,13 @@
 //! The Code page: a new thread (machine, project, agent, model) or one thread's timeline with
 //! its composer, questions and side panel (plugins' tabs: files, git, history, terminal…).
 mod attach;
+mod goal;
+mod mobile_nav;
 pub mod rich;
-pub mod marks;
+pub use agentum_ui::marks;
 pub mod store;
 mod timeline;
+mod typeahead;
 
 use crate::pages::Pane;
 use agentum_plugin::web::{ComposerCx, ThreadCx};
@@ -23,15 +26,6 @@ pub fn page(_pane: Pane) -> AnyView {
         }}
     }
     .into_any()
-}
-
-pub(crate) fn agent_icon(a: AgentKind) -> &'static str {
-    match a {
-        AgentKind::ClaudeCode => "sparkle",
-        AgentKind::Codex => "terminal",
-        AgentKind::Opencode => "code",
-        AgentKind::Cursor => "cube",
-    }
 }
 
 fn perm_label(p: Permission) -> &'static str {
@@ -131,8 +125,8 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
             agent.set(a);
             effort.set(None);
         }
+        // Stays open: the reasoning is picked right under it (Esc or a click outside closes).
         model.set(id.filter(|m| m != "default"));
-        open.set(false);
     };
     view! {
         <div class="pk mp" node_ref=root>
@@ -263,6 +257,11 @@ fn NewThreadPage() -> impl IntoView {
     if let Some(p) = pane() {
         p.title.set(Some("New thread".into()));
     }
+    let ta_src = Signal::derive(move || {
+        let (m, p) = (machine.get(), project.get());
+        (!m.is_empty() && !p.is_empty()).then(|| typeahead::Src::New { machine: m, agent: agent.get(), cwd: p })
+    });
+    let ta = typeahead::Typeahead::new(text, area, ta_src, Callback::new(|v: String| agentum_ui::store::set("agentum.draft.new", &v)));
     Effect::new(move |_| {
         if let Some(t) = area.get() {
             let _ = t.focus();
@@ -527,10 +526,12 @@ fn NewThreadPage() -> impl IntoView {
             <div class="compose-col">
                 <div class="cbox" on:dragover=attach::on_dragover on:drop=move |e| attach::on_drop(e, images)>
                     <attach::Thumbs images=images/>
-                    <textarea node_ref=area class="cbox-text" rows="3" placeholder="Ask anything. ⏎ to start, ⇧⏎ for a new line" prop:value=text
+                    {ta.view()}
+                    <textarea node_ref=area class="cbox-text" rows="3" placeholder="Ask anything. / for commands and skills, @ for threads and files. ⏎ to start" prop:value=text
                         on:paste=move |e| attach::on_paste(e, images)
-                        on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set("agentum.draft.new", &v); text.set(v) }
-                        on:keydown=move |e| if e.key() == "Enter" && !e.shift_key() && !e.is_composing() { e.prevent_default(); start() }/>
+                        on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set("agentum.draft.new", &v); text.set(v); ta.sync() }
+                        on:click=move |_| ta.sync() on:keyup=move |e| if e.key().starts_with("Arrow") || e.key() == "Home" || e.key() == "End" { ta.sync() }
+                        on:keydown=move |e| { if ta.on_key(&e) { return; } if e.key() == "Enter" && !e.shift_key() && !e.is_composing() { e.prevent_default(); start() } }/>
                     <div class="cbox-bar">
                         <attach::AttachButton images=images/>
                         <span class="grow"/>
@@ -596,7 +597,7 @@ fn NewThreadPage() -> impl IntoView {
                                 <button class="home-recent-row" draggable="true"
                                     on:dragstart=move |e| agentum_ui::dnd::start(&e, "code", &[("thread", &id2)])
                                     on:click=move |e| navigate("code", if e.meta_key() || e.ctrl_key() { Where::Right } else { at }, &[("thread", &id)])>
-                                    <Icon name=agent_icon(t.agent) size=13/>
+                                    <crate::code::marks::AgentMark agent=t.agent size=13/>
                                     <span class="grow truncate">{if t.title.is_empty() { "New thread".to_string() } else { t.title.clone() }}</span>
                                     <span class="pk-dim">{format!("{} · {}", t.project.rsplit('/').next().unwrap_or(""), t.machine)}</span>
                                     <span class="pk-dim">{ago_ms(t.updated_at)}</span>
@@ -627,7 +628,10 @@ fn ThreadPage(id: String) -> impl IntoView {
         move || {
             let id = id.clone();
             spawn_local(async move {
-                match api_get::<ThreadDetail>(&format!("/code/threads/{id}")).await {
+                // The latest 150 events draw quickly; "Earlier" brings the rest. A search hit (?at=) may
+                // be further back, so then the usual 400.
+                let limit = if at_seq.get_untracked().is_some() { 400 } else { 150 };
+                match api_get::<ThreadDetail>(&format!("/code/threads/{id}?limit={limit}")).await {
                     Ok(d) => {
                         more_before.set(d.more_before);
                         partial.set(d.partial.into_iter().map(|p| (p.item.clone(), p)).collect());
@@ -686,7 +690,7 @@ fn ThreadPage(id: String) -> impl IntoView {
             let first = events.with_untracked(|e| e.first().map(|e| e.event.seq).unwrap_or(0));
             let id = id.clone();
             spawn_local(async move {
-                if let Ok(d) = api_get::<ThreadDetail>(&format!("/code/threads/{id}?before={first}")).await {
+                if let Ok(d) = api_get::<ThreadDetail>(&format!("/code/threads/{id}?before={first}&limit=150")).await {
                     more_before.set(d.more_before);
                     events.update(|e| {
                         let mut old = d.events;
@@ -709,16 +713,11 @@ fn ThreadPage(id: String) -> impl IntoView {
             let _ = p.title.try_set(Some(s.as_ref().map(|s| if s.title.is_empty() { "New thread".to_string() } else { s.title.clone() }).unwrap_or_default()));
             let _ = p.sub.try_set(s.map(|s| format!("{} · {}{}", s.machine, s.cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(""), s.branch.map(|b| format!(" · {b}")).unwrap_or_default())));
         });
-        let (id_s, id_p, id_a, id_t, id_r) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
-        let busy = Signal::derive(move || summary.with(|s| s.as_ref().is_some_and(|s| s.state.busy())));
+        let (id_p, id_a, id_t, id_r) = (id.clone(), id.clone(), id.clone(), id.clone());
         let panel_on = Signal::derive(move || rail.get().is_some());
         let first_tab = tabs.first().map(|t| t.id);
         Effect::new(move |_| {
             let mut a = vec![];
-            if busy.get() {
-                let id = id_s.clone();
-                a.push(PaneAction::new("stop", "Stop the turn (Esc)", move || stop_thread(&id)).danger());
-            }
             if let Some(first) = first_tab {
                 a.push(PaneAction::new("panel-right", "Side panel: files, git, terminal…", move || {
                     let next = if rail.get_untracked().is_some() { None } else { Some(agentum_ui::store::get("agentum.rail.last").filter(|r| !r.is_empty()).unwrap_or_else(|| first.to_string())) };
@@ -765,12 +764,18 @@ fn ThreadPage(id: String) -> impl IntoView {
         });
         on_cleanup(move || p.clear());
     }
+    let enter = match crate::code::store::take_slide() {
+        Some(1) => " thread-in-next",
+        Some(-1) => " thread-in-prev",
+        _ => "",
+    };
     let cx2 = cx.clone();
     view! {
-        <div class="code-thread">
+        <div class=format!("code-thread{enter}")>
             <div class="code-main">
                 <div class="thread-strip">{crate::plugins::thread_header(cx.clone())}</div>
                 <timeline::Timeline events=events partial=partial more_before=more_before loaded=loaded summary=summary at=at_seq on_older=Callback::new(move |_| load_older())/>
+                <mobile_nav::MobileThreadNav id=id.clone() summary=summary at=at/>
                 <Composer id=id.clone() summary=summary/>
             </div>
             {move || rail.get().map(|r| {
@@ -933,7 +938,7 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
             });
         })
     };
-    let cx = ComposerCx { thread: Some(id.clone()), text, send };
+    let cx = ComposerCx { thread: Some(id.clone()), summary, text, send };
     // The model chip changes the thread's model (and effort) for the next turns.
     let agent = RwSignal::new(summary.get_untracked().map(|s| s.agent).unwrap_or(AgentKind::ClaudeCode));
     let model = RwSignal::new(summary.get_untracked().and_then(|s| s.model));
@@ -966,15 +971,25 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
         Callback::new(move |_: ()| stop_thread(&id))
     };
     let s1 = send;
+    let area = NodeRef::<leptos::html::Textarea>::new();
+    let ta = {
+        let id = id.clone();
+        let key = key.clone();
+        typeahead::Typeahead::new(text, area, Signal::derive(move || Some(typeahead::Src::Thread(id.clone()))), Callback::new(move |v: String| agentum_ui::store::set(&key, &v)))
+    };
     let empty = move || text.get().trim().is_empty() && images.with(|v| v.is_empty());
     view! {
         <div class="code-composer">
+            <goal::GoalCard summary=summary/>
             <div class="cbox" on:dragover=attach::on_dragover on:drop=move |e| attach::on_drop(e, images)>
+                {ta.view()}
                 <attach::Thumbs images=images/>
-                <textarea class="cbox-text" rows="2" on:paste=move |e| attach::on_paste(e, images) placeholder=move || if busy() { "Queue a message (⏎) · steer the turn (⌥⏎) · stop and send (⌘⇧⏎)" } else { "Reply… ⏎ to send, ⇧⏎ for a new line" }
+                <textarea node_ref=area class="cbox-text" rows="2" on:paste=move |e| attach::on_paste(e, images) placeholder=move || if busy() { "Queue a message (⏎) · steer the turn (⌥⏎) · stop and send (⌘⇧⏎)" } else { "Reply… / for commands and skills, @ for threads and files" }
                     prop:value=text
-                    on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set(&key, &v); text.set(v) }
+                    on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set(&key, &v); text.set(v); ta.sync() }
+                    on:click=move |_| ta.sync() on:keyup=move |e| if e.key().starts_with("Arrow") || e.key() == "Home" || e.key() == "End" { ta.sync() }
                     on:keydown=move |e| {
+                        if ta.on_key(&e) { return; }
                         if e.key() == "Escape" && busy() { stop.run(()); return; }
                         if e.key() != "Enter" || e.shift_key() || e.is_composing() { return; }
                         e.prevent_default();

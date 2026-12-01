@@ -1,0 +1,217 @@
+//! Finance accounts: add one (what it's worth or owes, since when), and one account's page (its
+//! balance over time, money in and out by month, its activity; update the balance, edit, archive,
+//! delete). `?account=<id>` opens the page.
+use super::charts::{Bars, Series};
+use super::{money, NetChart, RANGES};
+use agentum_proto::api::WsOut;
+use agentum_ui::prelude::*;
+
+fn today() -> String {
+    let d = js_sys::Date::new_0();
+    format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
+}
+
+/// The "Add account" form.
+#[component]
+pub fn AddAccount(meta: RwSignal<Option<Value>>, on_done: Callback<()>) -> impl IntoView {
+    let (name, kind, balance, date, inst) = (RwSignal::new(String::new()), RwSignal::new("Depository".to_string()), RwSignal::new(String::new()), RwSignal::new(today()), RwSignal::new(String::new()));
+    let busy = RwSignal::new(false);
+    let kinds = move || meta.with(|m| m.as_ref().and_then(|m| m["kinds"].as_array().cloned()).unwrap_or_default());
+    let owes = move || kinds().into_iter().find(|k| k["kind"].as_str() == Some(kind.get().as_str())).is_some_and(|k| k["liability"] == true);
+    let save = move || {
+        let body = json!({"name": name.get_untracked(), "kind": kind.get_untracked(), "balance": balance.get_untracked().trim().replace(',', ""), "date": date.get_untracked(), "institution": inst.get_untracked()});
+        busy.set(true);
+        spawn_local(async move {
+            match api_post::<Value>("/finance/accounts/new", &body).await {
+                Ok(v) => {
+                    toast(format!("Added {}.", v["name"].as_str().unwrap_or("the account")));
+                    on_done.run(());
+                }
+                Err(e) => toast_bad(e.message),
+            }
+            busy.set(false);
+        });
+    };
+    view! {
+        <div class="fin-form">
+            <div class="fin-form-h"><b>"New account"</b><span class="grow"/><button class="icon-btn" aria-label="Close" on:click=move |_| on_done.run(())><Icon name="x" size=14/></button></div>
+            <div class="fin-form-grid">
+                <label class="fin-f"><span>"Name"</span><input placeholder="Checking, Visa, Car…" prop:value=name on:input=move |e| name.set(event_target_value(&e))/></label>
+                <label class="fin-f"><span>"Kind"</span>
+                    <select prop:value=kind on:change=move |e| kind.set(event_target_value(&e))>
+                        {move || kinds().into_iter().map(|k| view! { <option value=k["kind"].as_str().unwrap_or("").to_string()>{k["label"].as_str().unwrap_or("").to_string()}</option> }).collect_view()}
+                    </select></label>
+                <label class="fin-f"><span>{move || if owes() { "What it owes" } else { "What it's worth" }}</span>
+                    <input inputmode="decimal" placeholder="0.00" prop:value=balance on:input=move |e| balance.set(event_target_value(&e)) on:keydown=move |e: leptos::ev::KeyboardEvent| if e.key() == "Enter" { save() }/></label>
+                <label class="fin-f"><span>"On"</span><input type="date" prop:value=date on:input=move |e| date.set(event_target_value(&e))/></label>
+                <label class="fin-f"><span>"Bank or institution (optional)"</span><input prop:value=inst on:input=move |e| inst.set(event_target_value(&e))/></label>
+            </div>
+            <div class="small subdue">"Transactions you add after that day move the balance from there."</div>
+            <div class="row fin-form-bar"><span class="grow"/>
+                <button class="btn" on:click=move |_| on_done.run(())>"Cancel"</button>
+                <button class="btn primary" disabled=move || busy.get() || name.get().trim().is_empty() on:click=move |_| save()>"Add account"</button>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+pub fn AccountPage(id: String, meta: RwSignal<Option<Value>>) -> impl IntoView {
+    let data = RwSignal::new(None::<Value>);
+    let load = {
+        let id = id.clone();
+        move || {
+            let id = id.clone();
+            spawn_local(async move {
+                match api_get::<Value>(&format!("/finance/accounts/{id}")).await {
+                    Ok(v) => data.set(Some(v)),
+                    Err(e) => toast_bad(e.message),
+                }
+            })
+        }
+    };
+    load();
+    {
+        let load = load.clone();
+        subscribe(&["app"]);
+        on_ws(move |m| {
+            if let WsOut::App { payload } = m {
+                if payload["kind"] == "finance" {
+                    load();
+                }
+            }
+        });
+    }
+    let range = RwSignal::new(12);
+    let mode = RwSignal::new(None::<&'static str>);
+    let (f_name, f_kind, f_inst, f_notes, f_amount, f_date) = (RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(today()));
+    let get = move |k: &'static str| data.with(|d| d.as_ref().map(|d| d[k].clone()).unwrap_or(Value::Null));
+    let cur = Signal::derive(move || get("currency").as_str().unwrap_or("USD").to_string());
+    let archived = move || get("status") == "disabled";
+    let id_s = StoredValue::new(id.clone());
+    let open_edit = move || {
+        f_name.set(get("name").as_str().unwrap_or("").into());
+        f_kind.set(get("kind").as_str().unwrap_or("").into());
+        f_inst.set(get("institution").as_str().unwrap_or("").into());
+        f_notes.set(get("notes").as_str().unwrap_or("").into());
+        mode.set(Some("edit"));
+    };
+    let save_edit = move || {
+        let body = json!({"name": f_name.get_untracked(), "kind": f_kind.get_untracked(), "institution": f_inst.get_untracked(), "notes": f_notes.get_untracked()});
+        let id = id_s.get_value();
+        spawn_local(async move {
+            match api_put::<Value>(&format!("/finance/accounts/{id}"), &body).await {
+                Ok(_) => { mode.set(None); toast("Saved."); }
+                Err(e) => toast_bad(e.message),
+            }
+        });
+    };
+    let save_balance = move || {
+        let body = json!({"valuation": true, "account_id": id_s.get_value(), "date": f_date.get_untracked(), "name": "Balance update", "amount": f_amount.get_untracked().trim().replace(',', "")});
+        spawn_local(async move {
+            match api_post::<Value>("/finance/entries", &body).await {
+                Ok(_) => { mode.set(None); f_amount.set(String::new()); toast("Balance updated."); }
+                Err(e) => toast_bad(e.message),
+            }
+        });
+    };
+    let set_status = move |on: bool| {
+        let id = id_s.get_value();
+        spawn_local(async move {
+            match api_put::<Value>(&format!("/finance/accounts/{id}"), &json!({"status": if on { "active" } else { "disabled" }})).await {
+                Ok(_) => toast(if on { "Back in your net worth." } else { "Archived: out of your net worth, kept with its history." }),
+                Err(e) => toast_bad(e.message),
+            }
+        });
+    };
+    let delete = move || {
+        let id = id_s.get_value();
+        let n = get("entries").as_i64().unwrap_or(0);
+        let name = get("name").as_str().unwrap_or("this account").to_string();
+        spawn_local(async move {
+            if !confirm(format!("Delete {name}?"), format!("Its {n} entries go too. Transfers to or from it stay on the other account as ordinary transactions. Archiving keeps the history instead."), "Delete", true).await {
+                return;
+            }
+            match api_delete::<Value>(&format!("/finance/accounts/{id}")).await {
+                Ok(_) => { toast("Deleted."); set_param("account", None); }
+                Err(e) => toast_bad(e.message),
+            }
+        });
+    };
+    let flows = Signal::derive(move || {
+        let mut ms = get("months").as_array().cloned().unwrap_or_default();
+        ms.reverse();
+        (
+            ms.iter().filter_map(|m| m["month"].as_str().map(str::to_string)).collect::<Vec<_>>(),
+            vec![
+                Series { name: "In".into(), color: "var(--positive, #2e9e5b)".into(), values: ms.iter().map(|m| m["in_e4"].as_i64().unwrap_or(0)).collect() },
+                Series { name: "Out".into(), color: "#e5734a".into(), values: ms.iter().map(|m| m["out_e4"].as_i64().unwrap_or(0)).collect() },
+            ],
+        )
+    });
+    let kinds = move || {
+        let liab = get("liability") == true;
+        meta.with(|m| m.as_ref().and_then(|m| m["kinds"].as_array().cloned()).unwrap_or_default()).into_iter().filter(move |k| (k["liability"] == true) == liab).collect::<Vec<_>>()
+    };
+    view! {
+        <div class="acct">
+            <button class="btn small acct-back" on:click=move |_| set_param("account", None)><Icon name="chevron-left" size=14/>"Accounts"</button>
+            <div class="fin-top">
+                <div class="fin-net">
+                    <div class="fin-label">{move || format!("{}{}", get("group").as_str().unwrap_or(""), get("institution").as_str().map(|i| format!(" · {i}")).unwrap_or_default())}</div>
+                    <div class="acct-name">{move || get("name").as_str().unwrap_or("").to_string()}
+                        {move || archived().then(|| view! { <span class="fin-chip small">"Archived"</span> })}</div>
+                    <div class="fin-big">{move || money(get("balance_e4").as_i64().unwrap_or(0), &cur.get())}</div>
+                    <div class="small subdue">{move || if get("liability") == true { "owed" } else { "" }}</div>
+                </div>
+                <div class="row acct-actions">
+                    <button class="btn primary" on:click=move |_| { f_amount.set(String::new()); f_date.set(today()); mode.set(Some("balance")) }><Icon name="edit" size=14/>"Update balance"</button>
+                    <button class="btn" on:click=move |_| open_edit()>"Edit"</button>
+                    <button class="btn" on:click=move |_| set_status(archived())>{move || if archived() { "Restore" } else { "Archive" }}</button>
+                    <button class="btn ghost danger" on:click=move |_| delete()>"Delete"</button>
+                </div>
+            </div>
+            {move || match mode.get() {
+                Some("balance") => view! {
+                    <div class="fin-form">
+                        <div class="fin-form-h"><b>"Update balance"</b></div>
+                        <div class="small subdue">{move || if get("valued") == true { "What it's worth on that day: its value changes only this way." } else { "What the account shows on that day. It sets the balance; transactions after it move it from there." }}</div>
+                        <div class="fin-form-grid">
+                            <label class="fin-f"><span>"Balance"</span><input inputmode="decimal" placeholder="0.00" prop:value=f_amount on:input=move |e| f_amount.set(event_target_value(&e)) on:keydown=move |e: leptos::ev::KeyboardEvent| if e.key() == "Enter" { save_balance() }/></label>
+                            <label class="fin-f"><span>"On"</span><input type="date" prop:value=f_date on:input=move |e| f_date.set(event_target_value(&e))/></label>
+                        </div>
+                        <div class="row fin-form-bar"><span class="grow"/><button class="btn" on:click=move |_| mode.set(None)>"Cancel"</button><button class="btn primary" on:click=move |_| save_balance()>"Save"</button></div>
+                    </div>
+                }.into_any(),
+                Some(_) => view! {
+                    <div class="fin-form">
+                        <div class="fin-form-h"><b>"Edit account"</b></div>
+                        <div class="fin-form-grid">
+                            <label class="fin-f"><span>"Name"</span><input prop:value=f_name on:input=move |e| f_name.set(event_target_value(&e))/></label>
+                            <label class="fin-f"><span>"Kind"</span><select prop:value=f_kind on:change=move |e| f_kind.set(event_target_value(&e))>
+                                {move || kinds().into_iter().map(|k| view! { <option value=k["kind"].as_str().unwrap_or("").to_string()>{k["label"].as_str().unwrap_or("").to_string()}</option> }).collect_view()}
+                            </select></label>
+                            <label class="fin-f"><span>"Bank or institution"</span><input prop:value=f_inst on:input=move |e| f_inst.set(event_target_value(&e))/></label>
+                            <label class="fin-f"><span>"Notes"</span><input prop:value=f_notes on:input=move |e| f_notes.set(event_target_value(&e))/></label>
+                        </div>
+                        <div class="row fin-form-bar"><span class="grow"/><button class="btn" on:click=move |_| mode.set(None)>"Cancel"</button><button class="btn primary" on:click=move |_| save_edit()>"Save"</button></div>
+                    </div>
+                }.into_any(),
+                None => ().into_any(),
+            }}
+            <div class="fin-ranges" role="tablist" aria-label="Range">
+                {RANGES.into_iter().map(|(name, m)| view! {
+                    <button role="tab" aria-selected=move || (range.get() == m).to_string() class=move || { if range.get() == m { "on" } else { "" } } on:click=move |_| range.set(m)>{name}</button>
+                }).collect_view()}
+            </div>
+            <NetChart data=data range=range/>
+            <Show when=move || get("valued") != true && flows.with(|f| !f.0.is_empty())>
+                <section class="rep-card"><h3>"Money in and out"</h3>
+                    <Bars labels=Signal::derive(move || flows.get().0) series=Signal::derive(move || flows.get().1) currency=cur/>
+                </section>
+            </Show>
+            <h3 class="acct-h">"Activity"</h3>
+            <super::tx::Transactions meta=meta reload_meta=Callback::new(|_| ()) account_id=id.clone()/>
+        </div>
+    }
+}

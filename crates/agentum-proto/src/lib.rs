@@ -82,6 +82,17 @@ mod tests {
     }
 
     #[test]
+    fn native_goal_command_boundaries() {
+        assert_eq!(GoalCommand::parse("/goals"), None);
+        assert_eq!(GoalCommand::parse("Explain /goal"), None);
+        assert_eq!(GoalCommand::parse(" /goal "), Some(GoalCommand::Show));
+        assert_eq!(GoalCommand::parse("/goal pause"), Some(GoalCommand::Pause));
+        assert_eq!(GoalCommand::parse("/goal resume"), Some(GoalCommand::Resume));
+        assert_eq!(GoalCommand::parse("/goal clear"), Some(GoalCommand::Clear));
+        assert_eq!(GoalCommand::parse("/goal\nFirst line\nSecond line"), Some(GoalCommand::Set("First line\nSecond line")));
+    }
+
+    #[test]
     fn limits_by_account() {
         use api::{AgentLimits, limits_for, put_limits};
         let l = |machine: &str, account: Option<&str>, machines: &[&str], at| AgentLimits {

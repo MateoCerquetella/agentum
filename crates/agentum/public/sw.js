@@ -19,7 +19,7 @@ self.addEventListener('push', (e) => {
   let m = {};
   try { m = e.data ? e.data.json() : {}; } catch { m = { body: e.data && e.data.text() }; }
   e.waitUntil(self.registration.showNotification(m.title || 'Agentum', {
-    body: m.body || '', tag: m.tag || 'agentum', icon: '/icon-192.png', badge: '/favicon-32.png', data: { url: m.url || '/' },
+    body: m.body || '', tag: m.tag || 'agentum', renotify: true, icon: '/icon-192.png', badge: '/badge-96.png', data: { url: m.url || '/' },
   }));
 });
 

@@ -59,6 +59,8 @@ fn Shell() -> impl IntoView {
     let hidden = RwSignal::new(store::flag("agentum.sidebar.hidden"));
     let side_w = RwSignal::new(store::get("agentum.sidebar.w").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0));
     let mobile_open = RwSignal::new(false);
+    let drawer_gesture = StoredValue::new_local(None::<(i32, i32)>);
+    let head_start = StoredValue::new_local(None::<(i32, i32)>);
     let palette = crate::palette::shown();
     let side = RwSignal::new(side_of(&left.get_untracked()).unwrap_or(if store::get("agentum.side").as_deref() == Some("work") { Side::Work } else { Side::Life }));
     let brand = RwSignal::new("Agentum".to_string());
@@ -127,12 +129,43 @@ fn Shell() -> impl IntoView {
         let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
         if !narrow { mobile_open.set(false); }
     });
-
+    // Swipe left across the open drawer to close it (a left swipe, not the browser's back gesture).
+    agentum_ui::on_window(leptos::ev::pointerdown, move |e: web_sys::PointerEvent| {
+        if !e.is_primary() || e.button() != 0 || !mobile_open.get_untracked() {
+            return;
+        }
+        let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
+        if !narrow {
+            return;
+        }
+        let target = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
+        // The haptic overlay is an input on every button; it is part of the control, not a text field.
+        let field = target.as_ref().is_some_and(|t| t.closest("input,textarea,select,[contenteditable]").ok().flatten().is_some_and(|el| !el.has_attribute("data-haptic-overlay")));
+        let in_sidebar = target.as_ref().is_some_and(|t| t.closest(".sidebar").ok().flatten().is_some());
+        if in_sidebar && !field {
+            drawer_gesture.set_value(Some((e.client_x(), e.client_y())));
+        }
+    });
+    agentum_ui::on_window(leptos::ev::pointerup, move |e: web_sys::PointerEvent| {
+        let Some((x0, y0)) = drawer_gesture.get_value() else { return };
+        drawer_gesture.set_value(None);
+        if !e.is_primary() {
+            return;
+        }
+        let (dx, dy) = (e.client_x() - x0, e.client_y() - y0);
+        if dx <= -56 && dx.abs() > dy.abs() * 2 {
+            agentum_ui::ui::haptic("light");
+            mobile_open.set(false);
+        }
+    });
+    agentum_ui::on_window(leptos::ev::pointercancel, move |_| drawer_gesture.set_value(None));
     let load_settings = move || {
         spawn_local(async move {
             if let Ok(d) = api_get::<Value>("/settings").await {
                 brand.set(d["brand"].as_str().filter(|b| !b.is_empty()).unwrap_or("Agentum").to_string());
                 theme::adopt_look(&d["ui"]["look"]);
+                crate::dockside::set_project_colors(&d["ui"]["project_colors"]);
+                crate::dockside::set_project_order(&d["ui"]["project_order"]);
                 ui_prefs.set(d["ui"].clone());
             }
         });
@@ -159,16 +192,23 @@ fn Shell() -> impl IntoView {
                 Some("mail") | Some("today") => load_counts(),
                 // A plugin's notification (HubCtx::notify), in every open page.
                 Some("toast") => {
-                    let (title, body) = (payload["title"].as_str().unwrap_or(""), payload["body"].as_str().unwrap_or(""));
-                    let text = if body.is_empty() { title.to_string() } else { format!("{title}: {body}") };
-                    match payload["url"].as_str().filter(|u| u.starts_with('/')).map(str::to_string) {
-                        Some(url) => agentum_ui::ui::toast_action(text, move || {
+                    let s = |k: &str| payload[k].as_str().unwrap_or("").to_string();
+                    // The kind (hub's notify_as) picks the card's icon and colour.
+                    let (icon, tone) = match payload["tone"].as_str().unwrap_or("") {
+                        "ask" => ("bell", "warn"),
+                        "done" => ("check-circle", "good"),
+                        "failed" => ("alert", "bad"),
+                        _ => ("bell", "info"),
+                    };
+                    let n = agentum_ui::ui::Notice { title: s("title"), status: s("status"), body: s("body"), icon, tone };
+                    let open = payload["url"].as_str().filter(|u| u.starts_with('/')).map(str::to_string).map(|url| {
+                        Box::new(move || {
                             let (page, q) = url.trim_start_matches('/').split_once('?').unwrap_or((url.trim_start_matches('/'), ""));
                             let params: Vec<(&str, &str)> = q.split('&').filter_map(|kv| kv.split_once('=')).collect();
                             navigate(page, Where::Replace, &params);
-                        }),
-                        None => toast(text),
-                    }
+                        }) as Box<dyn Fn() + Send + Sync>
+                    });
+                    agentum_ui::ui::notice(n, open);
                 }
                 _ => {}
             }
@@ -252,7 +292,39 @@ fn Shell() -> impl IntoView {
         view! {
             <section class="pane" data-side=if p == Pane::Left { "left" } else { "right" }
                 style=move || if right.get().is_some() && maxed.get().is_none() { format!("flex:{}", if p == Pane::Left { ratio.get() } else { 1.0 - ratio.get() }) } else { String::new() }>
-                <header class="pane-head">
+                <header class="pane-head"
+                    on:pointerdown=move |e: web_sys::PointerEvent| {
+                        if !e.is_primary() || e.button() != 0 {
+                            return;
+                        }
+                        let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
+                        if !narrow {
+                            return;
+                        }
+                        let target = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
+                        if target.as_ref().is_some_and(|t| t.closest("button,a,input,select,textarea,[contenteditable]").ok().flatten().is_some()) {
+                            head_start.set_value(None);
+                            return;
+                        }
+                        head_start.set_value(Some((e.client_x(), e.client_y())));
+                        if let Some(t) = e.current_target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()) {
+                            let _ = t.set_pointer_capture(e.pointer_id());
+                        }
+                    }
+                    on:pointerup=move |e: web_sys::PointerEvent| {
+                        let Some((x0, y0)) = head_start.get_value() else { return };
+                        head_start.set_value(None);
+                        if !e.is_primary() {
+                            return;
+                        }
+                        let (dx, dy) = (e.client_x() - x0, e.client_y() - y0);
+                        if dx >= 56 && dx > dy.abs() * 2 {
+                            agentum_ui::ui::haptic("light");
+                            mobile_open.set(true);
+                        }
+                    }
+                    on:pointercancel=move |_| head_start.set_value(None)
+                    on:lostpointercapture=move |_| head_start.set_value(None)>
                     <button class="icon-btn mobile-bar" aria-label="Menu" on:click=move |_| { collapsed.set(false); mobile_open.set(true); }><Icon name="menu"/></button>
                     {(p == Pane::Left).then(|| view! {
                         <Show when=move || hidden.get()>
@@ -344,13 +416,27 @@ fn Shell() -> impl IntoView {
                     <div class="side-resize" role="separator" aria-orientation="vertical" title="Drag to resize · double-click to reset"
                         on:pointerdown=drag_side on:dblclick=move |_| { side_w.set(0); store::remove("agentum.sidebar.w") }/>
                 </Show>
+                // The factory's brand row: the mark and the name; the fold button shows on hover.
                 <div class="brand">
-                    <button class="icon-btn" aria-label=move || if mobile_open.get() { "Close the sidebar" } else { "Narrow the sidebar" } on:click=move |_| {
+                    <Show when=move || !collapsed.get()><img src="/icon-192.png" alt=""/><span class="brand-name">{move || brand.get()}</span></Show>
+                    <button class="icon-btn side-fold" aria-label=move || if mobile_open.get() { "Close the sidebar" } else if collapsed.get() { "Widen the sidebar" } else { "Narrow the sidebar" } on:click=move |_| {
                         if mobile_open.get_untracked() { mobile_open.set(false); return; }
                         collapsed.update(|c| *c = !*c);
                         store::set("agentum.sidebar", if collapsed.get_untracked() { "collapsed" } else { "" })
-                    }><Icon name=Signal::derive(move || if mobile_open.get() { "x".to_string() } else { "menu".to_string() })/></button>
-                    <Show when=move || !collapsed.get()><img src="/icon-192.png" alt=""/>" "{move || brand.get()}</Show>
+                    }><Icon name=Signal::derive(move || if mobile_open.get() { "x".to_string() } else { "sidebar".to_string() })/></button>
+                </div>
+                // Go to… and New on one row, on both sides (the factory's search and + New ticket).
+                <div class="side-find">
+                    <button class="nav nav-search" title="Go to… (⌘K)" on:click=move |_| palette.set(true)>
+                        <Icon name="search"/>
+                        <Show when=move || !collapsed.get()><span>"Go to…"</span><span class="kbd" style="margin-left:auto">"⌘K"</span></Show>
+                    </button>
+                    <button class="side-new" title=move || if side.get() == Side::Work { "New thread · drag to a side of the window" } else { "New private chat" }
+                        draggable=move || (side.get() == Side::Work).to_string()
+                        on:dragstart=move |e| if side.get_untracked() == Side::Work { agentum_ui::dnd::start(&e, "code", &[("thread", "")]) }
+                        on:click=move |_| if side.get_untracked() == Side::Work { navigate("code", Where::Replace, &[("thread", "")]) } else { navigate("chat", Where::Replace, &[("chat", "")]) }>
+                        <Icon name="plus" size=16/>
+                    </button>
                 </div>
                 <crate::side::SideSwitch side=side collapsed=collapsed on_set=Callback::new(move |s: Side| {
                     side.set(s);
@@ -360,13 +446,6 @@ fn Shell() -> impl IntoView {
                         open(&last, Where::Replace, BTreeMap::new());
                     }
                 })/>
-                // Coding has it beside New thread (Dockside's top row).
-                <Show when=move || side.get() == Side::Life>
-                    <button class="nav nav-search" title="Go to… (⌘K)" on:click=move |_| palette.set(true)>
-                        <Icon name="search"/>
-                        <Show when=move || !collapsed.get()><span>"Go to…"</span><span class="kbd" style="margin-left:auto">"⌘K"</span></Show>
-                    </button>
-                </Show>
                 {move || match side.get() {
                     Side::Life => view! { <crate::side::Personal left=left right=right collapsed=collapsed hidden=hidden counts=counts prefs=ui_prefs/> }.into_any(),
                     Side::Work => view! { <crate::dockside::Dockside collapsed=collapsed mail_open=Signal::derive(move || !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail")))/> }.into_any(),

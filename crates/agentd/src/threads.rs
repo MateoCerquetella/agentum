@@ -5,8 +5,8 @@ use crate::db::{Db, ThreadRow};
 use crate::drivers::{Agents, DriverOut, Session, StartOpts};
 use crate::machine::agent_bin;
 use crate::outbox::Outbox;
-use agentum_proto::machine::{LiveThread, ModelInfo};
-use agentum_proto::{AgentKind, EventKind, Input, SendMode, StopReason, ThreadSpec, ThreadState};
+use agentum_proto::machine::{LiveThread, ModelInfo, QueuedAction};
+use agentum_proto::{AgentKind, EventKind, GoalCommand, Input, SendMode, StopReason, ThreadSpec, ThreadState};
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -31,6 +31,7 @@ enum Cmd {
     Answer { ask: String, option: String, text: Option<String>, reply: Reply },
     SetModel { model: String, effort: Option<String>, reply: Reply },
     Sleep { reply: Reply },
+    Queued { seq: u64, action: QueuedAction, reply: Reply },
 }
 
 /// What the rest of agentd can see of a thread without asking its actor.
@@ -174,6 +175,9 @@ impl Threads {
     }
     pub fn sleep(self: &Arc<Self>, id: &str) -> anyhow::Result<Answer> {
         self.submit(id, |reply| Cmd::Sleep { reply })
+    }
+    pub fn queued(self: &Arc<Self>, id: &str, seq: u64, action: QueuedAction) -> anyhow::Result<Answer> {
+        self.submit(id, |reply| Cmd::Queued { seq, action, reply })
     }
 
     /// The agent's models (cached for 10 minutes).
@@ -440,6 +444,10 @@ impl Actor {
                 self.emit(EventKind::Notice { text: what });
                 let _ = reply.send(Ok(Value::Null));
             }
+            Cmd::Queued { seq, action, reply } => {
+                let r = self.queued(seq, action).await;
+                let _ = reply.send(r);
+            }
             Cmd::Sleep { reply } => {
                 if self.row.state.busy() {
                     self.sleep_after = true;
@@ -455,6 +463,32 @@ impl Actor {
         }
     }
 
+    /// What the agent gets for what the person sent: a `/command` expanded (for agents that
+    /// can't run it themselves), then the hidden context (the @-mentioned threads).
+    fn prepared(&self, input: &Input) -> Input {
+        let cwd = std::path::Path::new(&self.row.spec.cwd);
+        let mut text = crate::commands::expand(self.row.agent, cwd, &crate::util::home(), &input.text).unwrap_or_else(|| input.text.clone());
+        if let Some(c) = input.context.as_deref().filter(|c| !c.trim().is_empty()) {
+            text = format!("{text}\n\n{c}");
+        }
+        Input { text, images: input.images.clone(), context: None }
+    }
+
+    /// A queued message: into the running turn now (if the agent can), or out of the queue.
+    async fn queued(&mut self, seq: u64, action: QueuedAction) -> anyhow::Result<Value> {
+        let i = self.queue.iter().position(|(_, s)| *s == seq).context("that message is no longer queued")?;
+        if action == QueuedAction::Steer {
+            let input = self.prepared(&self.queue[i].0);
+            let s = self.session.as_mut().filter(|_| self.row.state.busy()).context("no turn is running")?;
+            if !s.steer(&input).await? {
+                anyhow::bail!("{} can't take a message during a turn; it stays queued", self.row.agent.label());
+            }
+        }
+        self.queue.remove(i);
+        self.emit(EventKind::Dequeued { seq_of_user: seq, dropped: action == QueuedAction::Drop });
+        Ok(json!({"ok": true}))
+    }
+
     /// Queued messages are dropped (a stop): say so for each.
     fn drop_queue(&mut self) -> usize {
         let q: Vec<(Input, u64)> = self.queue.drain(..).collect();
@@ -466,10 +500,23 @@ impl Actor {
 
     async fn send(&mut self, input: Input, mode: SendMode, reply: Reply) {
         self.last_active = Instant::now();
+        if self.row.agent == AgentKind::Codex && let Some(command) = GoalCommand::parse(&input.text) {
+            if !input.images.is_empty() {
+                let _ = reply.send(Err(anyhow::anyhow!("Goal commands accept text only")));
+                return;
+            }
+            self.emit(EventKind::User { text: input.text.clone(), images: vec![], queued: false });
+            let _ = reply.send(Ok(json!({"queued": false})));
+            if let Err(e) = self.goal(command).await {
+                self.emit(EventKind::Error { message: format!("{e:#}"), fatal: false });
+            }
+            return;
+        }
         if self.row.state.busy() {
+            let prepared = self.prepared(&input);
             if mode == SendMode::Steer
                 && let Some(s) = self.session.as_mut()
-                && matches!(s.steer(&input).await, Ok(true))
+                && matches!(s.steer(&prepared).await, Ok(true))
             {
                 self.emit(EventKind::User { text: input.text, images: input.images, queued: false });
                 let _ = reply.send(Ok(json!({"queued": false, "steered": true})));
@@ -492,6 +539,11 @@ impl Actor {
         self.emit(EventKind::User { text: input.text.clone(), images: input.images.clone(), queued: false });
         let _ = reply.send(Ok(json!({"queued": false})));
         self.deliver(input).await;
+    }
+
+    async fn goal(&mut self, command: GoalCommand<'_>) -> anyhow::Result<()> {
+        self.ensure_session().await?;
+        self.session.as_mut().unwrap().goal(command).await
     }
 
     async fn ensure_session(&mut self) -> anyhow::Result<()> {
@@ -536,15 +588,37 @@ impl Actor {
             self.set_state(ThreadState::Error);
             return;
         }
-        self.row.turn += 1;
-        let turn = self.row.turn;
-        self.emit(EventKind::TurnStarted { turn });
-        self.set_state(ThreadState::Running);
+        self.start_turn();
+        let input = self.prepared(&input);
         let r = self.session.as_mut().unwrap().send(&input).await;
         if let Err(e) = r {
             self.emit(EventKind::Error { message: format!("{e:#}"), fatal: false });
             self.close().await;
             self.force_end(StopReason::Error).await;
+        }
+    }
+
+    fn start_turn(&mut self) {
+        self.row.turn += 1;
+        self.emit(EventKind::TurnStarted { turn: self.row.turn });
+        self.set_state(ThreadState::Running);
+    }
+
+    /// The agent started a turn on its own (Claude Code wakes when a background task it launched
+    /// finishes): its activity arrives while we think the thread
+    /// is idle. Open a turn for it, so the thread shows as working and its end is kept. Only from
+    /// Idle: stray events after a stop (Interrupted) or a failure must not look like work.
+    fn agent_turn(&mut self, kind: &EventKind) {
+        let activity = matches!(
+            kind,
+            EventKind::Delta { .. } | EventKind::Message { .. } | EventKind::ThinkingDelta { .. } | EventKind::Thinking { .. } | EventKind::Tool { .. } | EventKind::ToolOutput { .. } | EventKind::ToolDone { .. } | EventKind::Plan { .. } | EventKind::Ask { .. }
+        );
+        // Claude Code only: it is the agent that wakes itself, and its driver ends every turn with
+        // the result, so nothing of a finished turn can arrive after it and open a turn by mistake.
+        if activity && self.row.agent == agentum_proto::AgentKind::ClaudeCode && self.row.state == ThreadState::Idle && self.session.is_some() {
+            self.row.turn += 1;
+            self.emit(EventKind::TurnStarted { turn: self.row.turn });
+            self.set_state(ThreadState::Running);
         }
     }
 
@@ -588,7 +662,13 @@ impl Actor {
         match o {
             DriverOut::Event(kind) => {
                 self.last_active = Instant::now();
+                self.agent_turn(&kind);
                 match kind {
+                    EventKind::TurnStarted { .. } => {
+                        if !self.row.state.busy() {
+                            self.start_turn();
+                        }
+                    }
                     EventKind::Session { session_id, model } => {
                         if self.row.session_id.as_deref() != Some(&session_id) {
                             self.row.session_id = Some(session_id.clone());

@@ -52,10 +52,12 @@ mod tests {
             asking: None,
             queued: 0,
             usage: None,
+            goal: None,
             cost_usd: 0.0,
             last_seq: 0,
             snoozed_until: None,
             archived_at: None,
+            title_set: false,
         }
     }
 
