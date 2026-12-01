@@ -11,12 +11,13 @@ On a Mac or an x86_64 Linux machine, paste this in a terminal (fish works too). 
 the right build, checks it against `SHA256SUMS`, installs it and starts it. Run it again to update:
 
 ```sh
-curl -fsSL https://github.com/MateoCerquetella/agentum/releases/download/floatnote-latest/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum/main/apps/floatnote/packaging/install.sh | sh
 ```
 
-The same command and the direct downloads are under **Plugins → Floatnote** in Agentum. Every
-Floatnote change on main republishes the
-[floatnote-latest](https://github.com/MateoCerquetella/agentum/releases/tag/floatnote-latest) downloads:
+The same command and a link to the downloads are under **Plugins → Floatnote** in Agentum. Every
+Floatnote change on main publishes a release named `floatnote-<build>`
+([all of them](https://github.com/MateoCerquetella/agentum/releases?q=floatnote&expanded=true)), and
+the script takes the newest. Releases here are immutable, so each build is its own. Each one has
 `Agentum-Floatnote-macos-universal.dmg` (Apple Silicon and Intel),
 `Agentum-Floatnote-linux-x86_64.AppImage`, `agentum-floatnote-x86_64.pkg.tar.zst`, `agentum-floatnote-toggle`
 and `install.sh`. On Linux, the script installs into `~/.local/bin` and adds a desktop entry, with no sudo.
