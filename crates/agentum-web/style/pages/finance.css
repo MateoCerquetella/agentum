@@ -243,3 +243,14 @@ a.btn { display: inline-flex; align-items: center; gap: 5px; text-decoration: no
 .fx-missing { color: #a07800; }
 .fx-edit { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .fx-input { width: 140px; }
+/* Statements from the mail. */
+.mailimp { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px dashed var(--border-strong); border-radius: 12px; font-size: 12.5px; color: var(--text); }
+.mailimp-list { display: flex; flex-direction: column; gap: 4px; margin-top: -4px; }
+.mailimp-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+/* From mail: what the model found */
+.mailfinds { display: flex; flex-direction: column; gap: 10px; }
+.mf-row { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
+.mf-meta { display: flex; gap: 4px; min-width: 0; }
+.mf-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.mf-actions select { max-width: 200px; }

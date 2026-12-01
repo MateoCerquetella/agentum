@@ -7,6 +7,7 @@ use agentum_ui::prelude::*;
 mod accounts;
 mod budget;
 mod cards;
+mod mailfinds;
 mod side;
 mod charts;
 mod manage;
@@ -62,7 +63,7 @@ fn label(day: &str) -> String {
     d.to_locale_date_string("default", &o).into()
 }
 
-const TABS: [(&str, &str); 9] = [("Overview", ""), ("Transactions", "transactions"), ("Budget", "budget"), ("Reports", "reports"), ("Cards", "cards"), ("Recurring", "recurring"), ("Goals", "goals"), ("Categories", "categories"), ("Rules", "rules")];
+const TABS: [(&str, &str); 10] = [("Overview", ""), ("Transactions", "transactions"), ("Budget", "budget"), ("Reports", "reports"), ("Cards", "cards"), ("From mail", "mail"), ("Recurring", "recurring"), ("Goals", "goals"), ("Categories", "categories"), ("Rules", "rules")];
 
 const RANGES: [(&str, i32); 5] = [("1M", 1), ("3M", 3), ("6M", 6), ("1Y", 12), ("All", 0)];
 
@@ -153,6 +154,7 @@ fn Finance() -> impl IntoView {
             <Show when=move || is("recurring")><planning::Recurring currency=Signal::derive(cur)/></Show>
             <Show when=move || is("goals")><planning::Goals meta=meta currency=Signal::derive(cur)/></Show>
             <Show when=move || is("cards")><cards::Cards/></Show>
+            <Show when=move || is("mail")><mailfinds::MailFinds meta=meta/></Show>
             <Show when=move || is("categories")><manage::Categories/></Show>
             <Show when=move || is("rules")><manage::Rules meta=meta/></Show>
             <Show when=move || on_tx() && data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
