@@ -17,7 +17,7 @@ curl -fsSL https://github.com/MateoCerquetella/agentum/releases/download/floatno
 The same command and the direct downloads are under **Plugins → Floatnote** in Agentum. Every
 Floatnote change on main republishes the
 [floatnote-latest](https://github.com/MateoCerquetella/agentum/releases/tag/floatnote-latest) downloads:
-`Agentum-Floatnote-macos-arm64.dmg`, `Agentum-Floatnote-macos-x86_64.dmg`,
+`Agentum-Floatnote-macos-universal.dmg` (Apple Silicon and Intel),
 `Agentum-Floatnote-linux-x86_64.AppImage`, `agentum-floatnote-x86_64.pkg.tar.zst`, `agentum-floatnote-toggle`
 and `install.sh`. On Linux, the script installs into `~/.local/bin` and adds a desktop entry, with no sudo.
 

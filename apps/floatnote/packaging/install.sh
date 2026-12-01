@@ -4,7 +4,7 @@
 #   curl -fsSL https://github.com/MateoCerquetella/agentum/releases/download/floatnote-latest/install.sh | sh
 #
 # Works from any shell (fish included: the pipe runs it in sh). Run it again to update.
-# macOS: picks Apple Silicon or Intel, installs to /Applications (or ~/Applications) and opens it.
+# macOS: one universal app (Apple Silicon and Intel), installed to /Applications (or ~/Applications) and opens it.
 # Linux (x86_64): installs the AppImage, a launcher and the shortcut toggle to ~/.local/bin, and a
 # desktop entry that also opens agentum-floatnote:// links. Nothing needs sudo.
 set -eu
@@ -30,12 +30,10 @@ verify() {
 
 case "$(uname -s)" in
 Darwin)
-    arch=$(uname -m)
-    # A Terminal running under Rosetta reports x86_64 on Apple Silicon.
-    [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)" = 1 ] && arch=arm64
-    case "$arch" in arm64 | x86_64) ;; *) die "no Floatnote build for this Mac ($arch)" ;; esac
-    file=Agentum-Floatnote-macos-$arch.dmg
-    say "Downloading Floatnote for macOS ($arch)..."
+    # One universal app runs natively on Apple Silicon and Intel.
+    case "$(uname -m)" in arm64 | x86_64) ;; *) die "no Floatnote build for this Mac ($(uname -m))" ;; esac
+    file=Agentum-Floatnote-macos-universal.dmg
+    say "Downloading Floatnote for macOS..."
     fetch "$file"
     verify "$file"
     osascript -e 'tell application "Agentum Floatnote" to quit' >/dev/null 2>&1 || true
