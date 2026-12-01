@@ -219,6 +219,12 @@ impl Surfs {
     }
 
     async fn create(&self, id: &str, project: &Path) -> anyhow::Result<SurfInfo> {
+        // The image first, on its own: a first download can take long on a slow link, and a
+        // `docker run` cut short by its timeout would throw that download away.
+        if docker(&["image", "inspect", &self.image], Duration::from_secs(20)).await.is_err() {
+            tracing::info!("surf {id}: downloading the browser image (first time on this machine)");
+            docker(&["pull", &self.image], Duration::from_secs(3 * 3600)).await.context("downloading the browser image")?;
+        }
         let name = format!("{PREFIX}{id}");
         let volume = format!("{name}-profile");
         // A profile left by a container that was killed keeps Chromium's lock files: clear them.
@@ -252,7 +258,7 @@ impl Surfs {
                 self.image.clone(),
             ];
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            match docker(&a, Duration::from_secs(900)).await {
+            match docker(&a, Duration::from_secs(180)).await {
                 Ok(_) => {
                     tracing::info!("surf {id}: started for {} on 127.0.0.1:{api} (CDP {cdp})", project.display());
                     return Ok(SurfInfo { id: id.into(), project: project.to_string_lossy().into(), state: "starting".into(), status: String::new(), api_port: api, cdp_port: cdp, cdp_url: format!("ws://127.0.0.1:{api}/"), last_used: None });
