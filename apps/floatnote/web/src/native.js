@@ -13,8 +13,13 @@ editor.bridge = {
     return core.invoke("editor_command", { request: { command, args: args || {} } });
   },
 };
-await event.listen("floatnote-window", ({ payload }) => editor.hostEvent(payload));
+let trace = false;
+await event.listen("floatnote-window", ({ payload }) => {
+  editor.hostEvent(payload);
+  // The second frame callback runs after the first frame with the note has been painted.
+  if (trace && payload === "shown") requestAnimationFrame(() => requestAnimationFrame(() => core.invoke("painted")));
+});
 await event.listen("floatnote-preferences", ({ payload }) => editor.hostEvent("preferences", payload));
 document.body.append(editor);
 await editor.whenReady();
-await core.invoke("window_ready");
+trace = await core.invoke("window_ready");

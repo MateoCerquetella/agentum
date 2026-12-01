@@ -116,6 +116,9 @@ workflow’s artifacts on the target machines. For each machine, time the
 shortcut from a different focused app to the visible floating window and to the
 first rendered note. Verify warm toggle under 100 ms, warm first paint under
 300 ms and idle CPU at or below 1% on the target Mac and Linux machine.
+On a Mac, `sh apps/floatnote/packaging/macos/measure.sh` reports both timings and idle CPU
+for the installed app. Elsewhere, start the app with `FLOATNOTE_TRACE=1` to log each
+shortcut's `shown` and `painted` milliseconds.
 Also verify the default light and dark palettes,
 the signed-in quick-panel launch with and without the desktop app, two-way
 Syncthing visibility, and conflict recovery with an intentionally stale draft.

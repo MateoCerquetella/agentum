@@ -2,7 +2,11 @@ mod preferences;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::PathBuf,
+    sync::{LazyLock, Mutex},
+    time::Instant,
+};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -42,9 +46,34 @@ struct Request {
     args: Value,
 }
 
+/// `FLOATNOTE_TRACE=1` logs milliseconds from the shortcut to the window shown and painted.
+static TRACE: LazyLock<bool> = LazyLock::new(|| std::env::var_os("FLOATNOTE_TRACE").is_some());
+static PRESSED: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn pressed() {
+    if *TRACE {
+        *PRESSED.lock().unwrap() = Some(Instant::now());
+    }
+}
+
+fn trace(stage: &str) {
+    if let Some(start) = *PRESSED.lock().unwrap() {
+        eprintln!(
+            "floatnote {stage} {:.1} ms",
+            start.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
+
+#[tauri::command]
+fn painted() {
+    trace("painted");
+}
+
 fn show(window: &WebviewWindow) -> tauri::Result<()> {
     window.show()?;
     window.set_focus()?;
+    trace("shown");
     preferences::refresh(window.app_handle());
     window.emit("floatnote-window", "shown")
 }
@@ -61,13 +90,13 @@ fn toggle(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn window_ready(window: WebviewWindow, state: State<'_, Floatnote>) -> Result<(), String> {
+fn window_ready(window: WebviewWindow, state: State<'_, Floatnote>) -> Result<bool, String> {
     if state.show_at_start {
         show(&window).map_err(|error| error.to_string())?;
     } else {
         preferences::refresh(window.app_handle());
     }
-    Ok(())
+    Ok(*TRACE)
 }
 
 fn required<'a>(args: &'a Value, field: &str) -> Result<&'a str, String> {
@@ -321,6 +350,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.iter().any(|arg| arg == "--toggle") {
+                pressed();
                 toggle(app);
             } else if let Some(window) = app.get_webview_window("main") {
                 let _ = show(&window);
@@ -337,6 +367,7 @@ fn main() {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {
                     if event.state == ShortcutState::Pressed {
+                        pressed();
                         toggle(app);
                     }
                 })
@@ -349,7 +380,11 @@ fn main() {
                 let _ = window.emit("floatnote-window", "close");
             }
         })
-        .invoke_handler(tauri::generate_handler![editor_command, window_ready])
+        .invoke_handler(tauri::generate_handler![
+            editor_command,
+            window_ready,
+            painted
+        ])
         .run(tauri::generate_context!())
         .expect("run Agentum Floatnote");
 }
