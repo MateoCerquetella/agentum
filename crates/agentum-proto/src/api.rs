@@ -3,7 +3,7 @@
 //! REST (JSON) under `/api/code/…`; live updates on the browser's one WebSocket `/api/ws`:
 //! the page sends [`WsIn`] (subscriptions, terminal keystrokes) and receives [`WsOut`].
 use crate::machine::{AgentInfo, ModelInfo, Project, Stats};
-use crate::{AgentKind, Attention, Event, Ms, Permission, RateLimit, SendMode, ThreadGoal, ThreadId, ThreadState, Usage};
+use crate::{AgentKind, Attention, Event, Job, Ms, Permission, RateLimit, SendMode, ThreadGoal, ThreadId, ThreadState, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -75,6 +75,9 @@ pub struct ThreadSummary {
     /// Messages waiting for the running turn.
     #[serde(default)]
     pub queued: u32,
+    /// Inner agents and background jobs running now: the thread stays Working until they end.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<Job>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -317,10 +320,10 @@ pub enum WsOut {
 }
 
 /// The state shown for a thread, from its state and read mark.
-pub fn attention(state: ThreadState, unread: bool, asking: bool) -> Attention {
+pub fn attention(state: ThreadState, unread: bool, asking: bool, working: bool) -> Attention {
     if asking || state == ThreadState::Waiting || (state == ThreadState::Error && unread) {
         Attention::NeedsYou
-    } else if state.busy() {
+    } else if state.busy() || working {
         Attention::Working
     } else if unread {
         Attention::Ready

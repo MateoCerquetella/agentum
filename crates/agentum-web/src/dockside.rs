@@ -72,7 +72,7 @@ pub fn order(all: &[ThreadSummary], now: i64) -> Vec<String> {
 }
 
 fn working(t: &ThreadSummary) -> bool {
-    t.state.busy() && t.asking.is_none()
+    (t.state.busy() || !t.jobs.is_empty()) && t.asking.is_none()
 }
 fn needs_you(t: &ThreadSummary) -> bool {
     t.attention == Attention::NeedsYou
@@ -412,6 +412,8 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Option<String>>, 
     let n_kids = kids.len();
     let mark = mark_of(&std::iter::once(&t).chain(kids.iter()).collect::<Vec<_>>(), agentum_ui::fmt::now_ms());
     let agent = t.agent;
+    let jobs = t.jobs.clone();
+    let jobs_title = jobs.iter().map(|j| format!("{}: {}", if j.kind == "subagent" { "agent" } else { "job" }, j.title)).collect::<Vec<_>>().join("\n");
     view! {
         <li class="dk-li">
             <div class=move || format!("dk-card{}{}{}", if is_on.get() { " on" } else { "" }, if t.unread { " unread" } else { "" }, if mark.receded() { " receded" } else { "" })
@@ -427,7 +429,13 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Option<String>>, 
                         <span class="dk-title">{title.clone()}</span>
                         {t.pinned.then(|| view! { <Icon name="pin" size=11 class="dk-pin"/> })}
                     </div>
-                    <div class="dk-l2">{meta}{badges}</div>
+                    <div class="dk-l2">{meta}{badges}
+                        {(!jobs.is_empty()).then(|| {
+                            let n = jobs.iter().filter(|j| j.kind == "subagent").count();
+                            let what = if n > 0 { if n == 1 { "agent" } else { "agents" } } else if jobs.len() == 1 { "job" } else { "jobs" };
+                            view! { <span class="dk-jobs" title=jobs_title.clone()>{format!("{} {what}", jobs.len())}</span> }
+                        })}
+                    </div>
                 </div>
                 <div class="dk-right">
                     <div class="dk-r1">

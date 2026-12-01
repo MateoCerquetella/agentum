@@ -478,6 +478,15 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
                 if *state != ThreadState::Waiting {
                     t.asking = None;
                 }
+                if matches!(*state, ThreadState::Interrupted | ThreadState::Error) {
+                    t.jobs.clear();
+                }
+            }
+            EventKind::Job { job } => {
+                t.jobs.retain(|j| j.id != job.id);
+                if job.running() {
+                    t.jobs.push(job.clone());
+                }
             }
             EventKind::Title { title } => t.title = title.clone(),
             EventKind::Error { message, .. } => t.preview = title_of(message),
@@ -685,6 +694,7 @@ pub async fn create_thread(app: &App, b: NewThread) -> R<ThreadSummary> {
         preview: title_of(&b.text),
         asking: None,
         queued: 0,
+        jobs: vec![],
         usage: None,
         goal: None,
         cost_usd: 0.0,

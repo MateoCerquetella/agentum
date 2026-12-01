@@ -19,11 +19,46 @@ use std::collections::BTreeMap;
 
 pub fn page(_pane: Pane) -> AnyView {
     let thread = use_param("thread");
+    let active = Signal::derive(move || thread.get().filter(|t| !t.is_empty()));
+    // Threads opened in this pane stay mounted (the newest 8). Coming back is instant: no refetch,
+    // no rebuilt timeline, and the scroll, draft and side panel are where they were.
+    let seen = RwSignal::new(active.get_untracked().into_iter().collect::<Vec<String>>());
+    Effect::new(move |_| {
+        if let Some(id) = active.get() {
+            seen.update(|v| {
+                // Keep the slots in the order they were opened: moving one would remount it.
+                if !v.contains(&id) {
+                    v.push(id);
+                    if v.len() > 8 {
+                        v.remove(0);
+                    }
+                }
+            });
+        }
+    });
+    // A page without a thread (the composer) has no title of its own.
+    if let Some(p) = pane() {
+        Effect::new(move |_| {
+            if active.get().is_none() {
+                p.clear();
+            }
+        });
+    }
     view! {
-        {move || match thread.get().filter(|t| !t.is_empty()) {
-            Some(id) => view! { <ThreadPage id=id/> }.into_any(),
-            None => view! { <NewThreadPage/> }.into_any(),
-        }}
+        <div class="thread-slots">
+            <For each=move || seen.get() key=|id| id.clone() let:id>
+                {
+                    let mine = id.clone();
+                    let on = Signal::derive(move || active.get().as_deref() == Some(mine.as_str()));
+                    view! {
+                        <div class="thread-slot" class:off=move || !on.get() prop:inert=move || !on.get() aria-hidden=move || (!on.get()).to_string()>
+                            <ThreadPage id=id.clone() active=on/>
+                        </div>
+                    }
+                }
+            </For>
+            {move || active.get().is_none().then(|| view! { <div class="thread-slot"><NewThreadPage/></div> })}
+        </div>
     }
     .into_any()
 }
@@ -612,8 +647,15 @@ fn NewThreadPage() -> impl IntoView {
 }
 
 #[component]
-fn ThreadPage(id: String) -> impl IntoView {
-    store::note_visit(&id);
+fn ThreadPage(id: String, active: Signal<bool>) -> impl IntoView {
+    {
+        let id = id.clone();
+        Effect::new(move |_| {
+            if active.get() {
+                store::note_visit(&id);
+            }
+        });
+    }
     let tid = id.clone();
     let summary = store::thread(move || tid.clone());
     let events = RwSignal::new(Vec::<EventView>::new());
@@ -665,7 +707,8 @@ fn ThreadPage(id: String) -> impl IntoView {
         let load = load.clone();
         Effect::new(move |prev: Option<u32>| {
             let n = c.get();
-            if prev.is_some() {
+            // The first connection is the page's own load; only a reconnect needs another.
+            if prev.is_some_and(|p| p > 0) {
                 load();
             }
             n
@@ -676,7 +719,7 @@ fn ThreadPage(id: String) -> impl IntoView {
         let id = id.clone();
         Effect::new(move |_| {
             let unread = summary.with(|s| s.as_ref().is_some_and(|s| s.unread));
-            if unread && !document_hidden() {
+            if unread && !document_hidden() && active.get() {
                 let id = id.clone();
                 spawn_local(async move {
                     let _ = api(&format!("/code/threads/{id}"), "PATCH", Some(&serde_json::to_value(PatchThread { read: Some(true), ..Default::default() }).unwrap())).await.map(|_: Value| ());
@@ -709,6 +752,9 @@ fn ThreadPage(id: String) -> impl IntoView {
     // The pane's header: the thread's title, where it runs, and its few actions.
     if let Some(p) = pane() {
         Effect::new(move |_| {
+            if !active.get() {
+                return;
+            }
             let s = summary.get();
             let _ = p.title.try_set(Some(s.as_ref().map(|s| if s.title.is_empty() { "New thread".to_string() } else { s.title.clone() }).unwrap_or_default()));
             let _ = p.sub.try_set(s.map(|s| format!("{} · {}{}", s.machine, s.cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(""), s.branch.map(|b| format!(" · {b}")).unwrap_or_default())));
@@ -717,6 +763,9 @@ fn ThreadPage(id: String) -> impl IntoView {
         let panel_on = Signal::derive(move || rail.get().is_some());
         let first_tab = tabs.first().map(|t| t.id);
         Effect::new(move |_| {
+            if !active.get() {
+                return;
+            }
             let mut a = vec![];
             if let Some(first) = first_tab {
                 a.push(PaneAction::new("panel-right", "Side panel: files, git, terminal…", move || {
@@ -730,23 +779,32 @@ fn ThreadPage(id: String) -> impl IntoView {
         // The header's + launcher: each side-panel tab (a click opens it in the panel, a drag beside).
         {
             let id = id.clone();
-            let _ = p.tools.try_set(tabs.iter().map(|t| {
-                let tid = t.id;
-                PaneTool {
-                    label: t.title.to_string(),
-                    icon: t.icon,
-                    page: "panel",
-                    params: vec![("tab".into(), tid.into()), ("thread".into(), id.clone())],
-                    open: Some(Callback::new(move |_| {
-                        agentum_ui::store::set("agentum.rail", tid);
-                        agentum_ui::store::set("agentum.rail.last", tid);
-                        rail.set(Some(tid.to_string()));
-                    })),
+            let tools = tabs.clone();
+            Effect::new(move |_| {
+                if !active.get() {
+                    return;
                 }
-            }).collect());
+                let _ = p.tools.try_set(tools.iter().map(|t| {
+                    let tid = t.id;
+                    PaneTool {
+                        label: t.title.to_string(),
+                        icon: t.icon,
+                        page: "panel",
+                        params: vec![("tab".into(), tid.into()), ("thread".into(), id.clone())],
+                        open: Some(Callback::new(move |_| {
+                            agentum_ui::store::set("agentum.rail", tid);
+                            agentum_ui::store::set("agentum.rail.last", tid);
+                            rail.set(Some(tid.to_string()));
+                        })),
+                    }
+                }).collect());
+            });
         }
         let pinned = Signal::derive(move || summary.with(|s| s.as_ref().is_some_and(|s| s.pinned)));
         Effect::new(move |_| {
+            if !active.get() {
+                return;
+            }
             let pin = pinned.get();
             let (i1, i2, i3, i4, i5) = (id_p.clone(), id_a.clone(), id_t.clone(), id_r.clone(), id_p.clone());
             let _ = p.menu.try_set(vec![
@@ -762,7 +820,6 @@ fn ThreadPage(id: String) -> impl IntoView {
                 PaneAction::new("check-circle", "Settle (archive)", move || { patch_thread(&i3, PatchThread { archived: Some(true), ..Default::default() }); navigate("code", at, &[("thread", "")]) }),
             ]);
         });
-        on_cleanup(move || p.clear());
     }
     let enter = match crate::code::store::take_slide() {
         Some(1) => " thread-in-next",

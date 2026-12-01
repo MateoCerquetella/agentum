@@ -3,7 +3,7 @@
 use super::{Agent, DriverOut, Session, StartOpts, Tx, permission_options, tool_kind, tool_title};
 use crate::http::{self, enc};
 use agentum_proto::machine::ModelInfo;
-use agentum_proto::{AgentKind, AskKind, AskOption, EventKind, FileDiff, Input, Permission, PlanEntry, StopReason, Usage};
+use agentum_proto::{AgentKind, AskKind, AskOption, EventKind, FileDiff, Input, Job, Permission, PlanEntry, StopReason, Usage};
 use async_trait::async_trait;
 use base64::Engine;
 use serde_json::{Value, json};
@@ -276,6 +276,19 @@ impl Translator {
     }
 }
 
+/// `experimental.job.updated`'s job: a subagent, a background shell, a code-mode run.
+pub fn job_of(info: &Value) -> Job {
+    let kind = s(info, "kind");
+    let title = [s(info, "title"), s(info, "description"), s(info, "command")].into_iter().find(|t| !t.is_empty()).unwrap_or_else(|| kind.clone());
+    Job {
+        id: s(info, "id"),
+        kind,
+        title: crate::util::truncate(&title, 200),
+        agent: Some(s(info, "agent")).filter(|a| !a.is_empty()),
+        state: s(info, "status"),
+    }
+}
+
 fn todos(input: &Value) -> Vec<PlanEntry> {
     input
         .get("todos")
@@ -353,6 +366,8 @@ pub struct Server {
     child: Mutex<Option<Child>>,
     pid: Option<u32>,
     routes: Mutex<HashMap<String, Route>>,
+    /// A subagent's session → its parent's (the thread's main session): what its jobs belong to.
+    parents: Mutex<HashMap<String, String>>,
     last_used: Mutex<Instant>,
     dead: std::sync::atomic::AtomicBool,
 }
@@ -388,12 +403,42 @@ impl Server {
         *self.last_used.lock().unwrap() = Instant::now();
     }
 
+    /// A subagent's session → the main session of its thread.
+    fn link_child(&self, child: &str, parent: &str) {
+        let routes: HashSet<String> = self.routes.lock().unwrap().keys().cloned().collect();
+        let mut p = self.parents.lock().unwrap();
+        let root = p.get(parent).cloned().unwrap_or_else(|| parent.to_string());
+        p.insert(child.to_string(), root);
+        if p.len() > 512 {
+            p.retain(|_, root| routes.contains(root));
+        }
+    }
+
+    /// The main session a session belongs to, if a thread is listening for it.
+    fn root_of(&self, sid: &str) -> Option<String> {
+        let routes: HashSet<String> = self.routes.lock().unwrap().keys().cloned().collect();
+        if routes.contains(sid) {
+            return Some(sid.to_string());
+        }
+        let parents = self.parents.lock().unwrap();
+        let mut cur = sid.to_string();
+        for _ in 0..16 {
+            let next = parents.get(&cur)?.clone();
+            if routes.contains(&next) {
+                return Some(next);
+            }
+            cur = next;
+        }
+        None
+    }
+
     fn kill(&self) {
         self.dead.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Some(pid) = self.pid {
             super::kill_group(pid);
         }
         self.child.lock().unwrap().take();
+        self.parents.lock().unwrap().clear();
         for (_, (_, tx)) in self.routes.lock().unwrap().drain() {
             let _ = tx.send(DriverOut::Exited(Some("the OpenCode server stopped".into())));
         }
@@ -480,6 +525,7 @@ async fn start_server(bin: &PathBuf) -> anyhow::Result<Arc<Server>> {
         pid: child.id(),
         child: Mutex::new(Some(child)),
         routes: Mutex::new(HashMap::new()),
+        parents: Mutex::new(HashMap::new()),
         last_used: Mutex::new(Instant::now()),
         dead: false.into(),
     });
@@ -502,22 +548,51 @@ async fn start_server(bin: &PathBuf) -> anyhow::Result<Arc<Server>> {
     let weak = Arc::downgrade(&server);
     tokio::spawn(async move {
         loop {
-            let Some(s) = weak.upgrade() else { return };
-            if !s.alive() {
+            let Some(srv) = weak.upgrade() else { return };
+            if !srv.alive() {
                 return;
             }
-            let (addr, auth) = (s.addr.clone(), s.auth.clone());
-            drop(s);
+            let (addr, auth) = (srv.addr.clone(), srv.auth.clone());
+            drop(srv);
             match http::sse(&addr, "/api/event", &auth).await {
                 Ok(mut stream) => loop {
                     match stream.next().await {
                         Ok(Some(data)) => {
                             let Ok(ev) = serde_json::from_str::<Value>(&data) else { continue };
+                            let Some(srv) = weak.upgrade() else { return };
+                            let ty = s(&ev, "type");
+                            // A subagent's session belongs to the thread of its parent.
+                            if ty == "session.created" {
+                                let d = ev.get("data").unwrap_or(&Value::Null);
+                                let (child, parent) = (s(d, "sessionID"), s(d, "parentID"));
+                                if !child.is_empty() && !parent.is_empty() && child != parent {
+                                    srv.link_child(&child, &parent);
+                                }
+                                continue;
+                            }
+                            // A background job (a subagent, a shell, a code-mode run): its thread
+                            // stays Working until it ends, even after the main turn is over.
+                            if ty == "experimental.job.updated" {
+                                let info = ev.get("data").and_then(|d| d.get("info")).cloned().unwrap_or(Value::Null);
+                                let job = job_of(&info);
+                                let parent = s(&info, "sessionID");
+                                if let Some(root) = srv.root_of(&parent) {
+                                    let child = s(&info, "childSessionID");
+                                    if !child.is_empty() {
+                                        srv.link_child(&child, &root);
+                                    }
+                                    let route = srv.routes.lock().unwrap().get(&root).cloned();
+                                    if let Some((_, tx)) = route {
+                                        srv.touch();
+                                        let _ = tx.send(DriverOut::Event(EventKind::Job { job }));
+                                    }
+                                }
+                                continue;
+                            }
                             let Some(sid) = Translator::session_of(&ev) else { continue };
-                            let Some(s) = weak.upgrade() else { return };
-                            let route = s.routes.lock().unwrap().get(&sid).cloned();
+                            let route = srv.routes.lock().unwrap().get(&sid).cloned();
                             if let Some((tr, tx)) = route {
-                                s.touch();
+                                srv.touch();
                                 for e in tr.lock().unwrap().event(&ev) {
                                     let _ = tx.send(DriverOut::Event(e));
                                 }
@@ -771,6 +846,15 @@ mod tests {
         let ((_, path, body), _) = t.answer("frm_1", "b", None).unwrap();
         assert_eq!(path, "/api/session/ses_1/form/frm_1/reply");
         assert_eq!(body, json!({"answer": {"choice": "b"}}));
+    }
+
+    #[test]
+    fn jobs_from_the_server() {
+        let j = job_of(&json!({"id": "job_1", "kind": "subagent", "sessionID": "ses_1", "status": "running", "title": "Explore the repo", "agent": "explore", "childSessionID": "ses_2"}));
+        assert_eq!((j.id.as_str(), j.kind.as_str(), j.title.as_str(), j.agent.as_deref(), j.state.as_str()), ("job_1", "subagent", "Explore the repo", Some("explore"), "running"));
+        let shell = job_of(&json!({"id": "job_2", "kind": "shell", "sessionID": "ses_1", "status": "completed", "command": "gh run watch"}));
+        assert_eq!((shell.title.as_str(), shell.agent.as_deref()), ("gh run watch", None));
+        assert!(!shell.running());
     }
 
     #[test]

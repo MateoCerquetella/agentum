@@ -1,7 +1,7 @@
 //! agentd's connection: `GET /agentd` (WebSocket), `Authorization: Bearer <machine token>`.
 //! One per machine; the hub sends requests and acks, agentd sends events, replies and output.
 use crate::state::App;
-use agentum_proto::ThreadState;
+use agentum_proto::{Job, ThreadState};
 use agentum_proto::api::{Machine, ThreadSummary, WsOut};
 use agentum_proto::machine::{FromAgentd, Hello, Reply, Req, ToAgentd};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -109,15 +109,20 @@ fn machine_view(id: String, name: String, main: bool, online: bool, last_seen: O
 }
 
 /// What a connection's first Hello says of one thread, applied to the hub's summary: the reported
-/// state wins (a restarted hub had marked it interrupted while agentd kept working), a question
-/// that is no longer open goes, and a busy thread it no longer has is interrupted (agentd
-/// restarted: the turn, its question and its queue are gone). True if the summary changed.
-fn adopt_reported(t: &mut ThreadSummary, reported: Option<ThreadState>) -> bool {
+/// state and running jobs win (a restarted hub had marked it interrupted while agentd kept
+/// working), a question that is no longer open goes, and a busy thread it no longer has is
+/// interrupted (agentd restarted: the turn, its question, queue and jobs are gone). True if the
+/// summary changed.
+fn adopt_reported(t: &mut ThreadSummary, reported: Option<(ThreadState, Vec<Job>)>) -> bool {
     let mut changed = false;
     match reported {
-        Some(s) => {
+        Some((s, jobs)) => {
             if s != t.state {
                 t.state = s;
+                changed = true;
+            }
+            if t.jobs != jobs {
+                t.jobs = jobs;
                 changed = true;
             }
             if s != ThreadState::Waiting && t.asking.take().is_some() {
@@ -133,10 +138,13 @@ fn adopt_reported(t: &mut ThreadSummary, reported: Option<ThreadState>) -> bool 
                 changed = true;
             }
         }
-        None if t.state.busy() => {
-            t.state = ThreadState::Interrupted;
+        None if t.state.busy() || !t.jobs.is_empty() => {
+            if t.state.busy() {
+                t.state = ThreadState::Interrupted;
+            }
             t.asking = None;
             t.queued = 0;
+            t.jobs.clear();
             changed = true;
         }
         None => {}
@@ -150,15 +158,15 @@ fn adopt_reported(t: &mut ThreadSummary, reported: Option<ThreadState>) -> bool 
 /// A machine (re)connected: its first Hello is the truth about the threads it runs. agentd sends
 /// it before resending unacked events, so it is never older than what the hub already stored.
 async fn machine_online(app: &App, machine: &str) {
-    let reported: HashMap<String, ThreadState> = app
+    let reported: HashMap<String, (ThreadState, Vec<Job>)> = app
         .code
         .conn(machine)
-        .map(|c| c.hello.read().unwrap().threads.iter().map(|t| (t.thread.clone(), t.state)).collect())
+        .map(|c| c.hello.read().unwrap().threads.iter().map(|t| (t.thread.clone(), (t.state, t.jobs.clone()))).collect())
         .unwrap_or_default();
     let mine: Vec<ThreadSummary> = app.code.threads.read().unwrap().values().filter(|t| t.machine == machine).cloned().collect();
     for mut t in mine {
-        let state = reported.get(&t.id).copied();
-        if !adopt_reported(&mut t, state) {
+        let now = reported.get(&t.id).cloned();
+        if !adopt_reported(&mut t, now) {
             continue;
         }
         let t2 = t.clone();
@@ -285,7 +293,7 @@ mod tests {
             branch: None,
             title: "A thread".into(),
             state,
-            attention: agentum_proto::api::attention(state, false, false),
+            attention: agentum_proto::api::attention(state, false, false, false),
             unread: false,
             pinned: false,
             archived: false,
@@ -297,11 +305,14 @@ mod tests {
             preview: String::new(),
             asking: None,
             queued: 0,
+            jobs: vec![],
             usage: None,
+            goal: None,
             cost_usd: 0.0,
             last_seq: 0,
             snoozed_until: None,
             archived_at: None,
+            title_set: false,
         }
     }
 
@@ -309,21 +320,21 @@ mod tests {
     fn a_reconnected_hub_takes_the_state_agentd_reports() {
         // The hub restarted mid-turn and marked it interrupted; agentd kept working.
         let mut t = thread(ThreadState::Interrupted);
-        assert!(adopt_reported(&mut t, Some(ThreadState::Running)));
+        assert!(adopt_reported(&mut t, Some((ThreadState::Running, vec![]))));
         assert_eq!((t.state, t.attention), (ThreadState::Running, Attention::Working));
         // The same state changes nothing (and publishes nothing).
-        assert!(!adopt_reported(&mut t, Some(ThreadState::Running)));
+        assert!(!adopt_reported(&mut t, Some((ThreadState::Running, vec![]))));
     }
 
     #[test]
     fn a_question_agentd_no_longer_has_goes() {
         let mut t = thread(ThreadState::Running);
         t.asking = Some("May I run this?".into());
-        assert!(adopt_reported(&mut t, Some(ThreadState::Running)));
+        assert!(adopt_reported(&mut t, Some((ThreadState::Running, vec![]))));
         assert_eq!((t.state, t.asking), (ThreadState::Running, None));
         // A waited-on question stays.
         t.asking = Some("Which one?".into());
-        assert!(adopt_reported(&mut t, Some(ThreadState::Waiting)));
+        assert!(adopt_reported(&mut t, Some((ThreadState::Waiting, vec![]))));
         assert_eq!((t.state, t.attention, t.asking.as_deref()), (ThreadState::Waiting, Attention::NeedsYou, Some("Which one?")));
     }
 
@@ -344,8 +355,19 @@ mod tests {
     fn working_wakes_a_snooze() {
         let mut t = thread(ThreadState::Idle);
         t.snoozed_until = Some(1);
-        assert!(adopt_reported(&mut t, Some(ThreadState::Running)));
+        assert!(adopt_reported(&mut t, Some((ThreadState::Running, vec![]))));
         assert_eq!((t.state, t.snoozed_until), (ThreadState::Running, None));
+    }
+
+    #[test]
+    fn running_jobs_keep_a_thread_working() {
+        let job = Job { id: "j1".into(), kind: "subagent".into(), title: "Explore the repo".into(), agent: Some("explore".into()), state: "running".into() };
+        let mut t = thread(ThreadState::Idle);
+        assert!(adopt_reported(&mut t, Some((ThreadState::Idle, vec![job.clone()]))));
+        assert_eq!((t.jobs.clone(), t.attention), (vec![job], Attention::Working));
+        // agentd no longer has the thread: its job ended with the agent process.
+        assert!(adopt_reported(&mut t, None));
+        assert_eq!((t.state, t.jobs.len(), t.attention), (ThreadState::Idle, 0, Attention::Settled));
     }
 
     #[test]
@@ -353,7 +375,7 @@ mod tests {
         let mut t = thread(ThreadState::Interrupted);
         t.queued = 2;
         t.asking = Some("May I?".into());
-        assert!(adopt_reported(&mut t, Some(ThreadState::Idle)));
+        assert!(adopt_reported(&mut t, Some((ThreadState::Idle, vec![]))));
         assert_eq!((t.state, t.queued, t.asking), (ThreadState::Idle, 0, None));
     }
 }

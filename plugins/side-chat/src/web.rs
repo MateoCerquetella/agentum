@@ -21,6 +21,7 @@ fn row(t: ThreadSummary) -> impl IntoView {
         ThreadState::Starting | ThreadState::Running => ("working", "Working"),
         ThreadState::Waiting => ("asks", "Waiting on you"),
         ThreadState::Error => ("error", "Failed"),
+        _ if !t.jobs.is_empty() => ("working", "Working"),
         _ if t.unread => ("asks", "New answer"),
         _ => ("idle", "Idle"),
     };
