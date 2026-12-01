@@ -8,7 +8,7 @@ mod cache;
 mod categorize;
 mod enrich;
 mod imap;
-mod message;
+pub(crate) mod message;
 mod rules;
 mod state;
 mod sync;

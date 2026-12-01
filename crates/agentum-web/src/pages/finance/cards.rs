@@ -88,8 +88,47 @@ pub fn Cards() -> impl IntoView {
     });
     load();
     on_finance(load);
+    // Statements from the mail: when it last looked, what came in, what needs a look.
+    let mail = RwSignal::new(None::<Value>);
+    let load_mail = move || spawn_local(async move {
+        if let Ok(v) = api_get::<Value>("/finance/mail-imports").await {
+            mail.set(Some(v));
+        }
+    });
+    load_mail();
+    on_finance(load_mail);
+    let checking = RwSignal::new(false);
+    let check_now = move || spawn_local(async move {
+        checking.set(true);
+        match api_post::<Value>("/finance/mail-imports", &json!({})).await {
+            Ok(v) => {
+                let r = v["report"].as_array().cloned().unwrap_or_default();
+                let n = r.iter().filter(|x| x["status"] == "imported").count();
+                toast(if n > 0 { format!("{n} new statement{} from your mail.", if n == 1 { "" } else { "s" }) } else { "No new statements in your mail.".to_string() });
+                load_mail();
+            }
+            Err(e) => toast_bad(e.message),
+        }
+        checking.set(false);
+    });
     view! {
         <div class="cards">
+            <div class="mailimp">
+                <Icon name="mail" size=14/>
+                <span class="grow">
+                    "Statements from your mail: ICBC's eResumen for each card comes in by itself, with every purchase and payment, when it adds up to the statement to the cent."
+                    {move || mail.get().and_then(|m| m["checked"].as_i64()).map(|t| format!(" Last checked {}.", ago(t)))}
+                </span>
+                <button class="btn small" disabled=move || checking.get() on:click=move |_| check_now()>{move || if checking.get() { "Checking…" } else { "Check now" }}</button>
+            </div>
+            {move || mail.get().map(|m| m["imports"].as_array().cloned().unwrap_or_default()).filter(|v| !v.is_empty()).map(|v| view! {
+                <div class="mailimp-list">{v.into_iter().take(6).map(|r| {
+                    let (tone, label) = match r["status"].as_str().unwrap_or("") { "imported" => ("ok", "Imported"), "already" => ("due", "Already here"), "review" => ("warn", "Needs a look"), _ => ("bad", "Couldn't read") };
+                    view! { <div class="mailimp-row"><span class=format!("st-chip {tone}")>{label}</span>
+                        <span class="small">{format!("{} {}", match r["card"].as_str() { Some("visa") => "Visa", Some("master") => "Mastercard", _ => "" }, r["closing_date"].as_str().map(|d| format!("closed {}", day(d))).unwrap_or_default())}</span>
+                        <span class="small subdue grow truncate" title=r["detail"].as_str().unwrap_or("").to_string()>{r["detail"].as_str().unwrap_or("").to_string()}</span></div> }
+                }).collect_view()}</div>
+            })}
             {move || match cards.get() {
                 None => ().into_any(),
                 Some(cs) if cs.is_empty() => view! { <div class="fin-empty small subdue">"No credit cards. Add one as a new debt of the kind Credit card."</div> }.into_any(),

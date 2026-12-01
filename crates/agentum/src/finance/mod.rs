@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 pub mod ask;
 mod extras;
 pub mod fx;
+mod mailimport;
 mod manage;
 mod reports;
 mod statements;
@@ -31,6 +32,7 @@ pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(extras::SCHEMA)?;
     c.execute_batch(statements::SCHEMA)?;
     c.execute_batch(fx::SCHEMA)?;
+    c.execute_batch(mailimport::SCHEMA)?;
     statements::upgrade(c);
     Ok(())
 }
@@ -58,7 +60,8 @@ pub(crate) fn settle_anchor(c: &rusqlite::Connection, account: &str) -> rusqlite
 
 /// Background work: the exchange rates.
 pub fn start(app: App) {
-    fx::start(app);
+    fx::start(app.clone());
+    mailimport::start(app);
 }
 
 /// Splits and tags of entries that are gone.
@@ -92,6 +95,7 @@ pub fn routes() -> Router<App> {
         .merge(extras::routes())
         .merge(statements::routes())
         .merge(fx::routes())
+        .merge(mailimport::routes())
         .route("/api/finance/accounts", get(accounts))
         .route("/api/finance/summary", get(summary))
         .route("/api/finance/meta", get(meta))
