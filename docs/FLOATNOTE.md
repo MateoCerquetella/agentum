@@ -51,9 +51,7 @@ With a standalone AppImage, replace the command above with
 `/path/to/agentum-floatnote-toggle "/path/to/Agentum Floatnote.AppImage"`.
 
 Choose **Start at Login** from Floatnote’s Actions palette to keep its app window
-ready between uses. Choose **Disable Start at Login** to undo it. On the Mac,
-record the Swift prototype baseline and quit the prototype before using
-the replacement’s shortcut.
+ready between uses. Choose **Disable Start at Login** to undo it.
 
 ## Enable the quick panel
 
@@ -117,7 +115,7 @@ Run the **Floatnote** workflow for storage tests and installers. Use the
 workflow’s artifacts on the target machines. For each machine, time the
 shortcut from a different focused app to the visible floating window and to the
 first rendered note. Verify warm toggle under 100 ms, warm first paint under
-300 ms and idle CPU at or below 1%. On the target Mac take the same baseline on
-the existing Swift app first. Also verify the default light and dark palettes,
+300 ms and idle CPU at or below 1% on the target Mac and Linux machine.
+Also verify the default light and dark palettes,
 the signed-in quick-panel launch with and without the desktop app, two-way
 Syncthing visibility, and conflict recovery with an intentionally stale draft.
