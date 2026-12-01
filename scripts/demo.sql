@@ -169,6 +169,20 @@ Alex','{}','');
 INSERT INTO msg (account, folder, uid, uidvalidity, msgid, thrid, from_name, from_addr, to_addrs, subject, ts, flags, list_unsub, category, extra)
   SELECT account, folder, uid, 1, '<' || account || '.' || uid || '@demo.example>', nullif(thrid, ''), from_name, from_addr, to_addrs, subject,
          unixepoch() - ago * 60, flags, list_unsub, category, json_patch(json_object('snippet', snippet), facts) FROM m;
+-- Tags: the Superhuman-style labels shown as chips on rows and in the reader.
+UPDATE msg SET labels = CASE
+  WHEN account = 'work' THEN 'Work'
+  WHEN account = 'pebble' THEN 'Pebble'
+  ELSE 'Personal' END;
+UPDATE msg SET labels = labels || ' Design' WHERE account = 'work' AND (subject LIKE '%design%' OR subject LIKE '%Figma%' OR subject LIKE '%Onboarding%' OR subject LIKE '%roadmap%');
+UPDATE msg SET labels = labels || ' Finance' WHERE category = 'receipt';
+UPDATE msg SET labels = labels || ' Security' WHERE category = 'otp';
+UPDATE msg SET labels = labels || ' Travel' WHERE subject LIKE '%trip%' OR subject LIKE '%Flight%' OR subject LIKE '%Lisbon%';
+UPDATE msg SET labels = labels || ' Family' WHERE from_addr LIKE '%rosa.rivera%' OR subject LIKE '%Cabin%';
+UPDATE msg SET labels = labels || ' Customers' WHERE account = 'pebble' AND (from_addr LIKE '%lena%' OR from_addr LIKE '%ravi%');
+UPDATE msg SET labels = labels || ' Release' WHERE account = 'pebble' AND (subject LIKE '%1.4%' OR subject LIKE '%distribution%');
+UPDATE msg SET labels = labels || ' Hiring' WHERE subject LIKE '%hiring%';
+UPDATE msg SET labels = labels || ' Offsite' WHERE subject LIKE '%Offsite%';
 -- What the reader shows when an email is opened (normally fetched over IMAP and kept here).
 INSERT INTO mail_body (account, folder, uid, ts, data)
   SELECT account, folder, uid, unixepoch(), json_object('account', account, 'folder', folder, 'uid', uid, 'subject', subject,

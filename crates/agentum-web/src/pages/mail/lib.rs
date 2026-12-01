@@ -3,7 +3,7 @@ use agentum_ui::prelude::*;
 use regex_lite::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 
 fn s(v: &Value, k: &str) -> String {
     match &v[k] {
@@ -34,6 +34,8 @@ pub struct Msg {
     pub to: String,
     pub thrid: Option<String>,
     pub extra: Option<Extra>,
+    /// The tags on this message, from Gmail labels or IMAP keywords.
+    pub labels: Vec<String>,
     /// Awaiting reply: days since you wrote.
     pub days: Option<i64>,
 }
@@ -66,6 +68,7 @@ impl Msg {
             to,
             thrid: v["thrid"].as_str().filter(|x| !x.is_empty()).map(str::to_string),
             extra,
+            labels: v["labels"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
             days: v["days"].as_i64(),
         }
     }
@@ -96,7 +99,7 @@ impl Thread {
     }
     /// For keyed lists: changes whenever what the row shows changes.
     pub fn rev(&self) -> String {
-        format!("{}|{}|{}|{}|{}", self.key, self.m.unread, self.m.starred, self.all.len(), self.m.from_name)
+        format!("{}|{}|{}|{}|{}|{}", self.key, self.m.unread, self.m.starred, self.all.len(), self.m.from_name, self.m.labels.join(","))
     }
 }
 pub fn single(m: &Msg) -> Thread {
@@ -169,6 +172,7 @@ pub struct Full {
     pub message_id: String,
     pub references: String,
     pub attachments: Vec<Att>,
+    pub labels: Vec<String>,
 }
 impl Full {
     pub fn of(v: &Value, it: &Item) -> Full {
@@ -194,6 +198,7 @@ impl Full {
                         .collect()
                 })
                 .unwrap_or_default(),
+            labels: v["labels"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
         }
     }
     pub fn att_url(&self, i: u32) -> String {
@@ -412,6 +417,47 @@ pub fn apply_local(ms: &mut Vec<Msg>, items: &[Item], act: &str) {
             _ => {}
         }
     }
+}
+
+/// One tag and how many messages carry it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TagCount {
+    pub name: String,
+    pub count: u64,
+}
+impl TagCount {
+    pub fn list(v: &Value) -> Vec<TagCount> {
+        v.as_array()
+            .map(|a| a.iter().filter_map(|x| x["name"].as_str().map(|n| TagCount { name: n.to_string(), count: x["count"].as_u64().unwrap_or(0) })).collect())
+            .unwrap_or_default()
+    }
+}
+
+/// The list after a tag changes: the same messages, with the tag on or off.
+pub fn apply_tag(ms: &mut Vec<Msg>, items: &[Item], tag: &str, on: bool) {
+    let ks: HashSet<String> = items.iter().map(Item::key).collect();
+    for m in ms.iter_mut().filter(|m| ks.contains(&m.key())) {
+        m.labels.retain(|l| !l.eq_ignore_ascii_case(tag));
+        if on {
+            m.labels.push(tag.to_string());
+        }
+    }
+}
+
+/// The server's answer to a tag change: the tag as stored, and every tag count.
+pub struct TagDone {
+    pub name: String,
+    pub tags: Vec<TagCount>,
+}
+
+/// POST a tag change: the canonical tag (the server may reuse another spelling)
+/// and the whole tag list, for the sidebar.
+pub async fn post_tag(items: &[Item], tag: &str, on: bool) -> Result<TagDone, String> {
+    let r: Value = api_post("/mail/tag", &json!({"items": items.iter().map(Item::json).collect::<Vec<_>>(), "tag": tag, "on": on})).await.map_err(|e| e.message)?;
+    Ok(TagDone {
+        name: r["tag"].as_str().filter(|x| !x.is_empty()).unwrap_or(tag).to_string(),
+        tags: TagCount::list(&r["tags"]),
+    })
 }
 
 pub struct Done {
@@ -724,7 +770,12 @@ pub fn token_rgb(name: &str) -> String {
 
 pub fn copy_text(t: &str) {
     if let Some(w) = web_sys::window() {
-        let _ = w.navigator().clipboard().write_text(t);
+        // Clipboard is missing outside a secure context (and in some webviews); a no-op beats a
+        // page error when someone clicks a code chip.
+        let cb = js_sys::Reflect::get(w.navigator().as_ref(), &JsValue::from_str("clipboard")).ok().and_then(|v| v.dyn_into::<web_sys::Clipboard>().ok());
+        if let Some(cb) = cb {
+            let _ = cb.write_text(t);
+        }
     }
 }
 

@@ -168,7 +168,8 @@ html[data-theme="studio"] .ucard-bar { background: var(--muted); }
 .side-mail-acct:hover, .side-mail-acct.here { color: var(--hi); }
 .side-mail-acct > svg { flex: none; transform: rotate(-90deg); transition: transform .15s; }
 .side-mail-acct > svg.open { transform: none; }
-.side-mail-acct .count { margin-left: auto; display: inline-flex; align-items: center; justify-content: center; height: 20px; min-width: 20px; padding: 0 6px; border-radius: 99px; background: color-mix(in srgb, var(--hi) 7%, transparent); font-size: 11px; font-weight: 500; color: var(--subdue); }
+.side-mail-acct .count { margin-left: auto; display: inline-flex; align-items: center; justify-content: center; height: 20px; min-width: 20px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: 99px; background: color-mix(in srgb, var(--hi) 7%, transparent); font-size: 11px; font-weight: 500; color: var(--subdue); }
+.side-mail-sub { padding: 8px 10px 2px 8px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--subdue); }
 html[data-theme="studio"] .side-mail-acct { color: var(--muted-foreground); }
 html[data-theme="studio"] .side-mail-acct:hover, html[data-theme="studio"] .side-mail-acct.here { color: var(--foreground); }
 .dk-mail { margin: 4px 0 6px; }

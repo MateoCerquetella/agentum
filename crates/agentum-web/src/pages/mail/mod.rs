@@ -15,6 +15,7 @@ use super::Pane;
 use agentum_proto::api::WsOut;
 use agentum_ui::nav::Where;
 use agentum_ui::prelude::*;
+use agentum_ui::store;
 use lib::*;
 use send_wrapper::SendWrapper;
 use std::collections::{BTreeSet, HashSet};
@@ -47,6 +48,7 @@ pub struct Filter {
     pub folder: String,
     pub account: String,
     pub cat: String,
+    pub tag: String,
     pub unread: bool,
     pub q: String,
 }
@@ -86,6 +88,8 @@ pub struct Shared {
     pub filter: RwSignal<Filter>,
     pub meta: RwSignal<Option<Meta>>,
     pub counts: RwSignal<Counts>,
+    /// Every tag in the mailbox, for the sidebar and the reader's picker.
+    pub tags: RwSignal<Vec<TagCount>>,
     /// The sidebar shows the folders now (Mail leaves out its own pickers).
     pub in_side: RwSignal<bool>,
 }
@@ -98,6 +102,7 @@ thread_local! {
         filter: agentum_ui::global(Filter { folder: "inbox".into(), unread: agentum_ui::store::flag(UNREAD_KEY), ..Default::default() }),
         meta: agentum_ui::global(None),
         counts: agentum_ui::global(Counts::default()),
+        tags: agentum_ui::global(Vec::new()),
         in_side: agentum_ui::global(false),
     };
 }
@@ -334,6 +339,9 @@ fn phone() -> bool {
     web_sys::window().and_then(|w| w.inner_width().ok()).and_then(|x| x.as_f64()).is_some_and(|w| w <= 760.0)
 }
 
+/// The list's width, when the divider was dragged (pixels, from the left).
+const LIST_KEY: &str = "cerq.mail.list";
+
 /// The element's width, live (ResizeObserver).
 fn watch_width(el: NodeRef<leptos::html::Div>, width: RwSignal<f64>) {
     Effect::new(move |_| {
@@ -353,12 +361,18 @@ fn watch_width(el: NodeRef<leptos::html::Div>, width: RwSignal<f64>) {
 #[component]
 fn Mail(side: Pane) -> impl IntoView {
     let root = NodeRef::<leptos::html::Div>::new();
+    let main = NodeRef::<leptos::html::Div>::new();
     let width = RwSignal::new(1200.0);
     watch_width(root, width);
     let layout = Memo::new(move |_| {
         let w = width.get();
-        if w >= 980.0 { "wide" } else if w >= 700.0 { "mid" } else { "narrow" }
+        // A sidebar mail pane is often only ~500 px wide. It still has room for a list and a
+        // narrow reading pane, so the divider stays usable there; below 500 it is one column.
+        if w >= 980.0 { "wide" } else if w >= 500.0 { "mid" } else { "narrow" }
     });
+    // The list/reader divider: a saved width in px, or the CSS default.
+    let list_w = RwSignal::new(store::get(LIST_KEY).and_then(|v| v.trim().parse::<f64>().ok()).filter(|w| *w >= 180.0));
+    let dragging = RwSignal::new(false);
     let tab = RwSignal::new(tab_of(use_param("tab").get_untracked()).unwrap_or_else(|| "inbox".into()));
     let meta_err = RwSignal::new(String::new());
     let broken = RwSignal::new(Vec::<(String, String)>::new());
@@ -390,6 +404,35 @@ fn Mail(side: Pane) -> impl IntoView {
     };
     provide_context(cx);
 
+    let pane_open = move || cx.reading.with(Option::is_some) || cx.draft.with(Option::is_some);
+    // The list/reader divider: a saved width in px, or the CSS default. In a mid-width pane the
+    // list takes the full width until an email (or draft) opens, so the sidebar isn't narrowed
+    // for an empty reading pane.
+    let edges = move || if layout.get() == "wide" { (280.0, 340.0) } else { (200.0, 260.0) };
+    let list_style = move || {
+        if layout.get() == "narrow" || (layout.get() == "mid" && !pane_open()) {
+            return String::new();
+        }
+        let (lo, hi) = edges();
+        list_w.get().map(|w| format!("--list: clamp({lo:.0}px, {w:.0}px, calc(100% - {hi:.0}px))")).unwrap_or_default()
+    };
+    let split_at = move |x: f64| {
+        let Some(el) = main.get_untracked() else { return };
+        let r = el.get_bounding_client_rect();
+        let (lo, hi) = edges();
+        let w = (x - r.left()).clamp(lo, (r.width() - hi).max(lo));
+        list_w.set(Some(w));
+    };
+    let split_done = move || {
+        dragging.set(false);
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) {
+            let _ = doc.class_list().remove_1("ml-resizing");
+        }
+        if let Some(w) = list_w.get_untracked() {
+            store::set(LIST_KEY, &format!("{w:.0}"));
+        }
+    };
+
     let minute = gloo_timers::callback::Interval::new(60_000, move || tick.update(|n| *n += 1));
     let minute = SendWrapper::new(minute);
     on_cleanup(move || drop(minute));
@@ -415,6 +458,9 @@ fn Mail(side: Pane) -> impl IntoView {
             if let Ok(s) = api_get::<Value>("/summary").await {
                 let b: Vec<(String, String)> = s["last_run"]["accounts"].as_object().into_iter().flatten().filter(|(_, v)| !v["error"].is_null() && v["error"] != false && v["error"] != "").map(|(k, v)| (k.clone(), v["error"].as_str().map(str::to_string).unwrap_or_else(|| v["error"].to_string()))).collect();
                 broken.set(b);
+            }
+            if let Ok(t) = api_get::<Value>("/mail/tags").await {
+                sh.tags.set(TagCount::list(&t["tags"]));
             }
         });
     };
@@ -458,6 +504,9 @@ fn Mail(side: Pane) -> impl IntoView {
         }
         if !f.q.is_empty() {
             q += &format!("&q={}", enc(&f.q));
+        }
+        if !f.tag.is_empty() {
+            q += &format!("&tag={}", enc(&f.tag));
         }
         if f.unread {
             q += "&unread=1";
@@ -771,7 +820,6 @@ fn Mail(side: Pane) -> impl IntoView {
         })
     };
 
-    let pane_open = move || cx.reading.with(Option::is_some) || cx.draft.with(Option::is_some);
     view! {
         <div node_ref=root tabindex="-1"
             class=move || format!("ml ml-{}{}{}", layout.get(), if tab.get() == "inbox" { " ml-in" } else { "" }, if pane_open() { " ml-open" } else { "" })>
@@ -795,7 +843,7 @@ fn Mail(side: Pane) -> impl IntoView {
                     <button type="button" class="btn" on:click=move |_| navigate("settings", Where::Replace, &[("section", "accounts")])>"Reconnect"</button>
                 </div>
             </Show>
-            <div class="ml-main">
+            <div class="ml-main" node_ref=main style=list_style>
                 {move || {
                     if !meta_err.get().is_empty() && cx.meta.with(Option::is_none) {
                         return view! { <div class="empty err">{meta_err.get()}</div> }.into_any();
@@ -803,7 +851,7 @@ fn Mail(side: Pane) -> impl IntoView {
                     match tab.get().as_str() {
                         "inbox" => view! {
                             <div class="ml-list"><inbox::Inbox msgs=msgs f=filter set_f=change_filter with_nav=Signal::derive(move || sh.in_side.get() && (layout.get() != "narrow" || !phone())) loading=loading error=list_err/></div>
-                            <Show when=move || layout.get() != "narrow" && !pane_open()>
+                            <Show when=move || layout.get() == "wide" && !pane_open()>
                                 <div class="ml-pane ml-empty"><Icon name="mail" size=34/><div>"No email open"</div><div class="subdue">"Pick one from the list, or press c to write one."</div></div>
                             </Show>
                         }.into_any(),
@@ -819,6 +867,36 @@ fn Mail(side: Pane) -> impl IntoView {
                         }
                     }
                 }}
+                <Show when=move || tab.get() == "inbox" && (layout.get() == "wide" || (layout.get() == "mid" && pane_open()))>
+                    <div class=move || if dragging.get() { "ml-split dragging" } else { "ml-split" }
+                        role="separator" aria-orientation="vertical" aria-label="Resize the mail list" tabindex="0"
+                        title="Drag to resize the list; double-click to reset"
+                        on:pointerdown=move |e| {
+                            e.prevent_default();
+                            if let Some(el) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = el.set_pointer_capture(e.pointer_id()); }
+                            dragging.set(true);
+                            if let Some(doc) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) { let _ = doc.class_list().add_1("ml-resizing"); }
+                            split_at(e.client_x() as f64);
+                        }
+                        on:pointermove=move |e| if dragging.get_untracked() { split_at(e.client_x() as f64) }
+                        on:pointerup=move |e| {
+                            if let Some(el) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = el.release_pointer_capture(e.pointer_id()); }
+                            split_done();
+                        }
+                        on:pointercancel=move |_| split_done()
+                        on:dblclick=move |_| { list_w.set(None); store::remove(LIST_KEY); }
+                        on:keydown=move |e| {
+                            let d = match e.key().as_str() { "ArrowLeft" => -16.0, "ArrowRight" => 16.0, _ => return };
+                            e.prevent_default();
+                            let Some(el) = main.get_untracked() else { return };
+                            let r = el.get_bounding_client_rect();
+                            let (lo, hi) = edges();
+                            let cur = list_w.get_untracked().unwrap_or(r.width() * if layout.get_untracked() == "wide" { 0.38 } else { 0.48 });
+                            let w = (cur + d).clamp(lo, (r.width() - hi).max(lo));
+                            list_w.set(Some(w));
+                            store::set(LIST_KEY, &format!("{w:.0}"));
+                        }></div>
+                </Show>
                 {move || cx.reading.get().map(|r| {
                     let key = r.item.key();
                     view! {
