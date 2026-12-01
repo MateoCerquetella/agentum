@@ -295,11 +295,47 @@ async fn list_api(State(app): State<App>, Query(q): Query<ListQ>) -> R<Json<Valu
     Ok(Json(json!(open_items(&app, q.chat.filter(|c| !c.is_empty())).await?)))
 }
 
-/// add (an event to the calendar, a to-do or a promise to your to-dos), done, dismiss.
+/// Your edits before adding: a title, date, time, end or place in the body replace the model's.
+/// An empty date, time or end clears it; an event still needs a date.
+fn edited(mut item: Value, b: &Value) -> Result<Value, String> {
+    if let Some(t) = b["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+        item["title"] = json!(t);
+    }
+    if let Some(p) = b["place"].as_str() {
+        item["place"] = json!(p.trim());
+    }
+    for k in ["date", "time", "end"] {
+        let Some(v) = b[k].as_str().map(str::trim) else { continue };
+        let ok = if k == "date" { NaiveDate::parse_from_str(v, "%Y-%m-%d").is_ok() } else { NaiveTime::parse_from_str(v, "%H:%M").is_ok() };
+        if v.is_empty() {
+            item[k] = Value::Null;
+        } else if ok {
+            item[k] = json!(v);
+        } else {
+            return Err(format!("{k}: {v}?"));
+        }
+    }
+    if item["kind"] == "event" && item["date"].is_null() {
+        return Err("An event needs a date.".into());
+    }
+    Ok(item)
+}
+
+/// add (an event to the calendar, a to-do or a promise to your to-dos), done, dismiss; reopen
+/// undoes a done or a dismiss.
 async fn act_api(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let action = s(&b, "action");
+    if action == "reopen" {
+        let n = app.db.call(move |c| c.execute("UPDATE wa_items SET status='open' WHERE id=?1 AND status IN ('done','dismissed')", params![id])).await?;
+        if n == 0 {
+            return Err(not_found());
+        }
+        app.emit(json!({"kind": "whatsapp"}));
+        return Ok(Json(json!({"ok": true, "status": "open"})));
+    }
     let id2 = id.clone();
     let item = open_items(&app, None).await?.into_iter().find(|i| s(i, "id") == id2).ok_or_else(not_found)?;
-    let action = s(&b, "action");
+    let item = if action == "add" { edited(item, &b).map_err(bad)? } else { item };
     let status = match action.as_str() {
         "add" => {
             match s(&item, "kind").as_str() {
@@ -329,7 +365,7 @@ async fn act_api(State(app): State<App>, Path(id): Path<String>, Json(b): Json<V
         }
         "done" => "done",
         "dismiss" => "dismissed",
-        _ => return Err(bad("action: add, done or dismiss")),
+        _ => return Err(bad("action: add, done, dismiss or reopen")),
     };
     app.db.call(move |c| c.execute("UPDATE wa_items SET status=?2 WHERE id=?1", params![id, status])).await?;
     app.emit(json!({"kind": "whatsapp"}));
@@ -388,6 +424,18 @@ mod tests {
         assert_eq!(mine[1].time.as_deref(), Some("21:00"));
         let theirs = validate(&v, false, d("2026-12-01"));
         assert_eq!(theirs.iter().map(|f| f.kind).collect::<Vec<_>>(), ["todo", "event"]);
+    }
+
+    #[test]
+    fn your_edits_replace_the_models_before_adding() {
+        let item = json!({"kind": "event", "title": "Cena", "date": "2026-12-05", "time": "09:00", "end": null, "place": ""});
+        let e = edited(item.clone(), &json!({"action": "add", "title": " Cena en lo de Ana ", "time": "21:00", "place": "Palermo"})).unwrap();
+        assert_eq!((e["title"].as_str(), e["date"].as_str(), e["time"].as_str(), e["place"].as_str()), (Some("Cena en lo de Ana"), Some("2026-12-05"), Some("21:00"), Some("Palermo")));
+        assert!(edited(item.clone(), &json!({"time": ""})).unwrap()["time"].is_null());
+        assert!(edited(item.clone(), &json!({"time": "9pm"})).is_err());
+        assert!(edited(item.clone(), &json!({"date": ""})).is_err());
+        assert!(edited(json!({"kind": "todo", "date": "2026-12-05"}), &json!({"date": ""})).unwrap()["date"].is_null());
+        assert_eq!(edited(item.clone(), &json!({"title": "  "})).unwrap()["title"], "Cena");
     }
 
     #[test]

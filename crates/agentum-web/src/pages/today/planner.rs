@@ -498,7 +498,7 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
     };
     // WhatsApp: people waiting on your reply (read only; Reply opens the chat in WhatsApp).
     let wa = RwSignal::new(Vec::<Value>::new());
-    let wa_review = RwSignal::new(0usize);
+    let wa_review = RwSignal::new(Vec::<Value>::new());
     let wa_calls = RwSignal::new(Vec::<Value>::new());
     let load_wa = move || {
         // WhatsApp turned off on the Plugins page: nothing from it here.
@@ -510,7 +510,7 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
                 let _ = wa.try_set(v);
             }
             if let Ok(v) = api_get::<Vec<Value>>("/whatsapp/review").await {
-                let _ = wa_review.try_set(v.len());
+                let _ = wa_review.try_set(v);
             }
             if let Ok(v) = api_get::<Vec<Value>>("/whatsapp/calls").await {
                 let _ = wa_calls.try_set(v);
@@ -529,41 +529,36 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
     let wa_rows = move || wa.with(|w| w.iter().take(6).cloned().collect::<Vec<_>>());
     let wa_view = move || {
         let ws = wa_rows();
-        let to_review = wa_review.get();
+        let review = wa_review.get();
+        let more = review.len().saturating_sub(3);
         let calls = wa_calls.get();
-        (!ws.is_empty() || to_review > 0 || !calls.is_empty()).then(|| view! {
-            <div class="td-sub3">{c.t("Waiting on WhatsApp")}</div>
+        (!ws.is_empty() || !review.is_empty() || !calls.is_empty()).then(|| view! {
+            <div class="td-sub3">{c.t("From WhatsApp")}</div>
             {calls.into_iter().map(|k| {
                 let s = |key: &str| k[key].as_str().unwrap_or("").to_string();
                 let id = s("id");
                 let back = k["phone"].as_str().map(|p| format!("https://wa.me/{p}"));
                 let small = format!("{} · {}", c.t(if s("status") == "reject" { "declined call" } else if k["video"] == true { "missed video call" } else { "missed call" }), ago(k["ts"].as_i64().unwrap_or(0)));
                 view! {
-                    <div class="td-ib wa">
+                    <div class="td-ib">
                         <Icon name="alarm" size=14 class="warm"/>
                         <span class="ti">{s("name")}<small>{small}</small></span>
-                        {back.map(|href| view! { <a class="td-ib-go" href=href target="_blank" rel="noopener" title=c.t("Call back in WhatsApp")>{c.t("Call back")}</a> })}
-                        <button type="button" class="td-ib-go" on:click=move |_| { let id = id.clone(); spawn_local(async move {
-                            match api_post::<Value>(&format!("/whatsapp/calls/{id}/done"), &json!({})).await { Ok(_) => load_wa(), Err(e) => toast_bad(e.message) }
-                        }) }>{c.t("Done")}</button>
+                        <span class="td-ib-acts">
+                            {back.map(|href| view! { <a class="td-ib-go" href=href target="_blank" rel="noopener" title=c.t("Call back in WhatsApp")>{c.t("Call back")}</a> })}
+                            <button type="button" class="td-ib-go" on:click=move |_| { let id = id.clone(); spawn_local(async move {
+                                match api_post::<Value>(&format!("/whatsapp/calls/{id}/done"), &json!({})).await { Ok(_) => load_wa(), Err(e) => toast_bad(e.message) }
+                            }) }>{c.t("Done")}</button>
+                        </span>
                     </div>
                 }
             }).collect_view()}
-            {(to_review > 0).then(|| view! {
-                <div class="td-ib wa">
-                    <Icon name="check-circle" size=14 class="muted"/>
-                    <button type="button" class="ti" on:click=move |_| navigate("whatsapp", Where::Replace, &[])>
-                        {format!("{to_review} {}", c.t(if to_review == 1 { "thing to review" } else { "things to review" }))}<small>{c.t("events, requests and promises found in your chats")}</small>
-                    </button>
-                </div>
-            })}
             {ws.into_iter().map(|w| {
                 let s = |k: &str| w[k].as_str().unwrap_or("").to_string();
                 let chat = s("chat");
                 let link = w["phone"].as_str().map(|p| format!("https://wa.me/{p}"));
                 let small = format!("{} · {}", s("text"), if w["days"].as_i64().unwrap_or(0) > 0 { format!("{}d", w["days"]) } else { c.t("today") });
                 view! {
-                    <div class="td-ib wa">
+                    <div class="td-ib">
                         <Icon name="send" size=14 class="muted"/>
                         {match link {
                             Some(href) => view! { <a class="ti" href=href target="_blank" rel="noopener" title=c.t("Reply in WhatsApp")>{s("name")}<small>{small}</small></a> }.into_any(),
@@ -581,6 +576,54 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
                     </div>
                 }
             }).collect_view()}
+            // What your model found in your chats, the first three: add or dismiss here, the rest
+            // (and editing one first) on the WhatsApp page.
+            {review.into_iter().take(3).map(|i| {
+                let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
+                let (id, kind, chat, name) = (s("id"), s("kind"), s("chat"), s("name"));
+                let icon = match kind.as_str() { "event" => "calendar", "todo" => "check", _ => "star" };
+                let who = match kind.as_str() {
+                    "todo" => format!("{name} {}", c.t("asks you")),
+                    "promise" => format!("{} {name}", c.t("You promised")),
+                    _ => name,
+                };
+                let when = [i["date"].as_str().map(|d| c.t(&crate::pages::whatsapp::day_short(d).0)), i["time"].as_str().map(str::to_string)].into_iter().flatten().collect::<Vec<_>>().join(" ");
+                let small = [who, when].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+                let act = move |action: &'static str| {
+                    let id = id.clone();
+                    let (added, undo) = (c.t(if kind == "event" { "Added to your calendar." } else { "Added to your to-dos." }), c.t("Dismissed · Undo"));
+                    wa_review.update(|v| v.retain(|x| x["id"] != id.as_str()));
+                    spawn_local(async move {
+                        match crate::pages::whatsapp::review_act(&id, json!({"action": action})).await {
+                            Ok(()) if action == "add" => toast(added),
+                            Ok(()) => agentum_ui::ui::toast_action(undo, move || crate::pages::whatsapp::reopen(id.clone())),
+                            Err(e) => {
+                                toast_bad(e);
+                                load_wa();
+                            }
+                        }
+                    })
+                };
+                let act2 = act.clone();
+                view! {
+                    <div class="td-ib">
+                        <Icon name=icon size=14 class="muted"/>
+                        <button type="button" class="ti" title=c.t("Open the chat") on:click=move |_| navigate("whatsapp", Where::Replace, &[("chat", chat.as_str())])>
+                            {s("title")}<small>{small}</small>
+                        </button>
+                        <span class="td-ib-acts">
+                            <button type="button" class="td-ib-go" on:click=move |_| act("add")>{c.t("Add")}</button>
+                            <button type="button" class="td-ib-go" on:click=move |_| act2("dismiss")>{c.t("Dismiss")}</button>
+                        </span>
+                    </div>
+                }
+            }).collect_view()}
+            {(more > 0).then(|| view! {
+                <div class="td-ib">
+                    <Icon name="check-circle" size=14 class="muted"/>
+                    <button type="button" class="ti" on:click=move |_| navigate("whatsapp", Where::Replace, &[])>{format!("{more} {}", c.t("more to review in WhatsApp"))}</button>
+                </div>
+            })}
         })
     };
     // Finance: what your model found in your mail, asked as yes/no questions.
