@@ -38,6 +38,8 @@ let generation = 0;
 let retry = 0;
 /** For /status and the logs: what came in, what the hub took, what it refused. */
 const stats = { received: 0, forwarded: 0, rejected: 0, last_event: null, skipped: {} };
+// The commit deploy/install-wa.sh installed (for /status).
+stats.commit = (await import('node:fs/promises').then((f) => f.readFile(new URL('./COMMIT', import.meta.url), 'utf8')).catch(() => '')).trim() || null;
 /** Why an event wasn't passed on, counted by kind only (never its content). */
 const skip = (why) => {
 	stats.skipped[why] = (stats.skipped[why] ?? 0) + 1;
@@ -86,11 +88,22 @@ async function post(event) {
 				}
 				const ev = queue[0];
 				const n = ev.messages?.length ?? 0;
-				if (r.ok) {
-					const body = await r.json().catch(() => ({}));
-					if (body?.config) config = { ...config, ...body.config };
+				// Delivered only when the hub says so in JSON. A hub without /hooks/whatsapp (an old
+				// build) answers 200 with the web app's HTML: keep the queue and try again later.
+				const body = r.ok ? await r.json().catch(() => null) : null;
+				if (r.ok && body?.ok === true && body?.ignored) {
+					if (!stats.off) console.error(`agentum-wa: the hub took nothing (${body.ignored}); dropping until it's on`);
+					stats.off = true;
+					stats.rejected += Math.max(n, 1);
+					queue.shift();
+				} else if (r.ok && body?.ok === true) {
+					stats.off = false;
+					if (body.config) config = { ...config, ...body.config };
 					stats.forwarded += n;
 					queue.shift();
+				} else if (r.ok) {
+					console.error(`agentum-wa: the hub answered 200 without taking ${ev.type} (an old build without /hooks/whatsapp?); keeping ${queue.length} in the queue`);
+					await new Promise((res) => setTimeout(res, 30_000));
 				} else if (r.status === 413 && n > 1) {
 					// Too big for the hub: send it in two halves.
 					queue.splice(0, 1, { ...ev, messages: ev.messages.slice(0, n >> 1) }, { ...ev, messages: ev.messages.slice(n >> 1) });
@@ -187,7 +200,9 @@ async function connect() {
 	const gen = ++generation;
 	await mkdir(AUTH, { recursive: true, mode: 0o700 });
 	const { state: auth, saveCreds } = await useMultiFileAuthState(AUTH);
-	const first = !auth.creds.registered;
+	// Never linked yet (a QR to scan). `registered` stays false after a QR link (it's for pairing codes),
+	// so it can't tell: the link's own identity can.
+	const first = !auth.creds.me;
 	// WhatsApp refuses an outdated web version (405): ask for the current one, as Bandely does.
 	const { version } = await fetchLatestBaileysVersion().catch(() => ({ version: undefined }));
 	if (gen !== generation) return;
