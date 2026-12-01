@@ -31,34 +31,40 @@ pub fn SideSwitch(side: RwSignal<Side>, collapsed: RwSignal<bool>, on_set: Callb
     }
 }
 
+/// The Personal sidebar's pages in your order (`ui` settings: `sidebar`, `ha_url`): the apps that
+/// are on, plugin pages, then Plugins; one missing from the saved order goes at the end.
+pub fn pages_in_order(ui: &Value) -> Vec<&'static str> {
+    let mut on: Vec<&'static str> = pages::NAV.to_vec();
+    if ui["ha_url"].as_str().is_some_and(|u| !u.is_empty()) {
+        on.push("home");
+    }
+    on.extend(crate::plugins::nav_pages());
+    on.retain(|p| !crate::plugins::app_off(p));
+    // Plugins is a page like the others: it moves too.
+    on.push("plugins");
+    let saved: Vec<String> = ui["sidebar"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+    let mut out: Vec<&'static str> = saved.iter().filter_map(|s| on.iter().copied().find(|p| p == s)).collect();
+    for p in on {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
 /// Personal: the Secretary, then your pages (drag one onto another to reorder).
 #[component]
 pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collapsed: RwSignal<bool>, hidden: RwSignal<bool>, counts: RwSignal<BTreeMap<String, u64>>, prefs: RwSignal<Value>) -> impl IntoView {
-    let order = Memo::new(move |_| {
-        let has_ha = prefs.with(|p| p["ha_url"].as_str().is_some_and(|u| !u.is_empty()));
-        let mut on: Vec<&'static str> = pages::NAV.to_vec();
-        if has_ha {
-            on.push("home");
-        }
-        on.extend(crate::plugins::nav_pages());
-        on.retain(|p| !crate::plugins::app_off(p));
-        let saved: Vec<String> = prefs.with(|p| p["sidebar"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default());
-        let mut out: Vec<&'static str> = saved.iter().filter_map(|s| on.iter().copied().find(|p| p == s)).collect();
-        for p in on {
-            if !out.contains(&p) {
-                out.push(p);
-            }
-        }
-        out
-    });
+    let order = Memo::new(move |_| prefs.with(|p| pages_in_order(p)));
     let dragging = RwSignal::new(None::<&'static str>);
-    let over = RwSignal::new(None::<&'static str>);
-    let move_nav = move |p: &'static str, before: &'static str| {
-        if p == before {
+    // The row under the pointer, and whether the drop goes below it (its lower half).
+    let over = RwSignal::new(None::<(&'static str, bool)>);
+    let move_nav = move |p: &'static str, target: &'static str, after: bool| {
+        if p == target {
             return;
         }
         let mut next: Vec<&'static str> = order.get_untracked().into_iter().filter(|x| *x != p).collect();
-        let i = next.iter().position(|x| *x == before).unwrap_or(next.len());
+        let i = next.iter().position(|x| *x == target).map(|i| i + usize::from(after)).unwrap_or(next.len());
         next.insert(i, p);
         prefs.update(|u| {
             if !u.is_object() {
@@ -76,8 +82,9 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
             <div class=move || if left.get() == "chat" || right.get().as_deref() == Some("chat") { "side-bot on" } else { "side-bot" }>
                 <button class="side-bot-main" title="The Secretary: your private chats, on your own model" on:click=move |_| navigate("chat", Where::Replace, &[])>
                     <span class="side-bot-face"><Icon name="bot" size=20/></span>
-                    <span class="side-bot-text"><b>"Secretary"</b><span class="truncate">"Private · on your model"</span></span>
+                    <span class="side-bot-text"><b>"Secretary"</b><span class="truncate">"Private · your model"</span></span>
                 </button>
+                <crate::pages::chat::side::ChatsToggle/>
             </div>
             <crate::pages::chat::side::PersonalChats/>
             <div class="nav-label side-pages">"Pages"</div>
@@ -85,12 +92,26 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
         <For each=move || order.get() key=|p| *p let:id>
             {pages::def(id).map(|d| view! {
                 <button draggable="true"
-                    class=move || format!("nav{}{}", if left.get() == id || right.get().as_deref() == Some(id) { " on" } else { "" }, if over.get() == Some(id) && dragging.get().is_some_and(|x| x != id) { " drop-before" } else { "" })
-                    title=format!("{} · drag onto another item to move it", d.title)
+                    class=move || {
+                        let mark = match over.get() {
+                            Some((o, after)) if o == id && dragging.get().is_some_and(|x| x != id) => if after { " drop-after" } else { " drop-before" },
+                            _ => "",
+                        };
+                        format!("nav{}{mark}", if left.get() == id || right.get().as_deref() == Some(id) { " on" } else { "" })
+                    }
+                    title=format!("{} · drag to move it", d.title)
                     on:dragstart=move |e| { agentum_ui::dnd::start(&e, id, &[]); dragging.set(Some(id)) }
                     on:dragend=move |_| { dragging.set(None); over.set(None); agentum_ui::dnd::end() }
-                    on:dragover=move |e| { if dragging.get_untracked().is_some() { e.prevent_default(); over.set(Some(id)) } }
-                    on:drop=move |e| { e.prevent_default(); if let Some(p) = dragging.get_untracked() { move_nav(p, id) } dragging.set(None); over.set(None) }
+                    on:dragover=move |e| {
+                        if dragging.get_untracked().is_some() {
+                            e.prevent_default();
+                            let after = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                                .map(|el| { let r = el.get_bounding_client_rect(); f64::from(e.client_y()) > r.top() + r.height() / 2.0 })
+                                .unwrap_or(false);
+                            over.set(Some((id, after)))
+                        }
+                    }
+                    on:drop=move |e| { e.prevent_default(); if let (Some(p), Some((_, after))) = (dragging.get_untracked(), over.get_untracked()) { move_nav(p, id, after) } dragging.set(None); over.set(None) }
                     on:click=move |e| navigate(id, if e.alt_key() || e.meta_key() { Where::Right } else { Where::Replace }, &[])>
                     <Icon name=d.icon/>
                     <Show when=move || !collapsed.get()><span>{d.title}</span></Show>
@@ -107,11 +128,6 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
                 })}
             })}
         </For>
-        <button class=move || if left.get() == "plugins" || right.get().as_deref() == Some("plugins") { "nav on" } else { "nav" } title="Plugins: choose the apps and plugins you use"
-            on:click=move |e| navigate("plugins", if e.alt_key() || e.meta_key() { Where::Right } else { Where::Replace }, &[])>
-            <Icon name="puzzle"/>
-            <Show when=move || !collapsed.get()><span>"Plugins"</span></Show>
-        </button>
     }
 }
 

@@ -101,7 +101,7 @@ fn plugins_page(_: Pane) -> AnyView {
         <div style="height:100%;overflow-y:auto">
             <div class="pl-wrap">
                 <h2 class="pl-title">"Plugins"</h2>
-                <div class="muted small pl-sub">"Install what you use. Agents and the Dashboard come with Agentum; everything else is yours to add."</div>
+                <div class="muted small pl-sub">"Turn on what you use. Agents and the Dashboard come on; everything else waits until you want it. Off only hides it: nothing is deleted."</div>
                 <settings::plugins::Plugins/>
             </div>
         </div>

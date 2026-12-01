@@ -273,3 +273,12 @@ html[data-theme="studio"] .dk-mail { margin: 0 0 8px; }
 /* A tall sidebar (Mail's folders open, many pages) scrolls; its rows never squeeze. Only the Agents
    thread list gives up height, and it scrolls on its own. */
 .sidebar > :not(.dk):not(.grow) { flex-shrink: 0; }
+
+/* The Secretary's card holds its chats: a count with an arrow, and the list opens under the card. */
+.side-bot-chats { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 8px; border: 0; border-radius: 99px; background: color-mix(in srgb, var(--primary) 10%, transparent); color: var(--base); font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.side-bot-chats:hover, .side-bot-chats[aria-expanded="true"] { color: var(--hi); background: color-mix(in srgb, var(--primary) 18%, transparent); }
+.side-bot-tools { display: flex; align-items: center; gap: 4px; margin: -2px 0 4px; }
+.side-bot-tools .dock-find { flex: 1; min-width: 0; margin: 0; }
+html[data-theme="studio"] .side-bot { display: flex; align-items: center; }
+html[data-theme="studio"] .side-bot-chats { margin-right: 6px; background: color-mix(in oklch, var(--foreground) 6%, transparent); color: var(--muted-foreground); }
+html[data-theme="studio"] .side-bot-chats:hover, html[data-theme="studio"] .side-bot-chats[aria-expanded="true"] { color: var(--foreground); background: color-mix(in oklch, var(--foreground) 10%, transparent); }

@@ -17,8 +17,32 @@ fn group_label(g: Group) -> &'static str {
     GROUPS.iter().find(|x| x.0 == g).map(|x| x.1).unwrap_or("")
 }
 
-/// Every app and plugin, like BB's: Browse (everything) and Installed, a search and a category, a grid
-/// of cards with + to install or ✓ to remove, and a card's details (its settings) beside the grid.
+/// Turn one on or off. Off hides it and stops its work; nothing is deleted (its data and settings
+/// stay), so turning it off offers Undo.
+fn switch(data: RwSignal<Option<BTreeMap<String, Value>>>, m: &'static Manifest, on: bool) {
+    let id = m.id;
+    data.update(|d| {
+        if let Some(p) = d.as_mut().and_then(|d| d.get_mut(id)) {
+            p["enabled"] = json!(on);
+        }
+    });
+    crate::plugins::off().update(|o| {
+        o.retain(|x| x != id);
+        if !on {
+            o.push(id.to_string());
+        }
+    });
+    spawn_local(async move {
+        match api_put::<Value>(&format!("/plugins/{id}"), &json!({"enabled": on})).await {
+            Ok(_) if on => toast(format!("{} is on.", m.name)),
+            Ok(_) => agentum_ui::ui::toast_action(format!("{} is off · Undo", m.name), move || switch(data, m, true)),
+            Err(e) => toast_bad(e.message),
+        }
+    });
+}
+
+/// Every app and plugin, like BB's: All and On, a search and a category, a grid of cards each with
+/// its on/off switch, and a card's details (its settings) beside the grid.
 #[component]
 pub fn Plugins() -> impl IntoView {
     // id → {enabled, settings} as the hub has them.
@@ -35,37 +59,16 @@ pub fn Plugins() -> impl IntoView {
     let cat = RwSignal::new(None::<Group>);
     let open = RwSignal::new(None::<&'static Manifest>);
     let enabled = move |m: &'static Manifest| data.with(|d| d.as_ref().and_then(|d| d.get(m.id)).map(|p| p["enabled"] == true).unwrap_or(m.default_on));
-    let set_on = move |m: &'static Manifest, on: bool| {
-        let id = m.id;
-        data.update(|d| {
-            if let Some(p) = d.as_mut().and_then(|d| d.get_mut(id)) {
-                p["enabled"] = json!(on);
-            }
-        });
-        crate::plugins::off().update(|o| {
-            o.retain(|x| x != id);
-            if !on {
-                o.push(id.to_string());
-            }
-        });
-        spawn_local(async move {
-            match api_put::<Value>(&format!("/plugins/{id}"), &json!({"enabled": on})).await {
-                Ok(_) => toast(format!("{} {}.", m.name, if on { "installed" } else { "removed" })),
-                Err(e) => toast_bad(e.message),
-            }
-        });
-    };
-    // + installs at once; ✓ asks first (the data stays either way).
-    let act = move |m: &'static Manifest| {
-        if !enabled(m) {
-            return set_on(m, true);
+    // A switch: a click (or Space) inside it must not also open the card's details.
+    let toggle = move |m: &'static Manifest| {
+        view! {
+            <label class="ag-switch pl-switch" title=move || format!("{}: {}", m.name, if enabled(m) { "on" } else { "off" })
+                on:click=move |e| e.stop_propagation() on:keydown=move |e| e.stop_propagation()>
+                <input type="checkbox" role="switch" aria-label=format!("{} on", m.name) prop:checked=move || enabled(m)
+                    on:change=move |e| switch(data, m, event_target_checked(&e))/>
+                <span/>
+            </label>
         }
-        spawn_local(async move {
-            let body = if m.group == Group::Apps { "It leaves the sidebar and stops syncing. Its data stays for when you install it again." } else { "Its settings stay for when you install it again." };
-            if agentum_ui::ui::confirm(format!("Remove {}?", m.name), body, "Remove", true).await {
-                set_on(m, false);
-            }
-        });
     };
     let shown = move |m: &'static Manifest| {
         let needle = q.get().trim().to_lowercase();
@@ -84,15 +87,10 @@ pub fn Plugins() -> impl IntoView {
                 <div class="pl-card-head">
                     <span class="pl-ico"><Icon name=m.icon size=18/></span>
                     <span class="pl-name">{m.name}</span>
-                    <button type="button" class=move || if on() { "pl-act done" } else { "pl-act" }
-                        title=move || if on() { format!("Installed: remove {}", m.name) } else { format!("Install {}", m.name) }
-                        aria-label=move || if on() { format!("Remove {}", m.name) } else { format!("Install {}", m.name) }
-                        on:click=move |e| { e.stop_propagation(); act(m) }>
-                        <Icon name=Signal::derive(move || if on() { "check".to_string() } else { "plus".to_string() }) size=15/>
-                    </button>
+                    {toggle(m)}
                 </div>
                 <div class="pl-desc">{m.description}</div>
-                <div class="pl-meta">{group_label(m.group)}" · Built in"</div>
+                <div class="pl-meta">{group_label(m.group)}" · "{move || if on() { "On" } else { "Off" }}</div>
             </div>
         }
     };
@@ -101,9 +99,9 @@ pub fn Plugins() -> impl IntoView {
         <div class="pl-page">
             <div class="pl-top">
                 <div class="pl-tabs" role="tablist">
-                    <button type="button" role="tab" aria-selected=move || (!installed_tab.get()).to_string() on:click=move |_| installed_tab.set(false)>"Browse"</button>
+                    <button type="button" role="tab" aria-selected=move || (!installed_tab.get()).to_string() on:click=move |_| installed_tab.set(false)>"All"</button>
                     <button type="button" role="tab" aria-selected=move || installed_tab.get().to_string() on:click=move |_| installed_tab.set(true)>
-                        "Installed"<span class="pl-count">{count}</span>
+                        "On"<span class="pl-count">{count}</span>
                     </button>
                 </div>
                 <div class="pl-tools">
@@ -122,7 +120,7 @@ pub fn Plugins() -> impl IntoView {
                 let mut any = false;
                 let sections = GROUPS.iter().filter_map(|(g, label)| {
                     let list: Vec<&'static Manifest> = all3.iter().copied().filter(|m| m.group == *g && shown(m)).collect();
-                    // Agents (the coding side) is always there: it heads Apps, without a button.
+                    // Agents (the coding side) is always there: it heads Apps, without a switch.
                     let agents = *g == Group::Apps && cat.get().is_none_or(|c| c == Group::Apps) && { let n = q.get().trim().to_lowercase(); n.is_empty() || "agents coding agents on your machines".contains(&n) };
                     if list.is_empty() && !agents {
                         return None;
@@ -137,10 +135,10 @@ pub fn Plugins() -> impl IntoView {
                                         <div class="pl-card-head">
                                             <span class="pl-ico"><Icon name="bot" size=18/></span>
                                             <span class="pl-name">"Agents"</span>
-                                            <span class="pl-act done fixed" title="Always installed"><Icon name="lock" size=13/></span>
+                                            <span class="pl-fixed" title="Always on"><Icon name="lock" size=13/></span>
                                         </div>
                                         <div class="pl-desc">"Coding agents on your machines: threads, the board and their tools."</div>
-                                        <div class="pl-meta">"Apps · Built in"</div>
+                                        <div class="pl-meta">"Apps · Always on"</div>
                                     </div>
                                 })}
                                 {list.into_iter().map(card).collect_view()}
@@ -150,7 +148,7 @@ pub fn Plugins() -> impl IntoView {
                 }).collect_view();
                 view! {
                     {sections}
-                    {(!any).then(|| view! { <div class="pl-empty">{move || if installed_tab.get() && q.get().is_empty() { "Nothing installed in this category." } else { "No plugins match." }}</div> })}
+                    {(!any).then(|| view! { <div class="pl-empty">{move || if installed_tab.get() && q.get().is_empty() { "Nothing is on in this category." } else { "No plugins match." }}</div> })}
                 }
             }}
             {move || open.get().map(|m| {
@@ -164,15 +162,24 @@ pub fn Plugins() -> impl IntoView {
                             <span class="pl-ico big"><Icon name=m.icon size=24/></span>
                             <div class="grow col" style="gap:2px;min-width:0">
                                 <span class="pl-detail-name">{m.name}</span>
-                                <span class="small subdue">{group_label(m.group)}" · Built in"</span>
+                                <span class="small subdue">{group_label(m.group)}</span>
                             </div>
                             <button type="button" class="icon-btn" aria-label="Close" on:click=move |_| open.set(None)><Icon name="x" size=16/></button>
                         </div>
                         <p class="pl-detail-desc">{m.description}</p>
-                        <button type="button" class=move || if on() { "btn" } else { "btn primary" } on:click=move |_| act(m)>
-                            {move || if on() { "Remove" } else { "Install" }}
-                        </button>
-                        // Hidden, not dropped, while it isn't installed: the plugin's own view is built once.
+                        <div class="pl-detail-switch">
+                            <div class="grow col" style="gap:2px">
+                                <span class="hi">{move || if on() { "On" } else { "Off" }}</span>
+                                <span class="small subdue">{move || match (on(), m.group == Group::Apps) {
+                                    (true, true) => "In the sidebar, and syncing.",
+                                    (true, false) => "Working in your threads.",
+                                    (false, true) => "Hidden from the sidebar and not syncing. Its data stays.",
+                                    (false, false) => "Not running. Its settings stay.",
+                                }}</span>
+                            </div>
+                            {toggle(m)}
+                        </div>
+                        // Hidden, not dropped, while it's off: the plugin's own view is built once.
                         {has_body.then(|| view! {
                             <div class="pl-settings" style=move || if on() { "" } else { "display:none" }>
                                 {m.settings.iter().map(|s| view! { <SettingRow plugin=m.id def=s data=data/> }).collect_view()}
@@ -180,7 +187,7 @@ pub fn Plugins() -> impl IntoView {
                             </div>
                         })}
                         <Show when=move || !on() && !m.settings.is_empty()>
-                            <p class="small subdue">"Install it to set it up."</p>
+                            <p class="small subdue">"Turn it on to set it up."</p>
                         </Show>
                     </aside>
                 }

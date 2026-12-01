@@ -69,22 +69,7 @@ pub fn SidebarPrefs(cx: Ctx) -> impl IntoView {
     let ui = move || cx.d.with(|d| d.as_ref().map(|d| d["ui"].clone()).unwrap_or(json!({})));
     let ha = RwSignal::new(cx.d.with_untracked(|d| d.as_ref().and_then(|d| d["ui"]["ha_url"].as_str().map(str::to_string))).unwrap_or_default());
     let order = RwSignal::new(Vec::<&'static str>::new());
-    Effect::new(move |_| {
-        let u = ui();
-        let mut on: Vec<&'static str> = crate::pages::NAV.to_vec();
-        if u["ha_url"].as_str().is_some_and(|h| !h.is_empty()) {
-            on.push("home");
-        }
-        on.retain(|p| !crate::plugins::app_off(p));
-        let saved: Vec<String> = u["sidebar"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
-        let mut out: Vec<&'static str> = saved.iter().filter_map(|s| on.iter().copied().find(|p| p == s)).collect();
-        for p in on {
-            if !out.contains(&p) {
-                out.push(p);
-            }
-        }
-        order.set(out);
-    });
+    Effect::new(move |_| order.set(crate::side::pages_in_order(&ui())));
     let shift = move |i: usize, by: isize| {
         let mut v = order.get_untracked();
         let j = i as isize + by;

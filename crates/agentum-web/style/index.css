@@ -55,6 +55,7 @@ button.chip:hover { color: var(--hi); border-color: var(--border-strong); }
 .nav:hover { background: var(--hl); color: var(--hi); }
 .nav.on { background: var(--hl); color: var(--hi); box-shadow: inset 2px 0 0 var(--primary); }
 .nav.drop-before { box-shadow: inset 0 2px 0 var(--primary); }
+.nav.drop-after { box-shadow: inset 0 -2px 0 var(--primary); }
 .nav.on svg { color: var(--primary); }
 .nav .count { margin-left: auto; font-size: 11px; color: var(--primary); }
 .sidebar .sep { height: 1px; background: var(--border); margin: 8px 4px; }
