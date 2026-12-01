@@ -149,6 +149,10 @@ async fn hook(State(app): State<App>, h: HeaderMap, Json(b): Json<Value>) -> R<J
     if !same(got, &want) {
         return Err(AppError(axum::http::StatusCode::UNAUTHORIZED, "unauthorized".into()));
     }
+    // Turned off on the Plugins page: take nothing, and answer ok so agentum-wa doesn't retry.
+    if !crate::plugins::app_on(&app, "whatsapp").await {
+        return Ok(Json(json!({"ok": true, "ignored": "WhatsApp is off"})));
+    }
     let cfg = config(&app).await;
     match s(&b, "type").as_str() {
         "qr" => set_link(&app, json!({"state": "pairing", "qr": s(&b, "qr")})),
@@ -290,7 +294,12 @@ pub fn is_ack(text: &str) -> bool {
 }
 
 /// People whose last message (in the last 14 days) you haven't answered, newest first.
+/// With WhatsApp turned off on the Plugins page, its data feeds nothing (the brief, the
+/// journal, Needs me, the planner): these return nothing.
 pub async fn waiting(app: &App) -> anyhow::Result<Vec<Value>> {
+    if !crate::plugins::app_on(app, "whatsapp").await {
+        return Ok(vec![]);
+    }
     let since = now_ts() - 14 * 86400;
     let rows: Vec<Value> = app
         .db
@@ -480,6 +489,9 @@ pub async fn read_text(app: &App, who: &str) -> anyhow::Result<String> {
 
 /// For the Journal: the chats you were in during [from, to), with their lines (newest 12 each).
 pub async fn day(app: &App, from: i64, to: i64) -> Vec<Value> {
+    if !crate::plugins::app_on(app, "whatsapp").await {
+        return vec![];
+    }
     let rows: Vec<(String, i64, bool, String, String, String, String)> = app
         .db
         .call(move |c| {
@@ -607,6 +619,9 @@ async fn calls_in(app: &App, cfg: &Value, v: Vec<Value>) -> anyhow::Result<()> {
 
 /// Calls you missed or declined in the last 3 days, unless you wrote to them since (or said done).
 pub async fn missed_calls(app: &App) -> anyhow::Result<Vec<Value>> {
+    if !crate::plugins::app_on(app, "whatsapp").await {
+        return Ok(vec![]);
+    }
     let since = now_ts() - 3 * 86400;
     let rows: Vec<Value> = app
         .db
@@ -687,6 +702,10 @@ pub fn start(app: App) {
         tokio::time::sleep(std::time::Duration::from_secs(120)).await;
         let mut n: u64 = 0;
         loop {
+            if !crate::plugins::app_on(&app, "whatsapp").await {
+                tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+                continue;
+            }
             transcribe_pending(&app).await;
             review::analyze_pending(&app).await;
             if n % 36 == 0 {
