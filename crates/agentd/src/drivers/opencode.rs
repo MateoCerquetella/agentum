@@ -73,6 +73,9 @@ impl Translator {
                 self.running = true;
                 self.base = (self.usage.clone(), self.cost);
                 self.started_at = Some(n(ev, "created"));
+                // A background result wakes the session by itself: no one sent this turn. The
+                // actor opens one unless a turn it started is already running.
+                out.push(EventKind::TurnStarted { turn: 0 });
             }
             "session.text.delta" => {
                 let text = s(d, "delta");
@@ -800,6 +803,8 @@ mod tests {
         let evs = run(&mut t, include_str!("../../tests/fixtures/opencode_turn.jsonl"));
         let title = evs.iter().find_map(|e| if let EventKind::Title { title } = e { Some(title.clone()) } else { None });
         assert_eq!(title.as_deref(), Some("Create oc.txt with hi"));
+        // Its execution start opens a turn when a background result wakes the agent by itself.
+        assert!(evs.iter().any(|e| matches!(e, EventKind::TurnStarted { .. })));
         let tools: Vec<(String, agentum_proto::ToolKind, String)> = evs.iter().filter_map(|e| if let EventKind::Tool { name, kind, title, .. } = e { Some((name.clone(), *kind, title.clone())) } else { None }).collect();
         assert_eq!(tools, vec![("shell".into(), agentum_proto::ToolKind::Exec, "ls".into()), ("write".into(), agentum_proto::ToolKind::Edit, "oc.txt".into())]);
         let asks: Vec<String> = evs.iter().filter_map(|e| if let EventKind::Ask { title, .. } = e { Some(title.clone()) } else { None }).collect();
