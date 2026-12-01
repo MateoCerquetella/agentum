@@ -546,3 +546,47 @@ mod tests {
         assert!(!viewer_path("/v1/sessions/release", "/v1/sessions/cast"));
     }
 }
+
+#[cfg(test)]
+mod wake_test {
+    use super::*;
+
+    /// The agent endpoint starts a project's browser on the first connection (needs Docker;
+    /// creates and then removes a throwaway project's container). `cargo test -p agentd -- --ignored wake`.
+    #[tokio::test]
+    #[ignore]
+    async fn endpoint_wakes_the_browser() {
+        let dir = std::env::temp_dir().join(format!("surf-wake-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("t.db")).unwrap();
+        let (tx, _rx) = mpsc::channel(16);
+        let surfs = Arc::new(Surfs::new(db, tx, None).await);
+        let env = surfs.env_for(&dir).await;
+        let url = env.iter().find(|(k, _)| k == "AGENTUM_SURF_CDP").map(|(_, v)| v.clone()).expect("no endpoint");
+        let port: u16 = url.trim_start_matches("ws://127.0.0.1:").trim_end_matches('/').parse().unwrap();
+        let project = dir.canonicalize().unwrap();
+        let id = id_of(&project);
+        assert!(surfs.find(&id).await.unwrap().is_none(), "no browser before the first connection");
+        let t0 = Instant::now();
+        // As Playwright's connectOverCDP: a WebSocket to the endpoint, then a CDP call.
+        let r: anyhow::Result<String> = async {
+            let (mut ws, _) = tokio::time::timeout(Duration::from_secs(180), tokio_tungstenite::connect_async(url.as_str())).await??;
+            ws.send(Message::text(r#"{"id":1,"method":"Browser.getVersion"}"#)).await?;
+            while let Some(m) = tokio::time::timeout(Duration::from_secs(30), ws.next()).await? {
+                if let Message::Text(t) = m? && t.contains("\"id\":1") {
+                    return Ok(t.to_string());
+                }
+            }
+            bail!("closed without an answer")
+        }
+        .await;
+        let took = t0.elapsed();
+        let running = surfs.find(&id).await.unwrap().map(|s| s.state);
+        let _ = surfs.stop(&project.to_string_lossy()).await;
+        let _ = docker(&["volume", "rm", &format!("{PREFIX}{id}-profile")], Duration::from_secs(30)).await;
+        let r = r.expect("no CDP answer through the endpoint");
+        println!("endpoint {url}: answered in {took:?}, browser {running:?}: {}", crate::util::truncate(&r, 200));
+        assert!(r.contains("product"), "not a CDP answer: {r}");
+        assert_eq!(running.as_deref(), Some("running"));
+    }
+}
