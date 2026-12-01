@@ -238,11 +238,55 @@ fn Person(id: String, tick: RwSignal<u32>) -> impl IntoView {
     body
 }
 
-/// What WhatsApp left to review: events mentioned, things people asked of you, your promises. Your
-/// model found them; nothing happens until you press a button.
+/// "Today", "Tomorrow", "Yesterday", "Sat 5" within the week, else "5 Dec"; and how many days
+/// from today it is (below 0: past).
+pub(crate) fn day_short(day: &str) -> (String, i64) {
+    let ymd = |s: &str| {
+        let p: Vec<u32> = s.split('-').filter_map(|x| x.parse().ok()).collect();
+        (p.len() == 3).then(|| js_sys::Date::new_with_year_month_day(p[0], p[1] as i32 - 1, p[2] as i32))
+    };
+    let (Some(d), Some(t)) = (ymd(day), ymd(&today())) else { return (day.to_string(), 0) };
+    let n = ((d.get_time() - t.get_time()) / 86_400_000.0).round() as i64;
+    let fmt = |parts: &[(&str, &str)]| {
+        let o = js_sys::Object::new();
+        for (k, v) in parts {
+            let _ = js_sys::Reflect::set(&o, &(*k).into(), &(*v).into());
+        }
+        String::from(d.to_locale_date_string("default", &o))
+    };
+    let s = match n {
+        0 => "Today".to_string(),
+        1 => "Tomorrow".to_string(),
+        -1 => "Yesterday".to_string(),
+        -6..=6 => fmt(&[("weekday", "short"), ("day", "numeric")]),
+        _ => fmt(&[("day", "numeric"), ("month", "short")]),
+    };
+    (s, n)
+}
+
+/// Acts on a review item: add (with your edits in `body`), done, dismiss, or reopen (undo).
+pub(crate) async fn review_act(id: &str, body: Value) -> Result<(), String> {
+    api_post::<Value>(&format!("/whatsapp/review/{id}"), &body).await.map(|_| ()).map_err(|e| e.message)
+}
+
+/// Undo a done or a dismiss.
+pub(crate) fn reopen(id: String) {
+    spawn_local(async move {
+        if let Err(e) = review_act(&id, json!({"action": "reopen"})).await {
+            toast_bad(e);
+        }
+    })
+}
+
+const GROUPS: [(&str, &str); 3] = [("event", "Plans"), ("todo", "Asked of you"), ("promise", "You promised")];
+
+/// What WhatsApp left to review, grouped: plans mentioned, things people asked of you, your
+/// promises. Each shows when, who, and the message it came from. Your model found them; nothing
+/// happens until you press a button, and you can edit one before adding it.
 #[component]
 fn Review(chat: Option<String>, tick: RwSignal<u32>) -> impl IntoView {
     let items = RwSignal::new(Vec::<Value>::new());
+    let editing = RwSignal::new(None::<String>);
     let c2 = chat.clone();
     let load = move || {
         let path = format!("/whatsapp/review{}", c2.as_ref().map(|c| format!("?chat={}", js_sys::encode_uri_component(c))).unwrap_or_default());
@@ -257,53 +301,152 @@ fn Review(chat: Option<String>, tick: RwSignal<u32>) -> impl IntoView {
         tick.track();
         load2();
     });
-    let act = move |id: String, action: &'static str| {
+    // The row leaves at once; the hub's event reloads the list (an error puts it back).
+    let act = move |id: String, kind: String, body: Value| {
         let load = load.clone();
+        items.update(|v| v.retain(|i| i["id"] != id.as_str()));
+        editing.set(None);
         spawn_local(async move {
-            match api_post::<Value>(&format!("/whatsapp/review/{id}"), &json!({"action": action})).await {
-                Ok(_) => {
-                    toast(match action { "add" => "Added.", "done" => "Marked done.", _ => "Dismissed." });
+            let action = body["action"].as_str().unwrap_or("").to_string();
+            match review_act(&id, body).await {
+                Ok(()) if action == "add" => toast(if kind == "event" { "Added to your calendar." } else { "Added to your to-dos." }),
+                Ok(()) => agentum_ui::ui::toast_action(if action == "done" { "Marked done · Undo" } else { "Dismissed · Undo" }, move || reopen(id.clone())),
+                Err(e) => {
+                    toast_bad(e);
                     load();
                 }
-                Err(e) => toast_bad(e.message),
             }
         })
     };
     let one_person = chat.is_some();
     move || {
         let v = items.get();
-        (!v.is_empty()).then(|| {
-            let act = act.clone();
-            view! {
-                <section class="card wa-card wa-review">
-                    <div class="row"><Icon name="check-circle" size=15/><b class="grow">"To review"</b><span class="small subdue">"found by your model · nothing happens until you choose"</span></div>
-                    {v.into_iter().map(|i| {
-                        let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
-                        let kind = s("kind");
-                        let (icon, what): (&'static str, String) = match kind.as_str() {
-                            "event" => ("calendar", "Event".into()),
-                            "todo" => ("check", if one_person { "Asked of you".into() } else { format!("{} asks you", s("name")) }),
-                            _ => ("star", if one_person { "You promised".into() } else { format!("You promised {}", s("name")) }),
-                        };
-                        let when = [s("date"), s("time"), s("place")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-                        let detail = [what, if kind == "event" && !one_person { format!("with {}", s("name")) } else { String::new() }, when].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-                        let (id1, id2, id3) = (s("id"), s("id"), s("id"));
-                        let (a1, a2, a3) = (act.clone(), act.clone(), act.clone());
-                        let add = match kind.as_str() { "event" => "Add to calendar", _ => "Add to-do" };
-                        view! {
-                            <div class="wa-item" title=s("source")>
-                                <Icon name=icon size=14 class="muted"/>
-                                <span class="grow col" style="min-width:0;gap:2px"><span class="hi">{s("title")}</span><small class="subdue">{detail}</small></span>
-                                <button class="btn small" on:click=move |_| a1(id1.clone(), "add")>{add}</button>
-                                {(kind == "promise").then(|| view! { <button class="btn ghost small" on:click=move |_| a2(id2.clone(), "done")>"Done"</button> })}
-                                <button class="btn ghost small" on:click=move |_| a3(id3.clone(), "dismiss")>"Dismiss"</button>
-                            </div>
-                        }
-                    }).collect_view()}
-                </section>
-            }
+        if v.is_empty() {
+            return None;
+        }
+        let ed = editing.get();
+        let act = act.clone();
+        Some(view! {
+            <section class="card wa-card wa-review">
+                <div class="wa-review-head">
+                    <b>"To review"</b><span class="wa-count">{v.len()}</span>
+                    <span class="grow"></span>
+                    <span class="small subdue">"Found by your model. Nothing happens until you choose."</span>
+                </div>
+                {GROUPS.into_iter().filter_map(|(kind, head)| {
+                    let rows: Vec<Value> = v.iter().filter(|i| i["kind"] == kind).cloned().collect();
+                    let (act, ed) = (act.clone(), ed.clone());
+                    (!rows.is_empty()).then(|| view! {
+                        <div class="wa-group">{head}<span>{rows.len()}</span></div>
+                        {rows.into_iter().map(|i| {
+                            let open = ed.as_deref() == i["id"].as_str();
+                            if open { edit_row(i, act.clone(), editing) } else { item_row(i, one_person, act.clone(), editing) }
+                        }).collect_view()}
+                    })
+                }).collect_view()}
+            </section>
         })
     }
+}
+
+fn add_label(kind: &str) -> &'static str {
+    if kind == "event" {
+        "Add to calendar"
+    } else {
+        "Add to-do"
+    }
+}
+
+fn item_row(i: Value, one_person: bool, act: impl Fn(String, String, Value) + Clone + 'static, editing: RwSignal<Option<String>>) -> AnyView {
+    let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
+    let (id, kind, chat) = (s("id"), s("kind"), s("chat"));
+    let (day, n) = i["date"].as_str().map(day_short).unwrap_or_else(|| ("No date".into(), 0));
+    let dated = i["date"].is_string();
+    // A promise or a request past its day is late; a plan shows its hours.
+    let late = kind != "event" && dated && n < 0;
+    let hours = match (s("time"), s("end")) {
+        (t, _) if t.is_empty() => String::new(),
+        (t, e) if e.is_empty() => t,
+        (t, e) => format!("{t}–{e}"),
+    };
+    let when_class = if late { "wa-when late" } else if dated { "wa-when" } else { "wa-when none" };
+    let ago = agentum_ui::fmt::ago(i["created"].as_i64().unwrap_or(0));
+    let ago = if ago.ends_with(['m', 'h', 'd']) { format!("{ago} ago") } else { ago };
+    let place = s("place");
+    let source = s("source");
+    let (a1, a2, a3) = (act.clone(), act.clone(), act);
+    let (k1, k2, k3) = (kind.clone(), kind.clone(), kind.clone());
+    let (id1, id2, id3, id4) = (id.clone(), id.clone(), id.clone(), id);
+    view! {
+        <div class="wa-item">
+            <div class=when_class>
+                <b>{day}</b>
+                {(late || !hours.is_empty()).then(|| view! { <small>{if late { "late".to_string() } else { hours }}</small> })}
+            </div>
+            <div class="wa-what">
+                <span class="hi">{s("title")}</span>
+                <span class="wa-meta">
+                    {(!one_person).then(|| view! {
+                        <button class="wa-who" title="Open the chat" on:click=move |_| set_param("chat", Some(chat.as_str()))>{s("name")}</button>
+                    })}
+                    {(!place.is_empty()).then(|| view! { <span>{place}</span> })}
+                    {(!ago.is_empty()).then(|| view! { <span>{ago}</span> })}
+                </span>
+                {(!source.is_empty()).then(|| view! { <span class="wa-quote" title=source.clone()>{source.clone()}</span> })}
+            </div>
+            <div class="wa-acts">
+                <button class="btn small" on:click=move |_| a1(id1.clone(), k1.clone(), json!({"action": "add"}))>{add_label(&kind)}</button>
+                {(kind == "promise").then(|| view! { <button class="btn ghost small" on:click=move |_| a2(id2.clone(), k2.clone(), json!({"action": "done"}))>"Done"</button> })}
+                <button class="icon-btn" title="Edit before adding" on:click=move |_| editing.set(Some(id3.clone()))><Icon name="edit" size=14/></button>
+                <button class="icon-btn" title="Dismiss" on:click=move |_| a3(id4.clone(), k3.clone(), json!({"action": "dismiss"}))><Icon name="x" size=14/></button>
+            </div>
+        </div>
+    }
+    .into_any()
+}
+
+/// The item as a small form: what, when (and where, for a plan), then add it.
+fn edit_row(i: Value, act: impl Fn(String, String, Value) + Clone + 'static, editing: RwSignal<Option<String>>) -> AnyView {
+    let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
+    let (id, kind) = (s("id"), s("kind"));
+    let event = kind == "event";
+    let time0 = s("time");
+    let (title, date, time, place) = (RwSignal::new(s("title")), RwSignal::new(s("date")), RwSignal::new(time0.clone()), RwSignal::new(s("place")));
+    let label = add_label(&kind);
+    let submit = move || {
+        let mut b = json!({"action": "add", "title": title.get_untracked(), "date": date.get_untracked()});
+        if event {
+            let t = time.get_untracked();
+            // A new start drops the model's end (the hub then gives it an hour).
+            if t != time0 {
+                b["end"] = json!("");
+            }
+            b["time"] = json!(t);
+            b["place"] = json!(place.get_untracked());
+        }
+        act(id.clone(), kind.clone(), b);
+    };
+    let submit2 = submit.clone();
+    view! {
+        <div class="wa-item editing">
+            <div class="wa-edit">
+                <input class="grow" placeholder="What" prop:value=title on:input=move |e| title.set(event_target_value(&e))
+                    on:keydown=move |e: leptos::ev::KeyboardEvent| if e.key() == "Enter" { submit2() }/>
+                <div class="row">
+                    <input type="date" title="Day" prop:value=date on:input=move |e| date.set(event_target_value(&e))/>
+                    {event.then(|| view! {
+                        <input type="time" title="Time (empty: all day)" prop:value=time on:input=move |e| time.set(event_target_value(&e))/>
+                        <input class="grow" placeholder="Where (optional)" prop:value=place on:input=move |e| place.set(event_target_value(&e))/>
+                    })}
+                </div>
+            </div>
+            <div class="wa-acts">
+                <button class="btn small primary" on:click=move |_| submit()>{label}</button>
+                <button class="btn ghost small" on:click=move |_| editing.set(None)>"Cancel"</button>
+            </div>
+        </div>
+    }
+    .into_any()
 }
 
 /// A reply drafted by your model: edit it, then open WhatsApp with it filled in (you send it there)

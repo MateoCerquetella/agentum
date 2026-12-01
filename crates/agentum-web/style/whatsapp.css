@@ -31,10 +31,40 @@
 .wa-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; color: var(--text); }
 .wa-msg small { color: var(--subdue); font-size: 11px; align-self: flex-end; }
 @media (max-width: 760px) { .wa { grid-template-columns: 1fr; } .wa-list { max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--border); } }
-.wa-review { border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
-.wa-item { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
-.wa-item:first-of-type { border-top: 0; }
 .wa-row.quiet { opacity: .62; }
 .wa-tag { font-size: 10.5px; color: var(--subdue); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
 .wa-quote { font-size: 12px; color: var(--subdue); border-left: 2px solid var(--border-strong); padding-left: 6px; margin-bottom: 2px; overflow-wrap: anywhere; }
 .wa-draft { width: 100%; resize: vertical; font: inherit; font-size: 13.5px; padding: 8px 10px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+/* To review: grouped suggestions, each with when, who, the message it came from, and its actions. */
+.wa-review { border-color: color-mix(in srgb, var(--primary) 30%, var(--border)); gap: 0; }
+.wa-review-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; padding-bottom: 4px; }
+.wa-review-head b { color: var(--hi); font-size: 14.5px; font-weight: 600; }
+.wa-count { font-size: 11.5px; color: var(--base); background: var(--hl); border-radius: 999px; padding: 1px 8px; font-variant-numeric: tabular-nums; }
+.wa-group { display: flex; align-items: baseline; gap: 6px; margin-top: 12px; padding-bottom: 4px; font-size: 12px; font-weight: 600; color: var(--base); }
+.wa-group span { font-weight: 400; color: var(--subdue); }
+.wa-item { display: grid; grid-template-columns: 80px minmax(0, 1fr) auto; gap: 4px 12px; align-items: start; padding: 10px 0; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+.wa-when { display: flex; flex-direction: column; gap: 1px; padding-top: 1px; }
+.wa-when b { font-size: 13px; font-weight: 550; color: var(--hi); }
+.wa-when small { font-size: 12px; color: var(--subdue); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wa-when.none b { font-weight: 400; color: var(--subdue); }
+.wa-when.late b, .wa-when.late small { color: var(--warm); }
+.wa-what { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.wa-what .hi { font-size: 14px; line-height: 1.35; overflow-wrap: anywhere; }
+.wa-meta { display: flex; flex-wrap: wrap; gap: 0 6px; font-size: 12px; color: var(--subdue); }
+.wa-meta:empty { display: none; }
+.wa-meta > * + *::before { content: "·"; margin-right: 6px; color: var(--subdue); }
+.wa-who { border: 0; background: none; padding: 0; font: inherit; color: var(--base); cursor: pointer; }
+.wa-who:hover { color: var(--primary); text-decoration: underline; }
+.wa-what .wa-quote { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 3px 0 0; }
+.wa-acts { display: flex; align-items: center; gap: 4px; }
+.wa-acts .icon-btn { color: var(--subdue); }
+.wa-acts .icon-btn:hover { color: var(--hi); }
+.wa-edit { grid-column: 1 / 3; display: flex; flex-direction: column; gap: 6px; }
+.wa-edit .row { gap: 6px; flex-wrap: wrap; }
+.wa-edit input { font: inherit; font-size: 13.5px; padding: 6px 8px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg); color: var(--text); min-width: 0; }
+@media (max-width: 760px) {
+  .wa-item { grid-template-columns: 80px minmax(0, 1fr); }
+  .wa-acts { grid-column: 2; flex-wrap: wrap; }
+  .wa-edit { grid-column: 1 / -1; }
+  .wa-item.editing .wa-acts { grid-column: 1 / -1; }
+}
