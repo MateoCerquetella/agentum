@@ -7,6 +7,7 @@ pub mod agentd;
 pub mod bridge;
 pub mod browser;
 pub mod db;
+pub mod image;
 pub mod render;
 pub mod surf;
 pub mod titles;
@@ -548,6 +549,7 @@ pub fn routes() -> Router<App> {
         .route("/api/code/overview", get(overview))
         .route("/api/code/threads", get(list).post(create))
         .route("/api/code/threads/{id}", get(detail).patch(patch).delete(remove))
+        .route("/api/code/threads/{id}/image", get(image::thread_image))
         .route("/api/code/threads/{id}/send", post(send_h))
         .route("/api/code/threads/{id}/stop", post(stop))
         .route("/api/code/threads/{id}/answer", post(answer))

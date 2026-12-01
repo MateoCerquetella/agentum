@@ -421,6 +421,21 @@ fn run(g: G, actions: &Val) {
     }
 }
 
+/// A local path in the thread's workspace becomes the hub's authenticated image URL.
+fn image_src(raw: &str) -> Option<String> {
+    let src = raw.trim();
+    if src.is_empty() {
+        return None;
+    }
+    if src.starts_with("https://") || src.starts_with("http://") || src.starts_with("data:image/") || src.starts_with("/api/") {
+        return Some(src.to_string());
+    }
+    let src = src.strip_prefix("workspace:").unwrap_or(src);
+    let thread = agentum_ui::nav::read().get("thread").cloned().filter(|t| !t.is_empty())?;
+    let path = js_sys::encode_uri_component(src).as_string().unwrap_or_default();
+    Some(format!("/api/code/threads/{thread}/image?path={path}"))
+}
+
 // ───────────────────────────── leaves ─────────────────────────────
 
 fn tone_cls(base: &str, n: &Node, i: usize) -> String {
@@ -638,11 +653,23 @@ fn leaf(g: G, n: &Node) -> AnyView {
             .into_any()
         }
         "Image" => {
-            let src = n.str(0, "src");
-            if src.starts_with("https://") || src.starts_with("data:image/") {
-                view! { <img class="gu-img" src=src alt=n.str(1, "alt") loading="lazy"/> }.into_any()
-            } else {
-                unknown(g, n, Some(format!("Image · {src}")))
+            let raw = n.str(0, "src");
+            let src = image_src(&raw);
+            match src {
+                Some(src) => {
+                    let alt = n.str(1, "alt");
+                    let cap = alt.clone();
+                    view! {
+                        <figure class="gu-fig">
+                            <a href=src.clone() target="_blank" rel="noopener noreferrer">
+                                <img class="gu-img" src=src.clone() alt=alt loading="lazy"/>
+                            </a>
+                            {(!cap.is_empty()).then(|| view! { <figcaption>{cap}</figcaption> })}
+                        </figure>
+                    }
+                    .into_any()
+                }
+                None => unknown(g, n, Some(format!("Image · {raw}"))),
             }
         }
         "Error" => view! { <div class="gu-error"><Icon name="alert" size=13/>{n.str(0, "message")}</div> }.into_any(),
