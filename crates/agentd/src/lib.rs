@@ -312,6 +312,9 @@ impl App {
 
     async fn surf_req(self: &Arc<Self>, req: agentum_proto::machine::SurfReq) -> anyhow::Result<Value> {
         use agentum_proto::machine::SurfReq;
+        if matches!(req, SurfReq::Ensure { .. } | SurfReq::List) {
+            self.surf.docker_here().await?;
+        }
         match req {
             SurfReq::Ensure { project, idle_hours } => {
                 if let Some(h) = idle_hours {

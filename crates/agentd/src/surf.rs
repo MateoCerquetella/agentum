@@ -46,8 +46,9 @@ pub struct Surfs {
     proxies: Mutex<HashMap<String, u16>>,
     /// Agent connections open through each endpoint (open is use: the idle stop waits).
     conns: Mutex<HashMap<String, usize>>,
-    /// Whether Docker answers here, and when that was learnt (a "no" is asked again later).
-    docker_ok: Mutex<Option<(bool, Instant)>>,
+    /// Why Docker can't run the browser here (None: it can), and when that was learnt (a "no"
+    /// is asked again later).
+    docker_ok: Mutex<Option<(Option<String>, Instant)>>,
 }
 
 /// The agent endpoints' ports: 45000-46999, one per project, from its id when free.
@@ -122,16 +123,25 @@ impl Surfs {
         }
     }
 
-    /// Docker answers on this machine (asked again after 5 minutes when it didn't).
-    async fn docker_ok(&self) -> bool {
-        if let Some((ok, at)) = *self.docker_ok.lock().unwrap()
-            && (ok || at.elapsed() < Duration::from_secs(300))
+    /// Docker answers and runs on this machine: a `docker` pointed at another machine's daemon (a
+    /// context over ssh) would start the browser there, where this machine's agents can't reach
+    /// its ports. Asked again after 5 minutes when it couldn't.
+    pub async fn docker_here(&self) -> anyhow::Result<()> {
+        if let Some((why, at)) = self.docker_ok.lock().unwrap().clone()
+            && (why.is_none() || at.elapsed() < Duration::from_secs(300))
         {
-            return ok;
+            return why.map_or(Ok(()), |w| Err(anyhow::anyhow!(w)));
         }
-        let ok = docker(&["version", "--format", "{{.Server.Version}}"], Duration::from_secs(10)).await.is_ok();
-        *self.docker_ok.lock().unwrap() = Some((ok, Instant::now()));
-        ok
+        let why = match docker(&["info", "--format", "{{.Name}}"], Duration::from_secs(10)).await {
+            Err(e) => Some(format!("{e:#}")),
+            Ok(name) => {
+                let here = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+                let (name, here) = (name.trim().to_lowercase(), here.trim().to_lowercase());
+                (!here.is_empty() && name != here).then(|| format!("Docker here runs on {name}, not on this machine ({here}): the browser needs Docker on this machine"))
+            }
+        };
+        *self.docker_ok.lock().unwrap() = Some((why.clone(), Instant::now()));
+        why.map_or(Ok(()), |w| Err(anyhow::anyhow!(w)))
     }
 
     fn touch(&self, id: &str) {
@@ -405,7 +415,8 @@ impl Surfs {
     /// itself starts on the first connection). Nothing when this machine can't run Docker.
     pub async fn env_for(self: &Arc<Self>, cwd: &Path) -> Vec<(String, String)> {
         let Some(project) = project_of(cwd).await else { return vec![] };
-        if !self.docker_ok().await {
+        if let Err(e) = self.docker_here().await {
+            tracing::debug!("surf: no browser for agents here: {e:#}");
             return vec![];
         }
         let id = id_of(&project);
