@@ -98,7 +98,11 @@ pub fn MobileThreadNav(id: String, summary: Signal<Option<ThreadSummary>>, at: W
         leaving.set(Some(dir));
         dx.set(if dir > 0 { -150.0 } else { 150.0 });
         timer.set_value(None);
+        if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.query_selector(".code-thread").ok().flatten()) {
+            let _ = el.class_list().add_1(if dir > 0 { "thread-out-next" } else { "thread-out-prev" });
+        }
         let handle = gloo_timers::callback::Timeout::new(160, move || {
+            crate::code::store::slide(dir);
             navigate("code", at, &[("thread", &target)]);
         });
         timer.set_value(Some(handle));

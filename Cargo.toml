@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "plugins/*"]
+members = ["crates/*", "plugins/*", "apps/floatnote"]
 # `cargo build` alone builds the two binaries; the web app is built for wasm32 by scripts/build-web.sh.
 default-members = ["crates/agentum", "crates/agentd"]
 
@@ -41,4 +41,6 @@ panic = "abort"
 # The web app: smallest wasm (scripts/build-web.sh builds with --profile wasm).
 [profile.wasm]
 inherits = "release"
+# wasm-bindgen must read the linker's target_features section before optimization.
+strip = false
 opt-level = "z"

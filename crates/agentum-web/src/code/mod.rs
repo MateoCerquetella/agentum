@@ -764,9 +764,14 @@ fn ThreadPage(id: String) -> impl IntoView {
         });
         on_cleanup(move || p.clear());
     }
+    let enter = match crate::code::store::take_slide() {
+        Some(1) => " thread-in-next",
+        Some(-1) => " thread-in-prev",
+        _ => "",
+    };
     let cx2 = cx.clone();
     view! {
-        <div class="code-thread">
+        <div class=format!("code-thread{enter}")>
             <div class="code-main">
                 <div class="thread-strip">{crate::plugins::thread_header(cx.clone())}</div>
                 <timeline::Timeline events=events partial=partial more_before=more_before loaded=loaded summary=summary at=at_seq on_older=Callback::new(move |_| load_older())/>

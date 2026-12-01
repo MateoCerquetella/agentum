@@ -1,0 +1,13 @@
+agentum-floatnote-panel {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 0.75rem;
+    min-height: 0;
+    height: 100%;
+    padding: 0.75rem;
+}
+.floatnote-panel-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}

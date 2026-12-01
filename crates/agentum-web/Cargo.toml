@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+agentum-plugin-floatnote = { path = "../../plugins/floatnote", features = ["web"] }
 agentum-plugin-git = { path = "../../plugins/git", features = ["web"] }
 agentum-plugin-pr = { path = "../../plugins/pr", features = ["web"] }
 agentum-plugin-files = { path = "../../plugins/files", features = ["web"] }
