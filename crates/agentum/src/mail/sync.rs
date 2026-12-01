@@ -25,7 +25,9 @@ pub fn start(app: App) {
     tokio::spawn(async move {
         migrate(&app).await;
         loop {
-            let _ = run_once(&app).await;
+            if crate::plugins::app_on(&app, "mail").await {
+                let _ = run_once(&app).await;
+            }
             super::message::expire_uploads(&app).await;
             let secs = app.setting("AGENTUM_MAIL_INTERVAL").parse::<u64>().unwrap_or(60).max(30);
             tokio::select! {

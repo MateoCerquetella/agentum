@@ -1,5 +1,5 @@
 //! Concurrency limit's web part: per-machine limits (the default limit is the manifest's setting,
-//! which Settings → Plugins draws itself) and what runs on each machine now.
+//! which Plugins draws itself) and what runs on each machine now.
 use agentum_plugin::web::WebPlugin;
 use agentum_plugin::Manifest;
 use agentum_proto::api::Overview;

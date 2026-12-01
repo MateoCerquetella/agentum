@@ -41,10 +41,24 @@ pub struct PageDef {
 }
 impl PageDef {
     pub fn render(&self, pane: Pane) -> AnyView {
-        match self.plugin {
-            Some(f) => f(),
-            None => (self.view)(pane),
-        }
+        let d = *self;
+        let id = d.id;
+        // Rebuilt only when the app is turned on or off.
+        let off = Memo::new(move |_| crate::plugins::app_off(id));
+        (move || {
+            if off.get() {
+                return view! {
+                    <div class="empty col" style="gap:10px;align-items:center">
+                        <span>{format!("{} is off.", d.title)}</span>
+                        <button class="btn primary" on:click=move |_| navigate("plugins", Where::Replace, &[])>"Open Plugins"</button>
+                    </div>
+                }.into_any();
+            }
+            match d.plugin {
+                Some(f) => f(),
+                None => (d.view)(pane),
+            }
+        }).into_any()
     }
 }
 fn none(_: Pane) -> AnyView {
@@ -67,6 +81,7 @@ pub const PAGES: &[PageDef] = &[
     PageDef { id: "home", title: "Home", icon: "house", side: Some(Side::Life), view: home::page, plugin: None },
     PageDef { id: "code", title: "Code", icon: "bot", side: Some(Side::Work), view: crate::code::page, plugin: None },
     PageDef { id: "panel", title: "Panel", icon: "panel-right", side: Some(Side::Work), view: crate::code::panel_page, plugin: None },
+    PageDef { id: "plugins", title: "Plugins", icon: "puzzle", side: None, view: plugins_page, plugin: None },
     PageDef { id: "settings", title: "Settings", icon: "settings", side: None, view: settings::page, plugin: None },
 ];
 
@@ -76,6 +91,19 @@ pub const NAV: &[&str] = &["dashboard", "mail", "calendar", "notes", "finance", 
 
 pub fn def(id: &str) -> Option<PageDef> {
     PAGES.iter().copied().find(|p| p.id == id).or_else(|| crate::plugins::page(id))
+}
+
+/// Choose which of Agentum's apps and plugins you use.
+fn plugins_page(_: Pane) -> AnyView {
+    view! {
+        <div style="height:100%;overflow-y:auto">
+            <div style="padding:20px 24px 40px;max-width:760px;margin:0 auto">
+                <h2>"Plugins"</h2>
+                <div class="muted small" style="margin-bottom:18px">"Choose what Agentum runs: its own apps and the plugins for coding threads."</div>
+                <settings::plugins::Plugins/>
+            </div>
+        </div>
+    }.into_any()
 }
 
 /// A page that isn't built yet.

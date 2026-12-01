@@ -53,6 +53,30 @@ fn find(id: &str) -> Option<&'static dyn HubPlugin> {
     all().iter().copied().find(|p| p.manifest().id == id)
 }
 
+/// A plugin's or one of Agentum's own apps' manifest.
+fn manifest(id: &str) -> Option<&'static Manifest> {
+    find(id).map(|p| p.manifest()).or_else(|| agentum_plugin::APPS.iter().find(|m| m.id == id))
+}
+
+/// Is this app of Agentum's own ([`agentum_plugin::APPS`]) on?
+pub async fn app_on(app: &App, id: &str) -> bool {
+    match agentum_plugin::APPS.iter().find(|m| m.id == id) {
+        Some(m) => enabled(app, m).await,
+        None => true,
+    }
+}
+
+/// The apps of Agentum's own that are off.
+pub async fn apps_off(app: &App) -> Vec<&'static str> {
+    let mut off = vec![];
+    for m in agentum_plugin::APPS {
+        if !enabled(app, m).await {
+            off.push(m.id);
+        }
+    }
+    off
+}
+
 struct PluginCtx {
     app: App,
     m: &'static Manifest,
@@ -204,8 +228,7 @@ pub fn routes() -> Router<App> {
 
 async fn list(State(app): State<App>) -> Json<Value> {
     let mut out = vec![];
-    for p in all() {
-        let m = p.manifest();
+    for m in agentum_plugin::APPS.iter().chain(all().iter().map(|p| p.manifest())) {
         let mut settings = json!({});
         for s in m.settings {
             settings[s.key] = setting(&app, m, s.key).await;
@@ -216,14 +239,14 @@ async fn list(State(app): State<App>) -> Json<Value> {
 }
 
 async fn update(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Value>) -> R<Json<Value>> {
-    let p = find(&id).ok_or_else(not_found)?;
-    let cx = ctx(&app, p.manifest());
+    let m = manifest(&id).ok_or_else(not_found)?;
+    let cx = ctx(&app, m);
     if let Some(on) = b["enabled"].as_bool() {
         cx.kv_set("_enabled", json!(on)).await;
     }
     if let Some(s) = b["settings"].as_object() {
         for (k, v) in s {
-            if !p.manifest().settings.iter().any(|d| d.key == k) {
+            if !m.settings.iter().any(|d| d.key == k) {
                 return Err(bad(format!("{id} has no setting {k}")));
             }
             cx.kv_set(&format!("_set.{k}"), v.clone()).await;

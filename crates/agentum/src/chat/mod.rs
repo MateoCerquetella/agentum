@@ -288,7 +288,7 @@ async fn save(app: &App, sid: &str, role: &str, content: &str, meta: Value) -> O
 /// Model ↔ tools loop. Streams deltas; stops at the first write that needs
 /// approval (the rest of that round's calls wait with it).
 async fn run_turn(app: &App, session: Option<String>, mut msgs: Vec<Value>, mut pending_calls: Option<Vec<Value>>, options: TurnOptions, tx: Tx) {
-    let defs = tools::defs(options.access, tools::finance_configured());
+    let defs = tools::defs(options.access, tools::finance_configured(), &crate::plugins::apps_off(app).await);
     let mut events = vec![];
     let mut text = String::new();
     let mut failed: Option<String> = None;

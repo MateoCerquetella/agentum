@@ -88,7 +88,7 @@ pub fn Palette(on_close: Callback<()>) -> impl IntoView {
         }
         if let Some(c) = cmd {
             let c = c.trim();
-            for (title, icon, page, params) in [("New thread", "plus", "code", vec![("thread", "")]), ("New private chat", "lock", "chat", vec![("chat", "")]), ("Settings", "settings", "settings", vec![]), ("Plugins", "puzzle", "settings", vec![("tab", "plugins")]), ("Machines", "server", "settings", vec![("tab", "machines")])] {
+            for (title, icon, page, params) in [("New thread", "plus", "code", vec![("thread", "")]), ("New private chat", "lock", "chat", vec![("chat", "")]), ("Settings", "settings", "settings", vec![]), ("Plugins", "puzzle", "plugins", vec![]), ("Machines", "server", "settings", vec![("tab", "machines")])] {
                 if c.is_empty() || title.to_lowercase().contains(c) {
                     v.push(Hit { icon, title: title.into(), sub: "Command".into(), go: go(page, Where::Replace, params.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()) });
                 }

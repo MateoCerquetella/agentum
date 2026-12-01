@@ -84,9 +84,9 @@ A manifest, a hub part and a web part.
   the components its web part draws; its tests evaluate the examples.
 - Web part: `impl WebPlugin` — slots: `rail_tabs` (the thread's side panel), `thread_header`,
   `thread_row` (sidebar badges), `thread_hover` (hover card), `message_meta`, `composer_actions`,
-  `code_fence` (```lang), `settings` (Settings → Plugins), `overlay`, `nav` (a page at `/p/<id>`),
+  `code_fence` (```lang), `settings` (the Plugins page), `overlay`, `nav` (a page at `/p/<id>`),
   `css`, `themes`.
-- Settings → Plugins turns each on or off (`GET/PUT /api/plugins`).
+- The Plugins page (sidebar) turns each on or off (`GET/PUT /api/plugins`), and Agentum's own apps (`agentum_plugin::APPS`: Mail, Calendar, Finance…) the same way. An app that is off leaves the sidebar and stops its background sync and Secretary tools; its data stays.
 - Board (`plugins/board`, `/p/board`): a kanban of every thread by `Attention` (Needs you, Working,
   Review = Ready, Done = settled this week) after an Ideas backlog in its storage; other parts hand
   it work with `POST /api/p/board/add {title, text?, project?: {machine, path}, source?}`.
