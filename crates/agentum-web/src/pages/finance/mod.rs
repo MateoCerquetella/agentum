@@ -200,6 +200,7 @@ fn Finance() -> impl IntoView {
                     }).collect_view()}
                 </div>
                 <NetChart data=data range=range/>
+                <Rates/>
                 {move || data.with(|d| d.as_ref().and_then(|d| (!d["import"].is_null()).then(|| d["import"].clone()))).map(|i| {
                     let ok = i["ok"] == true;
                     let off: Vec<String> = i["off"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -222,7 +223,7 @@ fn Finance() -> impl IntoView {
                         let mut groups: Vec<(String, i64, i64)> = vec![];
                         for a in accts.iter().filter(|a| (a["liability"] == true) == owed) {
                             let g = a["group"].as_str().unwrap_or("").to_string();
-                            let v = a["balance_e4"].as_i64().unwrap_or(0);
+                            let v = a["base_e4"].as_i64().unwrap_or(0);
                             let o = a["group_order"].as_i64().unwrap_or(9);
                             match groups.iter_mut().find(|x| x.0 == g) { Some(x) => x.1 += v, None => groups.push((g, v, o)) }
                         }
@@ -378,4 +379,72 @@ pub fn FinanceW() -> impl IntoView {
             })}
         </div>
     }
+}
+
+/// The exchange rate line under the chart, when something is in another currency: the rate,
+/// where it comes from and when; pick another source or type one.
+#[component]
+fn Rates() -> impl IntoView {
+    let r = RwSignal::new(None::<Value>);
+    let load = move || spawn_local(async move {
+        if let Ok(v) = api_get::<Value>("/finance/rates").await {
+            r.set(Some(v));
+        }
+    });
+    load();
+    let editing = RwSignal::new(false);
+    let manual = RwSignal::new(String::new());
+    let set = move |cur: String, source: String, rate: Option<String>| spawn_local(async move {
+        let mut body = json!({"currency": cur, "source": source});
+        if let Some(x) = rate {
+            body["rate"] = json!(x.replace(',', "."));
+        }
+        match api_put::<Value>("/finance/rates", &body).await {
+            Ok(v) => { r.set(Some(v)); editing.set(false); toast("Rate updated: totals are converted with it."); }
+            Err(e) => toast_bad(e.message),
+        }
+    });
+    view! {
+        {move || r.get().filter(|v| v["in_use"].as_array().is_some_and(|a| !a.is_empty())).map(|v| {
+            let base = v["base"].as_str().unwrap_or("USD").to_string();
+            let rows = v["rates"].as_array().cloned().unwrap_or_default();
+            let missing: Vec<String> = v["missing"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            let sources = v["ars_sources"].as_array().cloned().unwrap_or_default();
+            view! {
+                <div class="fx">
+                    <Icon name="globe" size=13/>
+                    {rows.iter().map(|x| {
+                        let src = x["source"].as_str().unwrap_or("").to_string();
+                        let label = sources.iter().find(|s| s["id"].as_str() == Some(src.as_str())).and_then(|s| s["label"].as_str()).unwrap_or(if src == "manual" { "your rate" } else { "" }).to_string();
+                        view! { <span>{format!("1 {base} = {} {} · {label} · {}", fmt_rate(x["rate"].as_f64().unwrap_or(0.0)), x["currency"].as_str().unwrap_or(""), ago(x["updated_at"].as_i64().unwrap_or(0)))}</span> }
+                    }).collect_view()}
+                    {(!missing.is_empty()).then(|| view! { <span class="fx-missing">{format!("No rate for {} yet: it's counted as {base}.", missing.join(", "))}</span> })}
+                    <button class="btn small" on:click=move |_| editing.update(|e| *e = !*e)>"Change"</button>
+                </div>
+                <Show when=move || editing.get()>
+                    {
+                        let sources = sources.clone();
+                        let cur = v["in_use"].as_array().and_then(|a| a.first()).and_then(|x| x.as_str()).unwrap_or("ARS").to_string();
+                        let c2 = cur.clone();
+                        view! {
+                            <div class="fx-edit">
+                                {(cur == "ARS").then(|| sources.iter().map(|s| {
+                                    let (id, l) = (s["id"].as_str().unwrap_or("").to_string(), s["label"].as_str().unwrap_or("").to_string());
+                                    let c = cur.clone();
+                                    view! { <button class="btn small" on:click=move |_| set(c.clone(), id.clone(), None)>{l}</button> }
+                                }).collect_view())}
+                                <input class="fx-input" inputmode="decimal" placeholder=format!("{c2} per {base}") prop:value=manual on:input=move |e| manual.set(event_target_value(&e))/>
+                                <button class="btn small primary" on:click=move |_| set(c2.clone(), "manual".into(), Some(manual.get_untracked()))>"Use this rate"</button>
+                            </div>
+                        }
+                    }
+                </Show>
+            }
+        })}
+    }
+}
+
+fn fmt_rate(r: f64) -> String {
+    let s = format!("{r:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
 }

@@ -42,19 +42,20 @@ pub async fn answer(app: &App, action: &str, a: &Value) -> anyhow::Result<String
             if accts.is_empty() {
                 return Ok("No finance data yet: there are no accounts in Finance.".into());
             }
-            let cur = accts[0].3.clone();
+            let fx = super::fx::Fx::load(c)?;
+            let cur = fx.base.clone();
             let cat_names: BTreeMap<String, String> = c.prepare("SELECT id, name FROM fin_categories")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
             let cat = |id: &Option<String>| id.as_ref().and_then(|i| cat_names.get(i)).cloned().unwrap_or_else(|| "No category".into());
             Ok(match action.as_str() {
                 "cash" => {
                     let rows: Vec<_> = accts.iter().filter(|x| x.2 == "Depository" && !x.5).collect();
-                    let total: i64 = rows.iter().map(|x| x.4).sum();
+                    let total: i64 = rows.iter().map(|x| fx.to_base(x.4, &x.3)).sum();
                     format!("Cash (bank and cash accounts):\n{}\nTotal: {}", rows.iter().map(|x| format!("- {}: {}", x.1, amt(x.4, &x.3))).collect::<Vec<_>>().join("\n"), amt(total, &cur))
                 }
                 "overview" | "accounts" | "balance_sheet" | "net_worth" => {
                     let live: Vec<_> = accts.iter().filter(|x| !x.5).collect();
-                    let assets: i64 = live.iter().filter(|x| !is_liability(&x.2)).map(|x| x.4).sum();
-                    let debts: i64 = live.iter().filter(|x| is_liability(&x.2)).map(|x| x.4).sum();
+                    let assets: i64 = live.iter().filter(|x| !is_liability(&x.2)).map(|x| fx.to_base(x.4, &x.3)).sum();
+                    let debts: i64 = live.iter().filter(|x| is_liability(&x.2)).map(|x| fx.to_base(x.4, &x.3)).sum();
                     let line = |x: &&(String, String, String, String, i64, bool)| format!("- {} ({}): {}", x.1, group(&x.2).1, amt(x.4, &x.3));
                     format!(
                         "As of {today}. Net worth {} (assets {}, debts {}).\nAssets:\n{}\nDebts:\n{}",
@@ -127,7 +128,7 @@ pub async fn answer(app: &App, action: &str, a: &Value) -> anyhow::Result<String
                     format!("Recurring (found in the history):\n{}", list.iter().map(|r| format!("- {} | {} every {} | next {} ({}){}", s(r, "name"), amt(r["amount_e4"].as_i64().unwrap_or(0), &cur), s(r, "every"), s(r, "next"), s(r, "status"), if r["income"] == true { " | income" } else { "" })).collect::<Vec<_>>().join("\n"))
                 }
                 "goals" => {
-                    let bal: BTreeMap<String, i64> = accts.iter().map(|x| (x.0.clone(), x.4)).collect();
+                    let bal: BTreeMap<String, i64> = accts.iter().map(|x| (x.0.clone(), fx.to_base(x.4, &x.3))).collect();
                     let rows: Vec<(String, i64, Option<String>, String)> = c.prepare("SELECT name, target, target_date, accounts FROM fin_goals")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.filter_map(Result::ok).collect();
                     if rows.is_empty() {
                         return Ok("No savings goals set.".into());

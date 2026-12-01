@@ -32,8 +32,8 @@ pub fn counted_sql() -> String {
     let kinds = BUDGET_KINDS.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(",");
     format!(
         "(SELECT e.date AS date, COALESCE(sp.category_id, CASE WHEN sp.entry_id IS NULL THEN e.category_id END) AS category_id,
-                 COALESCE(sp.amount, e.amount) AS amount
-          FROM fin_entries e LEFT JOIN fin_splits sp ON sp.entry_id = e.id
+                 COALESCE(sp.amount, e.amount) AS amount, a.currency AS currency
+          FROM fin_entries e JOIN fin_accounts a ON a.id = e.account_id LEFT JOIN fin_splits sp ON sp.entry_id = e.id
           WHERE e.kind IN ({kinds}) AND e.excluded = 0)"
     )
 }
@@ -461,7 +461,8 @@ async fn goals(State(app): State<App>) -> R<Json<Value>> {
     let v = app
         .db
         .call(move |c| {
-            let balances: BTreeMap<String, i64> = load_flows(c)?.into_iter().map(|(id, _, kind, _, flows)| { let s = daily_balances(&kind, &flows, today); (id, s.last().map(|x| x.1).unwrap_or(0)) }).collect();
+            let fx = super::fx::Fx::load(c)?;
+            let balances: BTreeMap<String, i64> = load_flows(c)?.into_iter().map(|(id, _, kind, cur, flows)| { let s = daily_balances(&kind, &flows, today); (id, fx.to_base(s.last().map(|x| x.1).unwrap_or(0), &cur)) }).collect();
             let v: Vec<Value> = c
                 .prepare("SELECT id, name, target, target_date, accounts, color FROM fin_goals ORDER BY created_at")?
                 .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?)))?

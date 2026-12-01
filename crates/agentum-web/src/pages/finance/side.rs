@@ -71,9 +71,10 @@ pub fn AccountsPanel(data: RwSignal<Option<Value>>, on_new: Callback<bool>) -> i
             </div>
             <div class="fin-side-list">
                 {move || groups().into_iter().map(|(g, owed, items)| {
-                    let total: i64 = items.iter().map(|a| a["balance_e4"].as_i64().unwrap_or(0)).sum();
-                    let n = items.first().and_then(|a| a["spark"].as_array().map(|s| s.len())).unwrap_or(0);
-                    let spark: Vec<i64> = (0..n).map(|i| items.iter().map(|a| a["spark"][i].as_i64().unwrap_or(0)).sum()).collect();
+                    // Group totals in the base currency (accounts in pesos converted); rows in their own.
+                    let total: i64 = items.iter().map(|a| a["base_e4"].as_i64().unwrap_or(0)).sum();
+                    let n = items.first().and_then(|a| a["spark_base"].as_array().map(|s| s.len())).unwrap_or(0);
+                    let spark: Vec<i64> = (0..n).map(|i| items.iter().map(|a| a["spark_base"][i].as_i64().unwrap_or(0)).sum()).collect();
                     let (g1, g2) = (g.clone(), g.clone());
                     let c = cur();
                     view! {
@@ -93,7 +94,7 @@ pub fn AccountsPanel(data: RwSignal<Option<Value>>, on_new: Callback<bool>) -> i
                                             on:click=move |_| { open.set(false); set_param("account", Some(&i2)) }>
                                             <span class="fin-side-init">{a["name"].as_str().unwrap_or("").chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()}</span>
                                             <span class="grow truncate">{a["name"].as_str().unwrap_or("").to_string()}</span>
-                                            <span class="fin-side-amt">{money(a["balance_e4"].as_i64().unwrap_or(0), &c)}<Sparkline values=spark owed=owed/></span>
+                                            <span class="fin-side-amt">{money(a["balance_e4"].as_i64().unwrap_or(0), a["currency"].as_str().unwrap_or(&c))}<Sparkline values=spark owed=owed/></span>
                                         </button>
                                     }
                                 }).collect_view()}

@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 
 pub mod ask;
 mod extras;
+pub mod fx;
 mod manage;
 mod reports;
 mod statements;
@@ -29,6 +30,7 @@ pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(SCHEMA)?;
     c.execute_batch(extras::SCHEMA)?;
     c.execute_batch(statements::SCHEMA)?;
+    c.execute_batch(fx::SCHEMA)?;
     statements::upgrade(c);
     Ok(())
 }
@@ -52,6 +54,11 @@ pub(crate) fn settle_anchor(c: &rusqlite::Connection, account: &str) -> rusqlite
         c.execute("UPDATE fin_entries SET date=?2 WHERE id=?1", params![id, prev.to_string()])?;
     }
     Ok(())
+}
+
+/// Background work: the exchange rates.
+pub fn start(app: App) {
+    fx::start(app);
 }
 
 /// Splits and tags of entries that are gone.
@@ -84,6 +91,7 @@ pub fn routes() -> Router<App> {
         .merge(reports::routes())
         .merge(extras::routes())
         .merge(statements::routes())
+        .merge(fx::routes())
         .route("/api/finance/accounts", get(accounts))
         .route("/api/finance/summary", get(summary))
         .route("/api/finance/meta", get(meta))
@@ -429,12 +437,13 @@ pub fn net_worth_series(accounts: &[(String, Vec<(NaiveDate, i64)>)], today: Nai
 /// The Finance page: totals, accounts by group, net worth over time, and the last import's check.
 async fn summary(State(app): State<App>) -> R<Json<Value>> {
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
-    let (accounts, series) = app
+    let (accounts, series, base) = app
         .db
         .call(move |c| {
             let mut accounts = vec![];
             let mut all = vec![];
             let archived: std::collections::BTreeSet<String> = c.prepare("SELECT id FROM fin_accounts WHERE status='disabled'")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            let fx = fx::Fx::load(c)?;
             for (id, name, kind, currency, flows) in load_flows(c)? {
                 let s = daily_balances(&kind, &flows, today);
                 let bal = s.last().map(|x| x.1).unwrap_or(0);
@@ -447,18 +456,20 @@ async fn summary(State(app): State<App>) -> R<Json<Value>> {
                     if i == 0 { 0 } else { s[i - 1].1 }
                 }).collect();
                 accounts.push(json!({"id": id, "name": name, "kind": kind, "currency": currency, "liability": is_liability(&kind),
-                    "group": label, "group_order": order, "balance_e4": bal, "entries": flows.len(), "archived": off, "spark": spark}));
-                // Archived accounts are out of net worth, as in Sure.
+                    "group": label, "group_order": order, "balance_e4": bal, "base_e4": fx.to_base(bal, &currency), "entries": flows.len(), "archived": off,
+                    "spark_base": spark.iter().map(|v| fx.to_base(*v, &currency)).collect::<Vec<_>>(), "spark": spark}));
+                // Archived accounts are out of net worth, as in Sure; the rest in the base currency.
                 if !off {
+                    let s: Vec<(NaiveDate, i64)> = s.into_iter().map(|(d, v)| (d, fx.to_base(v, &currency))).collect();
                     all.push((kind, s));
                 }
             }
-            Ok((accounts, net_worth_series(&all, today, 7)))
+            Ok((accounts, net_worth_series(&all, today, 7), fx.base))
         })
         .await?;
-    let sum = |liab: bool| accounts.iter().filter(|a| a["liability"] == liab && a["archived"] != true).map(|a| a["balance_e4"].as_i64().unwrap_or(0)).sum::<i64>();
+    let sum = |liab: bool| accounts.iter().filter(|a| a["liability"] == liab && a["archived"] != true).map(|a| a["base_e4"].as_i64().unwrap_or(0)).sum::<i64>();
     let (assets, debts) = (sum(false), sum(true));
-    let currency = accounts.first().map(|a| s(a, "currency")).unwrap_or_else(|| "USD".into());
+    let currency = base;
     let import = app.db.kv_get("finance.import").await?.map(|r| {
         let a = r["check"]["accounts"].as_array().cloned().unwrap_or_default();
         json!({"at": r["at"], "ok": r["check"]["ok"], "accounts": a.len(), "days": a.iter().map(|x| x["days_checked"].as_i64().unwrap_or(0)).sum::<i64>(),
@@ -656,6 +667,8 @@ async fn create_entry(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Va
     let (name, day, amount) = (clean_name(&b)?, req_date(&b)?, req_amount(&b)?);
     let valuation = b["valuation"].as_bool().unwrap_or(false);
     let account = s(&b, "account_id");
+    // A payment to a card from an account that isn't in Finance: a card payment, not income.
+    let kind_in = match s(&b, "kind").as_str() { k @ ("cc_payment" | "one_time" | "loan_payment") => k.to_string(), _ => "standard".to_string() };
     let v = app
         .db
         .call(move |c| -> rusqlite::Result<Result<Value, String>> {
@@ -670,7 +683,7 @@ async fn create_entry(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Va
             let id = new_id();
             c.execute(
                 "INSERT INTO fin_entries (id, account_id, date, amount, currency, name, notes, kind, category_id, excluded, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,0,?10)",
-                params![id, account, day.to_string(), amount, currency, name, opt(&b, "notes"), if valuation { "reconciliation" } else { "standard" }, if valuation { None } else { category }, now_ts()],
+                params![id, account, day.to_string(), amount, currency, name, opt(&b, "notes"), if valuation { "reconciliation" } else { kind_in.as_str() }, if valuation { None } else { category }, now_ts()],
             )?;
             settle_anchor(c, &account)?;
             Ok(Ok(one_entry(c, &id)?))
@@ -824,12 +837,20 @@ pub fn month_bounds(m: &str) -> Option<(NaiveDate, NaiveDate)> {
 /// Net per category over [from, to] for the kinds a budget counts: (category, net). Positive is
 /// money out (spending, refunds already taken off), negative money in.
 fn net_by_category(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate) -> rusqlite::Result<Vec<(Option<String>, i64, i64)>> {
+    let fx = fx::Fx::load(c)?;
     let mut st = c.prepare(&format!(
-        "SELECT category_id, SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END)
-         FROM {} WHERE date >= ?1 AND date <= ?2 GROUP BY category_id", extras::counted_sql()
+        "SELECT category_id, currency, SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END)
+         FROM {} WHERE date >= ?1 AND date <= ?2 GROUP BY category_id, currency", extras::counted_sql()
     ))?;
-    let v = st.query_map(params![from.to_string(), to.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect();
-    v
+    // Each currency in the base one, then one row per category.
+    let mut out: BTreeMap<Option<String>, (i64, i64)> = BTreeMap::new();
+    for row in st.query_map(params![from.to_string(), to.to_string()], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))? {
+        let (cat, cur, o, i) = row?;
+        let e = out.entry(cat).or_default();
+        e.0 += fx.to_base(o, &cur);
+        e.1 += fx.to_base(i, &cur);
+    }
+    Ok(out.into_iter().map(|(k, (o, i))| (k, o, i)).collect())
 }
 
 /// A month's budget: each category with what was planned, what was spent (net of refunds) and the
