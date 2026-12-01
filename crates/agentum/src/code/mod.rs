@@ -373,20 +373,6 @@ async fn scheduled(app: &App) {
     }
 }
 
-/// A machine (re)connected: threads the hub thinks are running there but agentd doesn't have
-/// are interrupted (agentd restarted).
-pub async fn machine_online(app: &App, machine: &str) {
-    let live: Vec<String> = app.code.conn(machine).map(|c| c.hello.read().unwrap().threads.iter().filter(|t| t.state.busy()).map(|t| t.thread.clone()).collect()).unwrap_or_default();
-    let stale: Vec<ThreadSummary> = app.code.threads.read().unwrap().values().filter(|t| t.machine == machine && t.state.busy() && !live.contains(&t.id)).cloned().collect();
-    for mut t in stale {
-        t.state = ThreadState::Interrupted;
-        t.attention = db::attention_of(&t);
-        let t2 = t.clone();
-        let _ = app.db.call(move |c| db::save_thread(c, &t2)).await;
-        app.code.set_summary(t);
-    }
-}
-
 fn view_of(app: &App, thread: &str, e: Event) -> EventView {
     let src = match &e.kind {
         EventKind::User { text, .. } | EventKind::Message { text, .. } => Some(text.clone()),
@@ -408,6 +394,23 @@ fn view_of(app: &App, thread: &str, e: Event) -> EventView {
     EventView { event: e, html }
 }
 
+/// Does this event mean the agent is working? A session woken by a background result sends these
+/// with no turn started from the hub.
+fn starts_work(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Delta { .. }
+            | EventKind::Message { .. }
+            | EventKind::ThinkingDelta { .. }
+            | EventKind::Thinking { .. }
+            | EventKind::Tool { .. }
+            | EventKind::ToolOutput { .. }
+            | EventKind::ToolDone { .. }
+            | EventKind::Plan { .. }
+            | EventKind::Ask { .. }
+    )
+}
+
 /// Events from agentd: store, update the summary, ack, push to browsers, tell plugins.
 pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
     let Some(mut t) = app.code.summary(thread) else {
@@ -422,6 +425,11 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
             continue;
         }
         max_seq = e.seq;
+        // A background result wakes a session by itself, and an older agentd sends its work with
+        // no turn started from the hub: show it Working instead of leaving the row idle.
+        if t.state == ThreadState::Idle && starts_work(&e.kind) {
+            t.state = ThreadState::Running;
+        }
         let ch = format!("thread:{thread}");
         if e.kind.is_delta() {
             let mut p = app.code.partial.lock().unwrap();
@@ -488,8 +496,18 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
             }
             EventKind::State { state } => {
                 t.state = *state;
-                if !state.busy() {
+                // Only a waiting turn has an open question.
+                if *state != ThreadState::Waiting {
                     t.asking = None;
+                }
+                if matches!(*state, ThreadState::Interrupted | ThreadState::Error) {
+                    t.jobs.clear();
+                }
+            }
+            EventKind::Job { job } => {
+                t.jobs.retain(|j| j.id != job.id);
+                if job.running() {
+                    t.jobs.push(job.clone());
                 }
             }
             EventKind::Title { title } => t.title = title.clone(),
@@ -698,6 +716,7 @@ pub async fn create_thread(app: &App, b: NewThread) -> R<ThreadSummary> {
         preview: title_of(&b.text),
         asking: None,
         queued: 0,
+        jobs: vec![],
         usage: None,
         goal: None,
         cost_usd: 0.0,
@@ -1149,6 +1168,15 @@ mod tests {
             account_label: account.map(|a| format!("{a} org")),
             machines: vec![],
         }
+    }
+
+    #[test]
+    fn self_woken_activity_is_work() {
+        assert!(starts_work(&EventKind::Delta { item: "m".into(), text: "hi".into() }));
+        assert!(starts_work(&EventKind::Tool { item: "t".into(), name: "shell".into(), kind: agentum_proto::ToolKind::Exec, title: "ls".into(), input: json!({}) }));
+        assert!(starts_work(&EventKind::Message { item: "m".into(), text: "done".into() }));
+        assert!(!starts_work(&EventKind::State { state: ThreadState::Running }));
+        assert!(!starts_work(&EventKind::Notice { text: "resumed".into() }));
     }
 
     #[test]

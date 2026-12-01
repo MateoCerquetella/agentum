@@ -59,6 +59,10 @@
 .home-recent-row .pk-dim { font-size: 12px; white-space: nowrap; }
 
 /* ── the thread view ── */
+/* Visited threads stack in the pane: one visible, the rest kept (scroll, draft, panel and all). */
+.thread-slots { display: grid; grid-template: 1fr / 1fr; height: 100%; min-height: 0; min-width: 0; }
+.thread-slot { grid-area: 1 / 1; min-height: 0; min-width: 0; }
+.thread-slot.off { visibility: hidden; pointer-events: none; }
 .code-thread { display: flex; height: 100%; min-height: 0; }
 .code-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .thread-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 14px; min-height: 0; max-width: 100%; position: relative; z-index: 6; }
@@ -70,7 +74,7 @@
 .goal-card > summary { cursor: pointer; font-weight: 600; }
 .goal-objective { margin: 6px 0; max-height: 6em; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .goal-actions { display: flex; align-items: center; gap: 4px; }
-.timeline .msg, .timeline .thinking, .timeline .plan, .timeline .tool, .timeline .work, .timeline .ask-card, .timeline .turn-foot, .timeline .notice, .timeline .err, .timeline .working-line { max-width: 868px; }
+.timeline .msg, .timeline .thinking, .timeline .plan, .timeline .tool, .timeline .work, .timeline .job, .timeline .ask-card, .timeline .turn-foot, .timeline .notice, .timeline .err, .timeline .working-line { max-width: 868px; }
 .code-rail { width: min(46%, 620px); border-left: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
 .rail-tabs { display: flex; align-items: center; gap: 2px; padding: 6px 6px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
 .rail-tab { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border: 0; border-radius: 7px; background: transparent; color: var(--base); font-size: 12.5px; white-space: nowrap; cursor: grab; }
@@ -161,6 +165,7 @@ button.dk-init:hover, button.dk-init[aria-expanded="true"] { transform: scale(1.
 .dk-pin { color: var(--subdue); flex: none; }
 .dk-l2 { display: flex; align-items: center; gap: 6px; margin-top: 2px; height: 16px; min-width: 0; overflow: hidden; color: var(--subdue); font-size: 11px; white-space: nowrap; }
 .dk-branch { font-family: var(--mono, ui-monospace, monospace); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
+.dk-jobs { padding: 0 5px; border-radius: 5px; background: color-mix(in srgb, var(--primary) 16%, transparent); color: var(--primary); font-size: 10.5px; line-height: 15px; }
 .dk-right { flex: none; width: 64px; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .dk-status { font-size: 11px; color: var(--subdue); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .dk-card.unread .dk-status { color: var(--text); }

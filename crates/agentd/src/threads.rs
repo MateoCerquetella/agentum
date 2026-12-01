@@ -6,7 +6,7 @@ use crate::drivers::{Agents, DriverOut, Session, StartOpts};
 use crate::machine::agent_bin;
 use crate::outbox::Outbox;
 use agentum_proto::machine::{LiveThread, ModelInfo, QueuedAction};
-use agentum_proto::{AgentKind, EventKind, GoalCommand, Input, SendMode, StopReason, ThreadSpec, ThreadState};
+use agentum_proto::{AgentKind, EventKind, GoalCommand, Input, Job, SendMode, StopReason, ThreadSpec, ThreadState};
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -40,6 +40,8 @@ struct Snapshot {
     state: ThreadState,
     live: bool,
     cwd: String,
+    /// The inner agents and background jobs running now.
+    jobs: Vec<Job>,
 }
 
 struct Handle {
@@ -105,7 +107,7 @@ impl Threads {
 
     fn spawn_actor(self: &Arc<Self>, handles: &mut HashMap<String, Handle>, row: ThreadRow) -> mpsc::UnboundedSender<Cmd> {
         let (tx, rx) = mpsc::unbounded_channel();
-        let snap = Arc::new(Mutex::new(Snapshot { state: row.state, live: false, cwd: row.spec.cwd.clone() }));
+        let snap = Arc::new(Mutex::new(Snapshot { state: row.state, live: false, cwd: row.spec.cwd.clone(), jobs: vec![] }));
         handles.insert(row.id.clone(), Handle { tx: tx.clone(), snap: snap.clone() });
         let actor = Actor::new(self.clone(), row, snap);
         tokio::spawn(actor.run(rx));
@@ -216,9 +218,9 @@ impl Threads {
         let mut seen = HashSet::new();
         for (id, h) in self.handles.lock().unwrap().iter() {
             let s = h.snap.lock().unwrap().clone();
-            if s.live || self.outbox.unacked(id) > 0 || s.state.busy() {
+            if s.live || self.outbox.unacked(id) > 0 || s.state.busy() || !s.jobs.is_empty() {
                 seen.insert(id.clone());
-                out.push(LiveThread { thread: id.clone(), state: s.state, last_seq: self.outbox.last_seq(id) });
+                out.push(LiveThread { thread: id.clone(), state: s.state, last_seq: self.outbox.last_seq(id), jobs: s.jobs.clone() });
             }
         }
         let rows = self.rows.lock().unwrap();
@@ -227,7 +229,7 @@ impl Threads {
                 continue;
             }
             let state = rows.get(&id).map(|r| r.state).unwrap_or_default();
-            out.push(LiveThread { last_seq: self.outbox.last_seq(&id), thread: id, state });
+            out.push(LiveThread { last_seq: self.outbox.last_seq(&id), thread: id, state, jobs: vec![] });
         }
         out.sort_by(|a, b| a.thread.cmp(&b.thread));
         out
@@ -251,6 +253,8 @@ struct Actor {
     drv: Option<mpsc::UnboundedReceiver<DriverOut>>,
     queue: VecDeque<(Input, u64)>,
     asks: HashSet<String>,
+    /// The inner agents and background jobs of this session that are running now.
+    jobs: Vec<Job>,
     last_active: Instant,
     /// A Stop is waiting for the turn to end (with a deadline to force it).
     stopping: Option<Instant>,
@@ -273,6 +277,7 @@ impl Actor {
             drv: None,
             queue: VecDeque::new(),
             asks: HashSet::new(),
+            jobs: vec![],
             last_active: Instant::now(),
             stopping: None,
             sleep_after: false,
@@ -302,6 +307,21 @@ impl Actor {
 
     fn set_live(&self, live: bool) {
         self.snap.lock().unwrap().live = live;
+    }
+
+    fn set_jobs(&mut self, jobs: Vec<Job>) {
+        self.jobs = jobs;
+        self.snap.lock().unwrap().jobs = self.jobs.clone();
+    }
+
+    /// The session is going away: its running jobs go with it.
+    fn cancel_jobs(&mut self) {
+        let jobs = std::mem::take(&mut self.jobs);
+        self.snap.lock().unwrap().jobs.clear();
+        for mut job in jobs {
+            job.state = "cancelled".into();
+            self.emit(EventKind::Job { job });
+        }
     }
 
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
@@ -344,13 +364,14 @@ impl Actor {
             self.close().await;
             self.force_end(StopReason::Interrupted).await;
         }
-        if self.session.is_some() && !self.row.state.busy() && self.last_active.elapsed() >= self.threads.idle {
+        if self.session.is_some() && self.jobs.is_empty() && !self.row.state.busy() && self.last_active.elapsed() >= self.threads.idle {
             tracing::info!("thread {}: idle, ending its agent process", self.row.id);
             self.close().await;
         }
     }
 
     async fn close(&mut self) {
+        self.cancel_jobs();
         if let Some(mut s) = self.session.take() {
             self.closing = true;
             s.close().await;
@@ -709,6 +730,15 @@ impl Actor {
                         self.emit(EventKind::TurnDone { turn: self.row.turn, stop, usage, cost_usd, duration_ms });
                         self.end_turn(stop).await;
                     }
+                    EventKind::Job { job } => {
+                        let mut jobs = std::mem::take(&mut self.jobs);
+                        jobs.retain(|j| j.id != job.id);
+                        if job.running() {
+                            jobs.push(job.clone());
+                        }
+                        self.set_jobs(jobs);
+                        self.emit(EventKind::Job { job });
+                    }
                     other => {
                         self.emit(other);
                     }
@@ -720,6 +750,7 @@ impl Actor {
                 self.drv = None;
                 self.closing = false;
                 self.set_live(false);
+                self.cancel_jobs();
                 if ours {
                     return;
                 }

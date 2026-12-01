@@ -7,7 +7,7 @@
 //! Thread events are delivered at least once: agentd numbers them per thread and keeps every
 //! event until the hub acks its `seq` (cumulatively). After a reconnect agentd resends from the
 //! hub's last ack, and the hub ignores what it already has.
-use crate::{AgentKind, Event, Input, Ms, SendMode, ThreadId, ThreadSpec, ThreadState};
+use crate::{AgentKind, Event, Input, Job, Ms, SendMode, ThreadId, ThreadSpec, ThreadState};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -106,6 +106,9 @@ pub struct LiveThread {
     pub thread: ThreadId,
     pub state: ThreadState,
     pub last_seq: u64,
+    /// Inner agents and background jobs it is running now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub jobs: Vec<Job>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
