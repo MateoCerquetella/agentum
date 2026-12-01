@@ -14,7 +14,7 @@ import { mkdir, rm, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import P from 'pino';
 import { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason, downloadMediaMessage } from 'baileys';
-import { parseMessage, chatKind } from './parse.mjs';
+import { parseMessage, chatKind, textOf } from './parse.mjs';
 
 const HUB = (process.env.AGENTUM_WA_HUB ?? '').replace(/\/$/, '');
 const TOKEN = process.env.AGENTUM_WA_TOKEN ?? '';
@@ -164,7 +164,7 @@ async function connect() {
 				await rm(AUTH, { recursive: true, force: true }).catch(() => {});
 				state = 'idle';
 				me = null;
-				await post({ type: 'status', state: 'logged_out' });
+				await post({ type: 'status', state: 'logged_out', by: 'phone' });
 				return;
 			}
 			if (state === 'pairing' && !(await linked()) && (shownQr || retry >= 3)) {
@@ -186,8 +186,45 @@ async function connect() {
 	s.ev.on('messages.upsert', async ({ messages }) => {
 		if (live()) await forward(messages);
 	});
-	s.ev.on('messaging-history.set', async ({ messages, contacts }) => {
+	// Edits and deletions (Baileys reports both as updates of the original message).
+	s.ev.on('messages.update', async (updates) => {
 		if (!live()) return;
+		for (const u of updates) {
+			const chat = u.key?.remoteJid;
+			if (!chat || !u.key?.id || !counts(chat)) continue;
+			if (u.update?.message === null && u.update?.messageStubType) await post({ type: 'delete', chat, id: u.key.id });
+			else if (u.update?.message?.editedMessage?.message) await post({ type: 'edit', chat, id: u.key.id, text: textOf(u.update.message.editedMessage.message).slice(0, 8000) });
+		}
+	});
+	// Your reaction to their message answers it (a 👍 is a reply).
+	s.ev.on('messages.reaction', async (rs) => {
+		if (!live()) return;
+		for (const { key, reaction } of rs) {
+			if (!reaction?.key?.fromMe || !key?.remoteJid || !counts(key.remoteJid) || !reaction.text) continue;
+			const ts = Math.floor(Number(reaction.senderTimestampMs ?? 0) / 1000) || Math.floor(Date.now() / 1000);
+			await post({ type: 'reaction', chat: key.remoteJid, target: key.id, ts, emoji: reaction.text });
+		}
+	});
+	// Archived and muted, as on your phone.
+	const chatState = (chats) => {
+		const v = (chats ?? [])
+			.filter((c) => c?.id && (c.archived !== undefined || c.muteEndTime !== undefined))
+			.map((c) => ({ id: c.id, ...(c.archived !== undefined && c.archived !== null ? { archived: Boolean(c.archived) } : {}), ...(c.muteEndTime !== undefined && c.muteEndTime !== null ? { mute_end: Number(c.muteEndTime) } : {}) }));
+		if (v.length) post({ type: 'chat_state', chats: v });
+	};
+	s.ev.on('chats.upsert', chatState);
+	s.ev.on('chats.update', chatState);
+	// Calls you missed or declined (one to one).
+	s.ev.on('call', async (calls) => {
+		if (!live()) return;
+		const v = calls
+			.filter((c) => !c.isGroup && (c.status === 'timeout' || c.status === 'reject') && counts(c.from ?? c.chatId))
+			.map((c) => ({ id: c.id, chat: c.from ?? c.chatId, ts: Math.floor(new Date(c.date ?? Date.now()).getTime() / 1000), video: Boolean(c.isVideo), status: c.status }));
+		if (v.length) await post({ type: 'call', calls: v });
+	});
+	s.ev.on('messaging-history.set', async ({ messages, contacts, chats }) => {
+		if (!live()) return;
+		chatState(chats);
 		if (contacts?.length) await post({ type: 'contacts', contacts: contacts.map((c) => ({ id: c.id, name: c.name ?? c.notify ?? c.verifiedName ?? null })) });
 		if (messages?.length) await forward(messages, { history: true });
 	});
@@ -198,6 +235,20 @@ async function connect() {
 	s.ev.on('contacts.upsert', names);
 	s.ev.on('contacts.update', names);
 }
+
+// The watchdog: a link can look open while WhatsApp stopped sending to it (Bandely saw this). Every
+// 15 minutes ask WhatsApp something small; no answer in 30 s and the link is rebuilt.
+setInterval(async () => {
+	if (state !== 'open' || !sock || !me?.id) return;
+	const s = sock;
+	const phone = me.id.split(':')[0].split('@')[0];
+	try {
+		await Promise.race([s.onWhatsApp(phone), new Promise((_, no) => setTimeout(() => no(new Error('no answer')), 30_000))]);
+	} catch (e) {
+		console.error(`agentum-wa: watchdog: ${e?.message ?? e}; reconnecting`);
+		if (sock === s) s.end(new Error('watchdog'));
+	}
+}, 15 * 60_000).unref();
 
 function fail(e) {
 	console.error('agentum-wa:', e?.message ?? e);
@@ -224,7 +275,7 @@ createServer(async (req, res) => {
 		await rm(AUTH, { recursive: true, force: true }).catch(() => {});
 		state = 'idle';
 		me = null;
-		await post({ type: 'status', state: 'logged_out' });
+		await post({ type: 'status', state: 'logged_out', by: 'agentum' });
 		return reply(200, { ok: true });
 	}
 	reply(404, { error: 'not found' });

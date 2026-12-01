@@ -128,27 +128,27 @@ pub async fn analyze_pending(app: &App) {
         .db
         .call(move |c| c.execute("UPDATE wa_messages SET analyzed=1 WHERE analyzed=0 AND (ts<?1 OR (ts<?2 AND from_me=0))", params![promises, recent]))
         .await;
-    type Row = (String, String, i64, bool, String, String, String, bool);
+    type Row = (String, String, i64, bool, String, String, String, bool, String);
     let rows: Vec<Row> = app
         .db
         .call(|c| {
             let mut st = c.prepare(
                 "SELECT m.chat, m.id, m.ts, m.from_me, coalesce(m.sender_name,''), m.kind, coalesce(nullif(m.text,''), m.transcript, ''),
-                   EXISTS (SELECT 1 FROM wa_audio a WHERE a.chat=m.chat AND a.id=m.id)
-                 FROM wa_messages m WHERE m.analyzed=0 ORDER BY m.ts LIMIT 30",
+                   EXISTS (SELECT 1 FROM wa_audio a WHERE a.chat=m.chat AND a.id=m.id), coalesce(m.quoted,'')
+                 FROM wa_messages m WHERE m.analyzed=0 AND m.kind<>'code' ORDER BY m.ts LIMIT 30",
             )?;
-            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)))?.filter_map(Result::ok).collect();
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?.filter_map(Result::ok).collect();
             Ok(v)
         })
         .await
         .unwrap_or_default();
     let mut found_any = false;
-    for (chat, id, ts, from_me, who, kind, text, audio_waiting) in rows {
+    for (chat, id, ts, from_me, who, kind, text, audio_waiting, quoted) in rows {
         if kind == "audio" && text.is_empty() && audio_waiting {
             continue; // the speech server hasn't written it out yet
         }
         if candidate(from_me, &kind, &text) {
-            match ask(app, &chat, ts, from_me, &who, &text).await {
+            match ask(app, &chat, ts, from_me, &who, &text, &quoted).await {
                 Some(found) => found_any |= store(app, &chat, &id, &text, found).await > 0,
                 None => break, // the model is busy or away: next round
             }
@@ -163,7 +163,7 @@ pub async fn analyze_pending(app: &App) {
 }
 
 /// The model's reading of one message (with the few lines before it), already validated.
-async fn ask(app: &App, chat: &str, ts: i64, from_me: bool, who: &str, text: &str) -> Option<Vec<Found>> {
+async fn ask(app: &App, chat: &str, ts: i64, from_me: bool, who: &str, text: &str, quoted: &str) -> Option<Vec<Found>> {
     let (c, t) = (chat.to_string(), ts);
     let before: Vec<(bool, String, String, String)> = app
         .db
@@ -192,7 +192,8 @@ Short titles in the message's language. Never invent anything; when nothing appl
         today.format("%A %Y-%m-%d"),
         sent.format("%A %Y-%m-%d %H:%M")
     );
-    let user = format!("Earlier lines:\n{}\n\nThe message, by {}:\n{}", if context.is_empty() { "(none)".to_string() } else { context.join("\n") }, name(from_me, who), text.chars().take(2000).collect::<String>());
+    let replying = if quoted.is_empty() { String::new() } else { format!(", replying to \"{quoted}\"") };
+    let user = format!("Earlier lines:\n{}\n\nThe message, by {}{replying}:\n{}", if context.is_empty() { "(none)".to_string() } else { context.join("\n") }, name(from_me, who), text.chars().take(2000).collect::<String>());
     let out = llm::complete(app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": user})], 400, llm::Prio::Bg).await?;
     Some(super::json_of(&out).map(|v| validate(&v, from_me, sent.date_naive())).unwrap_or_default())
 }

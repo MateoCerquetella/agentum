@@ -293,6 +293,8 @@ async fn needs_me(app: &App) -> anyhow::Result<String> {
     }
     let due: Vec<String> = crate::whatsapp::review::promises_due(app).await.iter().map(|p| format!("- to {}: {} (due {})", s(p, "name"), s(p, "title"), s(p, "date"))).collect();
     if !due.is_empty() { out.push(format!("Promises the user made on WhatsApp, due:\n{}", due.join("\n"))); }
+    let calls: Vec<String> = crate::whatsapp::missed_calls(app).await.unwrap_or_default().iter().map(|c| format!("- {} ({})", s(c, "name"), if s(c, "status") == "reject" { "declined" } else { "missed" })).collect();
+    if !calls.is_empty() { out.push(format!("WhatsApp calls the user missed:\n{}", calls.join("\n"))); }
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive().to_string();
     let due: Vec<String> = crate::notes::open_todos(app).await.unwrap_or_default().iter()
         .filter(|n| n["due"].as_str().is_some_and(|d| !d.is_empty() && d.get(..10).unwrap_or(d) <= today.as_str()))

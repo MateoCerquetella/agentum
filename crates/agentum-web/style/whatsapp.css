@@ -34,3 +34,7 @@
 .wa-review { border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
 .wa-item { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
 .wa-item:first-of-type { border-top: 0; }
+.wa-row.quiet { opacity: .62; }
+.wa-tag { font-size: 10.5px; color: var(--subdue); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
+.wa-quote { font-size: 12px; color: var(--subdue); border-left: 2px solid var(--border-strong); padding-left: 6px; margin-bottom: 2px; overflow-wrap: anywhere; }
+.wa-draft { width: 100%; resize: vertical; font: inherit; font-size: 13.5px; padding: 8px 10px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg); color: var(--text); }

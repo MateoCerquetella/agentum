@@ -67,11 +67,13 @@ fn WhatsAppPage() -> impl IntoView {
                 let id = c["id"].as_str().unwrap_or("").to_string();
                 let on = id == open;
                 let waiting = c["waiting"] == true;
+                let quiet = c["archived"] == true || c["business"] == true;
+                let tag = if c["business"] == true { "business" } else if c["archived"] == true { "archived" } else { "" };
                 let id2 = id.clone();
                 view! {
-                    <button type="button" class=move || format!("wa-row{}{}", if on { " on" } else { "" }, if waiting { " waiting" } else { "" })
+                    <button type="button" class=move || format!("wa-row{}{}{}", if on { " on" } else { "" }, if waiting { " waiting" } else { "" }, if quiet { " quiet" } else { "" })
                         on:click=move |_| set_param("chat", Some(id2.as_str()))>
-                        <span class="wa-row-top"><b class="truncate">{c["name"].as_str().unwrap_or("").to_string()}</b><small>{ago(c["ts"].as_i64().unwrap_or(0))}</small></span>
+                        <span class="wa-row-top"><b class="truncate">{c["name"].as_str().unwrap_or("").to_string()}</b>{(!tag.is_empty()).then(|| view! { <span class="wa-tag">{tag}</span> })}<small>{ago(c["ts"].as_i64().unwrap_or(0))}</small></span>
                         <span class="wa-row-text truncate">{if c["from_me"] == true { "You: " } else { "" }}{c["text"].as_str().unwrap_or("").to_string()}</span>
                     </button>
                 }
@@ -187,13 +189,20 @@ fn Person(id: String, tick: RwSignal<u32>) -> impl IntoView {
         let rc = v["recap"].clone();
         let msgs = v["messages"].as_array().cloned().unwrap_or_default();
         let reply = v["phone"].as_str().map(|p| format!("https://wa.me/{p}"));
+        let business = v["business"] == true;
+        let (b_id, d_id) = (s_id.clone(), s_id.clone());
         view! {
             <div class="wa-head">
                 <button class="icon-btn" title="Back to the recap" on:click=move |_| set_param("chat", None)><Icon name="chevron-left"/></button>
                 <h1 class="grow">{v["name"].as_str().unwrap_or("").to_string()}</h1>
                 {reply.map(|href| view! { <a class="btn small" href=href target="_blank" rel="noopener"><Icon name="send" size=13/>"Reply in WhatsApp"</a> })}
+                <button class="btn ghost small" title=if business { "Counts as a person again: can be waiting on you" } else { "A business or a bot never waits on you" }
+                    on:click=move |_| { let id = b_id.clone(); spawn_local(async move {
+                        match api_post::<Value>("/whatsapp/business", &json!({"chat": id, "business": !business})).await { Ok(_) => tick.update(|t| *t += 1), Err(e) => toast_bad(e.message) }
+                    }) }>{if business { "It's a person" } else { "It's a business" }}</button>
                 <button class="btn ghost small danger" on:click=leave.clone()>"Leave out"</button>
             </div>
+            <Draft chat=d_id/>
             <section class="card wa-card">
                 {if rc.is_object() {
                     view! {
@@ -216,6 +225,7 @@ fn Person(id: String, tick: RwSignal<u32>) -> impl IntoView {
                     let mine = m["from_me"] == true;
                     view! {
                         <div class=if mine { "wa-msg mine" } else { "wa-msg" }>
+                            {m["quoted"].as_str().filter(|q| !q.is_empty()).map(|q| view! { <span class="wa-quote">{q.to_string()}</span> })}
                             <span class="wa-text">{m["text"].as_str().unwrap_or("").to_string()}</span>
                             <small>{format!("{}{}", hhmm(m["ts"].as_i64().unwrap_or(0)), if m["voice"] == true { " · voice note" } else { "" })}</small>
                         </div>
@@ -293,5 +303,51 @@ fn Review(chat: Option<String>, tick: RwSignal<u32>) -> impl IntoView {
                 </section>
             }
         })
+    }
+}
+
+/// A reply drafted by your model: edit it, then open WhatsApp with it filled in (you send it there)
+/// or copy it. Agentum never sends anything.
+#[component]
+fn Draft(chat: String) -> impl IntoView {
+    let text = RwSignal::new(None::<String>);
+    let open = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+    let hint = RwSignal::new(String::new());
+    let make = move |_| {
+        let (chat, h) = (chat.clone(), hint.get_untracked());
+        busy.set(true);
+        spawn_local(async move {
+            match api_post::<Value>("/whatsapp/draft", &json!({"chat": chat, "hint": h})).await {
+                Ok(v) => {
+                    text.set(v["text"].as_str().map(str::to_string));
+                    open.set(v["open"].as_str().map(str::to_string));
+                }
+                Err(e) => toast_bad(e.message),
+            }
+            busy.set(false);
+        })
+    };
+    // The link follows your edits (wa.me?text=…).
+    let link = move || {
+        let base = open.get()?;
+        let t = text.get()?;
+        Some(format!("{}?text={}", base.split("?text=").next().unwrap_or(&base), String::from(js_sys::encode_uri_component(&t))))
+    };
+    view! {
+        <section class="card wa-card">
+            <div class="row" style="gap:8px">
+                <input class="grow" placeholder="What you want to say (optional): \"sí, el sábado\", \"pedile la dirección\"…" prop:value=hint on:input=move |e| hint.set(event_target_value(&e))/>
+                <button class="btn small" disabled=move || busy.get() on:click=make><Icon name="sparkle" size=13/>{move || if busy.get() { "Drafting…" } else { "Draft a reply" }}</button>
+            </div>
+            {move || text.get().map(|t| view! {
+                <textarea class="wa-draft" rows="3" prop:value=t on:input=move |e| text.set(Some(event_target_value(&e)))/>
+                <div class="row" style="gap:8px;justify-content:flex-end">
+                    <span class="small subdue grow">"Your model wrote this; nothing is sent from Agentum."</span>
+                    <button class="btn ghost small" on:click=move |_| { if let (Some(w), Some(t)) = (web_sys::window(), text.get_untracked()) { let _ = w.navigator().clipboard().write_text(&t); toast("Copied."); } }><Icon name="copy" size=13/>"Copy"</button>
+                    {move || link().map(|href| view! { <a class="btn primary small" href=href target="_blank" rel="noopener"><Icon name="send" size=13/>"Open in WhatsApp"</a> })}
+                </div>
+            })}
+        </section>
     }
 }

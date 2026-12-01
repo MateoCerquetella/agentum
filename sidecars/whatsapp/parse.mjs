@@ -24,6 +24,21 @@ function seconds(ts) {
 	return Number.isFinite(n) ? n : 0;
 }
 
+/** The words of a message (its text or caption), for edits and quotes. */
+export function textOf(message) {
+	const m = normalizeMessageContent(message);
+	if (!m) return '';
+	return (m.conversation ?? m.extendedTextMessage?.text ?? m.imageMessage?.caption ?? m.videoMessage?.caption ?? m.documentMessage?.caption ?? '').toString();
+}
+
+/** What a reply quotes: {quoted_id, quoted} (the quoted words, short), or nothing. */
+function quotedOf(m, type) {
+	const ctx = m?.[type]?.contextInfo;
+	if (!ctx?.quotedMessage) return {};
+	const q = textOf(ctx.quotedMessage).slice(0, 300);
+	return { quoted_id: ctx.stanzaId ?? null, quoted: q || (ctx.quotedMessage.audioMessage ? '🎤 voice note' : '…') };
+}
+
 const SKIP = ['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'pollUpdateMessage', 'keepInChatMessage', 'pinInChatMessage', 'encReactionMessage'];
 
 /**
@@ -40,7 +55,8 @@ export function parseMessage(msg) {
 	if (!type || SKIP.includes(type)) return null;
 	const from_me = Boolean(msg.key.fromMe);
 	const sender = chat_kind === 'group' ? (msg.key.participant ?? msg.participant ?? null) : from_me ? null : jid;
-	const base = { id: msg.key.id, chat: jid, chat_kind, ts: seconds(msg.messageTimestamp), from_me, sender, sender_name: from_me ? null : (msg.pushName ?? null) };
+	const base = { id: msg.key.id, chat: jid, chat_kind, ts: seconds(msg.messageTimestamp), from_me, sender, sender_name: from_me ? null : (msg.pushName ?? null),
+		...(msg.verifiedBizName ? { business: true } : {}), ...quotedOf(m, type) };
 	const cap = (t) => (t ?? '').toString().slice(0, 8000);
 	switch (type) {
 		case 'conversation':
