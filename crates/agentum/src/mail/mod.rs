@@ -6,7 +6,7 @@ mod api;
 mod bulk;
 mod cache;
 mod categorize;
-mod enrich;
+pub(crate) mod enrich;
 mod imap;
 pub(crate) mod message;
 mod rules;

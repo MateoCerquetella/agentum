@@ -246,7 +246,7 @@ pub fn parse(text: &str) -> Option<Statement> {
 }
 
 /// PDF → text with the page layout, by poppler's pdftotext.
-async fn pdf_text(app: &App, bytes: &[u8]) -> anyhow::Result<String> {
+pub(super) async fn pdf_text(app: &App, bytes: &[u8]) -> anyhow::Result<String> {
     let dir = std::path::Path::new(&app.cfg.data_dir).join("finance").join("tmp");
     tokio::fs::create_dir_all(&dir).await?;
     let f = dir.join(format!("{}.pdf", uuid::Uuid::new_v4().simple()));
@@ -258,23 +258,36 @@ async fn pdf_text(app: &App, bytes: &[u8]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-enum Outcome {
+pub(super) enum Outcome {
     Imported { card: String, added: usize, skipped: usize, total: i64, due: NaiveDate },
     Already,
     Review(String),
 }
 
-/// Lines and statement into the card's account, only if it then balances to the statement.
-fn apply(c: &mut rusqlite::Connection, st: &Statement, statement_id: &str, file: Option<(&str, &str)>, today: NaiveDate) -> rusqlite::Result<Outcome> {
-    let want = if st.card == "visa" { "visa" } else { "master" };
-    let acct: Option<(String, String)> = c
+/// The peso card account whose name has `want` ("visa" or "master").
+fn find_card(c: &rusqlite::Connection, want: &str) -> rusqlite::Result<Option<(String, String)>> {
+    let v = c
         .prepare("SELECT id, name FROM fin_accounts WHERE kind='CreditCard' AND currency='ARS' AND status<>'disabled'")?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .filter_map(Result::ok)
         .find(|(_, n)| n.to_lowercase().contains(want));
-    let Some((acct, acct_name)) = acct else {
+    Ok(v)
+}
+
+/// An ICBC statement into its peso card account.
+fn apply(c: &mut rusqlite::Connection, st: &Statement, statement_id: &str, file: Option<(&str, &str)>, today: NaiveDate) -> rusqlite::Result<Outcome> {
+    let want = if st.card == "visa" { "visa" } else { "master" };
+    let Some((acct, acct_name)) = find_card(c, want)? else {
         return Ok(Outcome::Review(format!("no {} card account in pesos (a Credit card in ARS with “{}” in its name)", if want == "visa" { "Visa" } else { "Mastercard" }, if want == "visa" { "Visa" } else { "Master" })));
     };
+    apply_to(c, st, &acct, &acct_name, statement_id, file, today, "From the ICBC statement", "ICBC eResumen, from your mail")
+}
+
+/// A statement's lines and the statement into an account, only if the account then owes
+/// exactly the statement's total on its closing date. Lines already there (same amount within 3
+/// days) are skipped; rules categorize the new ones.
+pub(super) fn apply_to(c: &mut rusqlite::Connection, st: &Statement, acct: &str, acct_name: &str, statement_id: &str, file: Option<(&str, &str)>, today: NaiveDate, line_note: &str, statement_note: &str) -> rusqlite::Result<Outcome> {
+    let (kind, currency): (String, String) = c.query_row("SELECT kind, currency FROM fin_accounts WHERE id=?1", [acct], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let have: i64 = c.query_row("SELECT count(*) FROM fin_statements WHERE account_id=?1 AND closing_date=?2", params![acct, st.closing.to_string()], |r| r.get(0))?;
     if have > 0 {
         return Ok(Outcome::Already);
@@ -294,43 +307,43 @@ fn apply(c: &mut rusqlite::Connection, st: &Statement, statement_id: &str, file:
             continue;
         }
         tx.execute(
-            "INSERT INTO fin_entries (id, account_id, date, amount, currency, name, notes, kind, excluded, created_at) VALUES (?1,?2,?3,?4,'ARS',?5,'From the ICBC statement',?6,0,?7)",
-            params![new_id(), acct, l.date.to_string(), l.amount, l.name, if l.payment { "cc_payment" } else { "standard" }, now_ts()],
+            "INSERT INTO fin_entries (id, account_id, date, amount, currency, name, notes, kind, excluded, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,?9)",
+            params![new_id(), acct, l.date.to_string(), l.amount, currency, l.name, line_note, if l.payment { "cc_payment" } else { "standard" }, now_ts()],
         )?;
         added += 1;
     }
     // Rules categorize what came in uncategorized.
     let rules = active_rules(&tx)?;
     let fresh: Vec<(String, String, i64)> = tx
-        .prepare("SELECT id, name, amount FROM fin_entries WHERE account_id=?1 AND category_id IS NULL AND kind='standard' AND notes='From the ICBC statement'")?
-        .query_map([&acct], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .prepare("SELECT id, name, amount FROM fin_entries WHERE account_id=?1 AND category_id IS NULL AND kind='standard' AND notes=?2")?
+        .query_map(params![acct, line_note], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<Result<_, _>>()?;
     for (id, name, amount) in fresh {
-        if let Some(cat) = rule_category(&rules, &name, amount, &acct) {
+        if let Some(cat) = rule_category(&rules, &name, amount, acct) {
             tx.execute("UPDATE fin_entries SET category_id=?2 WHERE id=?1", params![id, cat])?;
         }
     }
     let flows = load_flows(&tx)?.into_iter().find(|x| x.0 == acct).map(|x| x.4).unwrap_or_default();
-    let daily = daily_balances("CreditCard", &flows, today.max(st.closing));
+    let daily = daily_balances(&kind, &flows, today.max(st.closing));
     let i = daily.partition_point(|x| x.0 <= st.closing);
     let book = if i == 0 { 0 } else { daily[i - 1].1 };
     if book != st.total {
         // Leave everything as it was.
         drop(tx);
         return Ok(Outcome::Review(format!(
-            "{acct_name}: with this statement's lines the card would owe {} on {}, the statement says {} (a difference of {}). Nothing was changed.",
+            "{acct_name}: with this statement's lines it would owe {} on {}, the statement says {} (a difference of {}). Nothing was changed.",
             fmt_money(book), st.closing, fmt_money(st.total), fmt_money(book - st.total)
         )));
     }
     tx.execute(
         "INSERT INTO fin_statements (id, account_id, period_start, closing_date, due_date, total, minimum, currency, notes, filename, file, created_at, total_usd, paid, next_closing, next_due)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,'ARS','ICBC eResumen, from your mail',?8,?9,?10,?11,NULL,?12,?13)",
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,NULL,?14,?15)",
         params![statement_id, acct, st.prev_closing.succ_opt().map(|d| d.to_string()), st.closing.to_string(), st.due.to_string(), st.total,
-            (st.minimum > 0).then_some(st.minimum), file.map(|f| f.0.to_string()), file.map(|f| f.1.to_string()), now_ts(),
+            (st.minimum > 0).then_some(st.minimum), currency, statement_note, file.map(|f| f.0.to_string()), file.map(|f| f.1.to_string()), now_ts(),
             (st.usd > 0).then_some(st.usd), st.next_closing.map(|d| d.to_string()), st.next_due.map(|d| d.to_string())],
     )?;
     tx.commit()?;
-    Ok(Outcome::Imported { card: acct_name, added, skipped, total: st.total, due: st.due })
+    Ok(Outcome::Imported { card: acct_name.to_string(), added, skipped, total: st.total, due: st.due })
 }
 
 /// The PDF attachments of a message: from the cached body when there is one, otherwise by trying

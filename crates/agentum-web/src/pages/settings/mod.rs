@@ -3,6 +3,7 @@
 //! password) for 10 minutes, as the hub asks before it changes anything.
 mod accounts;
 mod fields;
+mod finance;
 mod integrations;
 mod machines;
 mod passkey;
@@ -29,6 +30,7 @@ const TABS: &[(&str, &str, &str)] = &[
     ("look", "Appearance", "How Agentum looks on this device. Each device keeps its own; a new one starts with your last pick."),
     ("sidebar", "Sidebar", "The app's name, the order of your pages and Home Assistant."),
     ("security", "Security", "Your password, passkeys (Touch ID / Face ID) and signing out."),
+    ("finance", "Finance", "What your model reads in your mail for Finance: statements, purchases, transfers and bills."),
     ("integrations", "Integrations", "Apps that send things to Agentum: Eardrop's meeting notes and WhatsApp."),
     ("machines", "Machines", "The computers your coding agents run on. Each runs agentd, which connects to this hub."),
 ];
@@ -185,7 +187,7 @@ fn Body() -> impl IntoView {
                 <h2>{move || info().1}</h2>
                 <div class="muted small" style="margin-bottom:14px">{move || info().2}</div>
                 {move || {
-                    if cx.d.with(|d| d.is_none()) && !matches!(tab.get(), "machines" | "security" | "memory" | "accounts" | "integrations") {
+                    if cx.d.with(|d| d.is_none()) && !matches!(tab.get(), "machines" | "security" | "memory" | "accounts" | "integrations" | "finance") {
                         return view! { <div class="muted small">"Loading…"</div> }.into_any();
                     }
                     match tab.get() {
@@ -196,6 +198,7 @@ fn Body() -> impl IntoView {
                         "security" => view! { <prefs::Security/> }.into_any(),
                         "machines" => view! { <machines::Machines/> }.into_any(),
                         "integrations" => view! { <integrations::Integrations/> }.into_any(),
+                        "finance" => view! { <finance::FinanceMail/> }.into_any(),
                         sec => view! {
                             <fields::Fields cx=cx section=sec/>
                             {(sec == "voice").then(|| view! { <prefs::VoiceStatus/> })}

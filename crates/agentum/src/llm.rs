@@ -69,19 +69,24 @@ pub fn strip_think(s: &str) -> String {
 
 /// One answer (no streaming). Cached 5 min per identical prompt.
 pub async fn complete(app: &App, messages: Vec<Value>, max_tokens: u32, prio: Prio) -> Option<String> {
-    complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 15 } else { 5 }, 90).await
+    complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 15 } else { 5 }, 90, None).await
 }
 /// A long answer (the journal's standup, meeting prep, week review): waits up to `wait` s for the model and `run` s for the answer.
 pub async fn complete_long(app: &App, messages: Vec<Value>, max_tokens: u32, prio: Prio) -> Option<String> {
-    complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 30 } else { 120 }, 240).await
+    complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 30 } else { 120 }, 240, None).await
 }
-async fn complete_with(app: &App, messages: Vec<Value>, max_tokens: u32, prio: Prio, wait: u64, run: u64) -> Option<String> {
+/// A long answer to a long prompt (a whole statement): asks the model for a context of `ctx` tokens.
+pub async fn complete_big(app: &App, messages: Vec<Value>, max_tokens: u32, prio: Prio, ctx: u32) -> Option<String> {
+    complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 30 } else { 120 }, 600, Some(ctx)).await
+}
+async fn complete_with(app: &App, messages: Vec<Value>, max_tokens: u32, prio: Prio, wait: u64, run: u64, ctx: Option<u32>) -> Option<String> {
     if !configured(app) { return None; }
     let key = format!("{}|{max_tokens}|{}", model(app), serde_json::to_string(&messages).unwrap_or_default());
     let now = crate::util::now_ts();
     if let Some((_, _, a)) = app.gate.cache.lock().unwrap().iter().find(|(k, t, _)| *k == key && now - t < 300) { return Some(a.clone()); }
     let _slot = app.gate.acquire(prio, Duration::from_secs(wait)).await?;
-    let body = json!({"model": model(app), "messages": messages, "stream": false, "think": false, "options": {"temperature": 0, "num_predict": max_tokens}});
+    let mut body = json!({"model": model(app), "messages": messages, "stream": false, "think": false, "options": {"temperature": 0, "num_predict": max_tokens}});
+    if let Some(n) = ctx { body["options"]["num_ctx"] = json!(n); }
     let r = app.http.post(format!("{}/api/chat", base(app))).json(&body).timeout(Duration::from_secs(run)).send().await;
     let out = match r {
         Ok(r) if r.status().is_success() => r.json::<Value>().await.ok().map(|v| strip_think(v["message"]["content"].as_str().unwrap_or(""))),

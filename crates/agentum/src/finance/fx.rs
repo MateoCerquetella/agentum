@@ -45,6 +45,17 @@ impl Fx {
             None => e4,
         }
     }
+    /// An amount from one currency to another through the base; None without the rates.
+    pub fn convert(&self, e4: i64, from: &str, to: &str) -> Option<i64> {
+        if from == to {
+            return Some(e4);
+        }
+        if !self.has(from) || !self.has(to) {
+            return None;
+        }
+        let base = self.to_base(e4, from);
+        Some(if to == self.base { base } else { (base as f64 * self.rates[to]).round() as i64 })
+    }
     pub fn has(&self, cur: &str) -> bool {
         cur == self.base || self.rates.contains_key(cur)
     }
@@ -170,6 +181,9 @@ mod tests {
         assert_eq!(fx.to_base(123, "USD"), 123);
         assert!(!fx.has("EUR"));
         assert_eq!(fx.to_base(5, "EUR"), 5);
+        assert_eq!(fx.convert(10_000, "USD", "ARS"), Some(16_350_000));
+        assert_eq!(fx.convert(16_350_000, "ARS", "USD"), Some(10_000));
+        assert_eq!(fx.convert(5, "EUR", "USD"), None);
         c.execute("INSERT INTO kv VALUES ('finance.base', '\"ARS\"')", []).unwrap();
         assert_eq!(Fx::load(&c).unwrap().base, "ARS");
     }
