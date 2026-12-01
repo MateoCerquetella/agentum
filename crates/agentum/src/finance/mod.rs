@@ -28,7 +28,9 @@ mod statements;
 pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(SCHEMA)?;
     c.execute_batch(extras::SCHEMA)?;
-    c.execute_batch(statements::SCHEMA)
+    c.execute_batch(statements::SCHEMA)?;
+    statements::upgrade(c);
+    Ok(())
 }
 
 /// An account's zero opening balance moves to the day before its first entry when an entry lands

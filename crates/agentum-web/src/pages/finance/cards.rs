@@ -47,7 +47,10 @@ fn today() -> String {
 }
 
 /// One statement's line: period, total, paid bar, status, PDF.
-fn statement_row(s: &Value, cur: &str, on_edit: Option<Callback<Value>>) -> impl IntoView {
+fn statement_row(s: &Value, _account_cur: &str, on_edit: Option<Callback<Value>>) -> impl IntoView {
+    let cur_s = s["currency"].as_str().unwrap_or("USD").to_string();
+    let cur = cur_s.as_str();
+    let usd = s["total_usd_e4"].as_i64().filter(|v| *v != 0);
     let (total, paid) = (s["total_e4"].as_i64().unwrap_or(0), s["paid_e4"].as_i64().unwrap_or(0));
     let pct = if total > 0 { (paid as f64 / total as f64 * 100.0).min(100.0) } else { 100.0 };
     let (tone, label) = status_chip(s["status"].as_str().unwrap_or(""), s["days_to_due"].as_i64().unwrap_or(0));
@@ -59,13 +62,13 @@ fn statement_row(s: &Value, cur: &str, on_edit: Option<Callback<Value>>) -> impl
                 <b>{format!("Closed {}", day(s["closing_date"].as_str().unwrap_or("")))}</b>
                 <span class=format!("st-chip {tone}")>{label}</span>
                 <span class="grow"/>
-                <span class="bud-spent">{money(total, cur)}</span>
+                <span class="bud-spent">{money(total, cur)}{usd.map(|u| format!(" + {}", money(u, "USD")))}</span>
             </div>
             <div class="bud-bar"><i style=format!("width:{pct:.1}%;background:{}", if tone == "bad" { "var(--negative)" } else { "var(--positive, #2e9e5b)" })/></div>
             <div class="bud-meta small subdue st-meta">
-                <span>{format!("Due {} · paid {}", day(s["due_date"].as_str().unwrap_or("")), money(paid, cur))}</span>
+                <span>{format!("Due {} · paid {}{}", day(s["due_date"].as_str().unwrap_or("")), money(paid, cur), if s["paid_entered"] == true { " (entered)" } else { "" })}</span>
                 {s["minimum_e4"].as_i64().map(|m| view! { <span>{format!("· minimum {}", money(m, cur))}</span> })}
-                {(s["matches_book"] != true).then(|| view! { <span class="st-off" title="The card's balance in Finance on the closing date">{format!("· Finance shows {} on that day", money(s["book_balance_e4"].as_i64().unwrap_or(0), cur))}</span> })}
+                {(s["matches_book"] == false).then(|| view! { <span class="st-off" title="The card's balance in Finance on the closing date">{format!("· Finance shows {} on that day", money(s["book_balance_e4"].as_i64().unwrap_or(0), cur))}</span> })}
                 <span class="grow"/>
                 {(s["has_file"] == true).then(|| view! { <a class="st-pdf" href=format!("/api/finance/statements/{id}/file") target="_blank" rel="noopener"><Icon name="file" size=12/>"PDF"</a> })}
                 {on_edit.map(|f| view! { <button class="btn small" on:click=move |_| f.run(s2.clone())>"Edit"</button> })}
@@ -107,8 +110,8 @@ pub fn Cards() -> impl IntoView {
                                 }}
                                 <div class="card-next small">
                                     {c["next"].as_object().map(|_| view! {
-                                        <span>{format!("Next closing ~{}", day(c["next"]["closing_date"].as_str().unwrap_or("")))}</span>
-                                        <span>{format!("next due ~{}", day(c["next"]["due_date"].as_str().unwrap_or("")))}</span>
+                                        <span>{format!("Next closing {}{}", if c["next"]["exact"] == true { "" } else { "~" }, day(c["next"]["closing_date"].as_str().unwrap_or("")))}</span>
+                                        <span>{format!("next due {}{}", if c["next"]["exact"] == true { "" } else { "~" }, day(c["next"]["due_date"].as_str().unwrap_or("")))}</span>
                                     })}
                                     {(c["spent_since_close_e4"].as_i64().unwrap_or(0) > 0).then(|| view! { <span>{format!("{} spent since the last closing", money(c["spent_since_close_e4"].as_i64().unwrap_or(0), &cur))}</span> })}
                                     <span class="grow"/>
@@ -138,6 +141,7 @@ pub fn Statements(account_id: String, currency: Signal<String>) -> impl IntoView
     let editing = RwSignal::new(None::<Option<String>>);
     let (close, due, total, minimum, start, notes) = (RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()));
     let pdf = RwSignal::new(None::<(String, String)>);
+    let (cur_f, usd_f, paid_f, nclose, ndue) = (RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()));
     let busy = RwSignal::new(false);
     let open = move |s: Option<Value>| {
         pdf.set(None);
@@ -150,6 +154,11 @@ pub fn Statements(account_id: String, currency: Signal<String>) -> impl IntoView
                 minimum.set(s["minimum_e4"].as_i64().map(plain).unwrap_or_default());
                 start.set(s["period_start"].as_str().unwrap_or("").into());
                 notes.set(s["notes"].as_str().unwrap_or("").into());
+                cur_f.set(s["currency"].as_str().unwrap_or("").into());
+                usd_f.set(s["total_usd_e4"].as_i64().map(plain).unwrap_or_default());
+                paid_f.set(if s["paid_entered"] == true { s["paid_e4"].as_i64().map(plain).unwrap_or_default() } else { String::new() });
+                nclose.set(s["next_closing"].as_str().unwrap_or("").into());
+                ndue.set(s["next_due"].as_str().unwrap_or("").into());
             }
             None => {
                 editing.set(Some(None));
@@ -159,6 +168,11 @@ pub fn Statements(account_id: String, currency: Signal<String>) -> impl IntoView
                 minimum.set(String::new());
                 start.set(String::new());
                 notes.set(String::new());
+                cur_f.set(currency.get_untracked());
+                usd_f.set(String::new());
+                paid_f.set(String::new());
+                nclose.set(String::new());
+                ndue.set(String::new());
             }
         }
     };
@@ -181,7 +195,9 @@ pub fn Statements(account_id: String, currency: Signal<String>) -> impl IntoView
         let Some(id) = editing.get_untracked() else { return };
         let mut body = json!({"account_id": acct.get_value(), "closing_date": close.get_untracked(), "due_date": due.get_untracked(),
             "total": total.get_untracked().trim().replace(',', ""), "minimum": minimum.get_untracked().trim().replace(',', ""),
-            "period_start": start.get_untracked(), "notes": notes.get_untracked()});
+            "period_start": start.get_untracked(), "notes": notes.get_untracked(), "currency": cur_f.get_untracked(),
+            "total_usd": usd_f.get_untracked().trim().replace(',', ""), "paid": paid_f.get_untracked().trim().replace(',', ""),
+            "next_closing": nclose.get_untracked(), "next_due": ndue.get_untracked()});
         if let Some((n, data)) = pdf.get_untracked() {
             body["file"] = json!(data);
             body["filename"] = json!(n);
@@ -215,6 +231,13 @@ pub fn Statements(account_id: String, currency: Signal<String>) -> impl IntoView
                 <label class="fin-f"><span>"Due date (vencimiento)"</span><input type="date" prop:value=due on:input=move |e| due.set(event_target_value(&e))/></label>
                 <label class="fin-f"><span>"Statement total"</span><input inputmode="decimal" placeholder="0.00" prop:value=total on:input=move |e| total.set(event_target_value(&e))/></label>
                 <label class="fin-f"><span>"Minimum payment (optional)"</span><input inputmode="decimal" placeholder="0.00" prop:value=minimum on:input=move |e| minimum.set(event_target_value(&e))/></label>
+                <label class="fin-f"><span>"Currency"</span><select prop:value=cur_f on:change=move |e| cur_f.set(event_target_value(&e))>
+                    {move || { let a = currency.get(); let mut v = vec![a.clone()]; for x in ["ARS", "USD", "EUR"] { if !v.iter().any(|y| y == x) { v.push(x.into()) } } v.into_iter().map(|c| { let l = c.clone(); view! { <option value=c>{l}</option> } }).collect_view() }}
+                </select></label>
+                <label class="fin-f"><span>"Dollar part (optional)"</span><input inputmode="decimal" placeholder="0.00" prop:value=usd_f on:input=move |e| usd_f.set(event_target_value(&e))/></label>
+                <label class="fin-f"><span>"Paid (optional: from the next statement)"</span><input inputmode="decimal" placeholder="from the card's payments" prop:value=paid_f on:input=move |e| paid_f.set(event_target_value(&e))/></label>
+                <label class="fin-f"><span>"Next closing (optional)"</span><input type="date" prop:value=nclose on:input=move |e| nclose.set(event_target_value(&e))/></label>
+                <label class="fin-f"><span>"Next due (optional)"</span><input type="date" prop:value=ndue on:input=move |e| ndue.set(event_target_value(&e))/></label>
                 <label class="fin-f"><span>"Period from (optional)"</span><input type="date" prop:value=start on:input=move |e| start.set(event_target_value(&e))/></label>
                 <label class="fin-f"><span>"PDF (optional)"</span><input type="file" accept="application/pdf,.pdf" on:change=pick/></label>
             </div>
