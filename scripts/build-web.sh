@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the web app (Leptos → WebAssembly) into crates/agentum-web/dist/, which the hub embeds.
 # Needs: the wasm32-unknown-unknown target, wasm-bindgen-cli (same version as the wasm-bindgen
-# crate in Cargo.lock) and wasm-opt (binaryen). No Node anywhere.
+# crate in Cargo.lock) and wasm-opt (binaryen) and Bun for the Floatnote bundle.
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 cd "$(dirname "$0")/.."
@@ -12,7 +12,20 @@ TARGET_DIR=${CARGO_TARGET_DIR:-target}
 RUSTFLAGS="${RUSTFLAGS:-} --cfg erase_components" cargo build -p agentum-web --target wasm32-unknown-unknown --profile wasm
 rm -rf "$DIST" && mkdir -p "$DIST/assets"
 wasm-bindgen --target web --no-typescript --out-dir "$DIST/tmp" --out-name agentum "$TARGET_DIR/wasm32-unknown-unknown/wasm/agentum-web.wasm"
-wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals -o "$DIST/tmp/agentum_bg.opt.wasm" "$DIST/tmp/agentum_bg.wasm"
+wasm-opt -Oz --enable-reference-types --strip-debug --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals -o "$DIST/tmp/agentum_bg.opt.wasm" "$DIST/tmp/agentum_bg.wasm"
+# Check the same table operation the generated JS performs during startup.
+AGENTUM_WASM_BUILD_DIR="$DIST/tmp" bun -e '
+for (const name of ["agentum_bg.wasm", "agentum_bg.opt.wasm"]) {
+  const bytes = await Bun.file(process.env.AGENTUM_WASM_BUILD_DIR + "/" + name).arrayBuffer();
+  const module = new WebAssembly.Module(bytes);
+  const imports = {};
+  for (const { module: namespace, name } of WebAssembly.Module.imports(module)) {
+    (imports[namespace] ??= {})[name] = () => {};
+  }
+  const { exports } = new WebAssembly.Instance(module, imports);
+  console.log("Checking browser externref table in " + name);
+  exports.__wbindgen_externrefs.set(0, undefined);
+}'
 hash() { sha256sum "$1" | cut -c1-10; }
 WASM=agentum-$(hash "$DIST/tmp/agentum_bg.opt.wasm").wasm
 mv "$DIST/tmp/agentum_bg.opt.wasm" "$DIST/assets/$WASM"
@@ -25,8 +38,11 @@ cat "$WEB/style/fonts.css" "$WEB/style/index.css" > "$CSSF"
 find "$WEB/style" -name '*.css' ! -name index.css ! -name fonts.css | sort | xargs cat >> "$CSSF"
 CSS=agentum-$(hash "$CSSF").css
 mv "$CSSF" "$DIST/assets/$CSS" && chmod 644 "$DIST/assets/$CSS"
-sed -e "s/{{JS}}/$JS/g" -e "s/{{WASM}}/$WASM/g" -e "s/{{CSS}}/$CSS/g" "$WEB/index.html" > "$DIST/index.html"
 cp -r crates/agentum/public/. "$DIST/"
+(cd apps/floatnote/web && bun install --frozen-lockfile)
+PANEL=$(apps/floatnote/web/build.sh browser "$PWD/$DIST/assets")
+sed -e "s/{{JS}}/$JS/g" -e "s/{{WASM}}/$WASM/g" -e "s/{{CSS}}/$CSS/g" \
+    -e "s/{{FLOATNOTE}}/$PANEL/g" "$WEB/index.html" > "$DIST/index.html"
 # Precompressed copies: the hub sends them as they are (no compressing on every request).
 for f in "$DIST"/assets/*; do brotli -q 11 -f -k -o "$f.br" "$f"; done
 ls -la "$DIST/assets"
