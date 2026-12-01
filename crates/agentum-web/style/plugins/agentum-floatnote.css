@@ -1,0 +1,10 @@
+/* Floatnote's details on the Plugins page: install the desktop app. */
+.fn-install { display: flex; flex-direction: column; gap: 10px; padding: 12px 0 4px; }
+.fn-install-head { display: flex; flex-direction: column; gap: 2px; }
+.fn-install-cmd { display: flex; align-items: stretch; gap: 6px; }
+.fn-install-cmd code { flex: 1; min-width: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--sidebar); color: var(--hi); font-size: 11.5px; line-height: 1.45; word-break: break-all; user-select: all; }
+.fn-install-cmd .btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.fn-install-files { display: flex; flex-direction: column; gap: 4px; }
+.fn-file { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); font-size: 12.5px; text-decoration: none; }
+.fn-file:hover { border-color: var(--primary); color: var(--hi); }
+.fn-file.mine { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); background: color-mix(in srgb, var(--primary) 7%, transparent); color: var(--hi); }

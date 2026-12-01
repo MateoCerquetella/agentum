@@ -141,6 +141,37 @@ pub fn toast_action(text: impl Into<String>, f: impl Fn() + Send + Sync + 'stati
     push(text.into(), false, Some(Callback::new(move |_| f())));
 }
 
+/// The computer this page runs on: "mac", "linux", "windows", "phone" or "".
+pub fn device_os() -> &'static str {
+    let ua = web_sys::window().and_then(|w| w.navigator().user_agent().ok()).unwrap_or_default().to_lowercase();
+    if ua.contains("iphone") || ua.contains("ipad") || ua.contains("android") {
+        "phone"
+    } else if ua.contains("mac os") || ua.contains("macintosh") {
+        "mac"
+    } else if ua.contains("windows") {
+        "windows"
+    } else if ua.contains("linux") || ua.contains("x11") {
+        "linux"
+    } else {
+        ""
+    }
+}
+
+/// Copy text to the clipboard; false where there's none (outside a secure page, some webviews).
+pub fn copy_text(text: &str) -> bool {
+    use wasm_bindgen::JsCast;
+    let cb = web_sys::window()
+        .and_then(|w| js_sys::Reflect::get(w.navigator().as_ref(), &wasm_bindgen::JsValue::from_str("clipboard")).ok())
+        .and_then(|v| v.dyn_into::<web_sys::Clipboard>().ok());
+    match cb {
+        Some(cb) => {
+            let _ = cb.write_text(text);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Ask before doing something: `if confirm("Delete it?", "", "Delete", true).await { … }`.
 pub async fn confirm(title: impl Into<String>, body: impl Into<String>, ok: impl Into<String>, danger: bool) -> bool {
     let (tx, rx) = futures_channel::pair();
