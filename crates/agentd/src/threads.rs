@@ -554,7 +554,7 @@ impl Actor {
         let bin = agent_bin(&self.threads.cfg, agent).with_context(|| format!("{} is not installed on this machine", agent.label()))?;
         let (tx, rx) = mpsc::unbounded_channel();
         let cwd = PathBuf::from(&self.row.spec.cwd);
-        // The project's browser, if it has one on (woken if it slept).
+        // The project's browser endpoint (the browser starts on the first connection).
         let env = self.threads.surf.env_for(&cwd).await;
         let opts = StartOpts {
             thread: self.row.id.clone(),

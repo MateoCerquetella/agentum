@@ -3,8 +3,9 @@
 //! - `status {machine, project}` → `{surf}` (null: none); `list {machine}` → `{surfs}`.
 //! - `start {machine, project}` → `{surf}` once it answers; `stop {machine, project}`.
 //!
-//! It remembers which projects have a browser, so a starting agent there is told how to use it
-//! ([`HubPlugin::instructions`]); with "start automatically", a new thread starts its project's.
+//! It remembers which machines run Docker, so an agent there is told how to use its project's
+//! browser ([`HubPlugin::instructions`]): the agent's endpoint starts the browser on its first
+//! connection (agentd's surf.rs). With "start automatically", a new thread starts it at once.
 use agentum_plugin::hub::{Ctx, HubPlugin};
 use agentum_plugin::Manifest;
 use agentum_proto::api::ThreadSummary;
@@ -19,6 +20,8 @@ pub static PLUGIN: Plugin = Plugin;
 
 /// (machine, project) → its browser's agent endpoint, as last seen.
 static KNOWN: Mutex<Option<HashMap<(String, String), String>>> = Mutex::new(None);
+/// Machines whose Docker answered when last asked.
+static DOCKER: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
 /// When each machine's browsers were last listed.
 static LISTED: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
@@ -43,10 +46,12 @@ async fn list(cx: &Ctx, machine: &str) -> Result<Vec<SurfInfo>, String> {
         Err(e) => {
             // No Docker there (or offline): nothing to remember, and don't ask again at once.
             remember(machine, &[]);
+            DOCKER.lock().unwrap().get_or_insert_with(HashMap::new).insert(machine.to_string(), false);
             return Err(e);
         }
     };
     remember(machine, &surfs);
+    DOCKER.lock().unwrap().get_or_insert_with(HashMap::new).insert(machine.to_string(), true);
     Ok(surfs)
 }
 
@@ -117,16 +122,16 @@ impl HubPlugin for Plugin {
     }
 
     async fn instructions(&self, _cx: &Ctx, t: &ThreadSummary) -> Option<String> {
-        let url = known(&t.machine, &t.project)?;
-        Some(INSTRUCTIONS.replace("{url}", &url))
+        let docker = DOCKER.lock().unwrap().as_ref().and_then(|d| d.get(&t.machine).copied()).unwrap_or(false);
+        (docker || known(&t.machine, &t.project).is_some()).then(|| INSTRUCTIONS.to_string())
     }
 }
 
 const INSTRUCTIONS: &str = "\
 # This project's browser (Agentum Surf)
 The project has its own Chromium, shared with the person: they watch it live in this thread's Browser tab. Use it whenever a task needs a browser (open pages, test the app, take screenshots, sign in).
-- Connect over CDP to $AGENTUM_SURF_CDP (now {url}). Playwright: `const browser = await chromium.connectOverCDP(process.env.AGENTUM_SURF_CDP); const ctx = browser.contexts()[0]; const page = ctx.pages()[0] ?? await ctx.newPage();` (Python: `p.chromium.connect_over_cdp(os.environ[\"AGENTUM_SURF_CDP\"])`). Use the project's Playwright if it has one, else a scratch script outside the repo (`npm i playwright-core` in /tmp). Don't launch another browser.
+- Connect over CDP to $AGENTUM_SURF_CDP. Playwright: `const browser = await chromium.connectOverCDP(process.env.AGENTUM_SURF_CDP); const ctx = browser.contexts()[0]; const page = ctx.pages()[0] ?? await ctx.newPage();` (Python: `p.chromium.connect_over_cdp(os.environ[\"AGENTUM_SURF_CDP\"])`). Use the project's Playwright if it has one, else a scratch script outside the repo (`npm i playwright-core` in /tmp). Don't launch another browser.
 - Work in the open tab so the person sees it. Screenshot: `await page.screenshot({ path: \"/tmp/surf.png\" })`, then read the image.
 - It runs in a container: this machine's dev servers are at http://host.docker.internal:<port> (listening on 0.0.0.0), not localhost.
 - Never ask for passwords, codes or keys in the chat: ask the person to type them in the Browser tab and to tell you when they're done. The profile keeps the sign-in.
-- If $AGENTUM_SURF_CDP is empty or doesn't answer, the browser is stopped: ask the person to start it in the Browser tab.";
+- It starts by itself on your first connection: the first time on a machine can take a minute or two (the image downloads), so use a generous connect timeout (e.g. `{ timeout: 120000 }`). If $AGENTUM_SURF_CDP is empty, this machine can't run it (no Docker); if it still doesn't answer, say so.";
