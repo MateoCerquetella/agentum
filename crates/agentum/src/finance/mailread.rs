@@ -259,7 +259,9 @@ pub async fn scan(app: &App, limit: usize) -> anyhow::Result<Vec<Value>> {
                 .or_else(|| list.iter().find(|(_, name)| name.eq_ignore_ascii_case(x.trim())).map(|x| x.0.clone())),
             _ => None,
         };
-        let account = pick("account", &accounts.iter().map(|a| (a.0.clone(), a.1.clone())).collect::<Vec<_>>()).or_else(|| account_of_sender(&accounts, &cand.from));
+        let account = pick("account", &accounts.iter().map(|a| (a.0.clone(), a.1.clone())).collect::<Vec<_>>()).or_else(|| account_of_sender(&accounts, &cand.from))
+            // A house or a car only moves with its value: money never goes "to" it.
+            .filter(|id| accounts.iter().any(|a| &a.0 == id && !matches!(moves(&a.2), Moves::Valued)));
         let category = pick("category", &cats);
         let (kind2, key2) = (kind.clone(), key.clone());
         app.db.call(move |c| c.execute("INSERT OR REPLACE INTO fin_mail_seen (msg, at, kind) VALUES (?1,?2,?3)", params![key2, now_ts(), kind2])).await?;
