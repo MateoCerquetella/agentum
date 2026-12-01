@@ -22,11 +22,13 @@ pub mod ask;
 mod extras;
 mod manage;
 mod reports;
+mod statements;
 
 /// The tables, the extras' too.
 pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(SCHEMA)?;
-    c.execute_batch(extras::SCHEMA)
+    c.execute_batch(extras::SCHEMA)?;
+    c.execute_batch(statements::SCHEMA)
 }
 
 /// An account's zero opening balance moves to the day before its first entry when an entry lands
@@ -79,6 +81,7 @@ pub fn routes() -> Router<App> {
     manage::routes()
         .merge(reports::routes())
         .merge(extras::routes())
+        .merge(statements::routes())
         .route("/api/finance/accounts", get(accounts))
         .route("/api/finance/summary", get(summary))
         .route("/api/finance/meta", get(meta))
@@ -435,8 +438,14 @@ async fn summary(State(app): State<App>) -> R<Json<Value>> {
                 let bal = s.last().map(|x| x.1).unwrap_or(0);
                 let (order, label) = group(&kind);
                 let off = archived.contains(&id);
+                // The last 12 weeks, a point a week, for the sidebar's sparkline.
+                let spark: Vec<i64> = (0..13).rev().map(|w| {
+                    let day = today - chrono::Duration::days(w * 7);
+                    let i = s.partition_point(|x| x.0 <= day);
+                    if i == 0 { 0 } else { s[i - 1].1 }
+                }).collect();
                 accounts.push(json!({"id": id, "name": name, "kind": kind, "currency": currency, "liability": is_liability(&kind),
-                    "group": label, "group_order": order, "balance_e4": bal, "entries": flows.len(), "archived": off}));
+                    "group": label, "group_order": order, "balance_e4": bal, "entries": flows.len(), "archived": off, "spark": spark}));
                 // Archived accounts are out of net worth, as in Sure.
                 if !off {
                     all.push((kind, s));

@@ -6,6 +6,8 @@ use agentum_ui::prelude::*;
 
 mod accounts;
 mod budget;
+mod cards;
+mod side;
 mod charts;
 mod manage;
 mod planning;
@@ -60,7 +62,7 @@ fn label(day: &str) -> String {
     d.to_locale_date_string("default", &o).into()
 }
 
-const TABS: [(&str, &str); 8] = [("Overview", ""), ("Transactions", "transactions"), ("Budget", "budget"), ("Reports", "reports"), ("Recurring", "recurring"), ("Goals", "goals"), ("Categories", "categories"), ("Rules", "rules")];
+const TABS: [(&str, &str); 9] = [("Overview", ""), ("Transactions", "transactions"), ("Budget", "budget"), ("Reports", "reports"), ("Cards", "cards"), ("Recurring", "recurring"), ("Goals", "goals"), ("Categories", "categories"), ("Rules", "rules")];
 
 const RANGES: [(&str, i32); 5] = [("1M", 1), ("3M", 3), ("6M", 6), ("1Y", 12), ("All", 0)];
 
@@ -100,7 +102,8 @@ fn Finance() -> impl IntoView {
     let on_tx = move || is("transactions");
     let on_budget = move || is("budget");
     let on_overview = move || is("");
-    let adding = RwSignal::new(false);
+    // "New asset" / "New debt" from the panel: Some(true) for a debt.
+    let adding = RwSignal::new(None::<bool>);
     // On a phone the tabs scroll sideways: keep the open one in view.
     Effect::new(move |_| {
         tab.track();
@@ -123,7 +126,12 @@ fn Finance() -> impl IntoView {
     let cur = move || data.with(|d| d.as_ref().map(|d| d["currency"].as_str().unwrap_or("USD").to_string()).unwrap_or_default());
     let num = move |k: &str| data.with(|d| d.as_ref().and_then(|d| d[k].as_i64()).unwrap_or(0));
     view! {
+        <div class="finx">
+        <Show when=move || data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
+            <side::AccountsPanel data=data on_new=Callback::new(move |debt: bool| adding.set(Some(debt)))/>
+        </Show>
         <div class="fin">
+            {move || adding.get().map(|debt| view! { <accounts::AddAccount meta=meta debt=debt on_done=Callback::new(move |_| adding.set(None))/> })}
             {move || failed.get().map(|e| view! { <div class="fin-empty bad">{e}</div> })}
             {move || data.with(|d| d.as_ref().map(|d| d["accounts"].as_array().is_none_or(|a| a.is_empty()))).unwrap_or(false).then(|| view! {
                 <div class="fin-empty">
@@ -144,6 +152,7 @@ fn Finance() -> impl IntoView {
             <Show when=move || is("reports")><reports::Reports currency=Signal::derive(cur)/></Show>
             <Show when=move || is("recurring")><planning::Recurring currency=Signal::derive(cur)/></Show>
             <Show when=move || is("goals")><planning::Goals meta=meta currency=Signal::derive(cur)/></Show>
+            <Show when=move || is("cards")><cards::Cards/></Show>
             <Show when=move || is("categories")><manage::Categories/></Show>
             <Show when=move || is("rules")><manage::Rules meta=meta/></Show>
             <Show when=move || on_tx() && data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
@@ -205,65 +214,55 @@ fn Finance() -> impl IntoView {
                         </div>
                     }
                 })}
-                <div class="row" style="gap:8px">
-                    <button class="btn" on:click=move |_| adding.update(|a| *a = !*a)><Icon name="plus" size=14/>"Account"</button>
-                </div>
-                <Show when=move || adding.get()>
-                    <accounts::AddAccount meta=meta on_done=Callback::new(move |_| adding.set(false))/>
-                </Show>
-                <div class="fin-groups">
-                    {move || {
-                        let all = data.with(|d| d.as_ref().and_then(|d| d["accounts"].as_array().cloned()).unwrap_or_default());
-                        let archived: Vec<Value> = all.iter().filter(|a| a["archived"] == true).cloned().collect();
-                        let mut accts: Vec<Value> = all.into_iter().filter(|a| a["archived"] != true).collect();
-                        accts.sort_by_key(|a| (a["group_order"].as_i64().unwrap_or(9), -a["balance_e4"].as_i64().unwrap_or(0).abs()));
-                        let mut groups: Vec<(String, bool, Vec<Value>)> = vec![];
-                        for a in accts {
+                // The balance sheet, as Sure's: each side's mix as one bar, then its groups with their share.
+                {move || {
+                    let accts: Vec<Value> = data.with(|d| d.as_ref().and_then(|d| d["accounts"].as_array().cloned()).unwrap_or_default()).into_iter().filter(|a| a["archived"] != true).collect();
+                    let c = cur();
+                    [(false, "Assets"), (true, "Debts")].into_iter().map(|(owed, title)| {
+                        let mut groups: Vec<(String, i64, i64)> = vec![];
+                        for a in accts.iter().filter(|a| (a["liability"] == true) == owed) {
                             let g = a["group"].as_str().unwrap_or("").to_string();
-                            match groups.last_mut() {
-                                Some(last) if last.0 == g => last.2.push(a),
-                                _ => groups.push((g, a["liability"] == true, vec![a])),
-                            }
+                            let v = a["balance_e4"].as_i64().unwrap_or(0);
+                            let o = a["group_order"].as_i64().unwrap_or(9);
+                            match groups.iter_mut().find(|x| x.0 == g) { Some(x) => x.1 += v, None => groups.push((g, v, o)) }
                         }
-                        let c = cur();
-                        let mut shown_debts = false;
-                        let groups_view = groups.into_iter().map(|(g, liab, items)| {
-                            let total: i64 = items.iter().map(|a| a["balance_e4"].as_i64().unwrap_or(0)).sum();
-                            let head = (liab && !shown_debts).then(|| { shown_debts = true; view! { <div class="fin-side-h">"Debts"</div> } });
-                            let c2 = c.clone();
-                            view! {
-                                {head}
-                                <section class="fin-group">
-                                    <div class="fin-group-h"><span>{g}</span><span class="grow"/><span class="fin-amt">{money(total, &c)}</span></div>
-                                    {items.into_iter().map(|a| { let id = a["id"].as_str().unwrap_or("").to_string(); view! {
-                                        <button class="fin-row" on:click=move |_| set_param("account", Some(&id))>
-                                            <span class="grow truncate">{a["name"].as_str().unwrap_or("").to_string()}</span>
-                                            <span class="fin-amt">{money(a["balance_e4"].as_i64().unwrap_or(0), &c2)}</span>
-                                            <Icon name="chevron-right" size=13 class="muted"/>
-                                        </button>
-                                    }}).collect_view()}
-                                </section>
-                            }
-                        }).collect_view();
-                        let c3 = c.clone();
-                        view! {
-                            {groups_view}
-                            {(!archived.is_empty()).then(|| view! {
-                                <div class="fin-side-h">"Archived"</div>
-                                <section class="fin-group">
-                                    {archived.into_iter().map(|a| { let id = a["id"].as_str().unwrap_or("").to_string(); view! {
-                                        <button class="fin-row archived" on:click=move |_| set_param("account", Some(&id))>
-                                            <span class="grow truncate">{a["name"].as_str().unwrap_or("").to_string()}</span>
-                                            <span class="fin-amt">{money(a["balance_e4"].as_i64().unwrap_or(0), &c3)}</span>
-                                            <Icon name="chevron-right" size=13 class="muted"/>
-                                        </button>
-                                    }}).collect_view()}
-                                </section>
-                            })}
-                        }
-                    }}
-                </div>
+                        groups.sort_by_key(|g| g.2);
+                        let total: i64 = groups.iter().map(|g| g.1).sum();
+                        let colors = ["#4f7cff", "#2e9e8f", "#d9a400", "#c25bd6", "#e5734a", "#5aa0d6", "#7a8f3a", "#d95b7a"];
+                        let off = if owed { 4 } else { 0 };
+                        (total != 0).then(|| view! {
+                            <section class="bs">
+                                <div class="bs-h"><b>{title}</b><span class="grow"/><b class="fin-amt">{money(total, &c)}</b></div>
+                                <div class="bud-stack">{groups.iter().enumerate().map(|(i, g)| view! { <i title=g.0.clone() style=format!("flex:{};background:{}", g.1.max(0), colors[(i + off) % colors.len()])/> }).collect_view()}</div>
+                                <div class="bs-table">
+                                    <div class="bs-tr bs-th"><span class="grow">"Name"</span><span>"Weight"</span><span>"Value"</span></div>
+                                    {groups.iter().enumerate().map(|(i, g)| view! {
+                                        <div class="bs-tr"><span class="grow"><i class="fin-dot-c" style=format!("background:{}", colors[(i + off) % colors.len()])/>" "{g.0.clone()}</span>
+                                            <span>{format!("{:.1}%", if total != 0 { g.1 as f64 / total as f64 * 100.0 } else { 0.0 })}</span>
+                                            <span class="fin-amt">{money(g.1, &c)}</span></div>
+                                    }).collect_view()}
+                                </div>
+                            </section>
+                        })
+                    }).collect_view()
+                }}
+                {move || {
+                    let archived: Vec<Value> = data.with(|d| d.as_ref().and_then(|d| d["accounts"].as_array().cloned()).unwrap_or_default()).into_iter().filter(|a| a["archived"] == true).collect();
+                    let c = cur();
+                    (!archived.is_empty()).then(|| view! {
+                        <div class="fin-side-h">"Archived"</div>
+                        <section class="fin-group">
+                            {archived.into_iter().map(|a| { let id = a["id"].as_str().unwrap_or("").to_string(); view! {
+                                <button class="fin-row archived" on:click=move |_| set_param("account", Some(&id))>
+                                    <span class="grow truncate">{a["name"].as_str().unwrap_or("").to_string()}</span>
+                                    <span class="fin-amt">{money(a["balance_e4"].as_i64().unwrap_or(0), &c)}</span>
+                                </button>
+                            }}).collect_view()}
+                        </section>
+                    })
+                }}
             </Show>
+        </div>
         </div>
     }
 }
