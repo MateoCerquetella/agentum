@@ -16,7 +16,8 @@ pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS wa_chats (id TEXT PRIMARY K
     last_ts INTEGER NOT NULL DEFAULT 0, last_from_me INTEGER NOT NULL DEFAULT 0, last_text TEXT, done_ts INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS wa_messages (chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, from_me INTEGER NOT NULL, sender TEXT,
     sender_name TEXT, kind TEXT, text TEXT, transcript TEXT, PRIMARY KEY(chat, id));
-CREATE INDEX IF NOT EXISTS wa_messages_ts ON wa_messages(ts);";
+CREATE INDEX IF NOT EXISTS wa_messages_ts ON wa_messages(ts);
+CREATE TABLE IF NOT EXISTS wa_audio (chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, b64 TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(chat, id));";
 
 /// The link as the service last said: {state: idle|pairing|connecting|open|logged_out, me, qr}.
 static LINK: Mutex<Option<Value>> = Mutex::new(None);
@@ -31,6 +32,11 @@ pub fn routes() -> Router<App> {
         .route("/api/whatsapp/delete", post(delete_all))
         .route("/api/whatsapp/waiting", get(|State(a): State<App>| async move { Ok::<_, AppError>(Json(json!(waiting(&a).await?))) }))
         .route("/api/whatsapp/done", post(done))
+        .route("/api/whatsapp/chats", get(chats_api))
+        .route("/api/whatsapp/chat", get(chat_api))
+        .route("/api/whatsapp/recap", get(recap_api))
+        .route("/api/whatsapp/leave_out", post(leave_out))
+        .route("/api/whatsapp/let_in", post(let_in))
 }
 
 fn token() -> Option<String> {
@@ -40,15 +46,21 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
-/// What counts: {groups: "dms" | "pick" | "all", picked: [group id], voice: bool}.
+/// What counts: {groups: "dms" | "pick" | "all", picked: [group id], voice: bool, keep_days: 30 | 90 |
+/// 365 | 0 (forever), left_out: [chat id] (never kept)}.
 pub async fn config(app: &App) -> Value {
     let c = app.db.kv_get("whatsapp.config").await.ok().flatten().unwrap_or(json!({}));
     json!({"groups": c["groups"].as_str().filter(|g| ["dms", "pick", "all"].contains(g)).unwrap_or("dms"),
-        "picked": c["picked"].as_array().cloned().unwrap_or_default(), "voice": c["voice"].as_bool().unwrap_or(true)})
+        "picked": c["picked"].as_array().cloned().unwrap_or_default(), "voice": c["voice"].as_bool().unwrap_or(true),
+        "keep_days": c["keep_days"].as_i64().filter(|d| [0, 30, 90, 365].contains(d)).unwrap_or(90),
+        "left_out": c["left_out"].as_array().cloned().unwrap_or_default(), "left_out_names": c["left_out_names"].as_object().cloned().unwrap_or_default()})
 }
 
 /// Whether a chat counts under `cfg`: people always; groups when picked, or all of them.
 pub fn counts(cfg: &Value, chat: &str) -> bool {
+    if cfg["left_out"].as_array().is_some_and(|l| l.iter().any(|x| x.as_str() == Some(chat))) {
+        return false;
+    }
     if chat.ends_with("@g.us") {
         return match cfg["groups"].as_str() {
             Some("all") => true,
@@ -160,30 +172,23 @@ async fn store(app: &App, cfg: &Value, msgs: Vec<Value>) -> anyhow::Result<()> {
     }
     app.emit(json!({"kind": "whatsapp"}));
     if cfg["voice"].as_bool().unwrap_or(true) {
-        for m in keep.iter().filter(|m| m["audio"]["b64"].is_string() && fresh.iter().any(|(c, i)| *c == s(m, "chat") && *i == s(m, "id"))) {
-            let (app, chat, id, b64) = (app.clone(), s(m, "chat"), s(m, "id"), s(&m["audio"], "b64"));
-            tokio::spawn(async move {
-                use base64::Engine;
-                let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) else { return };
-                match crate::voice::transcribe_bytes(&app, bytes, "audio/ogg").await {
-                    Ok(t) if !t.is_empty() => {
-                        let shown_text = shown("audio", "", &t);
-                        let _ = app
-                            .db
-                            .call(move |c| {
-                                c.execute("UPDATE wa_messages SET transcript=?3 WHERE chat=?1 AND id=?2", params![chat, id, t])?;
-                                c.execute(
-                                    "UPDATE wa_chats SET last_text=?2 WHERE id=?1 AND last_ts=(SELECT ts FROM wa_messages WHERE chat=?1 AND id=?3)",
-                                    params![chat, shown_text, id],
-                                )
-                            })
-                            .await;
-                        app.emit(json!({"kind": "whatsapp"}));
+        // Kept until the speech server has written them out (it may be asleep), at most 3 days.
+        let audio: Vec<(String, String, i64, String)> = keep
+            .iter()
+            .filter(|m| m["audio"]["b64"].is_string() && fresh.iter().any(|(c, i)| *c == s(m, "chat") && *i == s(m, "id")))
+            .map(|m| (s(m, "chat"), s(m, "id"), m["ts"].as_i64().unwrap_or(0), s(&m["audio"], "b64")))
+            .collect();
+        if !audio.is_empty() {
+            app.db
+                .call(move |c| {
+                    for (chat, id, ts, b64) in &audio {
+                        c.execute("INSERT OR IGNORE INTO wa_audio(chat, id, ts, b64) VALUES(?1,?2,?3,?4)", params![chat, id, ts, b64])?;
                     }
-                    Ok(_) => {}
-                    Err(e) => tracing::debug!("voice note: {e}"),
-                }
-            });
+                    Ok(())
+                })
+                .await?;
+            let app = app.clone();
+            tokio::spawn(async move { transcribe_pending(&app).await });
         }
     }
     Ok(())
@@ -296,6 +301,9 @@ async fn set_config(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Valu
     }
     if let Some(v) = b["voice"].as_bool() {
         c["voice"] = json!(v);
+    }
+    if let Some(d) = b["keep_days"].as_i64().filter(|d| [0, 30, 90, 365].contains(d)) {
+        c["keep_days"] = json!(d);
     }
     app.db.kv_set("whatsapp.config", &c).await?;
     Ok(Json(c))
@@ -441,6 +449,348 @@ pub async fn day(app: &App, from: i64, to: i64) -> Vec<Value> {
     out
 }
 
+// ---- in the background: voice notes waiting for the speech server, and what's older than you keep
+
+/// Every 10 minutes: write out waiting voice notes; every 6 hours: forget what's past `keep_days`.
+pub fn start(app: App) {
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+        let mut n: u64 = 0;
+        loop {
+            transcribe_pending(&app).await;
+            if n % 36 == 0 {
+                if let Err(e) = prune(&app).await {
+                    tracing::warn!("whatsapp prune: {e:#}");
+                }
+            }
+            n += 1;
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+        }
+    });
+}
+
+/// Voice notes the speech server hasn't written out yet, one at a time (oldest first). One that
+/// fails waits for the next round; after 3 days (or 30 tries) its audio is dropped.
+pub async fn transcribe_pending(app: &App) {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let old = now_ts() - 3 * 86400;
+    let _ = app.db.call(move |c| c.execute("DELETE FROM wa_audio WHERE ts<?1 OR tries>=30", [old])).await;
+    let rows: Vec<(String, String, String)> = app
+        .db
+        .call(|c| {
+            let mut st = c.prepare("SELECT chat, id, b64 FROM wa_audio ORDER BY ts LIMIT 50")?;
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await
+        .unwrap_or_default();
+    for (chat, id, b64) in rows {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(&b64).unwrap_or_default();
+        let r = if bytes.len() < 100 { Err("empty".to_string()) } else { crate::voice::transcribe_bytes(app, bytes, "audio/ogg").await };
+        let (c2, i2) = (chat.clone(), id.clone());
+        match r {
+            Ok(t) => {
+                let shown_text = shown("audio", "", &t);
+                let _ = app
+                    .db
+                    .call(move |c| {
+                        c.execute("UPDATE wa_messages SET transcript=?3 WHERE chat=?1 AND id=?2", params![c2, i2, t])?;
+                        c.execute("UPDATE wa_chats SET last_text=?2 WHERE id=?1 AND last_ts=(SELECT ts FROM wa_messages WHERE chat=?1 AND id=?3)", params![c2, shown_text, i2])?;
+                        c.execute("DELETE FROM wa_audio WHERE chat=?1 AND id=?2", params![c2, i2])
+                    })
+                    .await;
+                app.emit(json!({"kind": "whatsapp"}));
+            }
+            Err(e) => {
+                tracing::debug!("voice note {id}: {e}");
+                let _ = app.db.call(move |c| c.execute("UPDATE wa_audio SET tries=tries+1 WHERE chat=?1 AND id=?2", params![c2, i2])).await;
+                break; // the speech server is away: try again next round
+            }
+        }
+    }
+    BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Forget messages older than `keep_days` (0 = keep them), and people left with nothing.
+pub async fn prune(app: &App) -> anyhow::Result<()> {
+    let days = config(app).await["keep_days"].as_i64().unwrap_or(90);
+    if days <= 0 {
+        return Ok(());
+    }
+    let before = now_ts() - days * 86400;
+    let n = app
+        .db
+        .call(move |c| {
+            let n = c.execute("DELETE FROM wa_messages WHERE ts<?1", [before])?;
+            c.execute("DELETE FROM wa_chats WHERE is_group=0 AND id NOT IN (SELECT DISTINCT chat FROM wa_messages)", [])?;
+            Ok(n)
+        })
+        .await?;
+    if n > 0 {
+        tracing::info!("whatsapp: forgot {n} messages older than {days} days");
+    }
+    Ok(())
+}
+
+/// Leave a chat out of Agentum: what was kept of it goes, and nothing of it is kept again.
+async fn leave_out(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let chat = s(&b, "chat");
+    if chat.is_empty() {
+        return Err(bad("which chat?"));
+    }
+    let mut c = config(&app).await;
+    let mut l: Vec<Value> = c["left_out"].as_array().cloned().unwrap_or_default();
+    if !l.iter().any(|x| x.as_str() == Some(chat.as_str())) {
+        l.push(json!(chat));
+    }
+    // Keep its name so Settings can list it ("let back in").
+    let name: Option<String> = {
+        let ch = chat.clone();
+        app.db.call(move |c| { use rusqlite::OptionalExtension; c.query_row("SELECT coalesce(name, phone, id) FROM wa_chats WHERE id=?1", [ch], |r| r.get(0)).optional() }).await?
+    };
+    let mut names = c["left_out_names"].as_object().cloned().unwrap_or_default();
+    names.insert(chat.clone(), json!(pretty_name(&name.unwrap_or_else(|| chat.clone()))));
+    c["left_out"] = json!(l);
+    let mut stored = app.db.kv_get("whatsapp.config").await?.unwrap_or(json!({}));
+    stored["left_out"] = c["left_out"].clone();
+    stored["left_out_names"] = json!(names);
+    app.db.kv_set("whatsapp.config", &stored).await?;
+    let ch = chat.clone();
+    app.db
+        .call(move |c| {
+            c.execute("DELETE FROM wa_messages WHERE chat=?1", [&ch])?;
+            c.execute("DELETE FROM wa_audio WHERE chat=?1", [&ch])?;
+            c.execute("DELETE FROM wa_chats WHERE id=?1", [&ch])
+        })
+        .await?;
+    let _ = app.db.kv_set(&format!("whatsapp.person.{chat}"), &Value::Null).await;
+    app.emit(json!({"kind": "whatsapp"}));
+    Ok(Json(json!({"ok": true})))
+}
+
+async fn let_in(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let chat = s(&b, "chat");
+    let mut stored = app.db.kv_get("whatsapp.config").await?.unwrap_or(json!({}));
+    if let Some(l) = stored["left_out"].as_array_mut() {
+        l.retain(|x| x.as_str() != Some(chat.as_str()));
+    }
+    if let Some(n) = stored["left_out_names"].as_object_mut() {
+        n.remove(&chat);
+    }
+    app.db.kv_set("whatsapp.config", &stored).await?;
+    Ok(Json(json!({"ok": true})))
+}
+
+// ---- the WhatsApp page: chats, one person, the day's recap
+
+#[derive(serde::Deserialize)]
+struct ChatsQ {
+    q: Option<String>,
+}
+/// Chats with something kept, newest first; `q` filters by name, number or message words.
+async fn chats_api(State(app): State<App>, axum::extract::Query(q): axum::extract::Query<ChatsQ>) -> R<Json<Value>> {
+    let like = format!("%{}%", q.q.unwrap_or_default().trim().trim_start_matches('+').replace(['%', '_'], ""));
+    let since = now_ts() - 14 * 86400;
+    let rows: Vec<Value> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare(
+                "SELECT ch.id, coalesce(ch.name, ch.phone, ch.id), ch.phone, ch.is_group, ch.last_ts, ch.last_from_me, coalesce(ch.last_text,''), ch.done_ts,
+                   (SELECT count(*) FROM wa_messages m WHERE m.chat=ch.id)
+                 FROM wa_chats ch WHERE ch.last_ts>0 AND (?1='%%' OR ch.name LIKE ?1 OR ch.phone LIKE ?1
+                   OR EXISTS (SELECT 1 FROM wa_messages m WHERE m.chat=ch.id AND (m.text LIKE ?1 OR m.transcript LIKE ?1)))
+                 ORDER BY ch.last_ts DESC LIMIT 200",
+            )?;
+            let v = st
+                .query_map([like], |r| {
+                    let (last_ts, from_me, done): (i64, i64, i64) = (r.get(4)?, r.get(5)?, r.get(7)?);
+                    Ok(json!({"id": r.get::<_, String>(0)?, "name": pretty_name(&r.get::<_, String>(1)?), "phone": r.get::<_, Option<String>>(2)?,
+                        "group": r.get::<_, i64>(3)? != 0, "ts": last_ts, "from_me": from_me != 0, "text": r.get::<_, String>(6)?, "messages": r.get::<_, i64>(8)?,
+                        "waiting": from_me == 0 && last_ts > since && done < last_ts}))
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(v)
+        })
+        .await?;
+    Ok(Json(json!(rows.into_iter().map(|mut x| { if x["waiting"] == true && is_ack(&s(&x, "text")) { x["waiting"] = json!(false); } x }).collect::<Vec<_>>())))
+}
+
+/// Recaps being written right now (one at a time per key).
+static WRITING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+fn write_soon<F: std::future::Future<Output = ()> + Send + 'static>(key: String, f: F) {
+    {
+        let mut w = WRITING.lock().unwrap();
+        if w.contains(&key) {
+            return;
+        }
+        w.push(key.clone());
+    }
+    tokio::spawn(async move {
+        f.await;
+        WRITING.lock().unwrap().retain(|k| *k != key);
+    });
+}
+fn lang(app: &App) -> &'static str {
+    if app.lang_es() { "Spanish (Argentina)" } else { "English" }
+}
+/// The model's JSON answer, from the first `{` to the last `}`.
+fn json_of(text: &str) -> Option<Value> {
+    let (a, b) = (text.find('{')?, text.rfind('}')?);
+    serde_json::from_str(text.get(a..=b)?).ok()
+}
+fn lines(v: &Value, k: &str, n: usize) -> Vec<String> {
+    v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().chars().take(240).collect::<String>()).filter(|x| !x.is_empty()).take(n).collect()).unwrap_or_default()
+}
+
+#[derive(serde::Deserialize)]
+struct ChatQ {
+    id: String,
+}
+/// One person: who, their messages (latest 80, oldest first) and a recap your model writes from
+/// the last weeks (kept until a new message comes): {week, agreed: [], open: []}.
+async fn chat_api(State(app): State<App>, axum::extract::Query(q): axum::extract::Query<ChatQ>) -> R<Json<Value>> {
+    let id = q.id.clone();
+    let head: Option<(String, Option<String>, i64)> = app
+        .db
+        .call(move |c| { use rusqlite::OptionalExtension; c.query_row("SELECT coalesce(name, phone, id), phone, last_ts FROM wa_chats WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional() })
+        .await?;
+    let Some((name, phone, last_ts)) = head else { return Err(not_found()) };
+    let id = q.id.clone();
+    let msgs: Vec<Value> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare("SELECT ts, from_me, coalesce(sender_name,''), kind, coalesce(text,''), coalesce(transcript,'') FROM wa_messages WHERE chat=?1 ORDER BY ts DESC LIMIT 80")?;
+            let v = st
+                .query_map([id], |r| {
+                    let (kind, text, tr): (String, String, String) = (r.get(3)?, r.get(4)?, r.get(5)?);
+                    Ok(json!({"ts": r.get::<_, i64>(0)?, "from_me": r.get::<_, i64>(1)? != 0, "who": r.get::<_, String>(2)?, "kind": kind, "text": shown(&kind, &text, &tr), "voice": kind == "audio"}))
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(v)
+        })
+        .await?;
+    let mut msgs = msgs;
+    msgs.reverse();
+    let key = format!("whatsapp.person.{}", q.id);
+    let kept = app.db.kv_get(&key).await.ok().flatten().filter(|k| k["last_ts"].as_i64() == Some(last_ts));
+    let writing = kept.is_none() && crate::llm::configured(&app) && !msgs.is_empty();
+    if writing {
+        let (app2, name2, msgs2) = (app.clone(), pretty_name(&name), msgs.clone());
+        write_soon(key.clone(), async move {
+            let mut talk: Vec<String> = msgs2.iter().rev().take(60).rev().map(|m| format!("{} {}: {}", when(&app2, m["ts"].as_i64().unwrap_or(0)), if m["from_me"] == true { "You".to_string() } else { name2.clone() }, s(m, "text"))).collect();
+            if msgs2.last().is_some_and(|m| m["from_me"] != true) {
+                talk.push(format!("(The last message is {name2}'s and the user hasn't answered it yet.)"));
+            }
+            let sys = format!("You help the user keep track of their WhatsApp conversation with {name2}. From the messages (oldest first), write in {}, speaking to the user as \"you\", a JSON object and nothing else: \
+{{\"week\": one or two sentences on what you two are talking about lately, \"agreed\": [plans, dates, places and promises settled, one short line each], \"open\": [what is still pending or unanswered, and by whom]}}. \
+Use only the messages; never invent anything; empty lists are fine. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Something the other person asked for, with no \"You:\" answer after it, is still waiting on the user: say so (\"X asked for …, still waiting on you\"), never that it was done. Requests without an answer from you belong in \"open\", not \"agreed\".", lang(&app2));
+            let out = crate::llm::complete_long(&app2, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": talk.join("\n")})], 500, crate::llm::Prio::Bg).await;
+            if let Some(v) = out.as_deref().and_then(json_of) {
+                let open = lines(&v, "open", 8);
+                let agreed: Vec<String> = lines(&v, "agreed", 8).into_iter().filter(|a| !open.iter().any(|o| overlap(a, o))).collect();
+                let r = json!({"last_ts": last_ts, "week": v["week"].as_str().unwrap_or("").chars().take(400).collect::<String>(), "agreed": agreed, "open": open});
+                let _ = app2.db.kv_set(&key, &r).await;
+                app2.emit(json!({"kind": "whatsapp"}));
+            }
+        });
+    }
+    Ok(Json(json!({"id": q.id, "name": pretty_name(&name), "phone": phone, "messages": msgs, "recap": kept, "writing": writing})))
+}
+
+#[derive(serde::Deserialize)]
+struct DayQ {
+    day: Option<String>,
+}
+/// The day's WhatsApp: {day, summary, people: [{chat, name, line, waiting, messages}], writing,
+/// by_model}. The people come from what's kept; your model writes the sentence and each line.
+async fn recap_api(State(app): State<App>, axum::extract::Query(q): axum::extract::Query<DayQ>) -> R<Json<Value>> {
+    let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
+    let day = q.day.as_deref().and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).unwrap_or(today);
+    let from = crate::journal::day_start(&app, day);
+    let chats = day_chats(&app, from, from + 86400).await;
+    let waiting: Vec<String> = waiting(&app).await.unwrap_or_default().iter().map(|w| s(w, "chat")).collect();
+    let sig = format!("{:x}", { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); json!(chats).to_string().hash(&mut h); h.finish() });
+    let key = format!("whatsapp.recap.{day}");
+    let kept = app.db.kv_get(&key).await.ok().flatten().filter(|k| k["sig"] == json!(sig));
+    let by_line: std::collections::HashMap<String, String> = kept
+        .as_ref()
+        .and_then(|k| k["people"].as_array())
+        .map(|a| a.iter().map(|p| (s(p, "name"), s(p, "line"))).collect())
+        .unwrap_or_default();
+    let people: Vec<Value> = chats
+        .iter()
+        .map(|c| {
+            let name = s(c, "name");
+            let line = by_line.get(&name).cloned().unwrap_or_else(|| c["lines"].as_array().and_then(|a| a.last()).and_then(|l| l.as_str()).unwrap_or("").to_string());
+            json!({"chat": c["chat"], "name": name, "line": line, "messages": c["messages"], "waiting": waiting.contains(&s(c, "chat"))})
+        })
+        .collect();
+    let writing = kept.is_none() && !chats.is_empty() && crate::llm::configured(&app);
+    if writing {
+        let app2 = app.clone();
+        let facts = json!(chats.iter().map(|c| json!({"name": c["name"], "lines": c["lines"], "waiting_on_the_user": waiting.contains(&s(c, "chat"))})).collect::<Vec<_>>()).to_string();
+        let sig2 = sig.clone();
+        write_soon(key.clone(), async move {
+            let sys = format!("You write the user's WhatsApp recap of one day. From each chat's lines (\"You:\" is the user), write in {}, speaking to the user as \"you\", a JSON object and nothing else: \
+{{\"people\": [{{\"name\": exactly as given, \"line\": one short line on what was said, decided or asked}}]}}. \
+Use only the lines; never invent anything. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Something the other person asked for, with no \"You:\" answer after it, is still waiting on the user: say so (\"X asked for …, still waiting on you\"), never that it was done.", lang(&app2));
+            let out = crate::llm::complete_long(&app2, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": facts})], 900, crate::llm::Prio::Bg).await;
+            if let Some(v) = out.as_deref().and_then(json_of) {
+                let people: Vec<Value> = v["people"].as_array().cloned().unwrap_or_default().iter().map(|p| json!({"name": s(p, "name"), "line": s(p, "line").chars().take(240).collect::<String>()})).collect();
+                let r = json!({"sig": sig2, "people": people, "at": now_ts()});
+                let _ = app2.db.kv_set(&key, &r).await;
+                app2.emit(json!({"kind": "whatsapp"}));
+            }
+        });
+    }
+    let summary = counted(app.lang_es(), &people);
+    Ok(Json(json!({"day": day.to_string(), "summary": summary, "people": people,
+        "writing": writing, "by_model": kept.is_some()})))
+}
+
+/// The day's top line, counted (a small model gets the who-did-what of a whole day wrong):
+/// "3 chats · 2 waiting on you: Ana, Carla".
+pub fn counted(es: bool, people: &[Value]) -> String {
+    let waiting: Vec<String> = people.iter().filter(|p| p["waiting"] == true).map(|p| s(p, "name")).collect();
+    let n = people.len();
+    let chats = if es { format!("{n} {}", if n == 1 { "chat" } else { "chats" }) } else { format!("{n} {}", if n == 1 { "chat" } else { "chats" }) };
+    match (waiting.len(), es) {
+        (0, true) => format!("{chats} · nadie espera tu respuesta"),
+        (0, false) => format!("{chats} · nobody waiting on you"),
+        (w, true) => format!("{chats} · {w} {} tu respuesta: {}", if w == 1 { "espera" } else { "esperan" }, waiting.join(", ")),
+        (w, false) => format!("{chats} · {w} waiting on you: {}", waiting.join(", ")),
+    }
+}
+
+/// Two lines about the same thing: at least two longer words in common ("light bill").
+pub fn overlap(a: &str, b: &str) -> bool {
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4).map(String::from).collect::<std::collections::HashSet<_>>();
+    let (x, y) = (words(a), words(b));
+    let stop = ["will", "that", "with", "your", "still", "waiting", "asked", "para", "que", "está", "sigue", "espera"];
+    x.intersection(&y).filter(|w| !stop.contains(&w.as_str())).count() >= 2
+}
+
+/// The day's chats with their ids (the Journal's `day` without them): [{chat, name, messages, lines}].
+async fn day_chats(app: &App, from: i64, to: i64) -> Vec<Value> {
+    let ids: Vec<(String, String)> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare("SELECT DISTINCT m.chat, coalesce(ch.name, ch.phone, m.chat) FROM wa_messages m LEFT JOIN wa_chats ch ON ch.id=m.chat WHERE m.ts>=?1 AND m.ts<?2")?;
+            let v = st.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await
+        .unwrap_or_default();
+    let by_name: std::collections::HashMap<String, String> = ids.into_iter().map(|(id, n)| (pretty_name(&n), id)).collect();
+    day(app, from, to).await.into_iter().map(|mut c| { c["chat"] = json!(by_name.get(&s(&c, "name")).cloned().unwrap_or_default()); c }).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,6 +814,29 @@ mod tests {
         assert_eq!(shown("audio", "", "llego a las 7"), "🎤 llego a las 7");
         assert_eq!(shown("audio", "", ""), "🎤 voice note");
         assert_eq!(shown("image", "la factura", ""), "la factura");
+    }
+
+    #[test]
+    fn left_out_chats_never_count() {
+        let cfg = json!({"groups": "all", "left_out": ["5491@s.whatsapp.net", "1203@g.us"]});
+        assert!(!counts(&cfg, "5491@s.whatsapp.net") && !counts(&cfg, "1203@g.us"));
+        assert!(counts(&cfg, "5492@s.whatsapp.net") && counts(&cfg, "999@g.us"));
+    }
+
+    #[test]
+    fn the_models_json_is_read_leniently() {
+        let v = json_of("Here: {\"week\": \"Planning Saturday.\", \"agreed\": [\"Sat 21:00\", 3, \" \"], \"open\": []} ok").unwrap();
+        assert_eq!(lines(&v, "agreed", 8), vec!["Sat 21:00".to_string()]);
+        assert!(json_of("no json").is_none());
+    }
+
+    #[test]
+    fn the_days_line_is_counted_and_agreed_never_repeats_open() {
+        let p = vec![json!({"name": "Ana", "waiting": true}), json!({"name": "Juan", "waiting": false}), json!({"name": "Carla", "waiting": true})];
+        assert_eq!(counted(false, &p), "3 chats · 2 waiting on you: Ana, Carla");
+        assert_eq!(counted(true, &p[1..2]), "1 chat · nadie espera tu respuesta");
+        assert!(overlap("You will bring Ana's light bill for her formal process.", "Ana asked for the light bill, still waiting on you"));
+        assert!(!overlap("You will bring the dessert", "Ana asked for the light bill"));
     }
 
     #[test]

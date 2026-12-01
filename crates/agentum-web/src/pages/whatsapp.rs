@@ -1,0 +1,225 @@
+//! WhatsApp, read only: your chats on the left; on the right the day's recap (written by your own
+//! model) or one person: what you two are on about, what's agreed, what's still open, and the
+//! messages. `?chat=<id>` opens a person, `?day=YYYY-MM-DD` another day's recap. Reply opens the
+//! chat in WhatsApp; nothing is ever sent from here.
+use super::journal::{label, shift, today};
+use super::Pane;
+use agentum_proto::api::WsOut;
+use agentum_ui::nav::Where;
+use agentum_ui::prelude::*;
+
+pub fn page(_pane: Pane) -> AnyView {
+    view! { <WhatsAppPage/> }.into_any()
+}
+
+fn strs(v: &Value) -> Vec<String> {
+    v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+fn hhmm(ts: i64) -> String {
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ts as f64 * 1000.0));
+    format!("{:02}:{:02}", d.get_hours(), d.get_minutes())
+}
+
+#[component]
+fn WhatsAppPage() -> impl IntoView {
+    let p_chat = use_param("chat");
+    let p_day = use_param("day");
+    let q = RwSignal::new(String::new());
+    let chats = RwSignal::new(None::<Vec<Value>>);
+    let tick = RwSignal::new(0u32);
+    let load = move || {
+        let qq = q.get_untracked();
+        spawn_local(async move {
+            let path = format!("/whatsapp/chats?q={}", js_sys::encode_uri_component(&qq));
+            if let Ok(v) = api_get::<Vec<Value>>(&path).await {
+                let _ = chats.try_set(Some(v));
+            }
+        })
+    };
+    load();
+    subscribe(&["app"]);
+    on_ws(move |m| {
+        if let WsOut::App { payload } = m {
+            if payload["kind"] == "whatsapp" {
+                load();
+                tick.update(|t| *t += 1);
+            }
+        }
+    });
+    let search = move |e: leptos::ev::Event| {
+        q.set(event_target_value(&e));
+        load();
+    };
+    let list = move || {
+        let Some(v) = chats.get() else { return view! { <div class="muted small wa-pad">"Loading…"</div> }.into_any() };
+        if v.is_empty() {
+            return view! {
+                <div class="wa-pad col" style="gap:8px">
+                    <div class="small muted">{move || if q.get().is_empty() { "Nothing from WhatsApp yet. Link it in Settings → Integrations." } else { "No chat matches." }}</div>
+                    {move || q.get().is_empty().then(|| view! { <button class="btn small" on:click=move |_| navigate("settings", Where::Replace, &[("tab", "integrations")])>"Open Integrations"</button> })}
+                </div>
+            }
+            .into_any();
+        }
+        let open = p_chat.get().unwrap_or_default();
+        v.into_iter()
+            .map(|c| {
+                let id = c["id"].as_str().unwrap_or("").to_string();
+                let on = id == open;
+                let waiting = c["waiting"] == true;
+                let id2 = id.clone();
+                view! {
+                    <button type="button" class=move || format!("wa-row{}{}", if on { " on" } else { "" }, if waiting { " waiting" } else { "" })
+                        on:click=move |_| set_param("chat", Some(id2.as_str()))>
+                        <span class="wa-row-top"><b class="truncate">{c["name"].as_str().unwrap_or("").to_string()}</b><small>{ago(c["ts"].as_i64().unwrap_or(0))}</small></span>
+                        <span class="wa-row-text truncate">{if c["from_me"] == true { "You: " } else { "" }}{c["text"].as_str().unwrap_or("").to_string()}</span>
+                    </button>
+                }
+            })
+            .collect_view()
+            .into_any()
+    };
+    let right = move || match p_chat.get().filter(|c| !c.is_empty()) {
+        Some(id) => view! { <Person id=id tick=tick/> }.into_any(),
+        None => view! { <Recap day=p_day.get().filter(|d| d.len() == 10).unwrap_or_else(today) tick=tick/> }.into_any(),
+    };
+    view! {
+        <div class="wa">
+            <aside class="wa-list">
+                <label class="wa-search"><Icon name="search" size=14/><input placeholder="Search people and messages" prop:value=q on:input=search/></label>
+                <div class="wa-rows">{list}</div>
+            </aside>
+            <main class="wa-main">{right}</main>
+        </div>
+    }
+}
+
+#[component]
+fn Recap(day: String, tick: RwSignal<u32>) -> impl IntoView {
+    let r = RwSignal::new(None::<Value>);
+    let d = day.clone();
+    Effect::new(move |_| {
+        tick.track();
+        let d = d.clone();
+        spawn_local(async move {
+            if let Ok(v) = api_get::<Value>(&format!("/whatsapp/recap?day={d}")).await {
+                let _ = r.try_set(Some(v));
+            }
+        });
+    });
+    let is_today = day == today();
+    let (prev, next) = (shift(&day, -1), shift(&day, 1));
+    let body = move || {
+        let Some(v) = r.get() else { return view! { <div class="muted small">"Loading…"</div> }.into_any() };
+        let people = v["people"].as_array().cloned().unwrap_or_default();
+        if people.is_empty() {
+            return view! { <div class="muted small">"No WhatsApp this day."</div> }.into_any();
+        }
+        let summary = v["summary"].as_str().unwrap_or("").to_string();
+        let note = if v["writing"] == true { "Your model is writing the recap…" } else if v["by_model"] == true { "Written by your model" } else { "Each chat's last message (no model)" };
+        view! {
+            {(!summary.is_empty()).then(|| view! { <p class="wa-say">{summary}</p> })}
+            <div class="wa-people">
+                {people.into_iter().map(|p| {
+                    let id = p["chat"].as_str().unwrap_or("").to_string();
+                    view! {
+                        <button type="button" class="wa-person" on:click=move |_| set_param("chat", Some(id.as_str()))>
+                            <span class="wa-row-top"><b>{p["name"].as_str().unwrap_or("").to_string()}</b>
+                                {(p["waiting"] == true).then(|| view! { <span class="chip warm">"waiting on you"</span> })}
+                                <small>{format!("{} messages", p["messages"])}</small></span>
+                            <span class="wa-line">{p["line"].as_str().unwrap_or("").to_string()}</span>
+                        </button>
+                    }
+                }).collect_view()}
+            </div>
+            <div class="small subdue">{note}</div>
+        }
+        .into_any()
+    };
+    view! {
+        <div class="wa-head">
+            <button class="icon-btn" title="The day before" on:click=move |_| set_param("day", Some(prev.as_str()))><Icon name="chevron-left"/></button>
+            <h1 class="grow">{format!("WhatsApp · {}", label(&day))}</h1>
+            {(!is_today).then(|| view! { <button class="btn small" on:click=move |_| set_param("day", None)>"Today"</button> })}
+            <button class="icon-btn" title="The day after" disabled=is_today on:click=move |_| set_param("day", Some(next.as_str()))><Icon name="chevron-right"/></button>
+        </div>
+        <section class="card wa-card">{body}</section>
+    }
+}
+
+#[component]
+fn Person(id: String, tick: RwSignal<u32>) -> impl IntoView {
+    let r = RwSignal::new(None::<Value>);
+    let id2 = id.clone();
+    Effect::new(move |_| {
+        tick.track();
+        let id = id2.clone();
+        spawn_local(async move {
+            match api_get::<Value>(&format!("/whatsapp/chat?id={}", js_sys::encode_uri_component(&id))).await {
+                Ok(v) => {
+                    let _ = r.try_set(Some(v));
+                }
+                Err(_) => set_param("chat", None),
+            }
+        });
+    });
+    let leave = move |_| {
+        let id = id.clone();
+        let name = r.with_untracked(|v| v.as_ref().and_then(|v| v["name"].as_str().map(str::to_string))).unwrap_or_default();
+        spawn_local(async move {
+            if !confirm(format!("Leave {name} out of Agentum?"), "Everything kept from this chat is deleted, and nothing new is kept. You can let them back in from Settings → Integrations.", "Leave out", true).await {
+                return;
+            }
+            match api_post::<Value>("/whatsapp/leave_out", &json!({"chat": id})).await {
+                Ok(_) => {
+                    toast("Left out.");
+                    set_param("chat", None);
+                }
+                Err(e) => toast_bad(e.message),
+            }
+        });
+    };
+    let body = move || {
+        let Some(v) = r.get() else { return view! { <div class="muted small">"Loading…"</div> }.into_any() };
+        let rc = v["recap"].clone();
+        let msgs = v["messages"].as_array().cloned().unwrap_or_default();
+        let reply = v["phone"].as_str().map(|p| format!("https://wa.me/{p}"));
+        view! {
+            <div class="wa-head">
+                <button class="icon-btn" title="Back to the recap" on:click=move |_| set_param("chat", None)><Icon name="chevron-left"/></button>
+                <h1 class="grow">{v["name"].as_str().unwrap_or("").to_string()}</h1>
+                {reply.map(|href| view! { <a class="btn small" href=href target="_blank" rel="noopener"><Icon name="send" size=13/>"Reply in WhatsApp"</a> })}
+                <button class="btn ghost small danger" on:click=leave.clone()>"Leave out"</button>
+            </div>
+            <section class="card wa-card">
+                {if rc.is_object() {
+                    view! {
+                        <p class="wa-say">{rc["week"].as_str().unwrap_or("").to_string()}</p>
+                        <div class="wa-cols">
+                            {(!strs(&rc["agreed"]).is_empty()).then(|| view! { <div><div class="wa-h">"Agreed"</div><ul class="wa-ul">{strs(&rc["agreed"]).into_iter().map(|x| view! { <li>{x}</li> }).collect_view()}</ul></div> })}
+                            {(!strs(&rc["open"]).is_empty()).then(|| view! { <div><div class="wa-h">"Still open"</div><ul class="wa-ul">{strs(&rc["open"]).into_iter().map(|x| view! { <li>{x}</li> }).collect_view()}</ul></div> })}
+                        </div>
+                        <div class="small subdue">"Written by your model from the latest messages"</div>
+                    }.into_any()
+                } else if v["writing"] == true {
+                    view! { <div class="small subdue">"Your model is reading this chat…"</div> }.into_any()
+                } else {
+                    view! { <div class="small subdue">"No recap: your model isn't set up."</div> }.into_any()
+                }}
+            </section>
+            <section class="wa-msgs">
+                {msgs.into_iter().map(|m| {
+                    let mine = m["from_me"] == true;
+                    view! {
+                        <div class=if mine { "wa-msg mine" } else { "wa-msg" }>
+                            <span class="wa-text">{m["text"].as_str().unwrap_or("").to_string()}</span>
+                            <small>{format!("{}{}", hhmm(m["ts"].as_i64().unwrap_or(0)), if m["voice"] == true { " · voice note" } else { "" })}</small>
+                        </div>
+                    }
+                }).collect_view()}
+            </section>
+        }
+        .into_any()
+    };
+    body
+}

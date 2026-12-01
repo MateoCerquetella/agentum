@@ -14,6 +14,7 @@ pub mod notes;
 pub mod settings;
 pub mod theme;
 pub mod today;
+pub mod whatsapp;
 
 /// Which pane a page is in (pages keep their own URL params; both panes share the URL).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +64,7 @@ pub const PAGES: &[PageDef] = &[
     PageDef { id: "notes", title: "Notes", icon: "notes", side: Some(Side::Life), view: notes::page, plugin: None },
     PageDef { id: "finance", title: "Finance", icon: "money", side: Some(Side::Life), view: finance::page, plugin: None },
     PageDef { id: "journal", title: "Journal", icon: "book", side: Some(Side::Life), view: journal::page, plugin: None },
+    PageDef { id: "whatsapp", title: "WhatsApp", icon: "send", side: Some(Side::Life), view: whatsapp::page, plugin: None },
     PageDef { id: "chat", title: "Secretary", icon: "lock", side: Some(Side::Life), view: chat::page, plugin: None },
     PageDef { id: "home", title: "Home", icon: "house", side: Some(Side::Life), view: home::page, plugin: None },
     PageDef { id: "code", title: "Code", icon: "bot", side: Some(Side::Work), view: crate::code::page, plugin: None },
@@ -72,7 +74,7 @@ pub const PAGES: &[PageDef] = &[
 
 /// The sidebar's default order of personal pages (Today opens from the Dashboard's brief; the
 /// Secretary has its own card).
-pub const NAV: &[&str] = &["dashboard", "mail", "calendar", "notes", "finance", "journal"];
+pub const NAV: &[&str] = &["dashboard", "mail", "calendar", "notes", "finance", "journal", "whatsapp"];
 
 pub fn def(id: &str) -> Option<PageDef> {
     PAGES.iter().copied().find(|p| p.id == id).or_else(|| crate::plugins::page(id))

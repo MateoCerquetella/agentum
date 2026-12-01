@@ -29,7 +29,7 @@ const AUTH = join(DIR, 'auth');
 const logger = P({ level: process.env.AGENTUM_WA_LOG ?? 'warn' });
 
 /** What the hub last said counts: {groups: 'dms'|'pick'|'all', picked: [jid], voice: bool}. */
-let config = { groups: 'dms', picked: [], voice: true };
+let config = { groups: 'dms', picked: [], voice: true, left_out: [] };
 /** idle (not linked, not pairing) | pairing | connecting | open */
 let state = 'idle';
 let sock = null;
@@ -38,6 +38,7 @@ let generation = 0;
 let retry = 0;
 
 const counts = (jid) => {
+	if (config.left_out?.includes(jid)) return false;
 	const k = chatKind(jid);
 	return k === 'dm' || (k === 'group' && (config.groups === 'all' || (config.groups === 'pick' && config.picked.includes(jid))));
 };
