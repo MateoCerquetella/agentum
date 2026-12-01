@@ -1,6 +1,6 @@
 //! HTTP routes under /api/mail (agent.py's endpoints, same shapes) plus the
 //! reader/composer routes and /api/summary.
-use super::{account, bulk, cache::{self, args}, changed, message, rules::{self, Action, COLD_MODES}, state, sync, views, writer};
+use super::{account, bulk, cache::{self, args}, changed, imap, message, rules::{self, Action, COLD_MODES}, state, sync, views, writer};
 use crate::{llm, state::App, util::*};
 use axum::{body::Body, extract::{DefaultBodyLimit, Multipart, Path, Query, State}, http::header, response::{IntoResponse, Response}, routing::{delete, get, post}, Json, Router};
 use serde_json::{json, Value};
@@ -16,6 +16,8 @@ pub fn routes() -> Router<App> {
         .route("/api/summary", get(summary))
         .route("/api/mail/accounts", get(accounts))
         .route("/api/mail/inbox", get(inbox))
+        .route("/api/mail/tags", get(tags))
+        .route("/api/mail/tag", post(tag))
         .route("/api/mail/counts", get(|State(app): State<App>| async move { R::Ok(Json(views::counts(&app).await?)) }))
         .route("/api/mail/new", get(new))
         .route("/api/mail/reply-zero", get(|State(app): State<App>, Query(p): Q| async move { R::Ok(Json(views::reply_zero(&app, qn(&p, "days", 30)).await?)) }))
@@ -56,7 +58,7 @@ async fn accounts(State(app): State<App>) -> R<Json<Value>> {
 
 async fn inbox(State(app): State<App>, Query(p): Q) -> R<Json<Value>> {
     let iq = views::InboxQuery {
-        category: q(&p, "category").into(), account: q(&p, "account").into(), q: q(&p, "q").into(),
+        category: q(&p, "category").into(), account: q(&p, "account").into(), q: q(&p, "q").into(), tag: q(&p, "tag").into(),
         limit: qn(&p, "limit", 100).clamp(1, 300) as usize, folder: match q(&p, "folder") { "" => "inbox".into(), f => f.into() }, unread: q(&p, "unread") == "1",
     };
     Ok(Json(json!({"messages": views::inbox(&app, &iq).await?})))
@@ -64,6 +66,69 @@ async fn inbox(State(app): State<App>, Query(p): Q) -> R<Json<Value>> {
 
 async fn new(State(app): State<App>, Query(p): Q) -> R<Json<Value>> {
     Ok(Json(json!({"messages": views::fresh(&app, qn(&p, "since", 0)).await?, "now": now_ts(), "last_run": sync::LAST_RUN.load(std::sync::atomic::Ordering::SeqCst)})))
+}
+
+async fn tag_list(app: &App) -> anyhow::Result<Value> {
+    let tags: Vec<Value> = cache::all_labels(app).await?.into_iter().map(|(name, count)| json!({"name": name, "count": count})).collect();
+    Ok(json!({"tags": tags}))
+}
+
+async fn tags(State(app): State<App>) -> R<Json<Value>> { Ok(Json(tag_list(&app).await?)) }
+
+/// Add or remove a tag on messages: the cache first (it works offline), the
+/// mail server after (Gmail labels, IMAP keywords), so the UI answers at once.
+async fn tag(State(app): State<App>, Json(d): Json<Value>) -> R<Json<Value>> {
+    let name = cache::clean_label(&s(&d, "tag")).ok_or_else(|| bad("tag missing"))?;
+    // Keep one spelling for a tag: typing "work" reuses the existing "Work".
+    let name = cache::all_labels(&app).await?.into_iter().find(|(n, _)| n.eq_ignore_ascii_case(&name)).map(|(n, _)| n).unwrap_or(name);
+    let on = d["on"].as_bool().unwrap_or(true);
+    let items = d["items"].as_array().cloned().unwrap_or_default();
+    let mut todo: Vec<(String, String, i64)> = vec![];
+    for it in items.iter().take(2000) {
+        let (aid, folder, uid) = (s(it, "account"), s(it, "folder"), it["uid"].as_i64().unwrap_or(0));
+        if aid.is_empty() || folder.is_empty() || uid == 0 { continue; }
+        cache::set_label(&app, &aid, &folder, uid, on, &name).await?;
+        todo.push((aid, folder, uid));
+    }
+    if todo.is_empty() { return Err(bad("no messages")); }
+    changed(&app);
+    let (app2, name2) = (app.clone(), name.clone());
+    tokio::spawn(async move { sync_tag(app2, todo, name2, on).await });
+    let mut v = tag_list(&app).await?;
+    v["ok"] = json!(true);
+    v["tag"] = json!(name);
+    v["on"] = json!(on);
+    Ok(Json(v))
+}
+
+/// Put the tag on the server too. A failure is only logged: the tag is already
+/// in the cache and stays useful here.
+async fn sync_tag(app: App, items: Vec<(String, String, i64)>, name: String, on: bool) {
+    let mut by_acct: Vec<(String, Vec<(String, i64)>)> = vec![];
+    for (aid, folder, uid) in items {
+        match by_acct.iter_mut().find(|(a, _)| *a == aid) {
+            Some((_, v)) => v.push((folder, uid)),
+            None => by_acct.push((aid, vec![(folder, uid)])),
+        }
+    }
+    for (aid, targets) in by_acct {
+        let Ok(a) = account::account(&app, &aid).await else { continue };
+        let mut s = match imap::connect(&app, &a).await {
+            Ok(s) => s,
+            Err(e) => { tracing::warn!("tag {name:?}: {e:#}"); continue; }
+        };
+        for (folder, uid) in targets {
+            if imap::select(&mut s, &folder).await.is_err() { continue; }
+            let q = if a.is_gmail() {
+                if on { imap::ensure_folder(&mut s, &name).await; format!("+X-GM-LABELS ({})", imap::q(&name)) }
+                else { format!("-X-GM-LABELS ({})", imap::q(&name)) }
+            } else {
+                format!("{}FLAGS ({})", if on { "+" } else { "-" }, rules::keyword(&name))
+            };
+            if let Err(e) = imap::uid_store(&mut s, &uid.to_string(), &q).await { tracing::warn!("tag {name:?} on the mail server: {e:#}"); }
+        }
+        imap::logout(s).await;
+    }
 }
 
 async fn senders(State(app): State<App>, Query(p): Q) -> R<Json<Value>> {
@@ -89,7 +154,7 @@ async fn set_aliases(State(app): State<App>, Json(d): Json<Value>) -> R<Json<Val
 }
 
 async fn cold(State(app): State<App>) -> R<Json<Value>> {
-    let iq = views::InboxQuery { category: "cold_email".into(), account: String::new(), q: String::new(), limit: 100, folder: "inbox".into(), unread: false };
+    let iq = views::InboxQuery { category: "cold_email".into(), account: String::new(), q: String::new(), tag: String::new(), limit: 100, folder: "inbox".into(), unread: false };
     Ok(Json(json!({"cold": state::get(&app).await.cold, "messages": views::inbox(&app, &iq).await?})))
 }
 async fn set_cold(State(app): State<App>, Json(d): Json<Value>) -> R<Json<Value>> {

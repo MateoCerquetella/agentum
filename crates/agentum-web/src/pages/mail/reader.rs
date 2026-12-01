@@ -1,12 +1,48 @@
 //! Mail › the open email: actions, meta, attachments and the body in a sandboxed frame (no
 //! scripts, no same-origin); pictures show, image attachments as thumbnails.
 use super::lib::*;
-use super::{use_mail, Reading};
+use super::{shared, use_mail, Reading};
 use crate::pages::Pane;
 use agentum_ui::nav::Where;
 use agentum_ui::prelude::*;
 
 const PICS: [&str; 10] = ["image/png", "image/jpeg", "image/jpg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/heic", "image/heif", "image/pjpeg"];
+
+/// The tags on the open email: chips to remove, and a picker that stays open so
+/// several tags can be added in a row.
+#[component]
+fn TagBar(labels: RwSignal<Vec<String>>, items: Signal<Vec<PickItem>>, on_toggle: Callback<(String, bool)>, new_tag: RwSignal<String>, on_add: Callback<()>) -> impl IntoView {
+    let pick = Callback::new(move |name: String| {
+        let has = labels.with_untracked(|l| l.iter().any(|x| x.eq_ignore_ascii_case(&name)));
+        on_toggle.run((name, !has));
+    });
+    view! {
+        <div class="ml-tags">
+            {move || labels.get().into_iter().map(|l| {
+                let l2 = l.clone();
+                view! {
+                    <span class="ml-tag" title=format!("Tag: {l}")>
+                        <Icon name="tag" size=11/>
+                        <span class="truncate">{l.clone()}</span>
+                        <button type="button" class="ml-tag-x" title="Remove tag" on:click=move |e| { e.stop_propagation(); on_toggle.run((l2.clone(), false)); }><Icon name="x" size=10/></button>
+                    </span>
+                }
+            }).collect_view()}
+            <Picker items=items on_pick=pick search=true class="pk-quiet ml-tag-pick" title="Tags on this email" placeholder="Find or add a tag"
+                footer=ViewFn::from(move || view! {
+                    <input class="pk-search" placeholder="New tag, then ⏎" prop:value=new_tag
+                        on:input=move |e| new_tag.set(event_target_value(&e))
+                        on:keydown=move |e| {
+                            // Typing a new tag shouldn't move the picker's own selection.
+                            e.stop_propagation();
+                            if e.key() == "Enter" { e.prevent_default(); on_add.run(()); }
+                        }/>
+                })>
+                <Icon name="tag" size=12/><span>"Tag"</span>
+            </Picker>
+        </div>
+    }
+}
 
 #[component]
 pub fn Reader(r: Reading, on_close: Callback<()>) -> impl IntoView {
@@ -19,6 +55,49 @@ pub fn Reader(r: Reading, on_close: Callback<()>) -> impl IntoView {
     let item = r.item.clone();
     let set = r.set;
     let then = r.then;
+
+    // Tags: chips on the open email and a picker of every tag, with a new one at the end.
+    // Labels live in their own signal so tagging doesn't rebuild the reader (and close the picker).
+    let sh = shared();
+    let labels = RwSignal::new(Vec::<String>::new());
+    let toggle_tag = {
+        let it = item.clone();
+        Callback::new(move |(name, on): (String, bool)| {
+            let it = it.clone();
+            let name2 = name.clone();
+            spawn_local(async move {
+                match post_tag(&[it.clone()], &name2, on).await {
+                    Ok(done) => {
+                        sh.tags.set(done.tags);
+                        labels.update(|ls| {
+                            ls.retain(|l| !l.eq_ignore_ascii_case(&done.name));
+                            if on { ls.push(done.name.clone()); }
+                        });
+                        set.update(|ms| {
+                            if let Some(ms) = ms { apply_tag(ms, &[it], &done.name, on) }
+                        });
+                    }
+                    Err(e) => toast_bad(e),
+                }
+            });
+        })
+    };
+    let tag_items = Signal::derive(move || {
+        let cur = labels.get();
+        sh.tags.get().into_iter().map(|t| PickItem {
+            on: cur.iter().any(|l| l.eq_ignore_ascii_case(&t.name)),
+            sub: format!("{} mail{}", t.count, if t.count == 1 { "" } else { "s" }),
+            id: t.name.clone(), label: t.name, icon: "tag", group: String::new(), disabled: false, keep_open: true,
+        }).collect()
+    });
+    let new_tag = RwSignal::new(String::new());
+    let add_tag = Callback::new(move |_: ()| {
+        let name = new_tag.get_untracked().trim().to_string();
+        if !name.is_empty() {
+            toggle_tag.run((name, true));
+            new_tag.set(String::new());
+        }
+    });
 
     // Opening it reads it: the dot goes now; the server marks it read after answering.
     {
@@ -39,6 +118,7 @@ pub fn Reader(r: Reading, on_close: Callback<()>) -> impl IntoView {
             match api_get::<Value>(&url).await {
                 Ok(v) => {
                     let full = Full::of(&v, &item);
+                    labels.set(full.labels.clone());
                     let _ = m.try_set(Some(full.clone()));
                     c.refresh_counts();
                     if let Some(t) = then {
@@ -55,6 +135,7 @@ pub fn Reader(r: Reading, on_close: Callback<()>) -> impl IntoView {
     }
 
     let thread = r.thread.clone().unwrap_or_else(|| Thread { key: item.key(), m: Msg { account: item.account.clone(), folder: item.folder.clone(), uid: item.uid, ..Default::default() }, all: vec![Msg { account: item.account.clone(), folder: item.folder.clone(), uid: item.uid, ..Default::default() }] });
+    let ai_cat = (!thread.m.category.is_empty()).then(|| thread.m.category.clone());
     let side = c.side;
     let act = {
         let item = item.clone();
@@ -179,6 +260,11 @@ pub fn Reader(r: Reading, on_close: Callback<()>) -> impl IntoView {
                             {acct.map(|a| view! { <span class="ml-acct" style=format!("--acct:{color}")>{a.name}</span> })}
                             {format!(" To: {}{}", full.to, if full.cc.is_empty() { String::new() } else { format!(" · Cc: {}", full.cc) })}
                         </div>
+                        {ai_cat.as_ref().map(|c| {
+                            let k = label(c).map(|(_, k)| k.to_string()).unwrap_or_else(|| "per".into());
+                            view! { <div><span class=format!("ml-ai-lab l-{k}") title="Label from Agentum's mail sorting"><Icon name="sparkle" size=11/>{cat(c)}</span></div> }
+                        })}
+                        <TagBar labels=labels items=tag_items on_toggle=toggle_tag new_tag=new_tag on_add=add_tag/>
                     </div>
                     {(!atts.is_empty()).then(|| view! {
                         <div class="ml-atts">

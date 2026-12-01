@@ -15,7 +15,7 @@ pub fn quiet(app: &App) -> Vec<String> {
 }
 fn placeholders(from: usize, n: usize) -> String { (from..from + n).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",") }
 
-pub struct InboxQuery { pub category: String, pub account: String, pub q: String, pub limit: usize, pub folder: String, pub unread: bool }
+pub struct InboxQuery { pub category: String, pub account: String, pub q: String, pub tag: String, pub limit: usize, pub folder: String, pub unread: bool }
 
 /// A list across every usable account (folder by role; a missing role skips that account).
 pub async fn inbox(app: &App, iq: &InboxQuery) -> anyhow::Result<Vec<Value>> {
@@ -27,6 +27,13 @@ pub async fn inbox(app: &App, iq: &InboxQuery) -> anyhow::Result<Vec<Value>> {
         let mut a2: Vec<Sql> = args(&[&a.id, &folder]);
         if iq.unread { sql += " AND flags NOT LIKE '%Seen%'"; }
         if !iq.category.is_empty() { a2.push(iq.category.clone().into()); sql += &format!(" AND category=?{}", a2.len()); }
+        if !iq.tag.is_empty() {
+            // A tag is one token, quoted in the cache when it has a space.
+            let t = iq.tag.to_lowercase();
+            a2.push(format!(" {} ", t).into());
+            a2.push(format!(" \"{}\" ", t).into());
+            sql += &format!(" AND (instr(' ' || lower(labels) || ' ', ?{}) > 0 OR instr(' ' || lower(labels) || ' ', ?{}) > 0)", a2.len() - 1, a2.len());
+        }
         if !iq.q.is_empty() {
             a2.push(format!("%{}%", iq.q).into());
             let n = a2.len();
