@@ -24,7 +24,7 @@ app="$scratch/Agentum Floatnote.app"
 ditto "$mount/Agentum Floatnote.app" "$app"
 info="$app/Contents/Info.plist"
 binary="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$info")"
-lipo -verify_arch "$(uname -m)" "$binary"
+lipo "$binary" -verify_arch "$(uname -m)"
 python3 - "$info" <<'PY'
 import plistlib
 import sys
@@ -43,7 +43,7 @@ for _ in $(seq 1 20); do
   if ! kill -0 "$pid" 2>/dev/null; then
     break
   fi
-  if [[ -f "$state" ]] && [[ "$(plutil -extract current raw -o - "$state" 2>/dev/null)" == ci-smoke ]]; then
+  if [[ -f "$state" ]] && jq -e '.current == "ci-smoke"' "$state" >/dev/null 2>&1; then
     printf 'The packaged WKWebView opened the offline Markdown fixture on %s.\n' "$(uname -m)"
     exit 0
   fi
