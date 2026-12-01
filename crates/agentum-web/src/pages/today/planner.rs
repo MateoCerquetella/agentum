@@ -501,6 +501,10 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
     let wa_review = RwSignal::new(0usize);
     let wa_calls = RwSignal::new(Vec::<Value>::new());
     let load_wa = move || {
+        // WhatsApp turned off on the Plugins page: nothing from it here.
+        if crate::plugins::app_off("whatsapp") {
+            return;
+        }
         spawn_local(async move {
             if let Ok(v) = api_get::<Vec<Value>>("/whatsapp/waiting").await {
                 let _ = wa.try_set(v);

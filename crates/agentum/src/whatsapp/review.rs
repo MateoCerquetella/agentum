@@ -280,6 +280,9 @@ pub async fn open_items(app: &App, chat: Option<String>) -> anyhow::Result<Vec<V
 
 /// Your open promises due today or earlier (for Today and the Secretary).
 pub async fn promises_due(app: &App) -> Vec<Value> {
+    if !crate::plugins::app_on(app, "whatsapp").await {
+        return vec![];
+    }
     let today = local(app, now_ts()).date_naive().to_string();
     open_items(app, None).await.unwrap_or_default().into_iter().filter(|i| i["kind"] == "promise" && i["date"].as_str().is_some_and(|d| d <= today.as_str())).collect()
 }
