@@ -13,6 +13,19 @@ RUSTFLAGS="${RUSTFLAGS:-} --cfg erase_components" cargo build -p agentum-web --t
 rm -rf "$DIST" && mkdir -p "$DIST/assets"
 wasm-bindgen --target web --no-typescript --out-dir "$DIST/tmp" --out-name agentum "$TARGET_DIR/wasm32-unknown-unknown/wasm/agentum-web.wasm"
 wasm-opt -Oz --enable-reference-types --strip-debug --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals -o "$DIST/tmp/agentum_bg.opt.wasm" "$DIST/tmp/agentum_bg.wasm"
+# Check the same table operation the generated JS performs during startup.
+AGENTUM_WASM_BUILD_DIR="$DIST/tmp" bun -e '
+for (const name of ["agentum_bg.wasm", "agentum_bg.opt.wasm"]) {
+  const bytes = await Bun.file(process.env.AGENTUM_WASM_BUILD_DIR + "/" + name).arrayBuffer();
+  const module = new WebAssembly.Module(bytes);
+  const imports = {};
+  for (const { module: namespace, name } of WebAssembly.Module.imports(module)) {
+    (imports[namespace] ??= {})[name] = () => {};
+  }
+  const { exports } = new WebAssembly.Instance(module, imports);
+  console.log("Checking browser externref table in " + name);
+  exports.__wbindgen_externrefs.set(0, undefined);
+}'
 hash() { sha256sum "$1" | cut -c1-10; }
 WASM=agentum-$(hash "$DIST/tmp/agentum_bg.opt.wasm").wasm
 mv "$DIST/tmp/agentum_bg.opt.wasm" "$DIST/assets/$WASM"

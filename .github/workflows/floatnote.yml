@@ -130,7 +130,12 @@ jobs:
       - name: Build the quick-panel web assets
         run: |
           sudo apt-get update
-          sudo apt-get install -y binaryen brotli
+          sudo apt-get install -y brotli
+          curl -fsSL https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz -o "$RUNNER_TEMP/binaryen.tar.gz"
+          echo "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  $RUNNER_TEMP/binaryen.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/binaryen.tar.gz" -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/binaryen-version_133/bin:$PATH"
+          wasm-opt --version
           ./scripts/build-web.sh
       - name: Build the isolated test hub
         run: |
