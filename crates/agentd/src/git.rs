@@ -295,11 +295,21 @@ pub async fn handle(req: GitReq, worktrees: &Path) -> anyhow::Result<Value> {
             if exists {
                 git_ok(&repo, &["worktree", "add", &p, &branch], 300).await?;
             } else {
-                let base = base.unwrap_or_else(|| "HEAD".into());
+                // With no base, a new thread starts from the remote's newest default branch
+                // (origin/main), not from whatever the main checkout has: that may be days old.
+                let base = match base {
+                    Some(b) => b,
+                    None => {
+                        let _ = git(&repo, &["fetch", "--quiet", "origin"], 120).await;
+                        let remote = git(&repo, &["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"], 10).await.map(|o| o.ok).unwrap_or(false);
+                        if remote { "origin/HEAD".into() } else { "HEAD".into() }
+                    }
+                };
                 if base.starts_with('-') {
                     bail!("bad base {base}");
                 }
-                git_ok(&repo, &["worktree", "add", "-b", &branch, &p, &base], 300).await?;
+                // --no-track: the thread's branch doesn't push to main.
+                git_ok(&repo, &["worktree", "add", "--no-track", "-b", &branch, &p, &base], 300).await?;
             }
             Ok(json!({"path": p, "branch": branch}))
         }
