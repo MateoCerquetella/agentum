@@ -12,7 +12,7 @@ TARGET_DIR=${CARGO_TARGET_DIR:-target}
 RUSTFLAGS="${RUSTFLAGS:-} --cfg erase_components" cargo build -p agentum-web --target wasm32-unknown-unknown --profile wasm
 rm -rf "$DIST" && mkdir -p "$DIST/assets"
 wasm-bindgen --target web --no-typescript --out-dir "$DIST/tmp" --out-name agentum "$TARGET_DIR/wasm32-unknown-unknown/wasm/agentum-web.wasm"
-wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals -o "$DIST/tmp/agentum_bg.opt.wasm" "$DIST/tmp/agentum_bg.wasm"
+wasm-opt -Oz --enable-reference-types --strip-debug --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals -o "$DIST/tmp/agentum_bg.opt.wasm" "$DIST/tmp/agentum_bg.wasm"
 hash() { sha256sum "$1" | cut -c1-10; }
 WASM=agentum-$(hash "$DIST/tmp/agentum_bg.opt.wasm").wasm
 mv "$DIST/tmp/agentum_bg.opt.wasm" "$DIST/assets/$WASM"

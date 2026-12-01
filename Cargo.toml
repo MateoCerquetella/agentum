@@ -41,4 +41,6 @@ panic = "abort"
 # The web app: smallest wasm (scripts/build-web.sh builds with --profile wasm).
 [profile.wasm]
 inherits = "release"
+# wasm-bindgen must read the linker's target_features section before optimization.
+strip = false
 opt-level = "z"
