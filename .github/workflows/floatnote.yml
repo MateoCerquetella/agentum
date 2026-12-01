@@ -73,6 +73,9 @@ jobs:
       - name: Build Floatnote installer
         working-directory: apps/floatnote
         run: bunx --package @tauri-apps/cli@2.13.0 tauri build --ci --bundles "${{ matrix.bundle }}" -- --locked
+      - name: Verify the packaged macOS app opens an offline note
+        if: runner.os == 'macOS'
+        run: apps/floatnote/packaging/macos/smoke.sh target/release/bundle/dmg/*.dmg
       - name: Include the Linux shortcut launcher
         if: runner.os == 'Linux'
         run: install -Dm755 apps/floatnote/packaging/linux/agentum-floatnote-toggle target/release/bundle/appimage/agentum-floatnote-toggle
