@@ -1,56 +1,42 @@
-//! The Plugins page (`/plugins`), by group: Agentum's own apps, then the plugins; each one on or off (`PUT /api/plugins/<id> {enabled}`), its plain settings
-//! from its manifest (`{settings: {key: value}}`), and the settings view a plugin draws itself.
+//! The Plugins page (`/plugins`): Agentum's own apps and the plugins, installed or not
+//! (`PUT /api/plugins/<id> {enabled}`), with each one's settings from its manifest
+//! (`{settings: {key: value}}`) and the settings view a plugin draws itself.
 use agentum_plugin::{Group, Manifest, SettingDef, SettingKind};
 use agentum_ui::prelude::*;
 use std::collections::BTreeMap;
 
-const GROUPS: [(Group, &str, &str); 5] = [
-    (Group::Apps, "Apps", "Agentum's own apps. Turn one off to remove it from the sidebar and stop its sync; its data stays for when you turn it on again."),
-    (Group::Code, "Code", "Git, pull requests, files, the editor, history, terminals."),
-    (Group::Thread, "Around a thread", "Hover cards, timestamps, drafts, nudges, side chats."),
-    (Group::Usage, "Usage & limits", "Usage, context, limits, notifications."),
-    (Group::Looks, "Looks", "Themes, the aura, generative UI, the browser."),
+const GROUPS: [(Group, &str); 5] = [
+    (Group::Apps, "Apps"),
+    (Group::Code, "Agents"),
+    (Group::Thread, "Around a thread"),
+    (Group::Usage, "Usage & limits"),
+    (Group::Looks, "Looks"),
 ];
 
+fn group_label(g: Group) -> &'static str {
+    GROUPS.iter().find(|x| x.0 == g).map(|x| x.1).unwrap_or("")
+}
+
+/// Every app and plugin, like BB's: Browse (everything) and Installed, a search and a category, a grid
+/// of cards with + to install or ✓ to remove, and a card's details (its settings) beside the grid.
 #[component]
 pub fn Plugins() -> impl IntoView {
     // id → {enabled, settings} as the hub has them.
     let data = RwSignal::new(None::<BTreeMap<String, Value>>);
-    let load = move || {
-        spawn_local(async move {
-            match api_get::<Vec<Value>>("/plugins").await {
-                Ok(v) => data.set(Some(v.into_iter().filter_map(|p| Some((p["id"].as_str()?.to_string(), p))).collect())),
-                Err(e) => toast_bad(e.message),
-            }
-        })
-    };
-    load();
-    let mut sections: Vec<(&'static Manifest, Option<AnyView>)> = crate::plugins::settings_sections();
-    let mut by_group: Vec<(Group, &str, &str, Vec<(&'static Manifest, Option<AnyView>)>)> = GROUPS.iter().map(|(g, t, n)| (*g, *t, *n, vec![])).collect();
-    for s in sections.drain(..) {
-        if let Some(g) = by_group.iter_mut().find(|g| g.0 == s.0.group) {
-            g.3.push(s);
+    spawn_local(async move {
+        match api_get::<Vec<Value>>("/plugins").await {
+            Ok(v) => data.set(Some(v.into_iter().filter_map(|p| Some((p["id"].as_str()?.to_string(), p))).collect())),
+            Err(e) => toast_bad(e.message),
         }
-    }
-    view! {
-        <div class="col ag-plugins" style="gap:22px">
-            <Show when=move || data.with(|d| d.is_none())><div class="muted small">"Loading…"</div></Show>
-            {by_group.into_iter().filter(|g| !g.3.is_empty()).map(|(_, title, note, list)| view! {
-                <section class="ag-plugin-group">
-                    <h3>{title}</h3>
-                    <p class="small subdue">{note}</p>
-                    {list.into_iter().map(|(m, own)| view! { <PluginCard m=m own=own data=data/> }).collect_view()}
-                </section>
-            }).collect_view()}
-        </div>
-    }
-}
-
-#[component]
-fn PluginCard(m: &'static Manifest, own: Option<AnyView>, data: RwSignal<Option<BTreeMap<String, Value>>>) -> impl IntoView {
-    let id = m.id;
-    let enabled = move || data.with(|d| d.as_ref().and_then(|d| d.get(id)).map(|p| p["enabled"] == true).unwrap_or(m.default_on));
-    let toggle = move |on: bool| {
+    });
+    let all: Vec<&'static Manifest> = crate::plugins::manifests();
+    let installed_tab = RwSignal::new(false);
+    let q = RwSignal::new(String::new());
+    let cat = RwSignal::new(None::<Group>);
+    let open = RwSignal::new(None::<&'static Manifest>);
+    let enabled = move |m: &'static Manifest| data.with(|d| d.as_ref().and_then(|d| d.get(m.id)).map(|p| p["enabled"] == true).unwrap_or(m.default_on));
+    let set_on = move |m: &'static Manifest, on: bool| {
+        let id = m.id;
         data.update(|d| {
             if let Some(p) = d.as_mut().and_then(|d| d.get_mut(id)) {
                 p["enabled"] = json!(on);
@@ -64,29 +50,141 @@ fn PluginCard(m: &'static Manifest, own: Option<AnyView>, data: RwSignal<Option<
         });
         spawn_local(async move {
             match api_put::<Value>(&format!("/plugins/{id}"), &json!({"enabled": on})).await {
-                Ok(_) => toast(format!("{} is {}.", m.name, if on { "on" } else { "off" })),
+                Ok(_) => toast(format!("{} {}.", m.name, if on { "installed" } else { "removed" })),
                 Err(e) => toast_bad(e.message),
             }
         });
     };
-    let has_body = !m.settings.is_empty() || own.is_some();
-    view! {
-        <div class=move || if enabled() { "ag-plugin on" } else { "ag-plugin" }>
-            <div class="row ag-plugin-head">
-                <Icon name=m.icon size=16 class="muted"/>
-                <div class="grow col" style="gap:1px;min-width:0">
-                    <span class="hi">{m.name}</span>
-                    <span class="small muted">{m.description}</span>
+    // + installs at once; ✓ asks first (the data stays either way).
+    let act = move |m: &'static Manifest| {
+        if !enabled(m) {
+            return set_on(m, true);
+        }
+        spawn_local(async move {
+            let body = if m.group == Group::Apps { "It leaves the sidebar and stops syncing. Its data stays for when you install it again." } else { "Its settings stay for when you install it again." };
+            if agentum_ui::ui::confirm(format!("Remove {}?", m.name), body, "Remove", true).await {
+                set_on(m, false);
+            }
+        });
+    };
+    let shown = move |m: &'static Manifest| {
+        let needle = q.get().trim().to_lowercase();
+        (!installed_tab.get() || enabled(m))
+            && cat.get().is_none_or(|g| g == m.group)
+            && (needle.is_empty() || format!("{} {} {}", m.name, m.description, group_label(m.group)).to_lowercase().contains(&needle))
+    };
+    let all2 = all.clone();
+    let count = move || all2.iter().filter(|m| enabled(m)).count();
+    let card = move |m: &'static Manifest| {
+        let on = move || enabled(m);
+        view! {
+            <div class=move || if on() { "pl-card on" } else { "pl-card" } role="button" tabindex="0"
+                aria-label=format!("{} details", m.name) on:click=move |_| open.set(Some(m))
+                on:keydown=move |e| if e.key() == "Enter" { open.set(Some(m)) }>
+                <div class="pl-card-head">
+                    <span class="pl-ico"><Icon name=m.icon size=18/></span>
+                    <span class="pl-name">{m.name}</span>
+                    <button type="button" class=move || if on() { "pl-act done" } else { "pl-act" }
+                        title=move || if on() { format!("Installed: remove {}", m.name) } else { format!("Install {}", m.name) }
+                        aria-label=move || if on() { format!("Remove {}", m.name) } else { format!("Install {}", m.name) }
+                        on:click=move |e| { e.stop_propagation(); act(m) }>
+                        <Icon name=Signal::derive(move || if on() { "check".to_string() } else { "plus".to_string() }) size=15/>
+                    </button>
                 </div>
-                <label class="ag-switch" title=move || if enabled() { "On: click to turn off" } else { "Off: click to turn on" }>
-                    <input type="checkbox" role="switch" aria-label=format!("{} on", m.name) prop:checked=enabled on:change=move |e| toggle(event_target_checked(&e))/>
-                    <span/>
-                </label>
+                <div class="pl-desc">{m.description}</div>
+                <div class="pl-meta">{group_label(m.group)}" · Built in"</div>
             </div>
-            <div class="ag-plugin-body" style=move || if enabled() && has_body { "" } else { "display:none" }>
-                {m.settings.iter().map(|s| view! { <SettingRow plugin=id def=s data=data/> }).collect_view()}
-                {own.map(|v| view! { <div class="ag-plugin-own">{v}</div> })}
+        }
+    };
+    let all3 = all.clone();
+    view! {
+        <div class="pl-page">
+            <div class="pl-top">
+                <div class="pl-tabs" role="tablist">
+                    <button type="button" role="tab" aria-selected=move || (!installed_tab.get()).to_string() on:click=move |_| installed_tab.set(false)>"Browse"</button>
+                    <button type="button" role="tab" aria-selected=move || installed_tab.get().to_string() on:click=move |_| installed_tab.set(true)>
+                        "Installed"<span class="pl-count">{count}</span>
+                    </button>
+                </div>
+                <div class="pl-tools">
+                    <label class="pl-search">
+                        <Icon name="search" size=14/>
+                        <input type="search" placeholder="Search plugins" prop:value=q on:input=move |e| q.set(event_target_value(&e))/>
+                    </label>
+                    <select class="pl-cat" aria-label="Category" on:change=move |e| { let v = event_target_value(&e); cat.set(GROUPS.iter().find(|g| g.1 == v).map(|g| g.0)) }>
+                        <option value="">"All categories"</option>
+                        {GROUPS.iter().map(|(_, l)| view! { <option value=*l>{*l}</option> }).collect_view()}
+                    </select>
+                </div>
             </div>
+            <Show when=move || data.with(|d| d.is_none())><div class="muted small">"Loading…"</div></Show>
+            {move || {
+                let mut any = false;
+                let sections = GROUPS.iter().filter_map(|(g, label)| {
+                    let list: Vec<&'static Manifest> = all3.iter().copied().filter(|m| m.group == *g && shown(m)).collect();
+                    // Agents (the coding side) is always there: it heads Apps, without a button.
+                    let agents = *g == Group::Apps && cat.get().is_none_or(|c| c == Group::Apps) && { let n = q.get().trim().to_lowercase(); n.is_empty() || "agents coding agents on your machines".contains(&n) };
+                    if list.is_empty() && !agents {
+                        return None;
+                    }
+                    any = true;
+                    Some(view! {
+                        <section class="pl-group">
+                            <h3>{*label}</h3>
+                            <div class="pl-grid">
+                                {agents.then(|| view! {
+                                    <div class="pl-card on fixed">
+                                        <div class="pl-card-head">
+                                            <span class="pl-ico"><Icon name="bot" size=18/></span>
+                                            <span class="pl-name">"Agents"</span>
+                                            <span class="pl-act done fixed" title="Always installed"><Icon name="lock" size=13/></span>
+                                        </div>
+                                        <div class="pl-desc">"Coding agents on your machines: threads, the board and their tools."</div>
+                                        <div class="pl-meta">"Apps · Built in"</div>
+                                    </div>
+                                })}
+                                {list.into_iter().map(card).collect_view()}
+                            </div>
+                        </section>
+                    })
+                }).collect_view();
+                view! {
+                    {sections}
+                    {(!any).then(|| view! { <div class="pl-empty">{move || if installed_tab.get() && q.get().is_empty() { "Nothing installed in this category." } else { "No plugins match." }}</div> })}
+                }
+            }}
+            {move || open.get().map(|m| {
+                let on = move || enabled(m);
+                let own = crate::plugins::settings_view(m.id);
+                let has_body = !m.settings.is_empty() || own.is_some();
+                view! {
+                    <div class="pl-scrim" on:click=move |_| open.set(None)/>
+                    <aside class="pl-detail" role="dialog" aria-label=m.name>
+                        <div class="pl-detail-head">
+                            <span class="pl-ico big"><Icon name=m.icon size=24/></span>
+                            <div class="grow col" style="gap:2px;min-width:0">
+                                <span class="pl-detail-name">{m.name}</span>
+                                <span class="small subdue">{group_label(m.group)}" · Built in"</span>
+                            </div>
+                            <button type="button" class="icon-btn" aria-label="Close" on:click=move |_| open.set(None)><Icon name="x" size=16/></button>
+                        </div>
+                        <p class="pl-detail-desc">{m.description}</p>
+                        <button type="button" class=move || if on() { "btn" } else { "btn primary" } on:click=move |_| act(m)>
+                            {move || if on() { "Remove" } else { "Install" }}
+                        </button>
+                        // Hidden, not dropped, while it isn't installed: the plugin's own view is built once.
+                        {has_body.then(|| view! {
+                            <div class="pl-settings" style=move || if on() { "" } else { "display:none" }>
+                                {m.settings.iter().map(|s| view! { <SettingRow plugin=m.id def=s data=data/> }).collect_view()}
+                                {own.map(|v| view! { <div class="ag-plugin-own">{v}</div> })}
+                            </div>
+                        })}
+                        <Show when=move || !on() && !m.settings.is_empty()>
+                            <p class="small subdue">"Install it to set it up."</p>
+                        </Show>
+                    </aside>
+                }
+            })}
         </div>
     }
 }

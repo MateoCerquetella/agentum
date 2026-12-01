@@ -66,6 +66,27 @@ pub async fn app_on(app: &App, id: &str) -> bool {
     }
 }
 
+/// What was on by default before new installs started with the Dashboard only: Agentum's own apps
+/// and Floatnote.
+const ON_BEFORE: &[&str] = &["dashboard", "today", "mail", "calendar", "notes", "finance", "journal", "home", "whatsapp", "meetings", "floatnote"];
+
+/// Once: on a hub that was already in use (it has an account), keep what was on by default on, so
+/// the new defaults only change new installs.
+pub async fn keep_existing_on(app: &App) {
+    if kv_get(app, "_host", "defaults_v2").await.is_some() {
+        return;
+    }
+    let used = app.db.call(|c| c.query_row("SELECT count(*) FROM users", [], |r| r.get::<_, i64>(0))).await.unwrap_or(0) > 0;
+    if used {
+        for id in ON_BEFORE {
+            if kv_get(app, id, "_enabled").await.is_none() {
+                kv_set(app, id, "_enabled", &json!(true)).await;
+            }
+        }
+    }
+    kv_set(app, "_host", "defaults_v2", &json!({"kept_on": used})).await;
+}
+
 /// The apps of Agentum's own that are off.
 pub async fn apps_off(app: &App) -> Vec<&'static str> {
     let mut off = vec![];

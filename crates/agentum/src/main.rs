@@ -86,6 +86,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
 
     settings::load(&app).await?;
     code::start(&app).await?;
+    plugins::keep_existing_on(&app).await;
     plugins::start(&app);
 
     // The background jobs start one after another, not all at once: a small hub (a Raspberry Pi) has reset

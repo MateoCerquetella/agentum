@@ -40,7 +40,7 @@ pub fn all() -> &'static [&'static dyn WebPlugin] {
 thread_local! {
     /// Plugin ids turned off (from /api/plugins).
     // Until /api/plugins answers, the plugins that are off by default are off.
-    static OFF: RwSignal<Vec<String>> = agentum_ui::global(ALL.iter().filter(|p| !p.manifest().default_on).map(|p| p.manifest().id.to_string()).collect());
+    static OFF: RwSignal<Vec<String>> = agentum_ui::global(agentum_plugin::APPS.iter().chain(ALL.iter().map(|p| p.manifest())).filter(|m| !m.default_on).map(|m| m.id.to_string()).collect());
     static LOADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub fn off() -> RwSignal<Vec<String>> {
@@ -102,8 +102,13 @@ pub fn themes() -> Vec<(&'static str, &'static str, &'static str)> {
     let off = OFF.with(|o| *o);
     all().iter().filter(|p| off.with_untracked(|o| !o.iter().any(|x| x == p.manifest().id))).flat_map(|p| p.themes().iter().copied()).collect()
 }
-pub fn settings_sections() -> Vec<(&'static agentum_plugin::Manifest, Option<AnyView>)> {
-    agentum_plugin::APPS.iter().map(|m| (m, None)).chain(all().iter().map(|p| (p.manifest(), p.settings()))).collect()
+/// Agentum's own apps, then every plugin.
+pub fn manifests() -> Vec<&'static agentum_plugin::Manifest> {
+    agentum_plugin::APPS.iter().chain(all().iter().map(|p| p.manifest())).collect()
+}
+/// The settings view a plugin draws itself, if it has one.
+pub fn settings_view(id: &str) -> Option<AnyView> {
+    all().iter().find(|p| p.manifest().id == id).and_then(|p| p.settings())
 }
 /// Is this page one of Agentum's own apps that is turned off (live)?
 pub fn app_off(page: &str) -> bool {

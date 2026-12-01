@@ -5,8 +5,8 @@ pub static MANIFEST: Manifest = Manifest {
     name: "Floatnote",
     description: "Open your synced Markdown notes in the Floatnote quick panel.",
     icon: "notes",
-    group: Group::Looks,
-    default_on: true,
+    group: Group::Apps,
+    default_on: false,
     settings: &[SettingDef {
         key: "appearance",
         label: "Appearance",
