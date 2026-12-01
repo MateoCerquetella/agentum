@@ -7,8 +7,21 @@ connect again.
 
 ## Install the desktop app
 
-Download the matching artifact from a successful **Floatnote** GitHub Actions run.
-The builds for macOS, Linux, and Arch each appear as separate downloads.
+On a Mac or an x86_64 Linux machine, paste this in a terminal (fish works too). It picks
+the right build, checks it against `SHA256SUMS`, installs it and starts it. Run it again to update:
+
+```sh
+curl -fsSL https://github.com/MateoCerquetella/agentum/releases/download/floatnote-latest/install.sh | sh
+```
+
+The same command and the direct downloads are under **Plugins → Floatnote** in Agentum. Every
+Floatnote change on main republishes the
+[floatnote-latest](https://github.com/MateoCerquetella/agentum/releases/tag/floatnote-latest) downloads:
+`Agentum-Floatnote-macos-arm64.dmg`, `Agentum-Floatnote-macos-x86_64.dmg`,
+`Agentum-Floatnote-linux-x86_64.AppImage`, `agentum-floatnote-x86_64.pkg.tar.zst`, `agentum-floatnote-toggle`
+and `install.sh`. On Linux, the script installs into `~/.local/bin` and adds a desktop entry, with no sudo.
+
+To install by hand:
 
 - **macOS.** Open the DMG and drag **Agentum Floatnote** into Applications.
   The Intel and Apple Silicon downloads are separate. Homebrew users can

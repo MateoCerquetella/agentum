@@ -7,6 +7,15 @@ on:
         description: Build a disposable hub with the Floatnote quick panel for acceptance testing
         type: boolean
         default: false
+  # On main, the downloads are published too (the publish job).
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/floatnote.yml'
+      - 'apps/floatnote/**'
+      - 'plugins/floatnote/**'
+      - 'crates/floatnote-core/**'
+      - 'Cargo.lock'
   pull_request:
     paths:
       - '.github/workflows/floatnote.yml'
@@ -112,6 +121,47 @@ jobs:
           name: floatnote-arch-x86_64
           path: build/aur/*.pkg.tar.zst
           if-no-files-found: error
+
+  publish:
+    # Each Floatnote change on main replaces the downloads of the floatnote-latest release under fixed
+    # names, so Agentum's links and install.sh always get the newest build. Not the repo's "Latest".
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.handoff_fixture) }}
+    needs: [bundle, aur]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: floatnote-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: build
+      - name: Publish the downloads to floatnote-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir out
+          cp build/floatnote-macos-arm64/*.dmg out/Agentum-Floatnote-macos-arm64.dmg
+          cp build/floatnote-macos-x86_64/*.dmg out/Agentum-Floatnote-macos-x86_64.dmg
+          cp build/floatnote-linux-x86_64/*.AppImage out/Agentum-Floatnote-linux-x86_64.AppImage
+          cp build/floatnote-linux-x86_64/agentum-floatnote-toggle out/agentum-floatnote-toggle
+          cp build/floatnote-arch-x86_64/*.pkg.tar.zst out/agentum-floatnote-x86_64.pkg.tar.zst
+          cp apps/floatnote/packaging/install.sh out/install.sh
+          (cd out && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
+          notes="Floatnote from ${GITHUB_SHA::8} on main.
+
+          Install or update on a Mac or Linux machine:
+
+              curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/download/floatnote-latest/install.sh | sh"
+          if gh release view floatnote-latest >/dev/null 2>&1; then
+            gh release edit floatnote-latest --notes "$notes"
+          else
+            gh release create floatnote-latest --title "Floatnote (newest from main)" --notes "$notes" --target "$GITHUB_SHA" --prerelease --latest=false
+          fi
+          gh release upload floatnote-latest out/* --clobber
 
   handoff-fixture:
     if: ${{ inputs.handoff_fixture }}
