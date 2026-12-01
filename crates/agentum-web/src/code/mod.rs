@@ -70,7 +70,7 @@ fn provider_of(id: &str) -> Option<&str> {
 /// The model picker: the agents as tabs (their marks), the agent's models (the first few, then
 /// "More models"), searchable, and a Reasoning row. One chip: mark · model · effort.
 #[component]
-fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSignal<Option<String>>, effort: RwSignal<Option<String>>, #[prop(optional)] lock_agent: bool, #[prop(optional)] up: bool) -> impl IntoView {
+fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSignal<Option<String>>, effort: RwSignal<Option<String>>, #[prop(optional)] up: bool) -> impl IntoView {
     let ov = store::overview();
     let open = RwSignal::new(false);
     // The tab being looked at (committed only when a model is picked).
@@ -139,7 +139,7 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
             <Show when=move || open.get()>
                 <div class=if up { "pk-pop mp-pop up right" } else { "pk-pop mp-pop right" } role="dialog" aria-label="Model"
                     on:keydown=move |e| if e.key() == "Escape" { open.set(false) }>
-                    {(!lock_agent).then(|| view! {
+                    {view! {
                         <div class="mp-tabs">
                             {AgentKind::ALL.into_iter().map(|a| view! {
                                 <button type="button" class=move || format!("mp-tab{}", if tab.get() == a { " on" } else { "" })
@@ -153,7 +153,7 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
                             }).collect_view()}
                             <span class="mp-tabname">{move || tab.get().label()}</span>
                         </div>
-                    })}
+                    }}
                     <Show when=move || models.get().map(|v| v.len() > FIRST).unwrap_or(false)>
                         <div class="mp-search"><Icon name="search" size=13/>
                             <input placeholder="Search models" prop:value=q on:input=move |e| { q.set(event_target_value(&e)); more.set(true) }/>
@@ -957,11 +957,25 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
     });
     {
         let id = id.clone();
-        Effect::new(move |prev: Option<(Option<String>, Option<String>)>| {
-            let now = (model.get(), effort.get());
-            let saved = summary.with_untracked(|s| s.as_ref().map(|s| (s.model.clone(), s.effort.clone())));
-            if prev.is_some() && saved.is_some_and(|x| x != now) {
-                patch_thread(&id, PatchThread { model: Some(now.0.clone().unwrap_or_default()), effort: Some(now.1.clone().unwrap_or_default()), ..Default::default() });
+        // Another agent's model continues the thread with that agent (the hub hands it the
+        // conversation so far); refused (a turn running, an old agentd), the chip goes back.
+        Effect::new(move |prev: Option<(AgentKind, Option<String>, Option<String>)>| {
+            let now = (agent.get(), model.get(), effort.get());
+            let saved = summary.with_untracked(|s| s.as_ref().map(|s| (s.agent, s.model.clone(), s.effort.clone())));
+            if prev.is_some() && saved.as_ref().is_some_and(|x| *x != now) {
+                let switch = saved.as_ref().is_some_and(|x| x.0 != now.0);
+                let p = PatchThread { agent: switch.then_some(now.0), model: Some(now.1.clone().unwrap_or_default()), effort: Some(now.2.clone().unwrap_or_default()), ..Default::default() };
+                let id = id.clone();
+                spawn_local(async move {
+                    if let Err(e) = api::<Value>(&format!("/code/threads/{id}"), "PATCH", Some(&serde_json::to_value(p).unwrap())).await {
+                        toast_bad(e.message);
+                        if let Some((a, m, f)) = saved {
+                            agent.set(a);
+                            model.set(m);
+                            effort.set(f);
+                        }
+                    }
+                });
             }
             now
         });
@@ -1000,7 +1014,7 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
                     <attach::AttachButton images=images/>
                     {crate::plugins::composer_actions(cx.clone())}
                     <span class="grow pk-dim">{move || summary.get().map(|s| if s.queued > 0 { format!("{} queued", s.queued) } else { String::new() })}</span>
-                    <ModelChip machine=machine agent=agent model=model effort=effort lock_agent=true up=true/>
+                    <ModelChip machine=machine agent=agent model=model effort=effort up=true/>
                     // While the agent works and there's nothing to send, the button stops the turn.
                     {move || if busy() && empty() {
                         view! {

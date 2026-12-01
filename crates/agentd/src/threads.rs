@@ -368,8 +368,14 @@ impl Actor {
                 if changed && self.session.is_some() && !self.row.state.busy() {
                     self.close().await;
                 }
+                // Another agent continues the thread: its own session, not the last agent's.
+                let switched = spec.agent.filter(|a| *a != self.row.agent);
                 if let Some(a) = spec.agent {
                     self.row.agent = a;
+                }
+                if let Some(a) = switched {
+                    self.row.session_id = None;
+                    self.emit(EventKind::Notice { text: format!("Continued with {}", a.label()) });
                 }
                 self.snap.lock().unwrap().cwd = spec.cwd.clone();
                 self.row.spec = spec;

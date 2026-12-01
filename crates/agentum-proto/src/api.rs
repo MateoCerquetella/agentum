@@ -262,6 +262,10 @@ pub struct PatchThread {
     pub effort: Option<String>,
     #[serde(default)]
     pub permission: Option<Permission>,
+    /// Continue the thread with another agent: its next turn starts a new session of that agent,
+    /// given the conversation so far (agentd with the "switch-agent" feature).
+    #[serde(default)]
+    pub agent: Option<AgentKind>,
     /// Some(Some(t)): snooze until t; Some(None): wake it.
     #[serde(default)]
     pub snoozed_until: Option<Option<Ms>>,
