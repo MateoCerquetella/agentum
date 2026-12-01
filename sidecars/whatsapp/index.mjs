@@ -14,7 +14,7 @@ import { mkdir, rm, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import P from 'pino';
 import { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason, downloadMediaMessage } from 'baileys';
-import { parseMessage, chatKind, textOf } from './parse.mjs';
+import { parseMessage, chatKind, textOf, preferPn } from './parse.mjs';
 
 const HUB = (process.env.AGENTUM_WA_HUB ?? '').replace(/\/$/, '');
 const TOKEN = process.env.AGENTUM_WA_TOKEN ?? '';
@@ -54,6 +54,9 @@ const seen = () => {
 };
 let sawEvent = false;
 let silentRestarts = [];
+/** @lid → phone-number id, from Baileys 7's mappings and contacts (so chats stay one per person). */
+const lidToPn = new Map();
+const chatOf = (key) => preferPn(key?.remoteJid, key?.remoteJidAlt, lidToPn);
 
 const counts = (jid) => {
 	if (config.left_out?.includes(jid)) return false;
@@ -138,7 +141,7 @@ async function forward(messages, { history = false } = {}) {
 	};
 	for (const msg of messages) {
 		stats.received++;
-		const rec = parseMessage(msg);
+		const rec = parseMessage(msg, lidToPn);
 		if (!rec) {
 			skip(chatKind(msg?.key?.remoteJid) === null ? 'status, channel or broadcast' : whyNot(msg));
 			continue;
@@ -270,7 +273,7 @@ async function connect() {
 	s.ev.on('messages.update', async (updates) => {
 		if (!live()) return;
 		for (const u of updates) {
-			const chat = u.key?.remoteJid;
+			const chat = chatOf(u.key);
 			if (!chat || !u.key?.id || !counts(chat)) continue;
 			if (u.update?.message === null && u.update?.messageStubType) await post({ type: 'delete', chat, id: u.key.id });
 			else if (u.update?.message?.editedMessage?.message) await post({ type: 'edit', chat, id: u.key.id, text: textOf(u.update.message.editedMessage.message).slice(0, 8000) });
@@ -280,16 +283,17 @@ async function connect() {
 	s.ev.on('messages.reaction', async (rs) => {
 		if (!live()) return;
 		for (const { key, reaction } of rs) {
-			if (!reaction?.key?.fromMe || !key?.remoteJid || !counts(key.remoteJid) || !reaction.text) continue;
+			const chat = chatOf(key);
+			if (!reaction?.key?.fromMe || !chat || !counts(chat) || !reaction.text) continue;
 			const ts = Math.floor(Number(reaction.senderTimestampMs ?? 0) / 1000) || Math.floor(Date.now() / 1000);
-			await post({ type: 'reaction', chat: key.remoteJid, target: key.id, ts, emoji: reaction.text });
+			await post({ type: 'reaction', chat, target: key.id, ts, emoji: reaction.text });
 		}
 	});
 	// Archived and muted, as on your phone.
 	const chatState = (chats) => {
 		const v = (chats ?? [])
 			.filter((c) => c?.id && (c.archived !== undefined || c.muteEndTime !== undefined))
-			.map((c) => ({ id: c.id, ...(c.archived !== undefined && c.archived !== null ? { archived: Boolean(c.archived) } : {}), ...(c.muteEndTime !== undefined && c.muteEndTime !== null ? { mute_end: Number(c.muteEndTime) } : {}) }));
+			.map((c) => ({ id: preferPn(c.id, undefined, lidToPn), ...(c.archived !== undefined && c.archived !== null ? { archived: Boolean(c.archived) } : {}), ...(c.muteEndTime !== undefined && c.muteEndTime !== null ? { mute_end: Number(c.muteEndTime) } : {}) }));
 		if (v.length) post({ type: 'chat_state', chats: v });
 	};
 	s.ev.on('chats.upsert', (c) => { seen(); chatState(c); });
@@ -298,21 +302,30 @@ async function connect() {
 	s.ev.on('call', async (calls) => {
 		if (!live()) return;
 		const v = calls
-			.filter((c) => !c.isGroup && (c.status === 'timeout' || c.status === 'reject') && counts(c.from ?? c.chatId))
-			.map((c) => ({ id: c.id, chat: c.from ?? c.chatId, ts: Math.floor(new Date(c.date ?? Date.now()).getTime() / 1000), video: Boolean(c.isVideo), status: c.status }));
+			.filter((c) => !c.isGroup && (c.status === 'timeout' || c.status === 'reject') && counts(preferPn(c.from ?? c.chatId, undefined, lidToPn)))
+			.map((c) => ({ id: c.id, chat: preferPn(c.from ?? c.chatId, undefined, lidToPn), ts: Math.floor(new Date(c.date ?? Date.now()).getTime() / 1000), video: Boolean(c.isVideo), status: c.status }));
 		if (v.length) await post({ type: 'call', calls: v });
 	});
 	s.ev.on('messaging-history.set', async ({ messages, contacts, chats }) => {
 		if (!live()) return;
 		seen();
 		chatState(chats);
-		if (contacts?.length) await post({ type: 'contacts', contacts: contacts.map((c) => ({ id: c.id, name: c.name ?? c.notify ?? c.verifiedName ?? null })) });
+		if (contacts?.length) names(contacts);
 		if (messages?.length) await forward(messages, { history: true });
 	});
 	const names = (contacts) => {
-		const v = contacts.filter((c) => c?.id && (c.name || c.notify)).map((c) => ({ id: c.id, name: c.name ?? c.notify }));
+		const v = [];
+		for (const c of contacts ?? []) {
+			if (c?.lid && c?.phoneNumber) lidToPn.set(c.lid, c.phoneNumber);
+			const name = c?.name ?? c?.notify ?? c?.verifiedName;
+			if (!c?.id || !name) continue;
+			v.push({ id: preferPn(c.id, c.phoneNumber, lidToPn), name });
+		}
 		if (v.length) post({ type: 'contacts', contacts: v });
 	};
+	s.ev.on('lid-mapping.update', (m) => {
+		for (const x of [m].flat()) if (x?.lid && x?.pn) lidToPn.set(x.lid, x.pn);
+	});
 	s.ev.on('contacts.upsert', names);
 	s.ev.on('contacts.update', names);
 }

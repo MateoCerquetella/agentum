@@ -10,6 +10,17 @@ export function chatKind(jid) {
 	return null; // @newsletter, @broadcast, @call…
 }
 
+/**
+ * A person's id in phone form when WhatsApp gives it (Baileys 7: `key.remoteJidAlt` /
+ * `participantAlt`, or a LID → number mapping seen earlier), so a chat doesn't split between its
+ * @lid and its number, and Reply can open wa.me. Groups and numbers stay as they are.
+ */
+export function preferPn(jid, alt, lidToPn) {
+	if (!jid || jid.endsWith('@s.whatsapp.net') || jid.endsWith('@g.us')) return jid;
+	if (alt?.endsWith('@s.whatsapp.net')) return alt;
+	return lidToPn?.get?.(jid) ?? jid;
+}
+
 /** The phone number in a person's id ("5491122334455@s.whatsapp.net"); none for an @lid id. */
 export function phoneOf(jid) {
 	if (!jid || !jid.endsWith('@s.whatsapp.net')) return null;
@@ -45,8 +56,8 @@ const SKIP = ['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessag
  * A Baileys message as Agentum keeps it:
  * {id, chat, chat_kind, ts, from_me, sender, sender_name, kind, text, seconds?, voice?}
  */
-export function parseMessage(msg) {
-	const jid = msg?.key?.remoteJid;
+export function parseMessage(msg, lidToPn) {
+	const jid = preferPn(msg?.key?.remoteJid, msg?.key?.remoteJidAlt, lidToPn);
 	const chat_kind = chatKind(jid);
 	if (!chat_kind || !msg.key.id) return null;
 	const m = normalizeMessageContent(msg.message);
@@ -54,7 +65,7 @@ export function parseMessage(msg) {
 	const type = Object.keys(m).find((k) => k !== 'messageContextInfo');
 	if (!type || SKIP.includes(type)) return null;
 	const from_me = Boolean(msg.key.fromMe);
-	const sender = chat_kind === 'group' ? (msg.key.participant ?? msg.participant ?? null) : from_me ? null : jid;
+	const sender = chat_kind === 'group' ? preferPn(msg.key.participant ?? msg.participant ?? null, msg.key.participantAlt, lidToPn) : from_me ? null : jid;
 	const base = { id: msg.key.id, chat: jid, chat_kind, ts: seconds(msg.messageTimestamp), from_me, sender, sender_name: from_me ? null : (msg.pushName ?? null),
 		...(msg.verifiedBizName ? { business: true } : {}), ...quotedOf(m, type) };
 	const cap = (t) => (t ?? '').toString().slice(0, 8000);
