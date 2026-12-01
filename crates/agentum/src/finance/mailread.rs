@@ -30,7 +30,7 @@ const ICBC: &str = "eresumen@icbc.com.ar";
 
 /// Settings → Finance.
 pub fn defaults() -> Value {
-    json!({"enabled": true, "auto_statements": true, "auto_transactions": false, "days": 45, "always": [], "never": []})
+    json!({"enabled": true, "auto_statements": true, "auto_transactions": false, "days": 45, "always": ["despegar.com", "icbc.com.ar"], "never": []})
 }
 async fn settings(app: &App) -> Value {
     let mut v = defaults();
@@ -47,6 +47,12 @@ async fn settings(app: &App) -> Value {
 pub fn start(app: App) {
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(150)).await;
+        // Once: shop receipts aren't read any more; the questions they raised go away.
+        if app.db.kv_get("finance.mail.no_receipts").await.ok().flatten().is_none() {
+            let _ = app.db.call(|c| c.execute("UPDATE fin_mail_finds SET status='dismissed', detail='a shop receipt: not read any more' WHERE status='new'
+                AND msg IN (SELECT account || ':' || folder || ':' || uid FROM msg WHERE category='receipt')", [])).await;
+            let _ = app.db.kv_set("finance.mail.no_receipts", &json!(true)).await;
+        }
         loop {
             if settings(&app).await["enabled"] == true {
                 if let Err(e) = scan(&app, 25).await {
@@ -58,15 +64,16 @@ pub fn start(app: App) {
     });
 }
 
-/// Words in a subject or sender that suggest money (Spanish and English).
+/// Words in a subject that mean statements, invoices, bills, money moving between accounts, or a
+/// trip booked (Spanish and English). Shop receipts and orders aren't read.
 const MONEY_WORDS: &[&str] = &[
-    "resumen", "statement", "compra", "consumo", "pago", "payment", "paid", "transferencia", "transfer", "factura", "invoice", "recibo", "receipt",
-    "vencimiento", "due", "débito", "debito", "cargo", "charge", "cobro", "acreditación", "acreditacion", "depósito", "deposito", "deposit",
-    "sueldo", "haberes", "pedido", "order", "purchase", "subscription", "suscripción", "suscripcion", "tarjeta", "card", "cuota", "renovación", "renewal",
+    "resumen", "statement", "factura", "invoice", "vencimiento", "vence", "aviso de pago", "débito automático", "debito automatico",
+    "transferencia", "transfer", "acreditación", "acreditacion", "depósito", "deposito", "deposit", "sueldo", "haberes", "salary", "payroll",
+    "reserva", "booking", "vuelo", "flight", "itinerario", "itinerary", "check-in",
 ];
 
-fn looks_like_money(subject: &str, sender: &str) -> bool {
-    let t = format!("{} {}", subject.to_lowercase(), sender.to_lowercase());
+fn looks_like_money(subject: &str, _sender: &str) -> bool {
+    let t = subject.to_lowercase();
     MONEY_WORDS.iter().any(|w| t.contains(w))
 }
 
@@ -108,7 +115,7 @@ async fn candidates(app: &App, s: &Value, limit: usize) -> anyhow::Result<Vec<Ca
             if from == ICBC || hit(from, &never) {
                 return false;
             }
-            hit(from, &always) || cat == "receipt" || (matches!(cat.as_str(), "notification" | "personal" | "") && looks_like_money(subject, from))
+            hit(from, &always) || (matches!(cat.as_str(), "notification" | "personal" | "") && looks_like_money(subject, from))
         })
         .take(limit)
         .map(|(account, folder, uid, from, subject, _, ts)| Candidate { account, folder, uid, from, subject, ts })
@@ -134,7 +141,7 @@ fn prompt(today: NaiveDate, accounts: &[(String, String, String, String, String)
         "You read one email for the user's own money records. Reply with one JSON object and nothing else.\n\
          \"kind\" is one of:\n\
          - \"statement\": a card or bank account statement (resumen de cuenta/tarjeta). Add closing_date, due_date, total, minimum, currency, previous_total, previous_closing_date, and \"lines\": every movement as {{\"date\", \"description\", \"amount\"}} (positive for purchases, fees, interest and taxes; negative for payments and refunds: \"SU PAGO\", \"PAGO\", credits, and any amount written with a minus after it like 450.000,00- are negative), at most 200. Leave out the previous balance (SALDO ANTERIOR) and subtotals; include every payment.\n\
-         - \"purchase\": something bought or charged to the user (receipt, compra, débito automático, a subscription charge). Add date, merchant, amount, currency.\n\
+         - \"purchase\": something charged to the user: a trip booked and paid (flight, hotel, package, car), a charge their bank or card tells them about, an automatic debit. Add date, merchant, amount, currency. Not a shop's order confirmation.\n\
          - \"income\": money the user received (salary, a transfer in, a refund to their account). Add date, payer, amount, currency.\n\
          - \"transfer_out\": money the user sent or paid to someone that isn't a purchase (a transfer, paying a loan or a card). Add date, to, amount, currency.\n\
          - \"bill\": a bill the user still has to pay (factura, aviso de vencimiento). Add due_date, provider, amount, currency.\n\
@@ -282,8 +289,11 @@ pub async fn scan(app: &App, limit: usize) -> anyhow::Result<Vec<Value>> {
     if report.iter().any(|r| r["kind"].as_str().is_some_and(|k| k != "none")) {
         app.emit(json!({"kind": "finance"}));
         let n = report.iter().filter(|r| r["kind"].as_str().is_some_and(|k| k != "none")).count();
-        let _ = crate::push::send_all(app, json!({"title": format!("Finance: {n} thing{} from your mail", if n == 1 { "" } else { "s" }),
-            "body": report.iter().filter_map(|r| r["summary"].as_str()).take(3).collect::<Vec<_>>().join(" · "), "tag": "agentum-finance-mail", "url": "/finance?tab=mail"})).await;
+        let asks = questions(app, 3).await.unwrap_or_default();
+        if !asks.is_empty() {
+            let _ = crate::push::send_all(app, json!({"title": if n == 1 { "Finance has a question".to_string() } else { format!("Finance has {n} questions") },
+                "body": asks.iter().filter_map(|q| q["question"].as_str()).collect::<Vec<_>>().join("\n"), "tag": "agentum-finance-mail", "url": "/today"})).await;
+        }
     }
     app.db.kv_set("finance.mail.checked", &json!(now_ts())).await?;
     Ok(report)
@@ -400,12 +410,35 @@ async fn finds(State(app): State<App>) -> R<Json<Value>> {
                         "status": r.get::<_, String>(8)?, "detail": r.get::<_, Option<String>>(9)?, "subject": r.get::<_, Option<String>>(10)?, "sender": r.get::<_, Option<String>>(11)?,
                         "at": r.get::<_, i64>(12)?, "lines": data["lines"].as_array().map(|l| l.len()).unwrap_or(0)}))
                 })?
-                .collect::<Result<_, _>>()?;
-            Ok(v)
+                .collect::<Result<Vec<Value>, _>>()?;
+            let names: BTreeMap<String, String> = c.prepare("SELECT id, name FROM fin_accounts")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+            Ok(v.into_iter().map(|mut f| { f["question"] = json!(question(&f, &names)); f }).collect::<Vec<_>>())
         })
         .await?;
     let checked = app.db.kv_get("finance.mail.checked").await?;
     Ok(Json(json!({"finds": rows, "checked": checked, "model": crate::llm::configured(&app)})))
+}
+
+/// A find as one yes/no question: "Add Hertz, ARS 553,978.45, to ICBC Visa?"
+fn question(f: &Value, names: &BTreeMap<String, String>) -> String {
+    let amount = f["amount_e4"].as_i64().map(|a| format!("{} {}", s(f, "currency"), fmt_money(a.abs()))).unwrap_or_default();
+    let what = Some(s(f, "summary")).filter(|x| !x.is_empty()).unwrap_or_else(|| s(f, "subject"));
+    let acct = f["account_id"].as_str().and_then(|a| names.get(a)).cloned();
+    let day = s(f, "date");
+    match (s(f, "kind").as_str(), acct) {
+        ("statement", Some(a)) => format!("Add the {a} statement closed {day}, {amount}?"),
+        ("statement", None) => format!("A statement closed {day}, {amount}: which account is it?"),
+        ("bill", _) => format!("Remind you of this bill, {amount}, due {day}? {what}"),
+        ("income", Some(a)) => format!("Add {amount} received into {a}? {what}"),
+        (_, Some(a)) => format!("Add {amount} to {a}? {what}"),
+        (_, None) => format!("{what}, {amount}: which account was it?"),
+    }
+}
+
+/// The open questions, newest first, for Today, the Secretary and notifications.
+pub async fn questions(app: &App, limit: usize) -> anyhow::Result<Vec<Value>> {
+    let Json(v) = finds(State(app.clone())).await.map_err(|_| anyhow::anyhow!("finance questions"))?;
+    Ok(v["finds"].as_array().cloned().unwrap_or_default().into_iter().filter(|f| f["status"] == "new").take(limit).collect())
 }
 
 async fn get_settings(State(app): State<App>) -> R<Json<Value>> {
@@ -449,7 +482,9 @@ mod tests {
         assert_eq!(num(&json!("1.234,56")), Some(12_345_600));
         assert_eq!(num(&json!("$ 1,234.56")), Some(12_345_600));
         assert!(looks_like_money("Tu resumen de cuenta", "x@banco.com"));
-        assert!(looks_like_money("Your receipt from Netflix", "info@netflix.com"));
+        assert!(!looks_like_money("Your receipt from Netflix", "info@netflix.com"));
+        assert!(looks_like_money("Tu reserva de vuelo está confirmada", "noreply@despegar.com"));
+        assert!(looks_like_money("Factura electrónica disponible", "facturadigital@edenor.com"));
         assert!(!looks_like_money("Weekly newsletter", "news@site.com"));
         let a = |id: &str, name: &str, kind: &str| (id.to_string(), name.to_string(), kind.to_string(), "USD".to_string(), String::new());
         let accts = [a("mp", "Mercadopago", "Depository"), a("w", "Wallbit", "Depository"), a("car", "Amarok", "Vehicle")];

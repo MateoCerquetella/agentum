@@ -111,7 +111,7 @@ pub fn MailFinds(meta: RwSignal<Option<Value>>) -> impl IntoView {
                         <section class="mf-row">
                             <div class="bud-line">
                                 <span class=format!("st-chip {tone}")>{chip}</span>
-                                <b class="grow truncate">{f["summary"].as_str().filter(|s| !s.is_empty()).or(f["subject"].as_str()).unwrap_or("").to_string()}</b>
+                                <b class="grow truncate">{if open { f["question"].as_str() } else { None }.or(f["summary"].as_str().filter(|s| !s.is_empty())).or(f["subject"].as_str()).unwrap_or("").to_string()}</b>
                                 {f["amount_e4"].as_i64().map(|a| view! { <span class="bud-spent">{money(a, if cur.is_empty() { "ARS" } else { &cur })}</span> })}
                             </div>
                             <div class="small subdue mf-meta">
@@ -135,11 +135,11 @@ pub fn MailFinds(meta: RwSignal<Option<Value>>) -> impl IntoView {
                                         </select>
                                     })}
                                     <span class="grow"/>
-                                    <button class="btn small" on:click=move |_| act(i1.clone(), "dismiss", json!({}))>"Dismiss"</button>
+                                    <button class="btn small" on:click=move |_| act(i1.clone(), "dismiss", json!({}))>"No"</button>
                                     {(is_statement && status == "review").then(|| { let i = i3.clone(); view! {
                                         <button class="btn small" title="Add the statement's total and dates, without its lines" on:click=move |_| { let mut b = body(); b["statement_only"] = json!(true); act(i.clone(), "add", b) }>"Just the statement"</button>
                                     } })}
-                                    <button class="btn small primary" on:click=move |_| act(i2.clone(), "add", body())>{if is_bill { "Keep" } else { "Add" }}</button>
+                                    <button class="btn small primary" on:click=move |_| act(i2.clone(), "add", body())>"Yes"</button>
                                 </div>
                             })}
                         </section>
