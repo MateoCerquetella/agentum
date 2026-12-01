@@ -18,8 +18,9 @@ The builds for macOS, Linux, and Arch each appear as separate downloads.
   ad hoc signed. Public distribution needs an authorized
   signing and notarization setup.
 - **Linux.** Extract the AppImage from the download, put it in a stable location,
-  make it executable with `chmod +x`, and open it. For desktop links, register a
-  copy of the [desktop entry](../apps/floatnote/packaging/aur/agentum-floatnote.desktop)
+  make it executable with `chmod +x`, and open it. On systems without FUSE 2,
+  run `APPIMAGE_EXTRACT_AND_RUN=1 "/path/to/Agentum Floatnote.AppImage"`.
+  For desktop links, register a copy of the [desktop entry](../apps/floatnote/packaging/aur/agentum-floatnote.desktop)
   in `~/.local/share/applications`. Set its `Exec` to the full AppImage path
   followed by `%u` and run `xdg-mime default agentum-floatnote.desktop x-scheme-handler/agentum-floatnote`.
 - **Arch.** Install the CI-built `.pkg.tar.zst` with `sudo pacman -U <package>`.
