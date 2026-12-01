@@ -394,6 +394,23 @@ fn view_of(app: &App, thread: &str, e: Event) -> EventView {
     EventView { event: e, html }
 }
 
+/// Does this event mean the agent is working? A session woken by a background result sends these
+/// with no turn started from the hub.
+fn starts_work(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Delta { .. }
+            | EventKind::Message { .. }
+            | EventKind::ThinkingDelta { .. }
+            | EventKind::Thinking { .. }
+            | EventKind::Tool { .. }
+            | EventKind::ToolOutput { .. }
+            | EventKind::ToolDone { .. }
+            | EventKind::Plan { .. }
+            | EventKind::Ask { .. }
+    )
+}
+
 /// Events from agentd: store, update the summary, ack, push to browsers, tell plugins.
 pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
     let Some(mut t) = app.code.summary(thread) else {
@@ -408,6 +425,11 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
             continue;
         }
         max_seq = e.seq;
+        // A background result wakes a session by itself, and an older agentd sends its work with
+        // no turn started from the hub: show it Working instead of leaving the row idle.
+        if t.state == ThreadState::Idle && starts_work(&e.kind) {
+            t.state = ThreadState::Running;
+        }
         let ch = format!("thread:{thread}");
         if e.kind.is_delta() {
             let mut p = app.code.partial.lock().unwrap();
@@ -1146,6 +1168,15 @@ mod tests {
             account_label: account.map(|a| format!("{a} org")),
             machines: vec![],
         }
+    }
+
+    #[test]
+    fn self_woken_activity_is_work() {
+        assert!(starts_work(&EventKind::Delta { item: "m".into(), text: "hi".into() }));
+        assert!(starts_work(&EventKind::Tool { item: "t".into(), name: "shell".into(), kind: agentum_proto::ToolKind::Exec, title: "ls".into(), input: json!({}) }));
+        assert!(starts_work(&EventKind::Message { item: "m".into(), text: "done".into() }));
+        assert!(!starts_work(&EventKind::State { state: ThreadState::Running }));
+        assert!(!starts_work(&EventKind::Notice { text: "resumed".into() }));
     }
 
     #[test]
