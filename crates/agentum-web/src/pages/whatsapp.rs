@@ -143,6 +143,7 @@ fn Recap(day: String, tick: RwSignal<u32>) -> impl IntoView {
             {(!is_today).then(|| view! { <button class="btn small" on:click=move |_| set_param("day", None)>"Today"</button> })}
             <button class="icon-btn" title="The day after" disabled=is_today on:click=move |_| set_param("day", Some(next.as_str()))><Icon name="chevron-right"/></button>
         </div>
+        <Review chat=None tick=tick/>
         <section class="card wa-card">{body}</section>
     }
 }
@@ -151,6 +152,7 @@ fn Recap(day: String, tick: RwSignal<u32>) -> impl IntoView {
 fn Person(id: String, tick: RwSignal<u32>) -> impl IntoView {
     let r = RwSignal::new(None::<Value>);
     let id2 = id.clone();
+    let s_id = id.clone();
     Effect::new(move |_| {
         tick.track();
         let id = id2.clone();
@@ -180,6 +182,7 @@ fn Person(id: String, tick: RwSignal<u32>) -> impl IntoView {
         });
     };
     let body = move || {
+        let s_id = s_id.clone();
         let Some(v) = r.get() else { return view! { <div class="muted small">"Loading…"</div> }.into_any() };
         let rc = v["recap"].clone();
         let msgs = v["messages"].as_array().cloned().unwrap_or_default();
@@ -207,6 +210,7 @@ fn Person(id: String, tick: RwSignal<u32>) -> impl IntoView {
                     view! { <div class="small subdue">"No recap: your model isn't set up."</div> }.into_any()
                 }}
             </section>
+            <Review chat=Some(s_id.clone()) tick=tick/>
             <section class="wa-msgs">
                 {msgs.into_iter().map(|m| {
                     let mine = m["from_me"] == true;
@@ -222,4 +226,72 @@ fn Person(id: String, tick: RwSignal<u32>) -> impl IntoView {
         .into_any()
     };
     body
+}
+
+/// What WhatsApp left to review: events mentioned, things people asked of you, your promises. Your
+/// model found them; nothing happens until you press a button.
+#[component]
+fn Review(chat: Option<String>, tick: RwSignal<u32>) -> impl IntoView {
+    let items = RwSignal::new(Vec::<Value>::new());
+    let c2 = chat.clone();
+    let load = move || {
+        let path = format!("/whatsapp/review{}", c2.as_ref().map(|c| format!("?chat={}", js_sys::encode_uri_component(c))).unwrap_or_default());
+        spawn_local(async move {
+            if let Ok(v) = api_get::<Vec<Value>>(&path).await {
+                let _ = items.try_set(v);
+            }
+        })
+    };
+    let load2 = load.clone();
+    Effect::new(move |_| {
+        tick.track();
+        load2();
+    });
+    let act = move |id: String, action: &'static str| {
+        let load = load.clone();
+        spawn_local(async move {
+            match api_post::<Value>(&format!("/whatsapp/review/{id}"), &json!({"action": action})).await {
+                Ok(_) => {
+                    toast(match action { "add" => "Added.", "done" => "Marked done.", _ => "Dismissed." });
+                    load();
+                }
+                Err(e) => toast_bad(e.message),
+            }
+        })
+    };
+    let one_person = chat.is_some();
+    move || {
+        let v = items.get();
+        (!v.is_empty()).then(|| {
+            let act = act.clone();
+            view! {
+                <section class="card wa-card wa-review">
+                    <div class="row"><Icon name="check-circle" size=15/><b class="grow">"To review"</b><span class="small subdue">"found by your model · nothing happens until you choose"</span></div>
+                    {v.into_iter().map(|i| {
+                        let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
+                        let kind = s("kind");
+                        let (icon, what): (&'static str, String) = match kind.as_str() {
+                            "event" => ("calendar", "Event".into()),
+                            "todo" => ("check", if one_person { "Asked of you".into() } else { format!("{} asks you", s("name")) }),
+                            _ => ("star", if one_person { "You promised".into() } else { format!("You promised {}", s("name")) }),
+                        };
+                        let when = [s("date"), s("time"), s("place")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+                        let detail = [what, if kind == "event" && !one_person { format!("with {}", s("name")) } else { String::new() }, when].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+                        let (id1, id2, id3) = (s("id"), s("id"), s("id"));
+                        let (a1, a2, a3) = (act.clone(), act.clone(), act.clone());
+                        let add = match kind.as_str() { "event" => "Add to calendar", _ => "Add to-do" };
+                        view! {
+                            <div class="wa-item" title=s("source")>
+                                <Icon name=icon size=14 class="muted"/>
+                                <span class="grow col" style="min-width:0;gap:2px"><span class="hi">{s("title")}</span><small class="subdue">{detail}</small></span>
+                                <button class="btn small" on:click=move |_| a1(id1.clone(), "add")>{add}</button>
+                                {(kind == "promise").then(|| view! { <button class="btn ghost small" on:click=move |_| a2(id2.clone(), "done")>"Done"</button> })}
+                                <button class="btn ghost small" on:click=move |_| a3(id3.clone(), "dismiss")>"Dismiss"</button>
+                            </div>
+                        }
+                    }).collect_view()}
+                </section>
+            }
+        })
+    }
 }

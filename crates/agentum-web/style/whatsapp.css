@@ -31,3 +31,6 @@
 .wa-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13.5px; color: var(--text); }
 .wa-msg small { color: var(--subdue); font-size: 11px; align-self: flex-end; }
 @media (max-width: 760px) { .wa { grid-template-columns: 1fr; } .wa-list { max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--border); } }
+.wa-review { border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
+.wa-item { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+.wa-item:first-of-type { border-top: 0; }

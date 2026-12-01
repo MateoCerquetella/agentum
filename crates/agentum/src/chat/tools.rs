@@ -61,6 +61,7 @@ pub fn defs(access: Access, finance: bool) -> Vec<Value> {
       f("whatsapp_waiting", "Who is waiting on a WhatsApp reply from the user (people whose last message they haven't answered, last 14 days).", json!({}), &[]),
       f("whatsapp_search", "Search the user's WhatsApp messages (text and voice-note transcripts) by words, newest first: who said it, when, and the message. Use for 'what did X send me', 'the address/time/price someone told me'.",
         json!({"query": {"type": "string"}}), &["query"]),
+      f("whatsapp_review", "What WhatsApp left for the user to review: promises they made (\"te lo mando mañana\"), things people asked them for, and events mentioned, each with the person and the day.", json!({}), &[]),
       f("whatsapp_read", "Read the latest messages of one WhatsApp chat, by the person's name or number.", json!({"chat": {"type": "string", "description": "name or phone number"}}), &["chat"]),
       f("code_read", "Read one coding thread: its project, agent, state and the latest of the conversation, including an open permission prompt or question. Use for 'what did the agent say', 'what is it asking', 'is it done'. The id comes from code_status (a title works too).",
         json!({"thread": {"type": "string", "description": "thread id like t_ab12cd34ef, or words of its title"}}), &["thread"]),
@@ -178,6 +179,7 @@ pub async fn run(app: &App, name: &str, a: &Value) -> Result<String, String> {
             "whatsapp_waiting" => crate::whatsapp::waiting_text(app).await,
             "whatsapp_search" => crate::whatsapp::search_text(app, &s(a, "query")).await,
             "whatsapp_read" => crate::whatsapp::read_text(app, &s(a, "chat")).await,
+            "whatsapp_review" => crate::whatsapp::review::text(app).await,
             "journal" => {
                 let day = chrono::NaiveDate::parse_from_str(s(a, "day").trim(), "%Y-%m-%d").unwrap_or_else(|_| chrono::Utc::now().with_timezone(&app.tz()).date_naive());
                 Ok(crate::journal::text(app, day).await)
@@ -289,6 +291,8 @@ async fn needs_me(app: &App) -> anyhow::Result<String> {
         let lines: Vec<String> = w.iter().take(8).map(|x| format!("- {} ({} days): \"{}\"", s(x, "name"), x["days"], s(x, "text"))).collect();
         if !lines.is_empty() { out.push(format!("Waiting on a WhatsApp reply:\n{}", lines.join("\n"))); }
     }
+    let due: Vec<String> = crate::whatsapp::review::promises_due(app).await.iter().map(|p| format!("- to {}: {} (due {})", s(p, "name"), s(p, "title"), s(p, "date"))).collect();
+    if !due.is_empty() { out.push(format!("Promises the user made on WhatsApp, due:\n{}", due.join("\n"))); }
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive().to_string();
     let due: Vec<String> = crate::notes::open_todos(app).await.unwrap_or_default().iter()
         .filter(|n| n["due"].as_str().is_some_and(|d| !d.is_empty() && d.get(..10).unwrap_or(d) <= today.as_str()))

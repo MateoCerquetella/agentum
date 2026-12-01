@@ -12,6 +12,8 @@ use rusqlite::params;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
+pub mod review;
+
 pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS wa_chats (id TEXT PRIMARY KEY, name TEXT, phone TEXT, is_group INTEGER NOT NULL DEFAULT 0,
     last_ts INTEGER NOT NULL DEFAULT 0, last_from_me INTEGER NOT NULL DEFAULT 0, last_text TEXT, done_ts INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS wa_messages (chat TEXT NOT NULL, id TEXT NOT NULL, ts INTEGER NOT NULL, from_me INTEGER NOT NULL, sender TEXT,
@@ -37,6 +39,7 @@ pub fn routes() -> Router<App> {
         .route("/api/whatsapp/recap", get(recap_api))
         .route("/api/whatsapp/leave_out", post(leave_out))
         .route("/api/whatsapp/let_in", post(let_in))
+        .merge(review::routes())
 }
 
 fn token() -> Option<String> {
@@ -171,6 +174,10 @@ async fn store(app: &App, cfg: &Value, msgs: Vec<Value>) -> anyhow::Result<()> {
         return Ok(());
     }
     app.emit(json!({"kind": "whatsapp"}));
+    {
+        let app = app.clone();
+        tokio::spawn(async move { review::analyze_pending(&app).await });
+    }
     if cfg["voice"].as_bool().unwrap_or(true) {
         // Kept until the speech server has written them out (it may be asleep), at most 3 days.
         let audio: Vec<(String, String, i64, String)> = keep
@@ -458,6 +465,7 @@ pub fn start(app: App) {
         let mut n: u64 = 0;
         loop {
             transcribe_pending(&app).await;
+            review::analyze_pending(&app).await;
             if n % 36 == 0 {
                 if let Err(e) = prune(&app).await {
                     tracing::warn!("whatsapp prune: {e:#}");
@@ -504,6 +512,8 @@ pub async fn transcribe_pending(app: &App) {
                     })
                     .await;
                 app.emit(json!({"kind": "whatsapp"}));
+                let app2 = app.clone();
+                tokio::spawn(async move { review::analyze_pending(&app2).await });
             }
             Err(e) => {
                 tracing::debug!("voice note {id}: {e}");

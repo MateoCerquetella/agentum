@@ -498,10 +498,14 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
     };
     // WhatsApp: people waiting on your reply (read only; Reply opens the chat in WhatsApp).
     let wa = RwSignal::new(Vec::<Value>::new());
+    let wa_review = RwSignal::new(0usize);
     let load_wa = move || {
         spawn_local(async move {
             if let Ok(v) = api_get::<Vec<Value>>("/whatsapp/waiting").await {
                 let _ = wa.try_set(v);
+            }
+            if let Ok(v) = api_get::<Vec<Value>>("/whatsapp/review").await {
+                let _ = wa_review.try_set(v.len());
             }
         })
     };
@@ -517,8 +521,17 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
     let wa_rows = move || wa.with(|w| w.iter().take(6).cloned().collect::<Vec<_>>());
     let wa_view = move || {
         let ws = wa_rows();
-        (!ws.is_empty()).then(|| view! {
+        let to_review = wa_review.get();
+        (!ws.is_empty() || to_review > 0).then(|| view! {
             <div class="td-sub3">{c.t("Waiting on WhatsApp")}</div>
+            {(to_review > 0).then(|| view! {
+                <div class="td-ib wa">
+                    <Icon name="check-circle" size=14 class="muted"/>
+                    <button type="button" class="ti" on:click=move |_| navigate("whatsapp", Where::Replace, &[])>
+                        {format!("{to_review} {}", c.t(if to_review == 1 { "thing to review" } else { "things to review" }))}<small>{c.t("events, requests and promises found in your chats")}</small>
+                    </button>
+                </div>
+            })}
             {ws.into_iter().map(|w| {
                 let s = |k: &str| w[k].as_str().unwrap_or("").to_string();
                 let chat = s("chat");
