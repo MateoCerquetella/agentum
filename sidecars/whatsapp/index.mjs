@@ -36,6 +36,14 @@ let sock = null;
 let me = null;
 let generation = 0;
 let retry = 0;
+/** For /status and the logs: what came in, what the hub took, what it refused. */
+const stats = { received: 0, forwarded: 0, rejected: 0, last_event: null };
+const seen = () => {
+	stats.last_event = new Date().toISOString();
+	sawEvent = true;
+};
+let sawEvent = false;
+let silentRestarts = [];
 
 const counts = (jid) => {
 	if (config.left_out?.includes(jid)) return false;
@@ -63,12 +71,25 @@ async function post(event) {
 				if (r.status === 401) {
 					console.error('agentum-wa: the hub refused the token; check AGENTUM_WA_TOKEN on both sides');
 				}
+				const ev = queue[0];
+				const n = ev.messages?.length ?? 0;
 				if (r.ok) {
 					const body = await r.json().catch(() => ({}));
 					if (body?.config) config = { ...config, ...body.config };
-				}
-				if (r.ok || (r.status >= 400 && r.status < 500)) queue.shift();
-				else await new Promise((res) => setTimeout(res, 10_000));
+					stats.forwarded += n;
+					queue.shift();
+				} else if (r.status === 413 && n > 1) {
+					// Too big for the hub: send it in two halves.
+					queue.splice(0, 1, { ...ev, messages: ev.messages.slice(0, n >> 1) }, { ...ev, messages: ev.messages.slice(n >> 1) });
+				} else if (r.status === 413 && n === 1 && ev.messages[0].audio) {
+					// One voice note too big: keep the message, without its audio.
+					const { audio, ...rest } = ev.messages[0];
+					queue.splice(0, 1, { ...ev, messages: [rest] });
+				} else if (r.status >= 400 && r.status < 500) {
+					console.error(`agentum-wa: the hub answered ${r.status} to ${ev.type}${n ? ` (${n} messages)` : ''}; dropped`);
+					stats.rejected += Math.max(n, 1);
+					queue.shift();
+				} else await new Promise((res) => setTimeout(res, 10_000));
 			} catch {
 				await new Promise((res) => setTimeout(res, 10_000));
 			}
@@ -90,18 +111,44 @@ async function withAudio(msg, rec) {
 	return rec;
 }
 
+// The hub takes up to 2 MB per request: text in batches under ~1.5 MB, each voice note on its own,
+// and a voice note bigger than ~1.4 MB of base64 (well over 10 minutes) goes without its audio.
+const BATCH_BYTES = 1_500_000;
+const AUDIO_BYTES = 1_400_000;
 async function forward(messages, { history = false } = {}) {
 	const since = Date.now() / 1000 - HISTORY_DAYS * 86400;
-	const out = [];
+	let out = [];
+	let bytes = 0;
+	let sent = 0;
+	const flush = async () => {
+		if (out.length) await post({ type: 'messages', history, messages: out });
+		sent += out.length;
+		out = [];
+		bytes = 0;
+	};
 	for (const msg of messages) {
+		stats.received++;
 		const rec = parseMessage(msg);
 		if (!rec || !counts(rec.chat)) continue;
 		if (history && rec.ts < since) continue;
 		// Voice notes from history only for the last 3 days: older media links have often expired.
-		out.push(history && rec.ts < Date.now() / 1000 - 3 * 86400 ? rec : await withAudio(msg, rec));
-		if (out.length >= 100) await post({ type: 'messages', history, messages: out.splice(0) });
+		let r = history && rec.ts < Date.now() / 1000 - 3 * 86400 ? rec : await withAudio(msg, rec);
+		if (r.audio && r.audio.b64.length > AUDIO_BYTES) {
+			const { audio, ...rest } = r;
+			r = rest;
+		}
+		if (r.audio) {
+			await post({ type: 'messages', history, messages: [r] });
+			sent++;
+			continue;
+		}
+		const size = JSON.stringify(r).length;
+		if (out.length >= 100 || bytes + size > BATCH_BYTES) await flush();
+		out.push(r);
+		bytes += size;
 	}
-	if (out.length) await post({ type: 'messages', history, messages: out });
+	await flush();
+	if (history && sent) console.log(`agentum-wa: history: ${sent} messages passed to the hub`);
 }
 
 async function linked() {
@@ -148,6 +195,17 @@ async function connect() {
 		if (u.connection === 'open') {
 			state = 'open';
 			retry = 0;
+			// Half-alive (WhatsApp's init queries timed out, Bandely saw it): open but nothing arrives.
+			// Two minutes without a single event: rebuild the link, at most 3 times an hour.
+			sawEvent = false;
+			setTimeout(() => {
+				if (!live() || sawEvent) return;
+				silentRestarts = silentRestarts.filter((t) => Date.now() - t < 3_600_000);
+				if (silentRestarts.length >= 3) return console.error('agentum-wa: still silent after 3 rebuilds this hour; leaving it');
+				silentRestarts.push(Date.now());
+				console.error('agentum-wa: open but silent for 2 minutes; rebuilding the link');
+				s.end(new Error('silent after open'));
+			}, 120_000).unref();
 			me = { id: s.user?.id ?? null, name: s.user?.name ?? null };
 			await post({ type: 'status', state: 'open', me });
 			// Group names, so the hub can offer them to pick.
@@ -184,7 +242,9 @@ async function connect() {
 		}
 	});
 	s.ev.on('messages.upsert', async ({ messages }) => {
-		if (live()) await forward(messages);
+		if (!live()) return;
+		seen();
+		await forward(messages);
 	});
 	// Edits and deletions (Baileys reports both as updates of the original message).
 	s.ev.on('messages.update', async (updates) => {
@@ -212,8 +272,8 @@ async function connect() {
 			.map((c) => ({ id: c.id, ...(c.archived !== undefined && c.archived !== null ? { archived: Boolean(c.archived) } : {}), ...(c.muteEndTime !== undefined && c.muteEndTime !== null ? { mute_end: Number(c.muteEndTime) } : {}) }));
 		if (v.length) post({ type: 'chat_state', chats: v });
 	};
-	s.ev.on('chats.upsert', chatState);
-	s.ev.on('chats.update', chatState);
+	s.ev.on('chats.upsert', (c) => { seen(); chatState(c); });
+	s.ev.on('chats.update', (c) => { seen(); chatState(c); });
 	// Calls you missed or declined (one to one).
 	s.ev.on('call', async (calls) => {
 		if (!live()) return;
@@ -224,6 +284,7 @@ async function connect() {
 	});
 	s.ev.on('messaging-history.set', async ({ messages, contacts, chats }) => {
 		if (!live()) return;
+		seen();
 		chatState(chats);
 		if (contacts?.length) await post({ type: 'contacts', contacts: contacts.map((c) => ({ id: c.id, name: c.name ?? c.notify ?? c.verifiedName ?? null })) });
 		if (messages?.length) await forward(messages, { history: true });
@@ -262,7 +323,7 @@ createServer(async (req, res) => {
 		res.end(JSON.stringify(body));
 	};
 	if (req.headers.authorization !== `Bearer ${TOKEN}`) return reply(401, { error: 'unauthorized' });
-	if (req.method === 'GET' && req.url === '/status') return reply(200, { state, me, linked: await linked() });
+	if (req.method === 'GET' && req.url === '/status') return reply(200, { state, me, linked: await linked(), ...stats, queued: queue.length });
 	if (req.method === 'POST' && req.url === '/pair') {
 		if (state === 'idle') connect().catch(fail);
 		return reply(200, { ok: true, state });
