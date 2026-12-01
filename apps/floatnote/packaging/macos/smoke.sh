@@ -25,6 +25,10 @@ ditto "$mount/Agentum Floatnote.app" "$app"
 info="$app/Contents/Info.plist"
 binary="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$info")"
 lipo "$binary" -verify_arch "$(uname -m)"
+# A universal build must also hold the other architecture.
+if [[ "${FLOATNOTE_UNIVERSAL:-}" == 1 ]]; then
+  lipo "$binary" -verify_arch x86_64 arm64
+fi
 python3 - "$info" <<'PY'
 import plistlib
 import sys

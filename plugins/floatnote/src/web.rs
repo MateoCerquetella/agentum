@@ -34,9 +34,8 @@ pub fn panel() -> AnyView {
 fn DesktopApp() -> impl IntoView {
     let command = format!("curl -fsSL {RELEASE}/install.sh | sh");
     let os = agentum_ui::ui::device_os();
-    let downloads: [(&str, &str, &str); 4] = [
-        ("mac", "Mac with Apple Silicon (M1 or newer)", "Agentum-Floatnote-macos-arm64.dmg"),
-        ("mac", "Mac with Intel", "Agentum-Floatnote-macos-x86_64.dmg"),
+    let downloads: [(&str, &str, &str); 3] = [
+        ("mac", "Mac (Apple Silicon or Intel)", "Agentum-Floatnote-macos-universal.dmg"),
         ("linux", "Linux (AppImage)", "Agentum-Floatnote-linux-x86_64.AppImage"),
         ("linux", "Arch Linux (pacman -U)", "agentum-floatnote-x86_64.pkg.tar.zst"),
     ];

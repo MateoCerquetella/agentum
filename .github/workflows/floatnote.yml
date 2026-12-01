@@ -57,15 +57,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
-            bundle: dmg
-            artifact: macos-arm64
+          # One universal app (Apple Silicon and Intel), built on the Intel runner: GitHub's Apple
+          # Silicon runners were short on capacity (jobs cancelled before they started).
           - runner: macos-15-intel
             bundle: dmg
-            artifact: macos-x86_64
+            artifact: macos-universal
+            target: universal-apple-darwin
+            out: target/universal-apple-darwin/release/bundle/dmg
           - runner: ubuntu-22.04
             bundle: appimage
             artifact: linux-x86_64
+            target: ''
+            out: target/release/bundle/appimage
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -87,21 +90,27 @@ jobs:
           echo "992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3  $d/linuxdeploy-plugin-appimage.AppImage" | sha256sum --check
           chmod +x "$d/linuxdeploy-plugin-appimage.AppImage"
       - run: rustup show
+      - if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: bun install --frozen-lockfile
         working-directory: apps/floatnote/web
       - name: Build Floatnote installer
         working-directory: apps/floatnote
-        run: bunx --package @tauri-apps/cli@2.13.0 tauri build --ci --bundles "${{ matrix.bundle }}" -- --locked
-      - name: Verify the packaged macOS app opens an offline note
+        env:
+          TARGET: ${{ matrix.target }}
+        run: bunx --package @tauri-apps/cli@2.13.0 tauri build --ci --bundles "${{ matrix.bundle }}" ${TARGET:+--target "$TARGET"} -- --locked
+      - name: Verify the packaged macOS app opens an offline note (and holds both architectures)
         if: runner.os == 'macOS'
-        run: apps/floatnote/packaging/macos/smoke.sh target/release/bundle/dmg/*.dmg
+        env:
+          FLOATNOTE_UNIVERSAL: '1'
+        run: apps/floatnote/packaging/macos/smoke.sh ${{ matrix.out }}/*.dmg
       - name: Include the Linux shortcut launcher
         if: runner.os == 'Linux'
-        run: install -Dm755 apps/floatnote/packaging/linux/agentum-floatnote-toggle target/release/bundle/appimage/agentum-floatnote-toggle
+        run: install -Dm755 apps/floatnote/packaging/linux/agentum-floatnote-toggle ${{ matrix.out }}/agentum-floatnote-toggle
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: floatnote-${{ matrix.artifact }}
-          path: target/release/bundle/${{ matrix.bundle }}/*
+          path: ${{ matrix.out }}/*
           if-no-files-found: error
 
   aur:
@@ -154,8 +163,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir out
-          cp build/floatnote-macos-arm64/*.dmg out/Agentum-Floatnote-macos-arm64.dmg
-          cp build/floatnote-macos-x86_64/*.dmg out/Agentum-Floatnote-macos-x86_64.dmg
+          cp build/floatnote-macos-universal/*.dmg out/Agentum-Floatnote-macos-universal.dmg
           cp build/floatnote-linux-x86_64/*.AppImage out/Agentum-Floatnote-linux-x86_64.AppImage
           cp build/floatnote-linux-x86_64/agentum-floatnote-toggle out/agentum-floatnote-toggle
           cp build/floatnote-arch-x86_64/*.pkg.tar.zst out/agentum-floatnote-x86_64.pkg.tar.zst
