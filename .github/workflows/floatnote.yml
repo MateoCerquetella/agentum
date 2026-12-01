@@ -76,6 +76,16 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev libssl-dev patchelf
+      - name: Pin linuxdeploy's AppImage plugin
+        # Tauri otherwise downloads the plugin's moving "continuous" build (replaced 2026-12-01, after
+        # which bundling failed); it skips the download when this file is already in its cache.
+        if: runner.os == 'Linux'
+        run: |
+          d="$HOME/.cache/tauri/linuxdeploy-plugin-appimage-x86_64"
+          mkdir -p "$d"
+          curl -fsSL -o "$d/linuxdeploy-plugin-appimage.AppImage" https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage
+          echo "992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3  $d/linuxdeploy-plugin-appimage.AppImage" | sha256sum --check
+          chmod +x "$d/linuxdeploy-plugin-appimage.AppImage"
       - run: rustup show
       - run: bun install --frozen-lockfile
         working-directory: apps/floatnote/web
