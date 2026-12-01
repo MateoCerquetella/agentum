@@ -8,6 +8,7 @@ mod accounts;
 mod budget;
 mod charts;
 mod manage;
+mod planning;
 mod reports;
 mod tx;
 
@@ -59,7 +60,7 @@ fn label(day: &str) -> String {
     d.to_locale_date_string("default", &o).into()
 }
 
-const TABS: [(&str, &str); 6] = [("Overview", ""), ("Transactions", "transactions"), ("Budget", "budget"), ("Reports", "reports"), ("Categories", "categories"), ("Rules", "rules")];
+const TABS: [(&str, &str); 8] = [("Overview", ""), ("Transactions", "transactions"), ("Budget", "budget"), ("Reports", "reports"), ("Recurring", "recurring"), ("Goals", "goals"), ("Categories", "categories"), ("Rules", "rules")];
 
 const RANGES: [(&str, i32); 5] = [("1M", 1), ("3M", 3), ("6M", 6), ("1Y", 12), ("All", 0)];
 
@@ -100,6 +101,21 @@ fn Finance() -> impl IntoView {
     let on_budget = move || is("budget");
     let on_overview = move || is("");
     let adding = RwSignal::new(false);
+    // On a phone the tabs scroll sideways: keep the open one in view.
+    Effect::new(move |_| {
+        tab.track();
+        account.track();
+        data.track();
+        gloo_timers::callback::Timeout::new(60, || {
+            if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.query_selector(".fin-tabs button.on").ok().flatten()) {
+                let o = web_sys::ScrollIntoViewOptions::new();
+                o.set_block(web_sys::ScrollLogicalPosition::Nearest);
+                o.set_inline(web_sys::ScrollLogicalPosition::Center);
+                el.scroll_into_view_with_scroll_into_view_options(&o);
+            }
+        })
+        .forget();
+    });
     if let Some(p) = pane() {
         p.title.set(Some("Finance".into()));
     }
@@ -126,6 +142,8 @@ fn Finance() -> impl IntoView {
             </Show>
             {move || account.get().filter(|a| !a.is_empty()).map(|id| view! { <accounts::AccountPage id=id meta=meta/> })}
             <Show when=move || is("reports")><reports::Reports currency=Signal::derive(cur)/></Show>
+            <Show when=move || is("recurring")><planning::Recurring currency=Signal::derive(cur)/></Show>
+            <Show when=move || is("goals")><planning::Goals meta=meta currency=Signal::derive(cur)/></Show>
             <Show when=move || is("categories")><manage::Categories/></Show>
             <Show when=move || is("rules")><manage::Rules meta=meta/></Show>
             <Show when=move || on_tx() && data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
@@ -306,6 +324,59 @@ fn NetChart(data: RwSignal<Option<Value>>, range: RwSignal<i32>) -> impl IntoVie
                     p.get(i).map(|(day, v)| format!("{} · {}", label(day), money(*v, &cur())))
                 }}
             </div>
+        </div>
+    }
+}
+
+/// The dashboard's Finance widget: net worth, this month's spending against the plan, what's due next.
+#[component]
+pub fn FinanceW() -> impl IntoView {
+    let (sum, bud, rec) = (RwSignal::new(None::<Value>), RwSignal::new(None::<Value>), RwSignal::new(None::<Value>));
+    let load = move || spawn_local(async move {
+        if let Ok(v) = api_get::<Value>("/finance/summary").await { sum.set(Some(v)); }
+        if let Ok(v) = api_get::<Value>("/finance/budget").await { bud.set(Some(v)); }
+        if let Ok(v) = api_get::<Value>("/finance/recurring").await { rec.set(Some(v)); }
+    });
+    load();
+    subscribe(&["app"]);
+    on_ws(move |m| {
+        if let WsOut::App { payload } = m {
+            if payload["kind"] == "finance" {
+                load();
+            }
+        }
+    });
+    let cur = move || sum.with(|d| d.as_ref().and_then(|d| d["currency"].as_str().map(str::to_string)).unwrap_or_else(|| "USD".into()));
+    let n = move |s: RwSignal<Option<Value>>, k: &str| s.with(|d| d.as_ref().and_then(|d| d[k].as_i64()).unwrap_or(0));
+    let go = move |tab: &'static str| navigate("finance", agentum_ui::nav::Where::Replace, &if tab.is_empty() { vec![] } else { vec![("tab", tab)] });
+    view! {
+        <div class="finw">
+            {move || sum.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_none_or(|a| a.is_empty()))).then(|| view! {
+                <div class="small subdue">"No accounts in Finance yet."</div>
+            })}
+            <button class="finw-row" on:click=move |_| go("")>
+                <span class="fin-label">"Net worth"</span>
+                <span class="finw-big">{move || money(n(sum, "net_worth_e4"), &cur())}</span>
+                <span class="small subdue">{move || format!("{} assets · {} debts", money(n(sum, "assets_e4"), &cur()), money(n(sum, "debts_e4"), &cur()))}</span>
+            </button>
+            <button class="finw-row" on:click=move |_| go("budget")>
+                <span class="fin-label">"This month"</span>
+                <span class="bud-line"><span class="bud-spent">{move || money(n(bud, "spent_e4"), &cur())}</span>
+                    <span class="small subdue">{move || if n(bud, "budgeted_e4") > 0 { format!(" of {} planned", money(n(bud, "budgeted_e4"), &cur())) } else { " spent".to_string() }}</span></span>
+                {move || (n(bud, "budgeted_e4") > 0).then(|| {
+                    let (p, b) = (n(bud, "spent_e4"), n(bud, "budgeted_e4"));
+                    let pct = (p as f64 / b as f64 * 100.0).min(100.0);
+                    view! { <span class="bud-bar"><i style=format!("width:{pct:.0}%;background:{}", if p > b { "var(--negative)" } else { "var(--primary)" })/></span> }
+                })}
+            </button>
+            {move || rec.with(|d| d.as_ref().and_then(|d| d["items"].as_array().and_then(|a| a.iter().find(|x| x["income"] != true && x["status"] != "later").cloned()))).map(|r| view! {
+                <button class="finw-row" on:click=move |_| go("recurring")>
+                    <span class="fin-label">"Next payment"</span>
+                    <span class="bud-line"><span class="grow truncate">{r["name"].as_str().unwrap_or("").to_string()}</span>
+                        <span class="bud-spent">{money(r["amount_e4"].as_i64().unwrap_or(0), &cur())}</span></span>
+                    <span class="small subdue">{format!("due {}", r["next"].as_str().unwrap_or(""))}</span>
+                </button>
+            })}
         </div>
     }
 }

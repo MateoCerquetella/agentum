@@ -148,3 +148,26 @@ button.fin-row:hover { background: var(--hl); }
 @media (hover: none) { .fin-pick { opacity: .8; } }
 .fin-bulk { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--widget); box-shadow: 0 6px 18px rgb(0 0 0 / .08); }
 @media (max-width: 760px) { .rep-tr { grid-template-columns: minmax(0, 1fr) 90px 52px; } .rep-tr > :nth-child(3) { display: none; } .rep-sum .fin-mid { font-size: 15px; } }
+/* Extras: dates, tags, splits, import, recurring, goals. */
+.fin-date { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--subdue); }
+.fin-date input { width: 140px; }
+.fin-chip.tag { color: var(--primary); }
+.fin-split { display: flex; flex-direction: column; gap: 6px; }
+.rec-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 4px; }
+.rec-row + .rec-row { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.rec-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; border: 0; background: transparent; box-shadow: none; text-align: left; padding: 4px 8px; border-radius: 8px; color: var(--text); }
+.rec-main:hover { background: var(--hl); }
+.rec-when { color: var(--subdue); }
+.rec-when.late { color: var(--negative); }
+.goal-list { display: flex; flex-direction: column; gap: 10px; }
+.goal { display: flex; flex-direction: column; gap: 6px; width: 100%; text-align: left; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--widget); box-shadow: none; color: var(--text); }
+.goal:hover { border-color: var(--border-strong); }
+.goal-bar { height: 8px; }
+.goal-accts { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.goal-acct { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+a.btn { display: inline-flex; align-items: center; gap: 5px; text-decoration: none; }
+/* The dashboard's Finance widget. */
+.finw { display: flex; flex-direction: column; gap: 2px; }
+.finw-row { display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; padding: 8px 6px; border: 0; background: transparent; box-shadow: none; border-radius: 8px; color: var(--text); }
+.finw-row:hover { background: var(--hl); }
+.finw-big { font-size: 22px; font-weight: 600; color: var(--hi); font-variant-numeric: tabular-nums; }

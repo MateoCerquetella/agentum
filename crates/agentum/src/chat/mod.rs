@@ -137,7 +137,7 @@ async fn system_prompt(app: &App, access: Access) -> String {
         " Use web_search for current public facts or when the user asks to look something up online. Send only public search terms, leaving out private details and workspace data. Include links to sources you use."
     } else { " Web search and page fetching are off for this reply." };
     let money = if tools::finance_configured() {
-        " The user's money data lives in their own self-hosted Sure: use the finance tool (read-only) for cash and account balances, net worth, spending, income, budgets and subscriptions; never guess amounts."
+        " The user's money is in Agentum's Finance pages: use the finance tool (read-only) for cash and account balances, net worth, spending and income by category, budgets, transactions, recurring payments and goals; never guess amounts."
     } else { "" };
     // What changes often (the time, memories) goes last: Ollama reuses its
     // work on an unchanged start of the prompt, so the reply starts sooner.

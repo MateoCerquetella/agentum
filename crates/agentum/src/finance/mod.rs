@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+pub mod ask;
 mod extras;
 mod manage;
 mod reports;
@@ -26,6 +27,27 @@ mod reports;
 pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(SCHEMA)?;
     c.execute_batch(extras::SCHEMA)
+}
+
+/// An account's zero opening balance moves to the day before its first entry when an entry lands
+/// earlier (as Sure does for a new account whose history comes in later). An opening balance
+/// with an amount stays where it is: it means "this much, on this day".
+pub(crate) fn settle_anchor(c: &rusqlite::Connection, account: &str) -> rusqlite::Result<()> {
+    use rusqlite::OptionalExtension;
+    let Some((id, day, amount)) = c
+        .query_row("SELECT id, date, amount FROM fin_entries WHERE account_id=?1 AND kind='opening_anchor' ORDER BY date LIMIT 1", [account], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?)))
+        .optional()?
+    else {
+        return Ok(());
+    };
+    if amount != 0 {
+        return Ok(());
+    }
+    let first: Option<String> = c.query_row("SELECT min(date) FROM fin_entries WHERE account_id=?1 AND id<>?2", params![account, id], |r| r.get(0))?;
+    if let Some(prev) = first.as_deref().and_then(date).filter(|f| f.to_string() <= day).and_then(|f| f.pred_opt()) {
+        c.execute("UPDATE fin_entries SET date=?2 WHERE id=?1", params![id, prev.to_string()])?;
+    }
+    Ok(())
 }
 
 /// Splits and tags of entries that are gone.
@@ -639,6 +661,7 @@ async fn create_entry(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Va
                 "INSERT INTO fin_entries (id, account_id, date, amount, currency, name, notes, kind, category_id, excluded, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,0,?10)",
                 params![id, account, day.to_string(), amount, currency, name, opt(&b, "notes"), if valuation { "reconciliation" } else { "standard" }, if valuation { None } else { category }, now_ts()],
             )?;
+            settle_anchor(c, &account)?;
             Ok(Ok(one_entry(c, &id)?))
         })
         .await?
@@ -738,6 +761,8 @@ async fn create_transfer(State(app): State<App>, Json(b): Json<Value>) -> R<Json
             tx.execute(ins, params![o, from, day.to_string(), amount, fcur, out_name, transfer_kind(&tkind), t, now_ts()])?;
             tx.execute(ins, params![i, to, day.to_string(), -amount, tcur, in_name, "funds_movement", t, now_ts()])?;
             tx.execute("INSERT INTO fin_transfers (id, outflow_id, inflow_id, status) VALUES (?1,?2,?3,'confirmed')", params![t, o, i])?;
+            settle_anchor(&tx, &from)?;
+            settle_anchor(&tx, &to)?;
             tx.commit()?;
             Ok(Ok(json!({"transfer_id": t, "outflow": one_entry(c, &o)?, "inflow": one_entry(c, &i)?})))
         })
@@ -1012,6 +1037,25 @@ mod tests {
         assert_eq!(b["next"], "2026-12");
         assert!(b["categories"].as_array().unwrap().iter().all(|x| x["id"] != "pay"));
         assert_eq!(month_bounds("2026-02"), Some((d("2026-02-01"), d("2026-02-28"))));
+    }
+
+    #[test]
+    fn a_zero_opening_balance_moves_back_for_earlier_entries() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        migrate(&c).unwrap();
+        c.execute_batch("INSERT INTO fin_accounts (id, name, kind, currency, created_at) VALUES ('a','New bank','Depository','USD',0), ('b','Old bank','Depository','USD',0);
+            INSERT INTO fin_entries (id, account_id, date, amount, currency, name, kind, created_at) VALUES
+              ('o','a','2026-12-01',0,'USD','Opening balance','opening_anchor',0), ('1','a','2026-11-03',-500000,'USD','Salary','standard',0),
+              ('p','b','2026-12-01',1000000,'USD','Opening balance','opening_anchor',0), ('2','b','2026-11-03',-500000,'USD','Salary','standard',0);").unwrap();
+        settle_anchor(&c, "a").unwrap();
+        settle_anchor(&c, "b").unwrap();
+        let day = |id: &str| c.query_row("SELECT date FROM fin_entries WHERE id=?1", [id], |r| r.get::<_, String>(0)).unwrap();
+        assert_eq!(day("o"), "2026-11-02");
+        // one with an amount stays: "this much, on this day"
+        assert_eq!(day("p"), "2026-12-01");
+        let flows = load_flows(&c).unwrap();
+        let a = flows.iter().find(|x| x.0 == "a").unwrap();
+        assert_eq!(daily_balances("Depository", &a.4, d("2026-12-01")).last().unwrap().1, 500_000);
     }
 
     #[test]

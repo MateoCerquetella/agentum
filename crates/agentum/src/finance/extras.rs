@@ -332,6 +332,9 @@ async fn import_csv(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Valu
                     )?;
                 }
             }
+            if !dry {
+                settle_anchor(&tx, &account)?;
+            }
             tx.commit()?;
             Ok(Ok(json!({"added": added, "skipped": skipped, "errors": errors, "preview": preview, "dry": dry})))
         })
@@ -583,5 +586,29 @@ mod tests {
         let spent = |id: &str| b["categories"].as_array().unwrap().iter().find(|x| x["id"] == id).unwrap()["spent_e4"].as_i64().unwrap();
         assert_eq!((spent("food"), spent("home")), (600_000, 400_000));
         assert_eq!(b["spent_e4"], 1_000_000);
+    }
+}
+
+#[cfg(test)]
+mod real {
+    use super::*;
+    /// AGENTUM_SURE_EXPORT=sure.json cargo test -p agentum real_recurring -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn real_recurring() {
+        let Ok(path) = std::env::var("AGENTUM_SURE_EXPORT") else { return };
+        let dump: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut c = rusqlite::Connection::open_in_memory().unwrap();
+        super::super::migrate(&c).unwrap();
+        super::super::import(&mut c, &dump).unwrap();
+        let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        let rows: Vec<(String, String, NaiveDate, i64, String, Option<String>)> = c
+            .prepare("SELECT id, name, date, amount, account_id, category_id FROM fin_entries WHERE kind IN ('standard','loan_payment','cc_payment')").unwrap()
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?))).unwrap()
+            .filter_map(Result::ok).filter_map(|(id, n, d, a, acc, cat)| Some((id, n, date(&d)?, a, acc, cat))).collect();
+        let mut keys: BTreeMap<String, usize> = BTreeMap::new();
+        for r in &rows { *keys.entry(format!("{}|{}", payee_key(&r.1), r.3 < 0)).or_default() += 1; }
+        println!("rows {} | keys with 3+: {:?}", rows.len(), keys.iter().filter(|x| *x.1 >= 3).map(|x| (x.0.chars().map(|c| if c.is_alphabetic() { '*' } else { c }).collect::<String>(), x.1)).collect::<Vec<_>>());
+        println!("found {}", find_recurring(&rows, today).len());
     }
 }
