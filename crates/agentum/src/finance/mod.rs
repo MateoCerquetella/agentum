@@ -22,7 +22,7 @@ pub mod ask;
 mod extras;
 pub mod fx;
 mod mailimport;
-mod mailread;
+pub mod mailread;
 mod manage;
 mod reports;
 mod statements;

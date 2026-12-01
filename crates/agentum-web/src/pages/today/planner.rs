@@ -583,6 +583,55 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
             }).collect_view()}
         })
     };
+    // Finance: what your model found in your mail, asked as yes/no questions.
+    let money = RwSignal::new(Vec::<Value>::new());
+    let load_money = move || spawn_local(async move {
+        if let Ok(v) = api_get::<Value>("/finance/mail").await {
+            let qs = v["finds"].as_array().cloned().unwrap_or_default().into_iter().filter(|f| f["status"] == "new").take(5).collect();
+            let _ = money.try_set(qs);
+        }
+    });
+    load_money();
+    on_ws(move |m| {
+        if let agentum_proto::api::WsOut::App { payload } = m {
+            if payload["kind"] == "finance" {
+                load_money();
+            }
+        }
+    });
+    let answer = move |id: String, what: &'static str| spawn_local(async move {
+        match api_post::<Value>(&format!("/finance/mail/finds/{id}/{what}"), &json!({})).await {
+            Ok(v) if v["status"] == "review" => toast_bad(v["detail"].as_str().unwrap_or("It doesn't add up").to_string()),
+            Ok(_) => {}
+            Err(e) => toast_bad(e.message),
+        }
+        load_money();
+    });
+    let money_view = move || {
+        let qs = money.get();
+        (!qs.is_empty()).then(|| view! {
+            <div class="td-sub3">{c.t("Money from your mail")}</div>
+            {qs.into_iter().map(|q| {
+                let id = q["id"].as_str().unwrap_or("").to_string();
+                let (yes, no) = (id.clone(), id.clone());
+                // Without an account it can't be added from here: Finance asks which one.
+                let known = q["account_id"].as_str().is_some() || q["kind"] == "bill";
+                let small = format!("{} · {}", q["sender"].as_str().unwrap_or(""), q["subject"].as_str().unwrap_or(""));
+                view! {
+                    <div class="td-ib money">
+                        <Icon name="money" size=14 class="muted"/>
+                        <span class="ti">{q["question"].as_str().unwrap_or("").to_string()}<small>{small}</small></span>
+                        {if known {
+                            view! { <button type="button" class="td-ib-go" on:click=move |_| answer(yes.clone(), "add")>{c.t("Yes")}</button> }.into_any()
+                        } else {
+                            view! { <button type="button" class="td-ib-go" on:click=move |_| navigate("finance", Where::Replace, &[("tab", "mail")])>{c.t("Pick")}</button> }.into_any()
+                        }}
+                        <button type="button" class="td-ib-go" on:click=move |_| answer(no.clone(), "dismiss")>{c.t("No")}</button>
+                    </div>
+                }
+            }).collect_view()}
+        })
+    };
     let agents_view = move || {
         let ts = agents();
         (!ts.is_empty()).then(|| view! {
@@ -627,6 +676,7 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
             <h2><span>{move || c.t("Inbox")}</span><span>{move || { let k = none().len() + mail().len() + agents().len() + wa_rows().len(); if k > 0 { k.to_string() } else { String::new() } }}</span></h2>
             {agents_view}
             {wa_view}
+            {money_view}
             <QuickAdd day=None c=c acts=acts/>
             <div class="td-sub3">{move || c.t("No date")}</div>
             {move || {

@@ -32,9 +32,9 @@ pub fn FinanceMail() -> impl IntoView {
                 <div class="card small" style="padding:12px">"Reading mail needs your model: set it up in Your model first."</div>
             })}
             <div class="card col" style="padding:14px;gap:12px">
-                {flag("enabled", "Read my mail for money", "Every 30 minutes your model reads new mail that looks like it's about money: statements from any bank or card, receipts, transfers, salary, bills. Nothing leaves your machines.")}
+                {flag("enabled", "Read my mail for money", "Every 30 minutes your model reads new mail that looks like it's about money: statements from any bank or card, invoices and bills, transfers and salary, trips you book (Despegar). Shop receipts are skipped. What it finds, it asks you on Today: yes or no. Nothing leaves your machines.")}
                 {flag("auto_statements", "Add statements that add up", "A statement goes in by itself, with every line, when its lines add up to its total to the cent. Otherwise it waits in Finance → From mail.")}
-                {flag("auto_transactions", "Add purchases and transfers by themselves", "Off: each one waits in Finance → From mail for you to add or dismiss.")}
+                {flag("auto_transactions", "Add purchases and transfers by themselves", "Off: you get asked on Today (and on your phone) first.")}
                 <label class="row" style="gap:10px">
                     <span class="grow">"Look back"</span>
                     <input type="number" min="1" max="365" style="width:80px" prop:value=move || s.with(|v| v.as_ref().and_then(|v| v["days"].as_i64()).unwrap_or(45).to_string())
