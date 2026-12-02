@@ -76,6 +76,7 @@ pub fn routes() -> Router<App> {
         .route("/api/whatsapp/logout", post(|State(a): State<App>| async move { control(&a, "logout").await.map(Json) }))
         .route("/api/whatsapp/delete", post(delete_all))
         .route("/api/whatsapp/link", get(link_api))
+        .route("/api/whatsapp/unread", get(unread_api))
         .route("/api/whatsapp/waiting", get(|State(a): State<App>| async move { Ok::<_, AppError>(Json(json!(waiting(&a).await?))) }))
         .route("/api/whatsapp/done", post(done))
         .route("/api/whatsapp/chats", get(chats_api))
@@ -175,7 +176,7 @@ async fn hook(State(app): State<App>, h: HeaderMap, Json(b): Json<Value>) -> R<J
             }
             set_link(&app, json!({"state": st}));
         }
-        "messages" => store(&app, &cfg, b["messages"].as_array().cloned().unwrap_or_default()).await?,
+        "messages" => store(&app, &cfg, b["messages"].as_array().cloned().unwrap_or_default(), b["history"] == true).await?,
         "reaction" | "edit" | "delete" if counts(&cfg, &s(&b, "chat")) => change(&app, &b).await?,
         // A voice note's audio, after its message (agentum-wa doesn't hold the message for it).
         "audio" if counts(&cfg, &s(&b, "chat")) && cfg["voice"].as_bool().unwrap_or(true) => audio_in(&app, &b).await?,
@@ -194,7 +195,7 @@ fn set_link(app: &App, v: Value) {
 }
 
 /// Keep new messages (what counts), move each chat's last message, transcribe voice notes.
-async fn store(app: &App, cfg: &Value, msgs: Vec<Value>) -> anyhow::Result<()> {
+async fn store(app: &App, cfg: &Value, msgs: Vec<Value>, history: bool) -> anyhow::Result<()> {
     let keep: Vec<Value> = msgs.into_iter().filter(|m| counts(cfg, &s(m, "chat")) && !s(m, "id").is_empty()).collect();
     if keep.is_empty() {
         return Ok(());
@@ -243,7 +244,40 @@ async fn store(app: &App, cfg: &Value, msgs: Vec<Value>) -> anyhow::Result<()> {
     if fresh.is_empty() {
         return Ok(());
     }
-    app.emit(json!({"kind": "whatsapp"}));
+    // What just came in (not history, not yours, not codes), for a toast anywhere in the app: who
+    // and what, except from muted, archived or business chats.
+    let incoming: Vec<(String, String, String)> = keep
+        .iter()
+        .filter(|m| !history && m["from_me"] != true && fresh.iter().any(|(c, i)| *c == s(m, "chat") && *i == s(m, "id")))
+        .map(|m| (s(m, "chat"), s(m, "sender_name"), shown(&s(m, "kind"), &mask_cards(&s(m, "text")), "")))
+        .filter(|(_, _, t)| !is_code(t))
+        .collect();
+    let new: Vec<Value> = if incoming.is_empty() {
+        vec![]
+    } else {
+        app.db
+            .call(move |c| {
+                let mut out = vec![];
+                for (chat, who, text) in incoming.iter().rev().take(5) {
+                    use rusqlite::OptionalExtension;
+                    let row: Option<(String, bool, bool)> = c
+                        .query_row("SELECT coalesce(name, phone, id), is_group, archived<>0 OR is_business<>0 OR mute_end=-1 OR mute_end>?2 FROM wa_chats WHERE id=?1", params![chat, now_ts()], |r| {
+                            Ok((r.get(0)?, r.get::<_, i64>(1)? != 0, r.get(2)?))
+                        })
+                        .optional()?;
+                    let Some((name, group, quiet)) = row else { continue };
+                    if quiet {
+                        continue;
+                    }
+                    let (title, body) = if group && !who.is_empty() { (pretty_name(&name), format!("{}: {text}", pretty_name(who))) } else { (pretty_name(&name), text.clone()) };
+                    out.push(json!({"chat": chat, "name": title, "text": body.chars().take(140).collect::<String>()}));
+                }
+                Ok(out)
+            })
+            .await
+            .unwrap_or_default()
+    };
+    app.emit(if new.is_empty() { json!({"kind": "whatsapp"}) } else { json!({"kind": "whatsapp", "new": new}) });
     {
         let app = app.clone();
         tokio::spawn(async move { review::analyze_pending(&app).await });
@@ -383,6 +417,24 @@ async fn service_status(app: &App) -> Option<Value> {
     let base = std::env::var("AGENTUM_WA_URL").unwrap_or_else(|_| "http://127.0.0.1:7011".into());
     let r = app.http.get(format!("{}/status", base.trim_end_matches('/'))).bearer_auth(tok).timeout(std::time::Duration::from_secs(2)).send().await.ok()?;
     r.json().await.ok()
+}
+
+/// Chats with something unread (not muted, archived or a business), for the sidebar's count.
+async fn unread_api(State(app): State<App>) -> R<Json<Value>> {
+    let now = now_ts();
+    let n: i64 = app
+        .db
+        .call(move |c| {
+            c.query_row(
+                "SELECT count(*) FROM wa_chats ch WHERE ch.last_ts>0 AND ch.archived=0 AND ch.is_business=0 AND NOT (ch.mute_end=-1 OR ch.mute_end>?1)
+                   AND (ch.unread_mark<>0 OR EXISTS (SELECT 1 FROM wa_messages m WHERE m.chat=ch.id AND m.from_me=0 AND m.ts>max(ch.read_ts,
+                     coalesce((SELECT max(ts) FROM wa_messages y WHERE y.chat=ch.id AND y.from_me=1), 0))))",
+                [now],
+                |r| r.get(0),
+            )
+        })
+        .await?;
+    Ok(Json(json!({"chats": n})))
 }
 
 /// For the WhatsApp page's dot: {state, last (newest message kept), lag, last_event}.
