@@ -75,6 +75,7 @@ pub fn routes() -> Router<App> {
         .route("/api/whatsapp/pair", post(|State(a): State<App>| async move { control(&a, "pair").await.map(Json) }))
         .route("/api/whatsapp/logout", post(|State(a): State<App>| async move { control(&a, "logout").await.map(Json) }))
         .route("/api/whatsapp/delete", post(delete_all))
+        .route("/api/whatsapp/link", get(link_api))
         .route("/api/whatsapp/waiting", get(|State(a): State<App>| async move { Ok::<_, AppError>(Json(json!(waiting(&a).await?))) }))
         .route("/api/whatsapp/done", post(done))
         .route("/api/whatsapp/chats", get(chats_api))
@@ -176,6 +177,8 @@ async fn hook(State(app): State<App>, h: HeaderMap, Json(b): Json<Value>) -> R<J
         }
         "messages" => store(&app, &cfg, b["messages"].as_array().cloned().unwrap_or_default()).await?,
         "reaction" | "edit" | "delete" if counts(&cfg, &s(&b, "chat")) => change(&app, &b).await?,
+        // A voice note's audio, after its message (agentum-wa doesn't hold the message for it).
+        "audio" if counts(&cfg, &s(&b, "chat")) && cfg["voice"].as_bool().unwrap_or(true) => audio_in(&app, &b).await?,
         "receipt" if counts(&cfg, &s(&b, "chat")) => chat::receipt(&app, &s(&b, "chat"), &s(&b, "id"), b["status"].as_i64().unwrap_or(-1)).await?,
         "chat_state" => chat_state(&app, b["chats"].as_array().cloned().unwrap_or_default()).await?,
         "call" => calls_in(&app, &cfg, b["calls"].as_array().cloned().unwrap_or_default()).await?,
@@ -268,6 +271,29 @@ async fn store(app: &App, cfg: &Value, msgs: Vec<Value>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A voice note's audio: kept until the speech server writes it out (when its message is here
+/// and hasn't been written out yet).
+async fn audio_in(app: &App, b: &Value) -> anyhow::Result<()> {
+    let (chat, id, b64) = (s(b, "chat"), s(b, "id"), s(&b["audio"], "b64"));
+    if b64.is_empty() {
+        return Ok(());
+    }
+    let n = app
+        .db
+        .call(move |c| {
+            c.execute(
+                "INSERT OR IGNORE INTO wa_audio(chat, id, ts, b64) SELECT chat, id, ts, ?3 FROM wa_messages WHERE chat=?1 AND id=?2 AND coalesce(transcript,'')=''",
+                params![chat, id, b64],
+            )
+        })
+        .await?;
+    if n > 0 {
+        let app = app.clone();
+        tokio::spawn(async move { transcribe_pending(&app).await });
+    }
+    Ok(())
+}
+
 /// Contact and group names: a saved contact name wins over the person's own WhatsApp name.
 async fn names(app: &App, v: Vec<Value>) -> anyhow::Result<()> {
     app.db
@@ -350,8 +376,32 @@ async fn done(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     Ok(Json(json!({"ok": true})))
 }
 
+/// agentum-wa's own /status (state, how late messages arrive, the watchdog), or nothing when it
+/// doesn't answer in 2 s.
+async fn service_status(app: &App) -> Option<Value> {
+    let tok = token()?;
+    let base = std::env::var("AGENTUM_WA_URL").unwrap_or_else(|_| "http://127.0.0.1:7011".into());
+    let r = app.http.get(format!("{}/status", base.trim_end_matches('/'))).bearer_auth(tok).timeout(std::time::Duration::from_secs(2)).send().await.ok()?;
+    r.json().await.ok()
+}
+
+/// For the WhatsApp page's dot: {state, last (newest message kept), lag, last_event}.
+async fn link_api(State(app): State<App>) -> R<Json<Value>> {
+    let svc = service_status(&app).await;
+    let state = svc.as_ref().and_then(|v| v["state"].as_str().map(String::from)).unwrap_or_else(|| if token().is_some() { "down".into() } else { "off".into() });
+    let last: Option<i64> = app.db.call(|c| c.query_row("SELECT max(ts) FROM wa_messages", [], |r| r.get(0))).await?;
+    Ok(Json(json!({"state": state, "last": last, "lag": svc.as_ref().map(|v| v["lag"].clone()), "last_event": svc.as_ref().map(|v| v["last_event"].clone()),
+        "watchdog": svc.as_ref().map(|v| v["watchdog"].clone())})))
+}
+
 async fn overview(State(app): State<App>) -> R<Json<Value>> {
-    let link = LINK.lock().unwrap().clone().unwrap_or(json!({"state": "unknown"}));
+    let mut link = LINK.lock().unwrap().clone().unwrap_or(json!({"state": "unknown"}));
+    // The hub restarted since agentum-wa last said: ask it.
+    if link["state"] == "unknown" {
+        if let Some(st) = service_status(&app).await.and_then(|v| v["state"].as_str().map(String::from)) {
+            link["state"] = json!(st);
+        }
+    }
     let qr_svg = link["qr"].as_str().filter(|q| !q.is_empty() && link["state"] == "pairing").and_then(|q| {
         qrcode::QrCode::new(q.as_bytes()).ok().map(|code| code.render::<qrcode::render::svg::Color>().min_dimensions(232, 232).quiet_zone(true).build())
     });

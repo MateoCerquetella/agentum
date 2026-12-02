@@ -74,3 +74,11 @@ test('photos, documents and stickers carry what the page needs before loading th
 	assert.equal(big.thumb, undefined);
 	assert.equal(big.media.seconds, 12);
 });
+
+test("a group message that also carries the sender's key is still kept", () => {
+	const g = parseMessage({ key: key('120363000000000000@g.us', { participant: '5491100000000@s.whatsapp.net' }), messageTimestamp: 1, pushName: 'Sol',
+		message: { senderKeyDistributionMessage: { groupId: '120363000000000000@g.us' }, conversation: 'yy comió dago??' } });
+	assert.equal(g.kind, 'text');
+	assert.equal(g.text, 'yy comió dago??');
+	assert.equal(parseMessage({ key: key('120363000000000000@g.us'), messageTimestamp: 1, message: { senderKeyDistributionMessage: { groupId: 'x' } } }), null);
+});
