@@ -108,6 +108,10 @@ pub fn manifests() -> Vec<&'static agentum_plugin::Manifest> {
 }
 /// The settings view a plugin draws itself, if it has one.
 pub fn settings_view(id: &str) -> Option<AnyView> {
+    // Meetings come from Eardrop: its details install and connect it.
+    if id == "meetings" {
+        return Some(view! { <crate::pages::settings::integrations::EardropCard/> }.into_any());
+    }
     all().iter().find(|p| p.manifest().id == id).and_then(|p| p.settings())
 }
 /// Is this page one of Agentum's own apps that is turned off (live)?

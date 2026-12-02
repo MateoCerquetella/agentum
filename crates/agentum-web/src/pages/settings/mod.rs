@@ -4,7 +4,7 @@
 mod accounts;
 mod fields;
 mod finance;
-mod integrations;
+pub mod integrations;
 mod machines;
 mod passkey;
 pub mod plugins;
