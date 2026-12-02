@@ -4,6 +4,5 @@
 .DS_Store
 /dist/
 
-/apps/floatnote/web/node_modules/
-/apps/floatnote/web/dist/
-/apps/floatnote/gen/
+/plugins/floatnote/web/node_modules/
+/plugins/floatnote/web/dist/

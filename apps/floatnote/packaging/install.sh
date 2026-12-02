@@ -1,4 +1,6 @@
 #!/bin/sh
+# Kept here only so the earlier command keeps working; Floatnote now lives in MateoCerquetella/agentum-plugins
+# (install.sh at its root). Remove once that repo serves installs.
 # Install or update Agentum Floatnote on this Mac or Linux machine, from the newest build on main.
 #
 #   curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum/main/apps/floatnote/packaging/install.sh | sh

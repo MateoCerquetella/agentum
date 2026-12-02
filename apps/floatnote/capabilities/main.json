@@ -1,6 +1,0 @@
-{
-  "identifier": "floatnote",
-  "description": "Floatnote’s bundled editor can subscribe to its window events.",
-  "windows": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
-}
