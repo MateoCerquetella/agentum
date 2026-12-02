@@ -325,6 +325,15 @@ fn Shell() -> impl IntoView {
         let mut ps = params_now(pages.len());
         let target = at.slot().unwrap_or(0) as usize;
         let same = |i: usize| pages[i] == o.page && o.params.iter().all(|(k, v)| ps[i].get(k).map(String::as_str).unwrap_or("") == v.as_str());
+        // One pane open, dropped on the left half: it opens beside it, on the left (what was
+        // there moves right), not over it. A narrow window has one zone, which replaces.
+        let wide = !web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
+        if pages.len() == 1 && target == 0 && wide {
+            if !same(0) {
+                write_all(vec![o.page.clone(), pages[0].clone()], vec![o.params.clone(), ps[0].clone()], true)
+            }
+            return;
+        }
         match (0..pages.len()).find(|&j| j != target && same(j)) {
             Some(j) if target < pages.len() => {
                 pages.swap(target, j);
@@ -370,23 +379,26 @@ fn Shell() -> impl IntoView {
         }
     };
     let main_ref = NodeRef::<leptos::html::Main>::new();
+    // The zone at a point of the panes' area, by where it falls (the zones' gaps included).
+    let slot_at = move |x: f64, y: f64| -> Option<u8> {
+        let b = main_ref.get_untracked()?.get_bounding_client_rect();
+        if !(x > b.left() && x < b.right() && y > b.top() && y < b.bottom()) {
+            return None;
+        }
+        let (col, row) = ((x >= b.left() + b.width() / 2.0) as u8, (y >= b.top() + b.height() / 2.0) as u8);
+        Some(match zones().len() {
+            1 => 0,
+            2 => col,
+            _ => row * 2 + col,
+        })
+    };
     // A drag that ends over a half without a drop (a real drag on Linux can): open it there.
     agentum_ui::on_window(leptos::ev::dragend, move |e: web_sys::DragEvent| {
         if agentum_ui::dnd::dragging().get_untracked()
-            && let Some(m) = main_ref.get_untracked()
+            && let Some(slot) = slot_at(e.client_x() as f64, e.client_y() as f64)
             && let Some(o) = agentum_ui::dnd::take()
         {
-            let b = m.get_bounding_client_rect();
-            let (x, y) = (e.client_x() as f64, e.client_y() as f64);
-            if x > b.left() && x < b.right() && y > b.top() && y < b.bottom() {
-                let (col, row) = ((x >= b.left() + b.width() / 2.0) as u8, (y >= b.top() + b.height() / 2.0) as u8);
-                let slot = match zones().len() {
-                    1 => 0,
-                    2 => col,
-                    _ => row * 2 + col,
-                };
-                finish(o, Where::At(slot));
-            }
+            finish(o, Where::At(slot));
         }
         stop_drag()
     });
@@ -398,16 +410,11 @@ fn Shell() -> impl IntoView {
         }
     });
     agentum_ui::on_window(leptos::ev::drop, move |_| stop_drag());
-    // A pointer drag (dnd::press) lands on the zone under its release; outside them it opens nothing.
+    // A pointer drag (dnd::press) lands on the zone under its release; outside the panes (on the
+    // sidebar) it opens nothing.
     agentum_ui::dnd::on_drop(move |o, x, y| {
         drop_over.set(None);
-        let zone = web_sys::window()
-            .and_then(|w| w.document())
-            .and_then(|d| d.element_from_point(x as f32, y as f32))
-            .and_then(|el| el.closest("[data-zone]").ok().flatten())
-            .and_then(|z| z.get_attribute("data-zone"))
-            .and_then(|z| z.parse::<u8>().ok());
-        if let Some(i) = zone {
+        if let Some(i) = slot_at(x, y) {
             finish(o, Where::At(i))
         }
     });
