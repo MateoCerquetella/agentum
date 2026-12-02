@@ -541,7 +541,9 @@ impl Actor {
         }
         if self.row.state.busy() {
             let prepared = self.prepared(&input);
+            // (/clear waits for the turn to end: it isn't for the agent to read.)
             if mode == SendMode::Steer
+                && !crate::commands::is_clear(&input.text)
                 && let Some(s) = self.session.as_mut()
                 && matches!(s.steer(&prepared).await, Ok(true))
             {
@@ -604,9 +606,25 @@ impl Actor {
         Ok(())
     }
 
+    /// `/clear`, for every agent: its session ends and the next message starts a new one, with
+    /// none of this thread's context (the timeline stays). The hub forgets the session too.
+    async fn clear_context(&mut self) {
+        self.close().await;
+        self.row.session_id = None;
+        self.save();
+        self.emit(EventKind::Session { session_id: String::new(), model: None });
+        self.emit(EventKind::Notice { text: "Context cleared: the next message starts a fresh session".into() });
+    }
+
     /// Start a turn with `input` now.
     async fn deliver(&mut self, input: Input) {
         self.last_active = Instant::now();
+        if crate::commands::is_clear(&input.text) {
+            self.clear_context().await;
+            // Then the next queued message, if any (it starts the fresh session).
+            self.end_turn(StopReason::End).await;
+            return;
+        }
         if self.session.is_none() {
             self.set_state(ThreadState::Starting);
         }

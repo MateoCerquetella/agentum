@@ -121,7 +121,8 @@ pub fn save_thread(c: &Connection, t: &ThreadSummary) -> rusqlite::Result<()> {
 }
 
 pub fn session_of(c: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
-    c.query_row("SELECT session_id FROM code_threads WHERE id=?1", [id], |r| r.get::<_, Option<String>>(0)).optional().map(Option::flatten)
+    // Empty: the context was cleared (/clear), the next turn starts a fresh session.
+    c.query_row("SELECT session_id FROM code_threads WHERE id=?1", [id], |r| r.get::<_, Option<String>>(0)).optional().map(|s| s.flatten().filter(|s| !s.is_empty()))
 }
 pub fn set_session(c: &Connection, id: &str, session: &str) -> rusqlite::Result<()> {
     c.execute("UPDATE code_threads SET session_id=?2 WHERE id=?1", params![id, session]).map(|_| ())
