@@ -174,7 +174,7 @@ pub fn WhatsApp() -> impl IntoView {
     view! {
         <div class="card col" style="padding:14px;gap:10px">
             <div class="row"><Icon name="send" size=15/><b class="grow">"WhatsApp"</b></div>
-            <div class="small muted">"Linked like WhatsApp Web. Agentum keeps your chats on this hub for your own model: who is waiting on you (Today), the Secretary, the Journal, voice notes as text. On the WhatsApp page you read and write as in WhatsApp; nothing is sent on its own. Opening a chat doesn't mark it read (a reply does, as on your phone), and it never shows you online. It's an unofficial link, so WhatsApp may break it."</div>
+            <div class="small muted">"Linked like WhatsApp Web. Agentum keeps your chats on this hub for your own model: who is waiting on you (Today), the Secretary, the Journal, voice notes as text. On the WhatsApp page you read and write as in WhatsApp; nothing is sent on its own. Opening a chat doesn't mark it read (a reply does, as on your phone). While the WhatsApp page is open you show as online, as with WhatsApp Web (that's what makes WhatsApp deliver at once); a minute after you leave it, you don't. It's an unofficial link, so WhatsApp may break it."</div>
             {body}
         </div>
     }

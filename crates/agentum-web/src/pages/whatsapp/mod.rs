@@ -237,10 +237,34 @@ fn WhatsAppPage() -> impl IntoView {
         }
         n
     });
-    on_window(leptos::ev::focus, move |_| refresh());
+    // While this page is shown, WhatsApp is told you're here (as WhatsApp Web does): it then sends
+    // messages at once, and a link that went quiet catches up. Left, unavailable again.
+    let here = |active: bool| {
+        spawn_local(async move {
+            let _ = api_post::<Value>("/whatsapp/presence", &json!({"active": active})).await;
+        })
+    };
     let shown = || web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.visibility_state() == web_sys::VisibilityState::Visible);
-    if let Ok(h) = set_interval_with_handle(move || if shown() { refresh() }, std::time::Duration::from_secs(20)) {
-        on_cleanup(move || h.clear());
+    if shown() {
+        here(true);
+    }
+    on_window(leptos::ev::focus, move |_| {
+        here(true);
+        refresh();
+    });
+    if let Ok(h) = set_interval_with_handle(
+        move || {
+            if shown() {
+                here(true);
+                refresh();
+            }
+        },
+        std::time::Duration::from_secs(20),
+    ) {
+        on_cleanup(move || {
+            h.clear();
+            here(false);
+        });
     }
     let search = move |e: leptos::ev::Event| {
         q.set(event_target_value(&e));
