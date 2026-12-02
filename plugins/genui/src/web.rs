@@ -665,11 +665,14 @@ fn leaf(g: G, n: &Node) -> AnyView {
                 Some(src) => {
                     let alt = n.str(1, "alt");
                     let cap = alt.clone();
+                    let failed = RwSignal::new(false);
                     view! {
                         <figure class="gu-fig">
-                            <a href=src.clone() target="_blank" rel="noopener noreferrer">
-                                <img class="gu-img" src=src.clone() alt=alt loading="lazy"/>
-                            </a>
+                            <Show when=move || !failed.get() fallback=move || view! { <div class="gu-unknown"><span class="gu-unknown-name"><Icon name="alert" size=12/>{format!("Couldn't load {raw}")}</span></div> }>
+                                <a href=src.clone() target="_blank" rel="noopener noreferrer">
+                                    <img class="gu-img" src=src.clone() alt=alt.clone() loading="lazy" on:error=move |_| failed.set(true)/>
+                                </a>
+                            </Show>
                             {(!cap.is_empty()).then(|| view! { <figcaption>{cap}</figcaption> })}
                         </figure>
                     }

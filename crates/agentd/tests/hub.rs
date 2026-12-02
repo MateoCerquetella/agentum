@@ -339,6 +339,13 @@ async fn agentd_against_a_fake_hub() {
     assert!(c.req(Req::Fs(FsReq::Read { path: "/etc/hostname".into() })).await.unwrap_err().contains("outside"));
     let found = c.ok(Req::Fs(FsReq::Find { root: r.clone(), query: "rdme".into(), limit: None })).await;
     assert_eq!(found["paths"], json!(["README.md"]));
+    // A screenshot in the temp dir, shown in the thread.
+    let shot = std::env::temp_dir().join(format!("agentd-hub-shot-{}.png", std::process::id()));
+    std::fs::write(&shot, b"png").unwrap();
+    let img = c.ok(Req::Fs(FsReq::Image { path: shot.to_string_lossy().into(), cwd: r.clone() })).await;
+    assert_eq!((img["type"].as_str(), img["data"].as_str()), (Some("image/png"), Some("cG5n")));
+    std::fs::remove_file(&shot).ok();
+    assert!(c.req(Req::Fs(FsReq::Image { path: "README.md".into(), cwd: r.clone() })).await.unwrap_err().contains("not an image"));
 
     // Git.
     let st = c.ok(Req::Git(GitReq::Status { cwd: r.clone() })).await;
