@@ -687,6 +687,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
     let press = StoredValue::new(None::<(String, i32, i32)>);
     let on = Signal::derive(move || l_thread.get());
     let on_r = Signal::derive(move || r_thread.get());
+    let mail_folded = crate::pages::mail::side::folded();
     let dock_on = move || crate::plugins::is_on("dockside");
     let list = move || {
         let (q, searching) = (String::new(), false);
@@ -724,8 +725,11 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                 // Mail open beside a thread: its folders here too (one sidebar, whichever side).
                 <Show when=move || mail_open.get()>
                     <div class="dk-mail">
-                        <button class="nav on" title="Mail" on:click=move |_| navigate("mail", Where::Replace, &[])><Icon name="mail"/><span>"Mail"</span></button>
-                        <crate::pages::mail::side::Folders/>
+                        <button class="nav on" title="Mail · show or hide its folders" aria-expanded=move || (!mail_folded.get()).to_string() on:click=move |_| crate::pages::mail::side::toggle_folded()>
+                            <Icon name="mail"/><span>"Mail"</span>
+                            <Icon name="chevron" size=12 class=Signal::derive(move || if mail_folded.get() { "side-chev".to_string() } else { "side-chev open".to_string() })/>
+                        </button>
+                        <Show when=move || !mail_folded.get()><crate::pages::mail::side::Folders/></Show>
                     </div>
                 </Show>
                 <div class="dk-head"><span>{move || if dock_on() { "Projects" } else { "Threads" }}</span>

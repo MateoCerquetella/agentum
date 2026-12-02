@@ -57,6 +57,8 @@ pub fn pages_in_order(ui: &Value) -> Vec<&'static str> {
 pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collapsed: RwSignal<bool>, hidden: RwSignal<bool>, counts: RwSignal<BTreeMap<String, u64>>, prefs: RwSignal<Value>) -> impl IntoView {
     let order = Memo::new(move |_| prefs.with(|p| pages_in_order(p)));
     let dragging = RwSignal::new(None::<&'static str>);
+    let folded = crate::pages::mail::side::folded();
+    let folders_here = move || !collapsed.get() && !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail"));
     // The row under the pointer, and whether the drop goes below it (its lower half).
     let over = RwSignal::new(None::<(&'static str, bool)>);
     let move_nav = move |p: &'static str, target: &'static str, after: bool| {
@@ -112,17 +114,28 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
                         }
                     }
                     on:drop=move |e| { e.prevent_default(); if let (Some(p), Some((_, after))) = (dragging.get_untracked(), over.get_untracked()) { move_nav(p, id, after) } dragging.set(None); over.set(None) }
-                    on:click=move |e| navigate(id, if e.alt_key() || e.meta_key() { Where::Right } else { Where::Replace }, &[])>
+                    on:click=move |e| {
+                        // Mail open: its row folds or unfolds the folders under it.
+                        if id == "mail" && folders_here() && !e.alt_key() && !e.meta_key() {
+                            return crate::pages::mail::side::toggle_folded();
+                        }
+                        navigate(id, if e.alt_key() || e.meta_key() { Where::Right } else { Where::Replace }, &[])
+                    }>
                     <Icon name=d.icon/>
                     <Show when=move || !collapsed.get()><span>{d.title}</span></Show>
                     <Show when=move || { !collapsed.get() && counts.with(|c| c.get(id).copied().unwrap_or(0)) > 0 }>
                         <span class="count">{move || counts.with(|c| c.get(id).copied().unwrap_or(0))}</span>
                     </Show>
+                    {(id == "mail").then(|| view! {
+                        <Show when=folders_here>
+                            <Icon name="chevron" size=12 class=Signal::derive(move || if folded.get() { "side-chev".to_string() } else { "side-chev open".to_string() })/>
+                        </Show>
+                    })}
                 </button>
-                // Mail's folders, under it while it's open (Mail has no sidebar of its own; with the
-                // sidebar folded or hidden, Mail shows its pickers instead).
+                // Mail's folders, under it while it's open and unfolded (Mail has no sidebar of its
+                // own; with them folded, or the sidebar narrow or hidden, Mail shows its pickers).
                 {(id == "mail").then(|| view! {
-                    <Show when=move || !collapsed.get() && !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail"))>
+                    <Show when=move || folders_here() && !folded.get()>
                         <crate::pages::mail::side::Folders/>
                     </Show>
                 })}
