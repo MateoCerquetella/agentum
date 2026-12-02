@@ -612,6 +612,11 @@ fn Shell() -> impl IntoView {
                 <Show when=move || count() == 2 && maxed.get().is_none()>
                     <div class="splitter" on:pointerdown=start_resize on:dblclick=move |_| { ratio.set(0.5); store::remove("agentum.split") }/>
                 </Show>
+                // The grid's columns: the same split, drawn over the gap between them.
+                <Show when=quad>
+                    <div class="splitter quad-split" style=move || format!("left:{}%", ratio.get() * 100.0)
+                        on:pointerdown=start_resize on:dblclick=move |_| { ratio.set(0.5); store::remove("agentum.split") }/>
+                </Show>
                 {(1..nav::MAX_PANES).map(|i| view! {
                     <Show when=move || (i as usize) < count() && maxed.get().is_none_or(|m| m == i)>{pane(i)}</Show>
                 }).collect_view()}

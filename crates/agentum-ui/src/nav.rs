@@ -212,6 +212,12 @@ pub fn slot_params(m: &BTreeMap<String, String>, slot: u8) -> BTreeMap<String, S
     }
 }
 
+/// A URL param as it is, whatever the pane (for the shell and the sidebar), live.
+pub fn use_query(key: String) -> Signal<Option<String>> {
+    let p = PARAMS.with(|p| *p);
+    Signal::derive(move || p.with(|m| m.get(&key).cloned()))
+}
+
 /// One of this pane's URL params, live (call while building a view).
 pub fn use_param(key: &'static str) -> Signal<Option<String>> {
     let p = PARAMS.with(|p| *p);
