@@ -8,6 +8,19 @@ use agentum_ui::store;
 use std::collections::BTreeSet;
 
 const OPEN_KEY: &str = "agentum.mail.side.open";
+const FOLD_KEY: &str = "agentum.mail.side.folded";
+
+/// The folders are folded away under Mail's row (this device); a click on the row while Mail is
+/// open, in either sidebar, folds or unfolds them.
+pub fn folded() -> RwSignal<bool> {
+    thread_local! { static F: RwSignal<bool> = agentum_ui::global(store::flag(FOLD_KEY)); }
+    F.with(|f| *f)
+}
+pub fn toggle_folded() {
+    let f = folded();
+    f.update(|v| *v = !*v);
+    store::set(FOLD_KEY, if f.get_untracked() { "1" } else { "" });
+}
 
 /// A mailbox: folder, Unread or not, its label and icon.
 const BOXES: [(&str, bool, &str, &str); 5] = [("inbox", false, "Inbox", "inbox"), ("inbox", true, "Unread", "circle"), ("archive", false, "Archive", "archive"), ("sent", false, "Sent", "send"), ("junk", false, "Junk", "spam")];

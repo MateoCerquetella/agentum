@@ -157,6 +157,10 @@ html[data-theme="studio"] .ucard-bar { background: var(--muted); }
 .dock-meter { gap: 5px; }
 .dock-meter-bar { width: 22px; }
 
+/* Mail's row folds its folders: a chevron at the end, pointing down while they show. */
+.nav > .side-chev { flex: none; margin-left: auto; color: var(--subdue); opacity: .8; transform: rotate(-90deg); transition: transform .15s; }
+.nav > .side-chev.open { transform: none; }
+.nav > .count ~ .side-chev { margin-left: 2px; }
 /* Mail's folders under Mail while it's open (pages/mail/side.rs): one sidebar, not two. */
 .side-mail { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 8px 17px; padding-left: 6px; border-left: 1px solid var(--border); }
 .side-mail .nav.side-mbox { gap: 8px; padding-top: 4px; padding-bottom: 4px; font-size: 13px; }
@@ -203,9 +207,13 @@ html[data-theme="studio"] .side-mail-acct:hover, html[data-theme="studio"] .side
 .side-new { flex: none; display: grid; place-items: center; width: 34px; height: 32px; padding: 0; border: 0; border-radius: 12px; background: var(--primary); color: var(--on-primary, #fff); box-shadow: none; transition: transform .15s; }
 .side-new:hover { transform: scale(1.02); }
 .side-new:active { transform: scale(.95); }
-.sidebar.collapsed .side-find { flex-direction: column; gap: 2px; }
-.sidebar.collapsed .side-find .nav-search { justify-content: center; }
+.sidebar.collapsed .side-find { flex-direction: column; gap: 4px; }
+/* Narrow: every icon in one centred column of 36 × 32 buttons. In a column, `flex: 1` (basis 0)
+   would shrink a button to its icon's height, squashing Go to… and the Personal / Agents switch. */
+.sidebar.collapsed .side-find .nav-search, html[data-theme] .sidebar.collapsed .side-switch button { flex: none; width: 36px; height: 32px; padding: 0; justify-content: center; }
 .sidebar.collapsed .side-new { width: 36px; }
+.sidebar.collapsed .side-switch { align-items: center; gap: 2px; }
+.sidebar.collapsed .nav { align-self: center; justify-content: center; width: 36px; height: 32px; padding: 0; }
 
 /* The Secretary: a bot row (avatar, name, one muted line), not a card. */
 .side-bot-face { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 99px; background: color-mix(in oklch, var(--primary) 14%, transparent); color: var(--primary); transition: transform .3s ease-out; }

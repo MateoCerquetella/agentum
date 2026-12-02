@@ -109,6 +109,16 @@ thread_local! {
 pub fn shared() -> Shared {
     SHARED.with(|s| *s)
 }
+impl Shared {
+    /// Unread per inbox and what's in Junk (also the sidebar's Mail count).
+    pub fn refresh_counts(self) {
+        spawn_local(async move {
+            if let Ok(c) = api_get::<Value>("/mail/counts").await {
+                self.counts.set(Counts::of(&c));
+            }
+        });
+    }
+}
 
 pub fn use_mail() -> MailCx {
     expect_context::<MailCx>()
@@ -154,11 +164,7 @@ impl MailCx {
         });
     }
     pub fn refresh_counts(self) {
-        spawn_local(async move {
-            if let Ok(c) = api_get::<Value>("/mail/counts").await {
-                self.counts.set(Counts::of(&c));
-            }
-        });
+        shared().refresh_counts()
     }
     /// The undo bar for 7 s.
     pub fn show_undo(self, text: String, f: impl Fn() + 'static) {

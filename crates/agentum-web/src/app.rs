@@ -63,6 +63,12 @@ fn Shell() -> impl IntoView {
     let hidden = RwSignal::new(store::flag("agentum.sidebar.hidden"));
     let side_w = RwSignal::new(store::get("agentum.sidebar.w").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0));
     let mobile_open = RwSignal::new(false);
+    // The phone's drawer is always the wide sidebar, however it opens (☰ or a swipe).
+    Effect::new(move |_| {
+        if mobile_open.get() {
+            collapsed.set(false);
+        }
+    });
     let drawer_gesture = StoredValue::new_local(None::<(i32, i32)>);
     let head_start = StoredValue::new_local(None::<(i32, i32)>);
     let palette = crate::palette::shown();
@@ -194,15 +200,21 @@ fn Shell() -> impl IntoView {
         });
     };
     load_settings();
-    let load_counts = move || {
-        spawn_local(async move {
-            if let Ok(s) = api_get::<Value>("/summary").await {
-                counts.update(|c| {
-                    c.insert("mail".into(), s["to_reply"].as_u64().unwrap_or(0));
-                    c.insert("today".into(), s["today_open"].as_u64().unwrap_or(0));
-                });
-            }
+    // Mail's count: unread in the inbox, the same number as Inbox in its folders. /mail/counts is a
+    // few cheap queries (/summary ran Reply Zero over a month of mail for its "to reply" number).
+    let mail = crate::pages::mail::shared();
+    Effect::new(move |_| {
+        let n = mail.counts.with(|c| c.total);
+        counts.update(|c| {
+            c.insert("mail".into(), n);
         });
+    });
+    let load_counts = move || {
+        // The Mail page refreshes the counts itself while it's open.
+        let mail_open = left.get_untracked() == "mail" || right.get_untracked().as_deref() == Some("mail") || more.with_untracked(|m| m.iter().any(|p| p == "mail"));
+        if !mail_open && !crate::plugins::app_off("mail") {
+            mail.refresh_counts();
+        }
     };
     load_counts();
     // WhatsApp's count: what your model found in your chats for you to review.
@@ -228,7 +240,7 @@ fn Shell() -> impl IntoView {
         if let agentum_proto::api::WsOut::App { payload } = m {
             match payload["kind"].as_str() {
                 Some("settings") => load_settings(),
-                Some("mail") | Some("today") => load_counts(),
+                Some("mail") => load_counts(),
                 Some("whatsapp") => load_wa_count(),
                 // A plugin's notification (HubCtx::notify), in every open page.
                 Some("toast") => {
@@ -461,7 +473,7 @@ fn Shell() -> impl IntoView {
                     }
                     on:pointercancel=move |_| head_start.set_value(None)
                     on:lostpointercapture=move |_| head_start.set_value(None)>
-                    <button class="icon-btn mobile-bar" aria-label="Menu" on:click=move |_| { collapsed.set(false); mobile_open.set(true); }><Icon name="menu"/></button>
+                    <button class="icon-btn mobile-bar" aria-label="Menu" on:click=move |_| mobile_open.set(true)><Icon name="menu"/></button>
                     {(slot == 0).then(|| view! {
                         <Show when=move || hidden.get()>
                             <button class="icon-btn side-toggle" title="Show the sidebar (⌘B)"
