@@ -276,10 +276,7 @@ fn Shell() -> impl IntoView {
     };
     // Open what was dropped on a half. What the other half already shows moves over (one
     // thread in both panes helps nobody): the other half closes.
-    let drop_on = move |e: leptos::ev::DragEvent, at: Where| {
-        e.prevent_default();
-        agentum_ui::dnd::end();
-        let Some(o) = agentum_ui::dnd::read(&e) else { return };
+    let finish = move |o: agentum_ui::dnd::Open, at: Where| {
         let now = nav::read();
         let (other, other_params) = match at {
             Where::Right => (Some(left.get_untracked()), nav::pane_params(&now, false)),
@@ -302,6 +299,15 @@ fn Shell() -> impl IntoView {
             _ => open(&o.page, at, o.params),
         }
     };
+    let drop_on = move |e: leptos::ev::DragEvent, at: Where| {
+        e.prevent_default();
+        let o = agentum_ui::dnd::read(&e);
+        agentum_ui::dnd::end();
+        if let Some(o) = o {
+            finish(o, at)
+        }
+    };
+    let narrow = || web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
     let drop_over = RwSignal::new(None::<Pane>);
     let stop_drag = move || {
         if agentum_ui::dnd::dragging().get_untracked() {
@@ -309,7 +315,21 @@ fn Shell() -> impl IntoView {
             drop_over.set(None);
         }
     };
-    agentum_ui::on_window(leptos::ev::dragend, move |_| stop_drag());
+    let main_ref = NodeRef::<leptos::html::Main>::new();
+    // A drag that ends over a half without a drop (a real drag on Linux can): open it there.
+    agentum_ui::on_window(leptos::ev::dragend, move |e: web_sys::DragEvent| {
+        if agentum_ui::dnd::dragging().get_untracked()
+            && let Some(m) = main_ref.get_untracked()
+            && let Some(o) = agentum_ui::dnd::take()
+        {
+            let b = m.get_bounding_client_rect();
+            let (x, y) = (e.client_x() as f64, e.client_y() as f64);
+            if x > b.left() && x < b.right() && y > b.top() && y < b.bottom() {
+                finish(o, if narrow() || x < b.left() + b.width() / 2.0 { Where::Left } else { Where::Right });
+            }
+        }
+        stop_drag()
+    });
     // The drag's end can get lost (its source redrawn mid-drag, or dropped outside the window):
     // the pointer moving again with no button down, a drop anywhere or Esc also clear the zones.
     agentum_ui::on_window(leptos::ev::pointermove, move |e: web_sys::PointerEvent| {
@@ -320,7 +340,6 @@ fn Shell() -> impl IntoView {
     agentum_ui::on_window(leptos::ev::drop, move |_| stop_drag());
     // A narrow window shows one pane and the sidebar as a drawer over it: the drawer gets out of
     // the way of the drop zone.
-    let narrow = || web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
     Effect::new(move |_| {
         if agentum_ui::dnd::dragging().get() && mobile_open.get_untracked() {
             mobile_open.set(false);
@@ -430,7 +449,6 @@ fn Shell() -> impl IntoView {
         }
     };
 
-    let main_ref = NodeRef::<leptos::html::Main>::new();
     let start_resize = move |e: leptos::ev::PointerEvent| {
         e.prevent_default();
         let Some(m) = main_ref.get_untracked() else { return };
@@ -531,7 +549,7 @@ fn Shell() -> impl IntoView {
                     <div class="drop-zones active">
                         {move || if narrow() { vec![(Pane::Left, Where::Left, "Open here")] } else { vec![(Pane::Left, Where::Left, "Open on the left"), (Pane::Right, Where::Right, "Open on the right")] }.into_iter().map(|(p, at, label)| view! {
                             <div class=move || if drop_over.get() == Some(p) { "over" } else { "" }
-                                on:dragover=move |e| { e.prevent_default(); drop_over.set(Some(p)) }
+                                on:dragover=move |e: web_sys::DragEvent| { e.prevent_default(); if let Some(dt) = e.data_transfer() { dt.set_drop_effect("copy") } drop_over.set(Some(p)) }
                                 on:dragleave=move |_| drop_over.set(None)
                                 on:drop=move |e| { drop_over.set(None); drop_on(e, at) }>{label}</div>
                         }).collect_view()}
