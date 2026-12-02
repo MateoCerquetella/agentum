@@ -16,7 +16,7 @@ pub fn SideSwitch(side: RwSignal<Side>, collapsed: RwSignal<bool>, on_set: Callb
     let asks = move || ov.with(|o| o.as_ref().map(|o| o.threads.iter().filter(|t| !t.archived && t.attention == Attention::NeedsYou).count()).unwrap_or(0));
     view! {
         <div class="side-switch" role="radiogroup" aria-label="Personal or agents">
-            {[(Side::Life, "Personal", "lock", "Your pages and private chats"), (Side::Work, "Agents", "bot", "Every agent thread on your machines")].into_iter().map(|(k, label, icon, title)| view! {
+            {[(Side::Life, "Personal", "lock", "Your pages"), (Side::Chat, "Chat", "chat", "The Secretary: your private chats"), (Side::Work, "Agents", "bot", "Every agent thread on your machines")].into_iter().map(|(k, label, icon, title)| view! {
                 <button role="radio" aria-checked=move || (side.get() == k).to_string() title=title on:click=move |_| on_set.run(k)>
                     <Icon name=icon size=16/>
                     <Show when=move || !collapsed.get()><span>{label}</span></Show>
@@ -52,7 +52,23 @@ pub fn pages_in_order(ui: &Value) -> Vec<&'static str> {
     out
 }
 
-/// Personal: the Secretary, then your pages (drag one onto another to reorder).
+/// Chat: the Secretary and your chats with it (new chat: the + beside Go to…).
+#[component]
+pub fn Chats(left: RwSignal<String>, right: RwSignal<Option<String>>, collapsed: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <Show when=move || !collapsed.get()>
+            <div class=move || if left.get() == "chat" || right.get().as_deref() == Some("chat") { "side-bot on" } else { "side-bot" }>
+                <button class="side-bot-main" title="The Secretary: your private chats, on your own model" on:click=move |_| navigate("chat", Where::Replace, &[])>
+                    <span class="side-bot-face"><Icon name="bot" size=20/></span>
+                    <span class="side-bot-text"><b>"Secretary"</b><span class="truncate">"Private · your model"</span></span>
+                </button>
+            </div>
+            <crate::pages::chat::side::PersonalChats/>
+        </Show>
+    }
+}
+
+/// Personal: your pages (drag one onto another to reorder).
 #[component]
 pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collapsed: RwSignal<bool>, hidden: RwSignal<bool>, counts: RwSignal<BTreeMap<String, u64>>, prefs: RwSignal<Value>) -> impl IntoView {
     let order = Memo::new(move |_| prefs.with(|p| pages_in_order(p)));
@@ -80,15 +96,6 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
     };
     view! {
         <Show when=move || !collapsed.get()>
-            // (New private chat: the + beside Go to….)
-            <div class=move || if left.get() == "chat" || right.get().as_deref() == Some("chat") { "side-bot on" } else { "side-bot" }>
-                <button class="side-bot-main" title="The Secretary: your private chats, on your own model" on:click=move |_| navigate("chat", Where::Replace, &[])>
-                    <span class="side-bot-face"><Icon name="bot" size=20/></span>
-                    <span class="side-bot-text"><b>"Secretary"</b><span class="truncate">"Private · your model"</span></span>
-                </button>
-                <crate::pages::chat::side::ChatsToggle/>
-            </div>
-            <crate::pages::chat::side::PersonalChats/>
             <div class="nav-label side-pages">"Pages"</div>
         </Show>
         <For each=move || order.get() key=|p| *p let:id>

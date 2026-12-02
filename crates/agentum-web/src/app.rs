@@ -72,7 +72,7 @@ fn Shell() -> impl IntoView {
     let drawer_gesture = StoredValue::new_local(None::<(i32, i32)>);
     let head_start = StoredValue::new_local(None::<(i32, i32)>);
     let palette = crate::palette::shown();
-    let side = RwSignal::new(side_of(&left.get_untracked()).unwrap_or(if store::get("agentum.side").as_deref() == Some("work") { Side::Work } else { Side::Life }));
+    let side = RwSignal::new(side_of(&left.get_untracked()).unwrap_or_else(|| Side::from_key(&store::get("agentum.side").unwrap_or_default())));
     let brand = RwSignal::new("Agentum".to_string());
     let ui_prefs = RwSignal::new(Value::Null);
     let counts = RwSignal::new(BTreeMap::<String, u64>::new());
@@ -140,7 +140,7 @@ fn Shell() -> impl IntoView {
         let l = left.get();
         if let Some(s) = side_of(&l) {
             side.set(s);
-            store::set("agentum.side", if s == Side::Work { "work" } else { "life" });
+            store::set("agentum.side", s.key());
         }
     });
 
@@ -588,9 +588,10 @@ fn Shell() -> impl IntoView {
                 <crate::side::SideSwitch side=side collapsed=collapsed on_set=Callback::new(move |s: Side| {
                     // Only the sidebar switches: what's open stays (open or drag a page from it).
                     side.set(s);
-                    store::set("agentum.side", if s == Side::Work { "work" } else { "life" });
+                    store::set("agentum.side", s.key());
                 })/>
                 {move || match side.get() {
+                    Side::Chat => view! { <crate::side::Chats left=left right=right collapsed=collapsed/> }.into_any(),
                     Side::Life => view! { <crate::side::Personal left=left right=right collapsed=collapsed hidden=hidden counts=counts prefs=ui_prefs/> }.into_any(),
                     Side::Work => view! { <crate::dockside::Dockside collapsed=collapsed mail_open=Signal::derive(move || !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail") || more.with(|m| m.iter().any(|p| p == "mail"))))/> }.into_any(),
                     // (Dockside off: the same component draws a plain list.)
