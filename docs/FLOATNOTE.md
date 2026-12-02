@@ -7,39 +7,20 @@ connect again.
 
 ## Install the desktop app
 
-On a Mac or an x86_64 Linux machine, paste this in a terminal (fish works too). It picks
-the right build, checks it against `SHA256SUMS`, installs it and starts it. Run it again to update:
+The desktop app lives in [agentum-plugins](https://github.com/MateoCerquetella/agentum-plugins)
+(`apps/floatnote`), with Agentum's other companion apps. It pins this repo as a submodule for the
+same notes core (`crates/floatnote-core`) and editor (`plugins/floatnote/web`). On a Mac or an
+x86_64 Linux machine, paste this in a terminal (fish works too). It picks the right build, checks it
+against `SHA256SUMS`, installs it and starts it. Run it again to update:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum/main/apps/floatnote/packaging/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum-plugins/main/install.sh | sh -s floatnote
 ```
 
-The same command and a link to the downloads are under **Plugins → Floatnote** in Agentum. Every
-Floatnote change on main publishes a release named `floatnote-<build>`
-([all of them](https://github.com/MateoCerquetella/agentum/releases?q=floatnote&expanded=true)), and
-the script takes the newest. Releases here are immutable, so each build is its own. Each one has
-`Agentum-Floatnote-macos-universal.dmg` (Apple Silicon and Intel),
-`Agentum-Floatnote-linux-x86_64.AppImage`, `agentum-floatnote-x86_64.pkg.tar.zst`, `agentum-floatnote-toggle`
-and `install.sh`. On Linux, the script installs into `~/.local/bin` and adds a desktop entry, with no sudo.
-
-To install by hand:
-
-- **macOS.** Open the DMG and drag **Agentum Floatnote** into Applications.
-  The Intel and Apple Silicon downloads are separate. Homebrew users can
-  install the DMG through a local cask based on the [sample cask](../apps/floatnote/packaging/homebrew/agentum-floatnote.rb).
-  Replace the cask’s URL and checksum with the DMG’s download URL and SHA-256.
-  Run `brew install --cask /path/to/agentum-floatnote.rb`. Test artifacts may be
-  ad hoc signed. Public distribution needs an authorized
-  signing and notarization setup.
-- **Linux.** Extract the AppImage from the download, put it in a stable location,
-  make it executable with `chmod +x`, and open it. On systems without FUSE 2,
-  run `APPIMAGE_EXTRACT_AND_RUN=1 "/path/to/Agentum Floatnote.AppImage"`.
-  For desktop links, register a copy of the [desktop entry](../apps/floatnote/packaging/aur/agentum-floatnote.desktop)
-  in `~/.local/share/applications`. Set its `Exec` to the full AppImage path
-  followed by `%u` and run `xdg-mime default agentum-floatnote.desktop x-scheme-handler/agentum-floatnote`.
-- **Arch.** Install the CI-built `.pkg.tar.zst` with `sudo pacman -U <package>`.
-  The AUR recipe lives with the app and is validated against the CI AppImage.
-  A published AUR entry requires a release URL and checksum.
+The same command and a link to the downloads are under **Plugins → Floatnote** in Agentum. Each
+change on agentum-plugins' main publishes a `floatnote-<build>` release (a universal Mac DMG, the Linux
+AppImage, an Arch package and the shortcut toggle); the script takes the newest. Installing by hand,
+Homebrew and the AUR recipe are described in that repo's `apps/floatnote/README.md`.
 
 The desktop shortcut is **Cmd+Shift+'** on macOS and **Ctrl+Shift+'** on X11 Linux.
 On Hyprland, the compositor owns global shortcuts and floating-window rules.
@@ -125,12 +106,12 @@ preferences are still available.
 
 ## Verify a candidate
 
-Run the **Floatnote** workflow for storage tests and installers. Use the
+Run the **Floatnote** workflow here for storage tests, and agentum-plugins' for installers. Use the
 workflow’s artifacts on the target machines. For each machine, time the
 shortcut from a different focused app to the visible floating window and to the
 first rendered note. Verify warm toggle under 100 ms, warm first paint under
 300 ms and idle CPU at or below 1% on the target Mac and Linux machine.
-On a Mac, `sh apps/floatnote/packaging/macos/measure.sh` reports both timings and idle CPU
+On a Mac, `sh apps/floatnote/packaging/macos/measure.sh` (in agentum-plugins) reports both timings and idle CPU
 for the installed app. Elsewhere, start the app with `FLOATNOTE_TRACE=1` to log each
 shortcut's `shown` and `painted` milliseconds.
 Also verify the default light and dark palettes,

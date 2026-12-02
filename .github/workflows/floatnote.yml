@@ -1,5 +1,8 @@
 name: Floatnote
 
+# The hub's side of Floatnote: the notes core, the shared editor (plugins/floatnote/web) and the
+# hub's notes API. The desktop app is built and published from MateoCerquetella/agentum-plugins,
+# which pins this repo as a submodule for the same core and editor.
 on:
   workflow_dispatch:
     inputs:
@@ -7,19 +10,9 @@ on:
         description: Build a disposable hub with the Floatnote quick panel for acceptance testing
         type: boolean
         default: false
-  # On main, the downloads are published too (the publish job).
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/floatnote.yml'
-      - 'apps/floatnote/**'
-      - 'plugins/floatnote/**'
-      - 'crates/floatnote-core/**'
-      - 'Cargo.lock'
   pull_request:
     paths:
       - '.github/workflows/floatnote.yml'
-      - 'apps/floatnote/**'
       - 'plugins/floatnote/**'
       - 'crates/floatnote-core/**'
       - 'crates/agentum/**'
@@ -44,141 +37,12 @@ jobs:
       - run: rustup show
       - run: cargo test --locked -p floatnote-core
       - run: bun install --frozen-lockfile
-        working-directory: apps/floatnote/web
+        working-directory: plugins/floatnote/web
       - run: bun test
-        working-directory: apps/floatnote/web
-      - run: apps/floatnote/web/build.sh browser "$PWD/crates/agentum-web/dist/assets"
+        working-directory: plugins/floatnote/web
+      - run: plugins/floatnote/web/build.sh browser "$PWD/crates/agentum-web/dist/assets"
       - run: cargo test --locked -p agentum floatnote_http
       - run: cargo check --locked -p agentum-web --target wasm32-unknown-unknown
-
-  bundle:
-    needs: checks
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # One universal app (Apple Silicon and Intel), built on the Intel runner: GitHub's Apple
-          # Silicon runners were short on capacity (jobs cancelled before they started).
-          - runner: macos-15-intel
-            bundle: dmg
-            artifact: macos-universal
-            target: universal-apple-darwin
-            out: target/universal-apple-darwin/release/bundle/dmg
-          - runner: ubuntu-22.04
-            bundle: appimage
-            artifact: linux-x86_64
-            target: ''
-            out: target/release/bundle/appimage
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.5
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev libssl-dev patchelf
-      - name: Pin linuxdeploy's AppImage plugin
-        # Tauri otherwise downloads the plugin's moving "continuous" build (replaced 2026-12-01, after
-        # which bundling failed); it skips the download when this file is already in its cache.
-        if: runner.os == 'Linux'
-        run: |
-          d="$HOME/.cache/tauri/linuxdeploy-plugin-appimage-x86_64"
-          mkdir -p "$d"
-          curl -fsSL -o "$d/linuxdeploy-plugin-appimage.AppImage" https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage
-          echo "992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3  $d/linuxdeploy-plugin-appimage.AppImage" | sha256sum --check
-          chmod +x "$d/linuxdeploy-plugin-appimage.AppImage"
-      - run: rustup show
-      - if: runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      - run: bun install --frozen-lockfile
-        working-directory: apps/floatnote/web
-      - name: Build Floatnote installer
-        working-directory: apps/floatnote
-        env:
-          TARGET: ${{ matrix.target }}
-        run: bunx --package @tauri-apps/cli@2.13.0 tauri build --ci --bundles "${{ matrix.bundle }}" ${TARGET:+--target "$TARGET"} -- --locked
-      - name: Verify the packaged macOS app opens an offline note (and holds both architectures)
-        if: runner.os == 'macOS'
-        env:
-          FLOATNOTE_UNIVERSAL: '1'
-        run: apps/floatnote/packaging/macos/smoke.sh ${{ matrix.out }}/*.dmg
-      - name: Include the Linux shortcut launcher
-        if: runner.os == 'Linux'
-        run: install -Dm755 apps/floatnote/packaging/linux/agentum-floatnote-toggle ${{ matrix.out }}/agentum-floatnote-toggle
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: floatnote-${{ matrix.artifact }}
-          path: ${{ matrix.out }}/*
-          if-no-files-found: error
-
-  aur:
-    needs: bundle
-    runs-on: ubuntu-24.04
-    container: archlinux:base-devel
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: floatnote-linux-x86_64
-          path: build/floatnote
-      - name: Package the CI AppImage for Arch
-        shell: bash
-        run: |
-          pacman -Sy --noconfirm fuse2 glib2 namcap
-          useradd -m builder
-          install -Dm644 build/floatnote/*.AppImage /home/builder/package/agentum-floatnote.AppImage
-          install -m644 apps/floatnote/packaging/aur/{PKGBUILD,agentum-floatnote.desktop} LICENSE /home/builder/package/
-          install -m755 build/floatnote/agentum-floatnote-toggle /home/builder/package/agentum-floatnote-toggle
-          chown -R builder:builder /home/builder/package
-          runuser -u builder -- bash -ec 'cd ~/package; makepkg --noconfirm --force; namcap ./*.pkg.tar.zst'
-          mkdir -p build/aur
-          cp /home/builder/package/*.pkg.tar.zst build/aur/
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: floatnote-arch-x86_64
-          path: build/aur/*.pkg.tar.zst
-          if-no-files-found: error
-
-  publish:
-    # Each Floatnote change on main becomes its own release, floatnote-<run number>, with its files
-    # under fixed names. The repo's releases are immutable (files can't be added once published), so
-    # gh creates each one whole. install.sh finds the newest floatnote-* release. Not the repo's "Latest".
-    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.handoff_fixture) }}
-    needs: [bundle, aur]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    concurrency:
-      group: floatnote-publish
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          path: build
-      - name: Publish this build as a release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tag="floatnote-${GITHUB_RUN_NUMBER}"
-          mkdir out
-          cp build/floatnote-macos-universal/*.dmg out/Agentum-Floatnote-macos-universal.dmg
-          cp build/floatnote-linux-x86_64/*.AppImage out/Agentum-Floatnote-linux-x86_64.AppImage
-          cp build/floatnote-linux-x86_64/agentum-floatnote-toggle out/agentum-floatnote-toggle
-          cp build/floatnote-arch-x86_64/*.pkg.tar.zst out/agentum-floatnote-x86_64.pkg.tar.zst
-          cp apps/floatnote/packaging/install.sh out/install.sh
-          (cd out && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
-          notes="Floatnote from ${GITHUB_SHA::8} on main.
-
-          Install or update on a Mac or Linux machine (it always takes the newest Floatnote release):
-
-              curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/apps/floatnote/packaging/install.sh | sh"
-          # With files, gh creates a draft, uploads them, then publishes: an immutable release, whole.
-          gh release create "$tag" out/* --title "Floatnote build ${GITHUB_RUN_NUMBER}" --notes "$notes" \
-            --target "$GITHUB_SHA" --prerelease --latest=false
 
   handoff-fixture:
     if: ${{ inputs.handoff_fixture }}

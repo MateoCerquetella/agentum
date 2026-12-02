@@ -42,8 +42,8 @@ find "$WEB/style" -name '*.css' ! -name index.css ! -name fonts.css | sort | xar
 CSS=agentum-$(hash "$CSSF").css
 mv "$CSSF" "$DIST/assets/$CSS" && chmod 644 "$DIST/assets/$CSS"
 cp -r crates/agentum/public/. "$DIST/"
-(cd apps/floatnote/web && bun install --frozen-lockfile)
-PANEL=$(apps/floatnote/web/build.sh browser "$PWD/$DIST/assets")
+(cd plugins/floatnote/web && bun install --frozen-lockfile)
+PANEL=$(plugins/floatnote/web/build.sh browser "$PWD/$DIST/assets")
 sed -e "s/{{JS}}/$JS/g" -e "s/{{WASM}}/$WASM/g" -e "s/{{CSS}}/$CSS/g" \
     -e "s/{{FLOATNOTE}}/$PANEL/g" "$WEB/index.html" > "$DIST/index.html"
 # Precompressed copies: the hub sends them as they are (no compressing on every request).

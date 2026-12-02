@@ -4,11 +4,11 @@ use agentum_ui::prelude::*;
 pub struct Plugin;
 pub static WEB: Plugin = Plugin;
 
-/// The installer: it finds the newest floatnote-* release (CI publishes one per Floatnote change on
-/// main; see .github/workflows/floatnote.yml) and installs the right file from it.
-const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum/main/apps/floatnote/packaging/install.sh | sh";
+/// The installer (MateoCerquetella/agentum-plugins): it finds the newest floatnote-* release (CI publishes one per change on
+/// main there) and installs the right file from it.
+const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum-plugins/main/install.sh | sh -s floatnote";
 /// Every Floatnote build, newest first, with its files.
-const DOWNLOADS: &str = "https://github.com/MateoCerquetella/agentum/releases?q=floatnote&expanded=true";
+const DOWNLOADS: &str = "https://github.com/MateoCerquetella/agentum-plugins/releases?q=floatnote&expanded=true";
 
 impl WebPlugin for Plugin {
     fn manifest(&self) -> &'static agentum_plugin::Manifest {

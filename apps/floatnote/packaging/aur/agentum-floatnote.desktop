@@ -1,7 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Agentum Floatnote
-Exec=agentum-floatnote %u
-Categories=Office;
-Terminal=false
-MimeType=x-scheme-handler/agentum-floatnote;
