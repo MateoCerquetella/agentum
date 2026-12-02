@@ -9,7 +9,7 @@ pub mod genui;
 pub mod md;
 pub mod side;
 mod stream;
-mod voice;
+pub(crate) mod voice;
 
 use super::Pane;
 use agentum_ui::nav::Where;

@@ -260,3 +260,19 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-more { align-self: flex-start; border: 0; background: none; padding: 8px 0 2px 92px; font: inherit; font-size: 12.5px; color: var(--primary); cursor: pointer; }
 .wa-more:hover { text-decoration: underline; }
 @media (max-width: 760px) { .wa-more { padding-left: 0; } }
+/* A new chat by number, under the list's header. */
+.wa-new { display: flex; gap: 6px; }
+.wa-new input { flex: 1; min-width: 0; font: inherit; font-size: 13.5px; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--widget); color: var(--text); outline: none; }
+.wa-new input:focus { border-color: color-mix(in srgb, var(--positive) 55%, var(--border)); }
+/* Search in a chat: a bar under the header, results over the messages. */
+.wa-chat-search { position: absolute; top: 56px; left: 0; right: 0; z-index: 6; padding: 8px 12px; background: var(--sidebar); border-bottom: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+.wa-hits { max-height: min(50vh, 420px); overflow-y: auto; display: flex; flex-direction: column; border-radius: 10px; background: var(--widget); border: 1px solid var(--border); }
+.wa-hit { display: flex; flex-direction: column; gap: 2px; text-align: left; padding: 8px 12px; border: 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); background: none; color: inherit; cursor: pointer; }
+.wa-hit:hover { background: var(--hl); }
+.wa-hit .wa-row-top b { font-size: 13px; }
+.wa-hit .wa-row-top small { color: var(--subdue); font-size: 11.5px; }
+.wa-hit-text { font-size: 13px; color: var(--text); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* Recording a voice note. */
+.wa-recording { align-items: center; padding: 1px 0; }
+.wa-rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--negative); animation: wa-pulse 1s ease-in-out infinite; margin-left: 4px; }
+.wa-rec-time { font-variant-numeric: tabular-nums; color: var(--hi); font-size: 14px; min-width: 40px; }

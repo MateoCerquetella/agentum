@@ -49,6 +49,8 @@ pub fn routes() -> Router<App> {
         .route("/api/whatsapp/chat_flag", post(flag_api))
         .route("/api/whatsapp/avatar", get(avatar_api))
         .route("/api/whatsapp/presence", post(presence_api))
+        .route("/api/whatsapp/new_chat", post(new_chat_api))
+        .route("/api/whatsapp/search", get(search_api))
         .route("/api/whatsapp/media", get(media_api))
         .route("/api/whatsapp/send_media", post(send_media_api).layer(DefaultBodyLimit::max(42 * 1024 * 1024)))
 }
@@ -92,6 +94,8 @@ struct MsgsQ {
     chat: String,
     before: Option<i64>,
     limit: Option<i64>,
+    /// A search result's time: the messages around it (30 before, 30 after).
+    around: Option<i64>,
 }
 
 fn message_json(r: &rusqlite::Row) -> rusqlite::Result<Value> {
@@ -110,6 +114,25 @@ const MSG_COLS: &str = "id, ts, from_me, sender, sender_name, coalesce(kind,'tex
 /// (older ones as you scroll up). `more`: there are older ones still.
 async fn messages_api(State(app): State<App>, Query(q): Query<MsgsQ>) -> R<Json<Value>> {
     kept(&app, &q.chat).await?;
+    if let Some(at) = q.around {
+        let chat = q.chat.clone();
+        let (mut older, newer): (Vec<Value>, Vec<Value>) = app
+            .db
+            .call(move |c| {
+                let mut a = c.prepare(&format!("SELECT {MSG_COLS} FROM wa_messages WHERE chat=?1 AND ts<=?2 ORDER BY ts DESC, rowid DESC LIMIT 31"))?;
+                let older = a.query_map(params![chat, at], message_json)?.filter_map(Result::ok).collect();
+                let mut b = c.prepare(&format!("SELECT {MSG_COLS} FROM wa_messages WHERE chat=?1 AND ts>?2 ORDER BY ts, rowid LIMIT 31"))?;
+                let newer = b.query_map(params![chat, at], message_json)?.filter_map(Result::ok).collect();
+                Ok((older, newer))
+            })
+            .await?;
+        let more = older.len() > 30;
+        let newer_more = newer.len() > 30;
+        older.truncate(30);
+        older.reverse();
+        older.extend(newer.into_iter().take(30));
+        return Ok(Json(json!({"messages": older, "more": more, "newer": newer_more})));
+    }
     let limit = q.limit.unwrap_or(60).clamp(1, 200);
     let (chat, before) = (q.chat.clone(), q.before.unwrap_or(i64::MAX));
     let mut v: Vec<Value> = app
@@ -365,6 +388,71 @@ async fn presence_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Va
     Ok(Json(ask(&app, "presence", json!({"active": active}), 8).await.unwrap_or_else(|e| json!({"ok": false, "error": e}))))
 }
 
+/// The digits of a phone number as typed ("+54 9 11 2233-4455" → "5491122334455"), or None.
+pub fn phone_digits(s: &str) -> Option<String> {
+    let d: String = s.chars().filter(char::is_ascii_digit).collect();
+    (6..=16).contains(&d.len()).then_some(d)
+}
+
+/// `{phone}`: a chat with someone not in your list yet (WhatsApp says whether the number is on it).
+/// An existing chat with that number opens as it is. → {chat}
+async fn new_chat_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let digits = phone_digits(&s(&b, "phone")).ok_or_else(|| bad("Write the number with its country code, like +54 9 11 2233 4455."))?;
+    let d2 = digits.clone();
+    let known: Option<String> = app.db.call(move |c| c.query_row("SELECT id FROM wa_chats WHERE phone=?1 AND is_group=0 LIMIT 1", [d2], |r| r.get(0)).optional()).await?;
+    if let Some(chat) = known {
+        return Ok(Json(json!({"chat": chat})));
+    }
+    let v = ask(&app, "check", json!({"phone": digits}), 20).await.map_err(bad)?;
+    let jid = v["jid"].as_str().filter(|j| !j.is_empty()).ok_or_else(|| bad(format!("+{digits} isn't on WhatsApp.")))?.to_string();
+    let (j2, p2) = (jid.clone(), super::phone_of(&jid).unwrap_or(digits));
+    app.db
+        .call(move |c| {
+            // In the list from now (at the top), with no messages yet.
+            c.execute(
+                "INSERT INTO wa_chats(id, phone, is_group, last_ts, last_from_me, last_text, read_ts) VALUES(?1,?2,0,?3,1,'',?3) ON CONFLICT(id) DO UPDATE SET last_ts=max(last_ts, excluded.last_ts)",
+                params![j2, p2, now_ts()],
+            )
+        })
+        .await?;
+    app.emit(json!({"kind": "whatsapp"}));
+    Ok(Json(json!({"chat": jid})))
+}
+
+#[derive(serde::Deserialize)]
+struct SearchQ {
+    chat: String,
+    q: String,
+}
+/// Messages of one chat with these words (text, captions, voice notes' words), newest first.
+async fn search_api(State(app): State<App>, Query(q): Query<SearchQ>) -> R<Json<Value>> {
+    kept(&app, &q.chat).await?;
+    let words = q.q.trim().to_string();
+    if words.chars().count() < 2 {
+        return Ok(Json(json!([])));
+    }
+    let like = format!("%{}%", words.replace(['%', '_'], ""));
+    let chat = q.chat.clone();
+    let v: Vec<Value> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare(
+                "SELECT id, ts, from_me, coalesce(nullif(text,''), transcript, ''), coalesce(sender_name,'') FROM wa_messages
+                 WHERE chat=?1 AND (text LIKE ?2 OR transcript LIKE ?2) ORDER BY ts DESC LIMIT 50",
+            )?;
+            let v = st
+                .query_map(params![chat, like], |r| {
+                    Ok(json!({"id": r.get::<_, String>(0)?, "ts": r.get::<_, i64>(1)?, "from_me": r.get::<_, i64>(2)? != 0, "text": r.get::<_, String>(3)?.chars().take(200).collect::<String>(),
+                        "who": pretty_name(&r.get::<_, String>(4)?)}))
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(v)
+        })
+        .await?;
+    Ok(Json(json!(v)))
+}
+
 #[derive(serde::Deserialize)]
 struct AvatarQ {
     chat: String,
@@ -515,10 +603,13 @@ async fn send_media_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<
     }
     let (name, mime, caption) = (s(&b, "name"), s(&b, "mime"), s(&b, "caption").trim().to_string());
     let mime = if mime.is_empty() { "application/octet-stream".to_string() } else { mime };
-    let kind = send_kind(&mime);
+    // A voice note recorded on the page: agentum-wa makes it WhatsApp's own (Ogg/Opus, "ptt").
+    let voice = b["voice"] == true && mime.starts_with("audio/");
+    let kind = if voice { "audio" } else { send_kind(&mime) };
+    let seconds = b["seconds"].as_f64().map(|x| x.round() as i64);
     let local = format!("agentum-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
     let q = b["quoted_id"].as_str().filter(|q| !q.is_empty()).map(String::from);
-    let media = json!({"mime": mime, "name": name, "size": bytes.len()});
+    let media = if voice { json!({"mime": mime, "seconds": seconds, "size": bytes.len()}) } else { json!({"mime": mime, "name": name, "size": bytes.len()}) };
     let text = if caption.is_empty() && kind == "document" { name.clone() } else { caption.clone() };
     let (c2, l2, q2, m2, t2) = (chat.clone(), local.clone(), q.clone(), media.to_string(), text.clone());
     let quoted: Option<Value> = app
@@ -544,7 +635,7 @@ async fn send_media_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<
     // Ours is shown at once, from the hub, whatever WhatsApp does.
     cache_put(&app, &chat, &local, &mime, Some(&name), &bytes);
     app.emit(json!({"kind": "whatsapp"}));
-    let res = ask(&app, "send_media", json!({"chat": chat, "kind": kind, "mime": mime, "name": name, "b64": s(&b, "b64"), "caption": caption, "quoted": quoted}), 180).await;
+    let res = ask(&app, "send_media", json!({"chat": chat, "kind": if voice { "voice" } else { kind }, "mime": mime, "name": name, "b64": s(&b, "b64"), "caption": caption, "quoted": quoted, "seconds": seconds}), 180).await;
     let (c4, l4) = (chat.clone(), local.clone());
     let out = match res {
         Ok(v) if v["id"].as_str().is_some_and(|i| !i.is_empty()) => {
@@ -637,6 +728,13 @@ mod tests {
         assert!(inline_ok("image/jpeg") && inline_ok("video/mp4") && inline_ok("audio/ogg; codecs=opus") && inline_ok("application/pdf"));
         assert!(!inline_ok("text/html") && !inline_ok("image/svg+xml") && !inline_ok("application/xhtml+xml") && !inline_ok("application/octet-stream"));
         assert_eq!((send_kind("image/png"), send_kind("video/mp4"), send_kind("audio/mpeg"), send_kind("image/gif"), send_kind("application/pdf")), ("image", "video", "audio", "document", "document"));
+    }
+
+    #[test]
+    fn a_number_as_people_type_it() {
+        assert_eq!(phone_digits("+54 9 11 2233-4455").as_deref(), Some("5491122334455"));
+        assert_eq!(phone_digits("(011) 15"), None);
+        assert_eq!(phone_digits("1234567890123456789"), None);
     }
 
     #[test]

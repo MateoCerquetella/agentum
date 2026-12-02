@@ -202,6 +202,24 @@ fn WhatsAppPage() -> impl IntoView {
         });
     });
     let bell = RwSignal::new(notify_on());
+    // A new chat by number: the box under the header.
+    let adding = RwSignal::new(false);
+    let number = RwSignal::new(String::new());
+    let start_chat = move || {
+        let phone = number.get_untracked();
+        spawn_local(async move {
+            match api_post::<Value>("/whatsapp/new_chat", &json!({"phone": phone})).await {
+                Ok(v) => {
+                    let _ = adding.try_set(false);
+                    let _ = number.try_set(String::new());
+                    if let Some(c) = v["chat"].as_str() {
+                        set_param("chat", Some(c));
+                    }
+                }
+                Err(e) => toast_bad(e.message),
+            }
+        })
+    };
     // The link to WhatsApp (agentum-wa), for the dot by "Chats".
     let link = RwSignal::new(None::<Value>);
     let load = move || {
@@ -370,6 +388,10 @@ fn WhatsAppPage() -> impl IntoView {
                         <button type="button" class="wa-list-title" title="The day's recap" on:click=move |_| set_param("chat", None)>"Chats"</button>
                         {link_dot}
                         <span class="grow"></span>
+                        <button type="button" class="icon-btn" title="New chat (a phone number)" aria-pressed=move || adding.get().to_string()
+                            on:click=move |_| { adding.update(|a| *a = !*a); if adding.get_untracked() { request_animation_frame(|| { if let Some(i) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("wa-new-number")) { let _ = wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(i).map(|e| e.focus()); } }); } }>
+                            <Icon name="plus" size=16/>
+                        </button>
                         {move || {
                             let on = bell.get();
                             view! {
@@ -380,6 +402,13 @@ fn WhatsAppPage() -> impl IntoView {
                             }
                         }}
                     </span>
+                    {move || adding.get().then(|| view! {
+                        <form class="wa-new" on:submit=move |e| { e.prevent_default(); start_chat(); }>
+                            <input id="wa-new-number" type="tel" inputmode="tel" placeholder="+54 9 11 2233 4455" prop:value=number on:input=move |e| number.set(event_target_value(&e))
+                                on:keydown=move |e: leptos::ev::KeyboardEvent| if e.key() == "Escape" { adding.set(false) }/>
+                            <button type="submit" class="btn small primary" disabled=move || number.with(|n| n.chars().filter(char::is_ascii_digit).count() < 6)>"Open"</button>
+                        </form>
+                    })}
                     <label class="wa-search"><Icon name="search" size=14/><input placeholder="Search people and messages" prop:value=q on:input=search/></label>
                 </div>
                 <div class="wa-filter">{seg("all", "All")}{seg("unread", "Unread")}{seg("waiting", "Waiting")}{seg("review", "To review")}</div>
