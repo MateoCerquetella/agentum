@@ -27,6 +27,18 @@ fn WhatsAppPage() -> impl IntoView {
     let q = RwSignal::new(String::new());
     let chats = RwSignal::new(None::<Vec<Value>>);
     let tick = RwSignal::new(0u32);
+    // All, Waiting (on you) or To review (chats with something your model found).
+    let filter = RwSignal::new("all");
+    // What your model found, for the whole page: the To review card, and a count on each chat.
+    let review = RwSignal::new(Vec::<Value>::new());
+    Effect::new(move |_| {
+        tick.track();
+        spawn_local(async move {
+            if let Ok(v) = api_get::<Vec<Value>>("/whatsapp/review").await {
+                let _ = review.try_set(v);
+            }
+        });
+    });
     let load = move || {
         let qq = q.get_untracked();
         spawn_local(async move {
@@ -62,6 +74,13 @@ fn WhatsAppPage() -> impl IntoView {
             .into_any();
         }
         let open = p_chat.get().unwrap_or_default();
+        let found = |id: &str| review.with(|r| r.iter().filter(|i| i["chat"] == id).count());
+        let f = filter.get();
+        let v: Vec<Value> = v.into_iter().filter(|c| match f { "waiting" => c["waiting"] == true, "review" => found(c["id"].as_str().unwrap_or("")) > 0, _ => true }).collect();
+        if v.is_empty() {
+            let none = if f == "waiting" { "Nobody is waiting on you." } else { "Nothing to review." };
+            return view! { <div class="small muted wa-pad">{none}</div> }.into_any();
+        }
         v.into_iter()
             .map(|c| {
                 let id = c["id"].as_str().unwrap_or("").to_string();
@@ -69,12 +88,16 @@ fn WhatsAppPage() -> impl IntoView {
                 let waiting = c["waiting"] == true;
                 let quiet = c["archived"] == true || c["business"] == true;
                 let tag = if c["business"] == true { "business" } else if c["archived"] == true { "archived" } else { "" };
+                let n = found(&id);
                 let id2 = id.clone();
                 view! {
                     <button type="button" class=move || format!("wa-row{}{}{}", if on { " on" } else { "" }, if waiting { " waiting" } else { "" }, if quiet { " quiet" } else { "" })
                         on:click=move |_| set_param("chat", Some(id2.as_str()))>
                         <span class="wa-row-top"><b class="truncate">{c["name"].as_str().unwrap_or("").to_string()}</b>{(!tag.is_empty()).then(|| view! { <span class="wa-tag">{tag}</span> })}<small>{ago(c["ts"].as_i64().unwrap_or(0))}</small></span>
-                        <span class="wa-row-text truncate">{if c["from_me"] == true { "You: " } else { "" }}{c["text"].as_str().unwrap_or("").to_string()}</span>
+                        <span class="wa-row-bottom">
+                            <span class="wa-row-text truncate">{if c["from_me"] == true { "You: " } else { "" }}{c["text"].as_str().unwrap_or("").to_string()}</span>
+                            {(n > 0).then(|| view! { <span class="wa-found" title="Suggestions to review">{n}</span> })}
+                        </span>
                     </button>
                 }
             })
@@ -82,13 +105,26 @@ fn WhatsAppPage() -> impl IntoView {
             .into_any()
     };
     let right = move || match p_chat.get().filter(|c| !c.is_empty()) {
-        Some(id) => view! { <Person id=id tick=tick/> }.into_any(),
-        None => view! { <Recap day=p_day.get().filter(|d| d.len() == 10).unwrap_or_else(today) tick=tick/> }.into_any(),
+        Some(id) => view! { <Person id=id tick=tick review=review/> }.into_any(),
+        None => view! { <Recap day=p_day.get().filter(|d| d.len() == 10).unwrap_or_else(today) tick=tick review=review/> }.into_any(),
+    };
+    let seg = move |key: &'static str, label: &'static str| {
+        let n = move || match key {
+            "waiting" => chats.with(|c| c.as_ref().map(|c| c.iter().filter(|x| x["waiting"] == true).count()).unwrap_or(0)),
+            "review" => review.with(|r| r.iter().map(|i| i["chat"].as_str()).collect::<std::collections::HashSet<_>>().len()),
+            _ => 0,
+        };
+        view! {
+            <button type="button" aria-pressed=move || (filter.get() == key).to_string() on:click=move |_| filter.set(key)>
+                {label}{move || (n() > 0).then(|| view! { <span>{n()}</span> })}
+            </button>
+        }
     };
     view! {
         <div class="wa">
             <aside class="wa-list">
                 <label class="wa-search"><Icon name="search" size=14/><input placeholder="Search people and messages" prop:value=q on:input=search/></label>
+                <div class="seg wa-filter">{seg("all", "All")}{seg("waiting", "Waiting")}{seg("review", "To review")}</div>
                 <div class="wa-rows">{list}</div>
             </aside>
             <main class="wa-main">{right}</main>
@@ -97,7 +133,7 @@ fn WhatsAppPage() -> impl IntoView {
 }
 
 #[component]
-fn Recap(day: String, tick: RwSignal<u32>) -> impl IntoView {
+fn Recap(day: String, tick: RwSignal<u32>, review: RwSignal<Vec<Value>>) -> impl IntoView {
     let r = RwSignal::new(None::<Value>);
     let d = day.clone();
     Effect::new(move |_| {
@@ -128,7 +164,7 @@ fn Recap(day: String, tick: RwSignal<u32>) -> impl IntoView {
                         <button type="button" class="wa-person" on:click=move |_| set_param("chat", Some(id.as_str()))>
                             <span class="wa-row-top"><b>{p["name"].as_str().unwrap_or("").to_string()}</b>
                                 {(p["waiting"] == true).then(|| view! { <span class="chip warm">"waiting on you"</span> })}
-                                <small>{format!("{} messages", p["messages"])}</small></span>
+                                <small>{match p["messages"].as_i64().unwrap_or(0) { 1 => "1 message".to_string(), n => format!("{n} messages") }}</small></span>
                             <span class="wa-line">{p["line"].as_str().unwrap_or("").to_string()}</span>
                         </button>
                     }
@@ -145,13 +181,13 @@ fn Recap(day: String, tick: RwSignal<u32>) -> impl IntoView {
             {(!is_today).then(|| view! { <button class="btn small" on:click=move |_| set_param("day", None)>"Today"</button> })}
             <button class="icon-btn" title="The day after" disabled=is_today on:click=move |_| set_param("day", Some(next.as_str()))><Icon name="chevron-right"/></button>
         </div>
-        <Review chat=None tick=tick/>
+        <Review chat=None tick=tick all=review/>
         <section class="card wa-card">{body}</section>
     }
 }
 
 #[component]
-fn Person(id: String, tick: RwSignal<u32>) -> impl IntoView {
+fn Person(id: String, tick: RwSignal<u32>, review: RwSignal<Vec<Value>>) -> impl IntoView {
     let r = RwSignal::new(None::<Value>);
     let id2 = id.clone();
     let s_id = id.clone();
@@ -202,7 +238,6 @@ fn Person(id: String, tick: RwSignal<u32>) -> impl IntoView {
                     }) }>{if business { "It's a person" } else { "It's a business" }}</button>
                 <button class="btn ghost small danger" on:click=leave.clone()>"Leave out"</button>
             </div>
-            <Draft chat=d_id/>
             <section class="card wa-card">
                 {if rc.is_object() {
                     view! {
@@ -219,23 +254,60 @@ fn Person(id: String, tick: RwSignal<u32>) -> impl IntoView {
                     view! { <div class="small subdue">"No recap: your model isn't set up."</div> }.into_any()
                 }}
             </section>
-            <Review chat=Some(s_id.clone()) tick=tick/>
-            <section class="wa-msgs">
-                {msgs.into_iter().map(|m| {
-                    let mine = m["from_me"] == true;
-                    view! {
-                        <div class=if mine { "wa-msg mine" } else { "wa-msg" }>
-                            {m["quoted"].as_str().filter(|q| !q.is_empty()).map(|q| view! { <span class="wa-quote">{q.to_string()}</span> })}
-                            <span class="wa-text">{m["text"].as_str().unwrap_or("").to_string()}</span>
-                            <small>{format!("{}{}", hhmm(m["ts"].as_i64().unwrap_or(0)), if m["voice"] == true { " · voice note" } else { "" })}</small>
-                        </div>
-                    }
-                }).collect_view()}
-            </section>
+            <Review chat=Some(s_id.clone()) tick=tick all=review/>
+            <Messages msgs=msgs group=v["group"] == true/>
+            <Draft chat=d_id/>
         }
         .into_any()
     };
     body
+}
+
+/// The local day of a timestamp, YYYY-MM-DD.
+fn ymd(ts: i64) -> String {
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ts as f64 * 1000.0));
+    format!("{}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
+}
+
+/// The messages, oldest first, under a line for each day; the box opens at the newest. In a group,
+/// who wrote it, above the first of each run of theirs.
+#[component]
+fn Messages(msgs: Vec<Value>, group: bool) -> impl IntoView {
+    let boxed = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(el) = boxed.get() {
+            el.set_scroll_top(el.scroll_height());
+        }
+    });
+    if msgs.is_empty() {
+        return view! { <div class="small subdue">"No messages kept from this chat."</div> }.into_any();
+    }
+    let (mut last, mut last_who) = (String::new(), String::new());
+    let rows = msgs
+        .into_iter()
+        .map(|m| {
+            let ts = m["ts"].as_i64().unwrap_or(0);
+            let day = ymd(ts);
+            let sep = (day != last).then(|| {
+                last = day.clone();
+                view! { <div class="wa-day"><span>{day_short(&day).0}</span></div> }
+            });
+            let mine = m["from_me"] == true;
+            let who = if mine { String::new() } else { m["who"].as_str().unwrap_or("").to_string() };
+            let name = (group && !who.is_empty() && (who != last_who || sep.is_some())).then(|| who.clone());
+            last_who = if mine { String::new() } else { who };
+            view! {
+                {sep}
+                <div class=if mine { "wa-msg mine" } else { "wa-msg" }>
+                    {name.map(|n| view! { <b class="wa-from">{n}</b> })}
+                    {m["quoted"].as_str().filter(|q| !q.is_empty()).map(|q| view! { <span class="wa-quote">{q.to_string()}</span> })}
+                    <span class="wa-text">{m["text"].as_str().unwrap_or("").to_string()}</span>
+                    <small>{format!("{}{}", hhmm(ts), if m["voice"] == true { " · voice note" } else { "" })}</small>
+                </div>
+            }
+        })
+        .collect_view();
+    view! { <div class="wa-msgs" node_ref=boxed>{rows}</div> }.into_any()
 }
 
 /// "Today", "Tomorrow", "Yesterday", "Sat 5" within the week, else "5 Dec"; and how many days
@@ -284,27 +356,16 @@ const GROUPS: [(&str, &str); 3] = [("event", "Plans"), ("todo", "Asked of you"),
 /// promises. Each shows when, who, and the message it came from. Your model found them; nothing
 /// happens until you press a button, and you can edit one before adding it.
 #[component]
-fn Review(chat: Option<String>, tick: RwSignal<u32>) -> impl IntoView {
-    let items = RwSignal::new(Vec::<Value>::new());
+fn Review(chat: Option<String>, tick: RwSignal<u32>, all: RwSignal<Vec<Value>>) -> impl IntoView {
     let editing = RwSignal::new(None::<String>);
+    // Groups shown in full (the rest show their first few).
+    let opened = RwSignal::new(Vec::<&'static str>::new());
     let c2 = chat.clone();
-    let load = move || {
-        let path = format!("/whatsapp/review{}", c2.as_ref().map(|c| format!("?chat={}", js_sys::encode_uri_component(c))).unwrap_or_default());
-        spawn_local(async move {
-            if let Ok(v) = api_get::<Vec<Value>>(&path).await {
-                let _ = items.try_set(v);
-            }
-        })
-    };
-    let load2 = load.clone();
-    Effect::new(move |_| {
-        tick.track();
-        load2();
-    });
+    let items = Memo::new(move |_| all.with(|v| v.iter().filter(|i| c2.as_deref().is_none_or(|c| i["chat"] == c)).cloned().collect::<Vec<_>>()));
+    let load = move || tick.update(|t| *t += 1);
     // The row leaves at once; the hub's event reloads the list (an error puts it back).
     let act = move |id: String, kind: String, body: Value| {
-        let load = load.clone();
-        items.update(|v| v.retain(|i| i["id"] != id.as_str()));
+        all.update(|v| v.retain(|i| i["id"] != id.as_str()));
         editing.set(None);
         spawn_local(async move {
             let action = body["action"].as_str().unwrap_or("").to_string();
@@ -318,30 +379,62 @@ fn Review(chat: Option<String>, tick: RwSignal<u32>) -> impl IntoView {
             }
         })
     };
+    // Dismiss a whole group at once; Undo brings them all back.
+    let dismiss_all = move |ids: Vec<String>| {
+        all.update(|v| v.retain(|i| !ids.iter().any(|id| i["id"] == id.as_str())));
+        spawn_local(async move {
+            let n = ids.len();
+            match api_post::<Value>("/whatsapp/review_bulk", &json!({"action": "dismiss", "ids": &ids})).await {
+                Ok(_) => agentum_ui::ui::toast_action(format!("Dismissed {n} · Undo"), move || {
+                    let ids = ids.clone();
+                    spawn_local(async move {
+                        if let Err(e) = api_post::<Value>("/whatsapp/review_bulk", &json!({"action": "reopen", "ids": ids})).await {
+                            toast_bad(e.message);
+                        }
+                    })
+                }),
+                Err(e) => {
+                    toast_bad(e.message);
+                    load();
+                }
+            }
+        })
+    };
     let one_person = chat.is_some();
+    // A few per group on the day's page; all of one person's.
+    let few = if one_person { 6 } else { 3 };
     move || {
         let v = items.get();
         if v.is_empty() {
             return None;
         }
         let ed = editing.get();
-        let act = act.clone();
+        let (act, dismiss_all) = (act.clone(), dismiss_all.clone());
         Some(view! {
             <section class="card wa-card wa-review">
                 <div class="wa-review-head">
                     <b>"To review"</b><span class="wa-count">{v.len()}</span>
                     <span class="grow"></span>
-                    <span class="small subdue">"Found by your model. Nothing happens until you choose."</span>
+                    <span class="small subdue">"Found by your model in your chats. Nothing happens until you choose; what you leave goes away by itself after a few days."</span>
                 </div>
                 {GROUPS.into_iter().filter_map(|(kind, head)| {
                     let rows: Vec<Value> = v.iter().filter(|i| i["kind"] == kind).cloned().collect();
-                    let (act, ed) = (act.clone(), ed.clone());
-                    (!rows.is_empty()).then(|| view! {
-                        <div class="wa-group">{head}<span>{rows.len()}</span></div>
-                        {rows.into_iter().map(|i| {
+                    let (act, ed, dismiss_all) = (act.clone(), ed.clone(), dismiss_all.clone());
+                    let total = rows.len();
+                    let full = opened.with(|o| o.contains(&kind)) || total <= few + 1;
+                    let ids: Vec<String> = rows.iter().filter_map(|i| i["id"].as_str().map(String::from)).collect();
+                    (total > 0).then(|| view! {
+                        <div class="wa-group">{head}<span>{total}</span>
+                            <span class="grow"></span>
+                            {(total > 1).then(|| view! { <button type="button" class="wa-link" title="Dismiss everything in this group (you can undo)" on:click=move |_| dismiss_all(ids.clone())>"Dismiss all"</button> })}
+                        </div>
+                        {rows.into_iter().take(if full { usize::MAX } else { few }).map(|i| {
                             let open = ed.as_deref() == i["id"].as_str();
                             if open { edit_row(i, act.clone(), editing) } else { item_row(i, one_person, act.clone(), editing) }
                         }).collect_view()}
+                        {(!full).then(|| view! {
+                            <button type="button" class="wa-more" on:click=move |_| opened.update(|o| o.push(kind))>{format!("Show {} more", total - few)}</button>
+                        })}
                     })
                 }).collect_view()}
             </section>
@@ -370,8 +463,9 @@ fn item_row(i: Value, one_person: bool, act: impl Fn(String, String, Value) + Cl
         (t, e) => format!("{t}–{e}"),
     };
     let when_class = if late { "wa-when late" } else if dated { "wa-when" } else { "wa-when none" };
-    let ago = agentum_ui::fmt::ago(i["created"].as_i64().unwrap_or(0));
-    let ago = if ago.ends_with(['m', 'h', 'd']) { format!("{ago} ago") } else { ago };
+    // When it was said (the message's time).
+    let ago = agentum_ui::fmt::ago(i["sent"].as_i64().unwrap_or(0));
+    let ago = if ago.ends_with(['m', 'h', 'd']) { format!("said {ago} ago") } else if ago == "now" { "said just now".into() } else { ago };
     let place = s("place");
     let source = s("source");
     let (a1, a2, a3) = (act.clone(), act.clone(), act);
