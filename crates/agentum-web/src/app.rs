@@ -398,6 +398,19 @@ fn Shell() -> impl IntoView {
         }
     });
     agentum_ui::on_window(leptos::ev::drop, move |_| stop_drag());
+    // A pointer drag (dnd::press) lands on the zone under its release; outside them it opens nothing.
+    agentum_ui::dnd::on_drop(move |o, x, y| {
+        drop_over.set(None);
+        let zone = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.element_from_point(x as f32, y as f32))
+            .and_then(|el| el.closest("[data-zone]").ok().flatten())
+            .and_then(|z| z.get_attribute("data-zone"))
+            .and_then(|z| z.parse::<u8>().ok());
+        if let Some(i) = zone {
+            finish(o, Where::At(i))
+        }
+    });
     // A narrow window shows one pane and the sidebar as a drawer over it: the drawer gets out of
     // the way of the drop zone.
     Effect::new(move |_| {
@@ -583,8 +596,7 @@ fn Shell() -> impl IntoView {
                         <Show when=move || !collapsed.get()><span>"Go to…"</span><span class="kbd" style="margin-left:auto">"⌘K"</span></Show>
                     </button>
                     <button class="side-new" title=move || if side.get() == Side::Work { "New thread · drag to a side of the window" } else { "New private chat" }
-                        draggable=move || (side.get() == Side::Work).to_string()
-                        on:dragstart=move |e| if side.get_untracked() == Side::Work { agentum_ui::dnd::start(&e, "code", &[("thread", "")]) }
+                        on:pointerdown=move |e| if side.get_untracked() == Side::Work { agentum_ui::dnd::press(&e, "New thread", "code", &[("thread", "")]) }
                         on:click=move |_| if side.get_untracked() == Side::Work { navigate("code", Where::Replace, &[("thread", "")]) } else { navigate("chat", Where::Replace, &[("chat", "")]) }>
                         <Icon name="plus" size=16/>
                     </button>
@@ -627,7 +639,9 @@ fn Shell() -> impl IntoView {
                 <Show when=move || agentum_ui::dnd::dragging().get()>
                     <div class=move || if zones().len() == 4 { "drop-zones active quad" } else { "drop-zones active" }>
                         {move || zones().into_iter().map(|(i, label)| view! {
-                            <div class=move || if drop_over.get() == Some(i) { "over" } else { "" }
+                            <div class=move || if drop_over.get() == Some(i) { "over" } else { "" } data-zone=i
+                                on:pointerenter=move |_| drop_over.set(Some(i))
+                                on:pointerleave=move |_| drop_over.set(None)
                                 on:dragover=move |e: web_sys::DragEvent| { e.prevent_default(); if let Some(dt) = e.data_transfer() { dt.set_drop_effect("copy") } drop_over.set(Some(i)) }
                                 on:dragleave=move |_| drop_over.set(None)
                                 on:drop=move |e| { drop_over.set(None); drop_on(e, Where::At(i)) }>{label}</div>

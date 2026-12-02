@@ -80,13 +80,19 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
             let _ = api_put::<Value>("/settings/sidebar", &json!({"order": next})).await;
         });
     };
+    Effect::new(move |_| {
+        if !agentum_ui::dnd::dragging().get() {
+            dragging.set(None);
+            over.set(None);
+        }
+    });
     view! {
         <Show when=move || !collapsed.get()>
             <div class="nav-label side-pages">"Pages"</div>
         </Show>
         <For each=move || order.get() key=|p| *p let:id>
             {pages::def(id).map(|d| view! {
-                <button draggable="true"
+                <button
                     class=move || {
                         let mark = match over.get() {
                             Some((o, after)) if o == id && dragging.get().is_some_and(|x| x != id) => if after { " drop-after" } else { " drop-before" },
@@ -95,18 +101,22 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
                         format!("nav{}{mark}", if left.get() == id || right.get().as_deref() == Some(id) { " on" } else { "" })
                     }
                     title=format!("{} · drag to move it", d.title)
-                    on:dragstart=move |e| { agentum_ui::dnd::start(&e, id, &[]); dragging.set(Some(id)) }
-                    on:dragend=move |_| { dragging.set(None); over.set(None); agentum_ui::dnd::end() }
-                    on:dragover=move |e| {
-                        if dragging.get_untracked().is_some() {
-                            e.prevent_default();
+                    on:pointerdown=move |e| { agentum_ui::dnd::press(&e, d.title, id, &[]); dragging.set(Some(id)) }
+                    on:pointermove=move |e| {
+                        if agentum_ui::dnd::dragging().get_untracked() && dragging.get_untracked().is_some() {
                             let after = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok())
                                 .map(|el| { let r = el.get_bounding_client_rect(); f64::from(e.client_y()) > r.top() + r.height() / 2.0 })
                                 .unwrap_or(false);
                             over.set(Some((id, after)))
                         }
                     }
-                    on:drop=move |e| { e.prevent_default(); if let (Some(p), Some((_, after))) = (dragging.get_untracked(), over.get_untracked()) { move_nav(p, id, after) } dragging.set(None); over.set(None) }
+                    on:pointerleave=move |_| if over.get_untracked().is_some_and(|(o, _)| o == id) { over.set(None) }
+                    // Before the drag ends (on the window): dropped on a row, it moves there.
+                    on:pointerup=move |_| {
+                        if agentum_ui::dnd::dragging().get_untracked() && let (Some(p), Some((o, after))) = (dragging.get_untracked(), over.get_untracked()) && o == id {
+                            move_nav(p, id, after)
+                        }
+                    }
                     on:click=move |e| {
                         // Mail open: its row folds or unfolds the folders under it.
                         if id == "mail" && folders_here() && !e.alt_key() && !e.meta_key() {

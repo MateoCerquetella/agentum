@@ -629,8 +629,8 @@ fn NewThreadPage() -> impl IntoView {
                             let id = t.id.clone();
                             let id2 = t.id.clone();
                             view! {
-                                <button class="home-recent-row" draggable="true"
-                                    on:dragstart=move |e| agentum_ui::dnd::start(&e, "code", &[("thread", &id2)])
+                                <button class="home-recent-row"
+                                    on:pointerdown={ let label = t.title.clone(); move |e| agentum_ui::dnd::press(&e, &label, "code", &[("thread", &id2)]) }
                                     on:click=move |e| navigate("code", if e.meta_key() || e.ctrl_key() { Where::Right } else { at }, &[("thread", &id)])>
                                     <crate::code::marks::AgentMark agent=t.agent size=13/>
                                     <span class="grow truncate">{if t.title.is_empty() { "New thread".to_string() } else { t.title.clone() }}</span>
@@ -846,8 +846,8 @@ fn ThreadPage(id: String, active: Signal<bool>) -> impl IntoView {
                                 let tid = t.id;
                                 let th = thread.clone();
                                 view! {
-                                    <button class=move || if rail.get().as_deref() == Some(tid) { "rail-tab on" } else { "rail-tab" } title=format!("{} · drag it to open beside", t.title) draggable="true"
-                                        on:dragstart=move |e| agentum_ui::dnd::start(&e, "panel", &[("tab", tid), ("thread", &th)])
+                                    <button class=move || if rail.get().as_deref() == Some(tid) { "rail-tab on" } else { "rail-tab" } title=format!("{} · drag it to open beside", t.title)
+                                        on:pointerdown={ let label = t.title; move |e| agentum_ui::dnd::press(&e, label, "panel", &[("tab", tid), ("thread", &th)]) }
                                         on:click=move |_| { agentum_ui::store::set("agentum.rail", tid); agentum_ui::store::set("agentum.rail.last", tid); rail.set(Some(tid.to_string())) }>
                                         <Icon name=t.icon size=14/>{let title = t.title; move || (rail.get().as_deref() == Some(tid)).then_some(view! { <span>{title}</span> })}
                                     </button>
