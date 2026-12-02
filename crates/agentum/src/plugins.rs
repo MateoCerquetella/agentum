@@ -183,6 +183,14 @@ pub(crate) async fn kv_get(app: &App, plugin: &str, key: &str) -> Option<Value> 
         .and_then(|s| serde_json::from_str(&s).ok())
 }
 
+/// Is this plugin on?
+pub async fn plugin_on(app: &App, id: &str) -> bool {
+    match find(id) {
+        Some(p) => enabled(app, p.manifest()).await,
+        None => false,
+    }
+}
+
 async fn enabled(app: &App, m: &Manifest) -> bool {
     kv_get(app, m.id, "_enabled").await.and_then(|v| v.as_bool()).unwrap_or(m.default_on)
 }

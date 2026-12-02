@@ -9,7 +9,10 @@ use wasm_bindgen::JsCast;
 
 pub enum Piece {
     Html(String),
+    /// An older answer's JSON node (drawn by [`genui`]).
     Ui(Value),
+    /// A ```ui block in the agents' language (drawn by the Generative UI plugin).
+    Fence(String),
 }
 
 fn attr(s: &str) -> String {
@@ -40,11 +43,15 @@ pub fn pieces(text: &str, ui: bool, tasks: bool) -> Vec<Piece> {
             match ev {
                 Event::End(TagEnd::CodeBlock) => {
                     let parsed = genui::parse_ui(body).filter(|n| lang == "ui" || genui::UI_TYPES.contains(&n["t"].as_str().unwrap_or("")));
-                    let (_, _, mut raw) = fence.take().unwrap();
+                    let (lang, body, mut raw) = fence.take().unwrap();
                     match parsed {
                         Some(n) => {
                             flush(&mut evs, &mut out);
                             out.push(Piece::Ui(n));
+                        }
+                        None if lang == "ui" => {
+                            flush(&mut evs, &mut out);
+                            out.push(Piece::Fence(body));
                         }
                         None => {
                             evs.append(&mut raw);
@@ -120,6 +127,7 @@ pub fn markdown(text: &str, ui: bool, on_task: Option<Callback<usize>>) -> AnyVi
             {parts.into_iter().map(|p| match p {
                 Piece::Html(h) => view! { <div class="md-part" inner_html=h/> }.into_any(),
                 Piece::Ui(n) => view! { <div class="genui">{genui::node(&n)}</div> }.into_any(),
+                Piece::Fence(src) => crate::plugins::code_fence("ui", &src).unwrap_or_else(|| view! { <pre><code>{src}</code></pre> }.into_any()),
             }).collect_view()}
         </div>
     }
@@ -133,6 +141,7 @@ mod tests {
         pieces(t, true, true).into_iter().map(|p| match p {
             Piece::Html(h) => h,
             Piece::Ui(n) => format!("[ui {}]", n["t"]),
+            Piece::Fence(src) => format!("[fence {src}]"),
         }).collect()
     }
     #[test]
@@ -141,6 +150,7 @@ mod tests {
         assert!(html("[a](javascript:alert(1))").contains("href=\"#\""));
         assert!(html("x\n\n```ui\n{\"t\":\"metric\",\"label\":\"a\",\"value\":1}\n```\n").contains("[ui \"metric\"]"));
         assert!(html("```json\n{\"a\":1}\n```").contains("<code"));
+        assert!(html("```ui\nCard(\"x\", [Text(\"hi\")])\n```").contains("[fence Card(\"x\""));
         assert!(html("a\n\n- [ ] one\n- [x] two").contains("data-line=\"3\" checked"));
     }
 }

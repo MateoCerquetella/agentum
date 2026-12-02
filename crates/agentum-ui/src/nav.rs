@@ -266,3 +266,8 @@ pub fn query(m: &BTreeMap<String, String>) -> String {
     let s: String = p.to_string().into();
     if s.is_empty() { s } else { format!("?{s}") }
 }
+
+/// Where a ```ui block's Send goes, for a page that isn't a coding thread: the Secretary's chat
+/// provides it (as context) so its blocks' buttons and forms post into that chat.
+#[derive(Clone, Copy)]
+pub struct SendHere(pub leptos::prelude::Callback<String>);
