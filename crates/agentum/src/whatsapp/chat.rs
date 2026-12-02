@@ -48,6 +48,7 @@ pub fn routes() -> Router<App> {
         .route("/api/whatsapp/unsend", post(unsend_api))
         .route("/api/whatsapp/chat_flag", post(flag_api))
         .route("/api/whatsapp/avatar", get(avatar_api))
+        .route("/api/whatsapp/presence", post(presence_api))
         .route("/api/whatsapp/media", get(media_api))
         .route("/api/whatsapp/send_media", post(send_media_api).layer(DefaultBodyLimit::max(42 * 1024 * 1024)))
 }
@@ -355,6 +356,14 @@ async fn flag_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>
         .await?;
     app.emit(json!({"kind": "whatsapp"}));
     Ok(Json(json!({"ok": true})))
+}
+
+/// `{active}`: the WhatsApp page is open (every 20 s while it's shown) or left. Open, agentum-wa
+/// shows you available (WhatsApp then routes messages at once, as to WhatsApp Web) and catches up
+/// a link that was quiet; a minute without this, unavailable again.
+async fn presence_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let active = b["active"].as_bool().unwrap_or(false);
+    Ok(Json(ask(&app, "presence", json!({"active": active}), 8).await.unwrap_or_else(|e| json!({"ok": false, "error": e}))))
 }
 
 #[derive(serde::Deserialize)]

@@ -2,7 +2,8 @@
 // same library Bandely uses. Everything it hears goes to the hub's POST /hooks/whatsapp (Bearer
 // token); the hub keeps it, decides what counts (people only, or groups too) and answers with that
 // choice. It sends only what you write on Agentum's WhatsApp page (the hub asks on the control
-// port: /send, /react, /edit, /delete, /read); it never shows you online.
+// port: /send, /react, /edit, /delete, /read). Like WhatsApp Web it shows you online only while
+// that page is open (/presence), and goes back to unavailable a minute after.
 //
 // Environment (see deploy/agentum-wa.env.example):
 //   AGENTUM_WA_HUB    the hub, e.g. http://192.168.88.250:7000
@@ -69,6 +70,29 @@ const seen = () => {
 };
 let sawEvent = false;
 let silentRestarts = [];
+/** When WhatsApp last delivered a message, and when the link opened (for the quiet-link checks). */
+let lastMessageAt = 0;
+let openedAt = 0;
+/** Rebuilds to catch up a quiet link (opening the page, or 20 quiet minutes), at most 3 an hour. */
+let catchUps = [];
+function catchUp(why) {
+	catchUps = catchUps.filter((t) => Date.now() - t < 3_600_000);
+	if (!sock || state !== 'open' || catchUps.length >= 3) return false;
+	catchUps.push(Date.now());
+	stats.catch_up = { last: new Date().toISOString(), why, this_hour: catchUps.length };
+	console.error(`agentum-wa: ${why}: reconnecting to collect what WhatsApp held back`);
+	sock.end(new Error(why));
+	return true;
+}
+/** Shown as available (the WhatsApp page is open) until this time; then unavailable again. */
+let activeUntil = 0;
+let shownAvailable = false;
+setInterval(() => {
+	if (shownAvailable && Date.now() > activeUntil && sock && state === 'open') {
+		shownAvailable = false;
+		sock.sendPresenceUpdate('unavailable').catch(() => {});
+	}
+}, 15_000).unref();
 /** @lid → phone-number id, from Baileys 7's mappings and contacts (so chats stay one per person). */
 const lidToPn = new Map();
 const chatOf = (key) => preferPn(key?.remoteJid, key?.remoteJidAlt, lidToPn);
@@ -260,6 +284,9 @@ async function connect() {
 			await post({ type: 'qr', qr: u.qr });
 		}
 		if (u.connection === 'open') {
+			openedAt = Date.now();
+			// Reconnected while the page is open: available again (WhatsApp routes to it at once).
+			if (Date.now() < activeUntil) s.sendPresenceUpdate('available').then(() => (shownAvailable = true)).catch(() => {});
 			state = 'open';
 			retry = 0;
 			// Half-alive (WhatsApp's init queries timed out, Bandely saw it): open but nothing arrives.
@@ -311,6 +338,7 @@ async function connect() {
 	s.ev.on('messages.upsert', async ({ messages }) => {
 		if (!live()) return;
 		seen();
+		lastMessageAt = Date.now();
 		await forward(messages);
 	});
 	// Edits and deletions (Baileys reports both as updates of the original message).
@@ -381,11 +409,13 @@ async function connect() {
 }
 
 // The watchdog: a link can look open while WhatsApp stopped sending to it (Bandely saw this, and so
-// did we: queries timing out, messages arriving only at the next reconnect). Every 2 minutes ask
-// WhatsApp something small; no answer in 20 s and the link is rebuilt (WhatsApp then delivers what
-// it held back).
+// did we on 2026-12-02: messages held back 63–81 minutes, delivered only at the next reconnect,
+// while the link still answered queries). Every 2 minutes: ask WhatsApp something small (no answer
+// in 20 s: rebuilt), and a link that heard no message for 20 minutes is rebuilt too (WhatsApp then
+// delivers what it held back; at most 3 an hour).
 setInterval(async () => {
 	if (state !== 'open' || !sock || !me?.id) return;
+	if (Date.now() - Math.max(lastMessageAt, openedAt) > 20 * 60_000 && catchUp('no message for 20 minutes')) return;
 	const s = sock;
 	const phone = me.id.split(':')[0].split('@')[0];
 	try {
@@ -473,6 +503,23 @@ const actions = {
 	async read(b) {
 		if (!sendable(b.chat) || !Array.isArray(b.keys) || !b.keys.length) return { ok: true };
 		await sock.readMessages(b.keys.slice(-50).map((k) => keyOf(b.chat, k.id, false, k.sender)));
+		return { ok: true };
+	},
+	/** {active}: the WhatsApp page is open (pinged every 20 s) or closed. Open: shown available, so
+	 * WhatsApp routes messages at once (as to WhatsApp Web); if nothing came for 5 minutes, the link
+	 * is rebuilt first so what WhatsApp held back arrives now. */
+	async presence(b) {
+		if (!b.active) {
+			activeUntil = 0;
+			return { ok: true };
+		}
+		activeUntil = Date.now() + 60_000;
+		const quiet = Date.now() - Math.max(lastMessageAt, openedAt);
+		if (quiet > 5 * 60_000 && Date.now() - openedAt > 60_000 && catchUp('the page opened after a quiet while')) return { ok: true, caught_up: true };
+		if (!shownAvailable) {
+			await sock.sendPresenceUpdate('available');
+			shownAvailable = true;
+		}
 		return { ok: true };
 	},
 	/** {chat} → {mime, b64} or {none: true} */
