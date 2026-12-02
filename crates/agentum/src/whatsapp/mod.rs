@@ -909,11 +909,11 @@ struct ChatQ {
 /// the last weeks (kept until a new message comes): {week, agreed: [], open: []}.
 async fn chat_api(State(app): State<App>, axum::extract::Query(q): axum::extract::Query<ChatQ>) -> R<Json<Value>> {
     let id = q.id.clone();
-    let head: Option<(String, Option<String>, i64, bool)> = app
+    let head: Option<(String, Option<String>, i64, bool, bool)> = app
         .db
-        .call(move |c| { use rusqlite::OptionalExtension; c.query_row("SELECT coalesce(name, phone, id), phone, last_ts, is_business FROM wa_chats WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0))).optional() })
+        .call(move |c| { use rusqlite::OptionalExtension; c.query_row("SELECT coalesce(name, phone, id), phone, last_ts, is_business, is_group FROM wa_chats WHERE id=?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get::<_, i64>(4)? != 0))).optional() })
         .await?;
-    let Some((name, phone, last_ts, business)) = head else { return Err(not_found()) };
+    let Some((name, phone, last_ts, business, group)) = head else { return Err(not_found()) };
     let id = q.id.clone();
     let msgs: Vec<Value> = app
         .db
@@ -955,7 +955,7 @@ Use only the messages; never invent anything; empty lists are fine. Lines starti
             }
         });
     }
-    Ok(Json(json!({"id": q.id, "name": pretty_name(&name), "phone": phone, "business": business, "messages": msgs, "recap": kept, "writing": writing})))
+    Ok(Json(json!({"id": q.id, "name": pretty_name(&name), "phone": phone, "business": business, "group": group, "messages": msgs, "recap": kept, "writing": writing})))
 }
 
 #[derive(serde::Deserialize)]
