@@ -16,7 +16,7 @@ pub fn SideSwitch(side: RwSignal<Side>, collapsed: RwSignal<bool>, on_set: Callb
     let asks = move || ov.with(|o| o.as_ref().map(|o| o.threads.iter().filter(|t| !t.archived && t.attention == Attention::NeedsYou).count()).unwrap_or(0));
     view! {
         <div class="side-switch" role="radiogroup" aria-label="Personal or agents">
-            {[(Side::Life, "Personal", "lock", "Your pages"), (Side::Chat, "Chat", "chat", "The Secretary: your private chats"), (Side::Work, "Agents", "bot", "Every agent thread on your machines")].into_iter().map(|(k, label, icon, title)| view! {
+            {[(Side::Life, "Personal", "lock", "Your pages and private chats"), (Side::Work, "Agents", "bot", "Every agent thread on your machines")].into_iter().map(|(k, label, icon, title)| view! {
                 <button role="radio" aria-checked=move || (side.get() == k).to_string() title=title on:click=move |_| on_set.run(k)>
                     <Icon name=icon size=16/>
                     <Show when=move || !collapsed.get()><span>{label}</span></Show>
@@ -52,29 +52,15 @@ pub fn pages_in_order(ui: &Value) -> Vec<&'static str> {
     out
 }
 
-/// Chat: the Secretary and your chats with it (new chat: the + beside Go to…).
-#[component]
-pub fn Chats(left: RwSignal<String>, right: RwSignal<Option<String>>, collapsed: RwSignal<bool>) -> impl IntoView {
-    view! {
-        <Show when=move || !collapsed.get()>
-            <div class=move || if left.get() == "chat" || right.get().as_deref() == Some("chat") { "side-bot on" } else { "side-bot" }>
-                <button class="side-bot-main" title="The Secretary: your private chats, on your own model" on:click=move |_| navigate("chat", Where::Replace, &[])>
-                    <span class="side-bot-face"><Icon name="bot" size=20/></span>
-                    <span class="side-bot-text"><b>"Secretary"</b><span class="truncate">"Private · your model"</span></span>
-                </button>
-            </div>
-            <crate::pages::chat::side::PersonalChats/>
-        </Show>
-    }
-}
-
-/// Personal: your pages (drag one onto another to reorder).
+/// Personal: your pages, Chat among them (drag one onto another to reorder).
 #[component]
 pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collapsed: RwSignal<bool>, hidden: RwSignal<bool>, counts: RwSignal<BTreeMap<String, u64>>, prefs: RwSignal<Value>) -> impl IntoView {
     let order = Memo::new(move |_| prefs.with(|p| pages_in_order(p)));
     let dragging = RwSignal::new(None::<&'static str>);
     let folded = crate::pages::mail::side::folded();
     let folders_here = move || !collapsed.get() && !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail"));
+    let chats_folded = crate::pages::chat::side::folded();
+    let chats_here = move || !collapsed.get() && !hidden.get() && (left.get() == "chat" || right.get().as_deref() == Some("chat"));
     // The row under the pointer, and whether the drop goes below it (its lower half).
     let over = RwSignal::new(None::<(&'static str, bool)>);
     let move_nav = move |p: &'static str, target: &'static str, after: bool| {
@@ -126,6 +112,10 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
                         if id == "mail" && folders_here() && !e.alt_key() && !e.meta_key() {
                             return crate::pages::mail::side::toggle_folded();
                         }
+                        // Chat open: its row folds or unfolds your chats under it.
+                        if id == "chat" && chats_here() && !e.alt_key() && !e.meta_key() {
+                            return crate::pages::chat::side::toggle_folded();
+                        }
                         navigate(id, if e.alt_key() || e.meta_key() { Where::Right } else { Where::Replace }, &[])
                     }>
                     <Icon name=d.icon/>
@@ -138,12 +128,23 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
                             <Icon name="chevron" size=12 class=Signal::derive(move || if folded.get() { "side-chev".to_string() } else { "side-chev open".to_string() })/>
                         </Show>
                     })}
+                    {(id == "chat").then(|| view! {
+                        <Show when=chats_here>
+                            <Icon name="chevron" size=12 class=Signal::derive(move || if chats_folded.get() { "side-chev".to_string() } else { "side-chev open".to_string() })/>
+                        </Show>
+                    })}
                 </button>
                 // Mail's folders, under it while it's open and unfolded (Mail has no sidebar of its
                 // own; with them folded, or the sidebar narrow or hidden, Mail shows its pickers).
                 {(id == "mail").then(|| view! {
                     <Show when=move || folders_here() && !folded.get()>
                         <crate::pages::mail::side::Folders/>
+                    </Show>
+                })}
+                // Your chats with the Secretary, the same way under Chat.
+                {(id == "chat").then(|| view! {
+                    <Show when=move || chats_here() && !chats_folded.get()>
+                        <crate::pages::chat::side::PersonalChats/>
                     </Show>
                 })}
             })}
