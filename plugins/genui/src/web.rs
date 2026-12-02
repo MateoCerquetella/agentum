@@ -25,6 +25,8 @@ impl WebPlugin for Plugin {
 struct G {
     tree: Memo<Vec<Val>>,
     state: RwSignal<State>,
+    /// Where Send goes when the block isn't in a coding thread (the Secretary's chat).
+    send: Option<Callback<String>>,
 }
 
 type NodeSig = Signal<Option<Arc<Node>>>;
@@ -37,7 +39,8 @@ fn GenUi(src: String) -> impl IntoView {
     let p2 = prog.clone();
     let tree = Memo::new(move |_| state.with(|s| p2.roots(s)));
     let shape = Memo::new(move |_| tree.with(|t| lang::shape(t)));
-    let g = G { tree, state };
+    let send = use_context::<agentum_ui::nav::SendHere>().map(|s| s.0);
+    let g = G { tree, state, send };
     let show_src = RwSignal::new(false);
     view! {
         <div class="gu-root">
@@ -171,7 +174,7 @@ fn container(g: G, name: &str, node: NodeSig, kids: Vec<AnyView>) -> AnyView {
                 if lines.is_empty() {
                     toast_bad("Nothing to send yet.");
                 } else {
-                    send_text(lines.join("\n"));
+                    send_text(g, lines.join("\n"));
                 }
             };
             view! {
@@ -374,8 +377,11 @@ fn input(g: G, name: &str, node: NodeSig) -> AnyView {
 
 // ───────────────────────────── actions ─────────────────────────────
 
-/// Send text to the thread this block is in, as the person.
-fn send_text(text: String) {
+/// Send text to the thread (or chat) this block is in, as the person.
+fn send_text(g: G, text: String) {
+    if let Some(send) = g.send {
+        return send.run(text);
+    }
     let Some(thread) = agentum_ui::nav::read().get("thread").cloned().filter(|t| !t.is_empty()) else {
         toast_bad("Open the thread to send this.");
         return;
@@ -391,7 +397,7 @@ fn run(g: G, actions: &Val) {
     for a in lang::flatten(actions) {
         let Val::Node(n) = a else { continue };
         match n.name.as_str() {
-            "Send" => send_text(n.str(0, "text")),
+            "Send" => send_text(g, n.str(0, "text")),
             "Set" => match n.bind(0) {
                 Some(b) => {
                     let (b, v) = (b.to_string(), n.get(1, "value").clone());
@@ -647,7 +653,7 @@ fn leaf(g: G, n: &Node) -> AnyView {
             view! {
                 <div class="gu-follow">{prompts.into_iter().map(|p| {
                     let p2 = p.clone();
-                    view! { <button class="gu-fu" on:click=move |_| send_text(p2.clone())><Icon name="send" size=12/>{p}</button> }
+                    view! { <button class="gu-fu" on:click=move |_| send_text(g, p2.clone())><Icon name="send" size=12/>{p}</button> }
                 }).collect_view()}</div>
             }
             .into_any()

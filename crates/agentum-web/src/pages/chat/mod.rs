@@ -551,6 +551,8 @@ fn Secretary(pane: Pane) -> impl IntoView {
         scroll: NodeRef::new(),
         input: NodeRef::new(),
     };
+    // A ```ui block's buttons and forms post here, as if typed.
+    provide_context(agentum_ui::nav::SendHere(Callback::new(move |t: String| st.send(t, None))));
     let list_open = RwSignal::new(agentum_ui::store::get("agentum.chat.list").as_deref() == Some("open"));
     let panel = RwSignal::new(agentum_ui::store::get("agentum.chat.panel").as_deref() != Some("hidden"));
     let model_ok = RwSignal::new(None::<Value>);
