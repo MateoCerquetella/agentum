@@ -9,14 +9,15 @@
 //   AGENTUM_WA_TOKEN  shared with the hub (same variable in the hub's env file)
 //   AGENTUM_WA_DIR    where the link's keys live (default ./data; keep it private)
 //   AGENTUM_WA_PORT   this service's control port on 127.0.0.1 (default 7011): /status, /pair, /logout,
-//                     /send, /react, /edit, /delete, /read, /avatar
+//                     /send, /send_media, /react, /edit, /delete, /read, /avatar, /media
 //   AGENTUM_WA_HISTORY_DAYS  how far back the first link imports (default 30)
 import { createServer } from 'node:http';
 import { mkdir, rm, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import P from 'pino';
 import { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason, downloadMediaMessage } from 'baileys';
-import { parseMessage, chatKind, textOf, preferPn } from './parse.mjs';
+import { parseMessage, chatKind, textOf, preferPn, MEDIA_KINDS } from './parse.mjs';
+import { openMedia } from './media.mjs';
 
 const HUB = (process.env.AGENTUM_WA_HUB ?? '').replace(/\/$/, '');
 const TOKEN = process.env.AGENTUM_WA_TOKEN ?? '';
@@ -28,6 +29,16 @@ if (!HUB || TOKEN.length < 24) {
 	process.exit(1);
 }
 const AUTH = join(DIR, 'auth');
+/** Media messages kept so their file can be fetched later (media.mjs); opened on first use. */
+let mediaStore = null;
+const media = () => (mediaStore ??= openMedia(DIR));
+setInterval(() => {
+	try {
+		media().prune();
+	} catch (e) {
+		console.error('agentum-wa: media prune:', e?.message ?? e);
+	}
+}, 24 * 3_600_000).unref();
 const logger = P({ level: process.env.AGENTUM_WA_LOG ?? 'warn' });
 
 /** What the hub last said counts: {groups: 'dms'|'pick'|'all', picked: [jid], voice: bool}. */
@@ -168,6 +179,13 @@ async function forward(messages, { history = false } = {}) {
 		if (history && rec.ts < since) {
 			skip('history older than the import window');
 			continue;
+		}
+		if (MEDIA_KINDS.includes(rec.kind)) {
+			try {
+				media().save(rec.chat, rec.id, rec.ts, msg);
+			} catch (e) {
+				logger.warn({ err: String(e) }, 'media message not kept');
+			}
 		}
 		// Voice notes from history only for the last 3 days: older media links have often expired.
 		let r = history && rec.ts < Date.now() / 1000 - 3 * 86400 ? rec : await withAudio(msg, rec);
@@ -392,6 +410,34 @@ const actions = {
 		if (Array.isArray(b.read) && b.read.length) await sock.readMessages(b.read.slice(-50).map((k) => keyOf(b.chat, k.id, false, k.sender))).catch(() => {});
 		return { id: r?.key?.id ?? null, ts: Math.floor(Date.now() / 1000) };
 	},
+	/** {chat, kind: image|video|audio|document, mime, name, b64, caption?, quoted?} → {id, ts} */
+	async send_media(b) {
+		if (!sendable(b.chat) || typeof b.b64 !== 'string' || !b.b64) throw new Error('chat and file, please');
+		const buf = Buffer.from(b.b64, 'base64');
+		if (buf.length > 30 * 1024 * 1024) throw new Error('That file is over 30 MB.');
+		const caption = String(b.caption ?? '').slice(0, 4000) || undefined;
+		const mimetype = String(b.mime || 'application/octet-stream');
+		const content =
+			b.kind === 'image' ? { image: buf, caption, mimetype }
+			: b.kind === 'video' ? { video: buf, caption, mimetype }
+			: b.kind === 'audio' ? { audio: buf, mimetype }
+			: { document: buf, mimetype, fileName: String(b.name || 'file'), caption };
+		const opts = {};
+		if (b.quoted?.id) opts.quoted = { key: keyOf(b.chat, b.quoted.id, b.quoted.from_me, b.quoted.sender), message: { conversation: String(b.quoted.text ?? '') } };
+		const r = await sock.sendMessage(b.chat, content, opts);
+		// Ours too can be opened again later.
+		if (r?.key?.id) media().save(b.chat, r.key.id, Math.floor(Date.now() / 1000), r);
+		return { id: r?.key?.id ?? null, ts: Math.floor(Date.now() / 1000) };
+	},
+	/** {chat, id} → {mime, name, b64}: the file of a photo, video, document, sticker or voice note */
+	async media(b) {
+		const msg = typeof b.chat === 'string' && b.id ? media().find(b.chat, String(b.id)) : null;
+		if (!msg) throw new Error('not kept: only media from after this update can be opened');
+		const buf = await downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+		if (buf.length > 40 * 1024 * 1024) throw new Error('That file is over 40 MB: open it in WhatsApp.');
+		const m = Object.values(msg.message ?? {}).find((x) => x && typeof x === 'object' && x.mimetype) ?? {};
+		return { mime: m.mimetype ?? 'application/octet-stream', name: m.fileName ?? null, b64: buf.toString('base64') };
+	},
 	/** {chat, id, from_me, sender, emoji} (an empty emoji takes yours back) */
 	async react(b) {
 		if (!sendable(b.chat) || !b.id) throw new Error('chat and id, please');
@@ -440,7 +486,7 @@ async function bodyOf(req) {
 	let raw = '';
 	for await (const chunk of req) {
 		raw += chunk;
-		if (raw.length > 1_000_000) throw new Error('too big');
+		if (raw.length > 45_000_000) throw new Error('too big');
 	}
 	return raw ? JSON.parse(raw) : {};
 }
@@ -463,7 +509,7 @@ createServer(async (req, res) => {
 			return reply(502, { error: String(e?.message ?? e).slice(0, 300) });
 		}
 	}
-	if (req.method === 'GET' && req.url === '/status') return reply(200, { state, me, linked: await linked(), ...stats, queued: queue.length });
+	if (req.method === 'GET' && req.url === '/status') return reply(200, { state, me, linked: await linked(), ...stats, queued: queue.length, media_kept: mediaStore?.size() ?? null });
 	if (req.method === 'POST' && req.url === '/pair') {
 		if (state === 'idle') connect().catch(fail);
 		return reply(200, { ok: true, state });

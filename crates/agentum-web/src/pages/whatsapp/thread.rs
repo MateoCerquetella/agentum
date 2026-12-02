@@ -1,12 +1,14 @@
 //! One chat, as in WhatsApp: the messages (older ones as you scroll up, a line where the unread
-//! start, a button back to the latest), each with its quote, reactions and ticks; hover one to
-//! reply, react, copy, edit or delete yours. Below, the composer: Enter sends, Shift+Enter a new
-//! line, a reply bar, emoji, and a draft from your model. Beside it (Info), what your model keeps
-//! about the person and what it found to review.
+//! start, a button back to the latest), each with its quote, photo, video, document or voice note,
+//! reactions and ticks; hover one to reply, react, copy, edit or delete yours. Below, the composer:
+//! Enter sends, Shift+Enter a new line, a reply bar, emoji, a file (picked, pasted or dropped), and
+//! a draft from your model. Beside it (Info), what your model keeps about the person and what it
+//! found to review.
 use super::review::Review;
 use super::{chat_menu, day_short, enc, flag, hhmm, hue, strs, tick, ymd, Avatar};
 use agentum_ui::prelude::*;
 use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::JsFuture;
 
 const QUICK: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 const EMOJI: [&str; 40] = [
@@ -15,6 +17,53 @@ const EMOJI: [&str; 40] = [
 ];
 /// WhatsApp lets you edit your message for 15 minutes.
 const EDIT_SECS: i64 = 15 * 60;
+/// The biggest file sent from here (agentum-wa takes 30 MB).
+const MAX_FILE: f64 = 30.0 * 1024.0 * 1024.0;
+
+/// A message's file, through the hub (cached there, fetched from WhatsApp the first time).
+fn media_url(chat: &str, id: &str) -> String {
+    format!("/api/whatsapp/media?chat={}&id={}", enc(chat), enc(id))
+}
+fn size_label(n: f64) -> String {
+    if n >= 1024.0 * 1024.0 {
+        format!("{:.1} MB", n / 1024.0 / 1024.0)
+    } else {
+        format!("{} KB", (n / 1024.0).ceil().max(1.0) as i64)
+    }
+}
+fn duration(secs: i64) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+/// The kind a file goes as (the hub decides the same way).
+fn kind_of(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" | "image/png" | "image/webp" => "image",
+        "video/mp4" | "video/3gpp" | "video/quicktime" => "video",
+        m if m.starts_with("audio/") => "audio",
+        _ => "document",
+    }
+}
+fn b64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            out.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
+}
+
+/// A file waiting in the composer: sent with what you wrote as its caption.
+#[derive(Clone)]
+struct Attach {
+    name: String,
+    mime: String,
+    size: f64,
+    b64: String,
+    preview: Option<String>,
+}
 
 /// The latest page from the hub replaces what's shown from its first message on (so sent, edited,
 /// deleted and new ones all show right); older ones stay. How many are new.
@@ -87,9 +136,33 @@ struct Ctx {
     input: NodeRef<leptos::html::Textarea>,
     scroller: NodeRef<leptos::html::Div>,
     tick: RwSignal<u32>,
+    lightbox: RwSignal<Option<String>>,
+    playing: RwSignal<Option<String>>,
+    attach: RwSignal<Option<Attach>>,
 }
 
 impl Ctx {
+    /// A file picked, pasted or dropped: read here, sent when you press send.
+    fn pick(self, f: web_sys::File) {
+        if f.size() > MAX_FILE {
+            toast_bad(format!("{} is over 30 MB.", f.name()));
+            return;
+        }
+        let (name, mime, size) = (f.name(), f.type_(), f.size());
+        let preview = (mime.starts_with("image/") || mime.starts_with("video/")).then(|| web_sys::Url::create_object_url_with_blob(&f).ok()).flatten();
+        let attach = self.attach;
+        spawn_local(async move {
+            match JsFuture::from(f.array_buffer()).await {
+                Ok(buf) => {
+                    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+                    let mime = if mime.is_empty() { "application/octet-stream".to_string() } else { mime };
+                    let _ = attach.try_set(Some(Attach { name, mime, size, b64: b64(&bytes), preview }));
+                }
+                Err(_) => toast_bad(format!("Couldn't read {name}.")),
+            }
+        });
+        self.focus();
+    }
     fn focus(self) {
         if let Some(t) = self.input.get_untracked() {
             let _ = t.focus();
@@ -177,7 +250,78 @@ fn fit(t: &web_sys::HtmlTextAreaElement) {
     let _ = st.set_property("height", &format!("{}px", t.scroll_height().min(168)));
 }
 
-fn bubble(m: Value, first: bool, group: bool, flashed: bool, picking: bool, cx: Ctx) -> AnyView {
+/// A message's photo, video, document, sticker or voice note (or None for one without).
+fn media_view(m: &Value, kind: &str, id: &str, playing: bool, cx: Ctx) -> Option<AnyView> {
+    let mi = &m["media"];
+    let local = id.starts_with("tmp-");
+    // Yours, still sending: the picked file itself; otherwise through the hub.
+    let url = if local { m["preview"].as_str().map(String::from)? } else { media_url(&cx.chat.get_value(), id) };
+    let thumb = m["thumb"].as_str().map(|t| format!("data:image/jpeg;base64,{t}"));
+    let (w, h) = (mi["w"].as_f64().unwrap_or(4.0), mi["h"].as_f64().unwrap_or(3.0));
+    let ratio = format!("aspect-ratio:{}/{};{}", w.max(1.0), h.max(1.0), thumb.as_ref().map(|t| format!("background-image:url({t})")).unwrap_or_default());
+    let fallback = thumb.clone();
+    Some(match kind {
+        "image" => {
+            let u2 = url.clone();
+            view! {
+                <button type="button" class="wa-media img" style=ratio title="Open" on:click=move |_| cx.lightbox.set(Some(u2.clone()))>
+                    <img src=url loading="lazy" alt="Photo" on:error=move |e| {
+                        let img: web_sys::HtmlImageElement = event_target(&e);
+                        match &fallback { Some(t) if img.src() != *t => img.set_src(t), _ => { let _ = web_sys::HtmlElement::style(&img).set_property("visibility", "hidden"); } }
+                    }/>
+                </button>
+            }
+            .into_any()
+        }
+        "sticker" => view! { <img class="wa-sticker" src=url loading="lazy" alt="Sticker"/> }.into_any(),
+        "video" if playing => view! { <video class="wa-media-v" controls autoplay playsinline src=url></video> }.into_any(),
+        "video" => {
+            let id2 = id.to_string();
+            view! {
+                <button type="button" class="wa-media vid" style=ratio title="Play" on:click=move |_| cx.playing.set(Some(id2.clone()))>
+                    <span class="wa-play"><Icon name="play" size=22/></span>
+                    {mi["seconds"].as_i64().map(|s| view! { <small>{duration(s)}</small> })}
+                </button>
+            }
+            .into_any()
+        }
+        "audio" => view! {
+            <span class="wa-audio">
+                <audio controls preload="none" src=url></audio>
+                {mi["seconds"].as_i64().or(m["seconds"].as_i64()).map(|s| view! { <small>{duration(s)}</small> })}
+            </span>
+        }
+        .into_any(),
+        "document" => {
+            let name = mi["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Document").to_string();
+            let ext = name.rsplit_once('.').map(|(_, e)| e.to_uppercase()).unwrap_or_default();
+            let mut facts = vec![];
+            if let Some(n) = mi["pages"].as_i64() {
+                facts.push(if n == 1 { "1 page".to_string() } else { format!("{n} pages") });
+            }
+            if let Some(n) = mi["size"].as_f64() {
+                facts.push(size_label(n));
+            }
+            if !ext.is_empty() && ext.len() <= 5 {
+                facts.push(ext);
+            }
+            let pdf = mi["mime"] == "application/pdf";
+            let open = url.clone();
+            view! {
+                <span class="wa-doc">
+                    <Icon name="file" size=22/>
+                    <span class="wa-doc-body"><b class="truncate">{name}</b><small>{facts.join(" · ")}</small></span>
+                    {(pdf && !local).then(|| view! { <a class="icon-btn" href=open target="_blank" rel="noopener" title="Open"><Icon name="eye" size=15/></a> })}
+                    {(!local).then(|| view! { <a class="icon-btn" href=format!("{url}&download=1") download="" title="Download"><Icon name="download" size=15/></a> })}
+                </span>
+            }
+            .into_any()
+        }
+        _ => return None,
+    })
+}
+
+fn bubble(m: Value, first: bool, group: bool, flashed: bool, picking: bool, playing: bool, cx: Ctx) -> AnyView {
     let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
     let (id, mine, kind) = (s("id"), m["from_me"] == true, s("kind"));
     let ts = m["ts"].as_i64().unwrap_or(0);
@@ -185,9 +329,17 @@ fn bubble(m: Value, first: bool, group: bool, flashed: bool, picking: bool, cx: 
     let status = m["status"].as_str().map(String::from).unwrap_or_else(|| if mine { "sent".into() } else { String::new() });
     let failed = status == "failed";
     let (text, transcript) = (s("text"), s("transcript"));
-    let label = kind_label(&kind);
-    // A voice note shows its words once your speech server wrote them out.
-    let body = if kind == "audio" { transcript.clone() } else { text.clone() };
+    let shown_media = media_view(&m, &kind, &id, playing, cx);
+    // A label only for what isn't shown itself (a location, a contact, a poll…).
+    let label = if shown_media.is_some() { None } else { kind_label(&kind) };
+    // A voice note shows its words once your speech server wrote them out; a document its caption
+    // (not its name again).
+    let body = match kind.as_str() {
+        "audio" => transcript.clone(),
+        "document" if m["media"]["name"].as_str() == Some(text.as_str()) => String::new(),
+        _ => text.clone(),
+    };
+    let sticker = kind == "sticker" && shown_media.is_some();
     let can_edit = mine && !local && kind == "text" && (now_ms() / 1000 - ts) < EDIT_SECS;
     let sender = s("sender");
     let who = s("who");
@@ -208,7 +360,13 @@ fn bubble(m: Value, first: bool, group: bool, flashed: bool, picking: bool, cx: 
     let quoted = s("quoted");
     let qid = s("quoted_id");
     let row_class = format!("wa-b-row{}{}{}", if mine { " mine" } else { "" }, if first { " first" } else { "" }, if flashed { " flash" } else { "" });
-    let class = format!("wa-b{}{}", if failed { " failed" } else { "" }, if label.is_some() && body.is_empty() { " only-label" } else { "" });
+    let class = format!(
+        "wa-b{}{}{}{}",
+        if failed { " failed" } else { "" },
+        if label.is_some() && body.is_empty() { " only-label" } else { "" },
+        if shown_media.is_some() && body.is_empty() { " only-media" } else { "" },
+        if sticker { " sticker" } else { "" }
+    );
     let (m_reply, m_edit, m_del, id_r, id_p, id_c, text_c, id_f, m_f) = (m.clone(), m.clone(), m.clone(), id.clone(), id.clone(), id.clone(), text.clone(), id.clone(), m.clone());
     view! {
         <div class=row_class id=format!("wa-m-{id}")>
@@ -218,6 +376,7 @@ fn bubble(m: Value, first: bool, group: bool, flashed: bool, picking: bool, cx: 
                     let q2 = qid.clone();
                     view! { <button type="button" class="wa-b-quote" title="Go to the message" on:click=move |_| if !q2.is_empty() { cx.jump(q2.clone()) }>{quoted.clone()}</button> }
                 })}
+                {shown_media}
                 {label.map(|(e, l)| view! { <span class="wa-b-kind">{e}" "{if kind == "audio" && body.is_empty() { "Voice note (not written out yet)" } else { l }}</span> })}
                 {(!body.is_empty()).then(|| view! { <span class=if kind == "audio" { "wa-b-text said" } else { "wa-b-text" }>{linkify(&body)}</span> })}
                 <span class="wa-b-meta">
@@ -278,6 +437,7 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
     let first_unread = RwSignal::new(None::<String>);
     let emoji_open = RwSignal::new(false);
     let drafting = RwSignal::new(false);
+    let file_pick = NodeRef::<leptos::html::Input>::new();
     let cx = Ctx {
         chat,
         msgs,
@@ -289,7 +449,15 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
         input: NodeRef::new(),
         scroller: NodeRef::new(),
         tick,
+        lightbox: RwSignal::new(None),
+        playing: RwSignal::new(None),
+        attach: RwSignal::new(None),
     };
+    on_window(leptos::ev::keydown, move |e| {
+        if e.key() == "Escape" {
+            let _ = cx.lightbox.try_set(None);
+        }
+    });
     let unread_n = row["unread"].as_i64().unwrap_or(0);
     let to_bottom = move || {
         if let Some(el) = cx.scroller.get_untracked() {
@@ -394,7 +562,7 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
     // ---- the composer
     let submit = move || {
         let t = cx.text.get_untracked();
-        if t.trim().is_empty() {
+        if t.trim().is_empty() && cx.attach.with_untracked(Option::is_none) {
             return;
         }
         let c = chat.get_value();
@@ -423,6 +591,26 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
         let q = cx.reply_to.get_untracked();
         cx.reply_to.set(None);
         let tmp = format!("tmp-{}", now_ms());
+        if let Some(a) = cx.attach.get_untracked() {
+            cx.attach.set(None);
+            let kind = kind_of(&a.mime);
+            let qid = q.as_ref().and_then(|q| q["id"].as_str().map(String::from));
+            let caption = t.trim().to_string();
+            msgs.update(|m| {
+                m.push(json!({"id": tmp, "ts": now_ms() / 1000, "from_me": true, "kind": kind, "text": if caption.is_empty() && kind == "document" { a.name.clone() } else { caption.clone() },
+                    "status": "pending", "media": {"mime": a.mime, "name": a.name, "size": a.size}, "preview": a.preview, "quoted": q.as_ref().map(|q| q["text"].clone()), "quoted_id": qid, "reactions": []}))
+            });
+            request_animation_frame(to_bottom);
+            spawn_local(async move {
+                match api_post::<Value>("/whatsapp/send_media", &json!({"chat": c, "name": a.name, "mime": a.mime, "b64": a.b64, "caption": caption, "quoted_id": qid})).await {
+                    Ok(v) if v["status"] == "failed" => toast_bad(format!("Not sent: {}", v["error"].as_str().unwrap_or(""))),
+                    Ok(_) => {}
+                    Err(e) => toast_bad(e.message),
+                }
+                let _ = tick.try_update(|n| *n += 1);
+            });
+            return;
+        }
         let qid = q.as_ref().and_then(|q| q["id"].as_str().map(String::from));
         msgs.update(|m| {
             m.push(json!({"id": tmp, "ts": now_ms() / 1000, "from_me": true, "kind": "text", "text": t.trim_end(), "status": "pending",
@@ -494,7 +682,7 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
         if v.is_empty() {
             return view! { <div class="wa-thread-note">"No messages kept from this chat yet. Write the first one below."</div> }.into_any();
         }
-        let (fu, fl, rf) = (first_unread.get(), cx.flash.get(), cx.react_for.get());
+        let (fu, fl, rf, pl) = (first_unread.get(), cx.flash.get(), cx.react_for.get(), cx.playing.get());
         let group = head.with(|h| h.as_ref().is_some_and(|h| h["group"] == true));
         let mut out: Vec<AnyView> = vec![];
         if more.get() {
@@ -520,7 +708,7 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                 || i == 0
                 || v.get(i - 1).is_none_or(|p| p["from_me"] != m["from_me"] || p["sender"] != m["sender"] || ts - p["ts"].as_i64().unwrap_or(0) > 300);
             let mid = m["id"].as_str().unwrap_or("");
-            out.push(bubble(m.clone(), first, group, fl.as_deref() == Some(mid), rf.as_deref() == Some(mid), cx));
+            out.push(bubble(m.clone(), first, group, fl.as_deref() == Some(mid), rf.as_deref() == Some(mid), pl.as_deref() == Some(mid), cx));
         }
         out.collect_view().into_any()
     };
@@ -567,14 +755,17 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
             .into_any()
         })
     };
-    let avatar_name = row["name"].as_str().unwrap_or("").to_string();
     let is_group = row["group"] == true;
     view! {
-        <section class="wa-chat">
+        <section class="wa-chat"
+            on:dragover=move |e: leptos::ev::DragEvent| { if e.data_transfer().is_some_and(|d| d.types().iter().any(|t| t.as_string().as_deref() == Some("Files"))) { e.prevent_default() } }
+            on:drop=move |e: leptos::ev::DragEvent| {
+                if let Some(f) = e.data_transfer().and_then(|d| d.files()).and_then(|l| l.get(0)) { e.prevent_default(); cx.pick(f) }
+            }>
             <header class="wa-chat-head">
                 <button class="icon-btn wa-back" title="Back to the chats" on:click=move |_| set_param("chat", None)><Icon name="chevron-left"/></button>
                 <button type="button" class="wa-chat-who" title="Info" on:click=move |_| panel.update(|p| *p = !*p)>
-                    <Avatar chat=id.clone() name=avatar_name size=38 group=is_group/>
+                    {let id = id.clone(); move || view! { <Avatar chat=id.clone() name=name() size=38 group=is_group || head.with(|h| h.as_ref().is_some_and(|h| h["group"] == true))/> }}
                     <span class="col"><b class="truncate">{name}</b><small class="truncate">{sub}</small></span>
                 </button>
                 <span class="grow"></span>
@@ -590,6 +781,16 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
             })}
             <div class="wa-compose">
                 {reply_bar}
+                {move || cx.attach.get().map(|a| view! {
+                    <div class="wa-compose-bar file">
+                        {match (&a.preview, a.mime.starts_with("image/")) {
+                            (Some(p), true) => view! { <img src=p.clone() alt=""/> }.into_any(),
+                            _ => view! { <Icon name="file" size=18/> }.into_any(),
+                        }}
+                        <span class="grow"><b class="truncate">{a.name.clone()}</b><span>{format!("{} · what you write goes as its caption", size_label(a.size))}</span></span>
+                        <button type="button" class="icon-btn" title="Remove" on:click=move |_| cx.attach.set(None)><Icon name="x" size=14/></button>
+                    </div>
+                })}
                 {move || emoji_open.get().then(|| view! {
                     <div class="wa-emoji">{EMOJI.into_iter().map(|e| view! {
                         <button type="button" on:click=move |_| { cx.text.update(|t| t.push_str(e)); if let Some(el) = cx.input.get_untracked() { el.set_value(&cx.text.get_untracked()); } cx.focus(); }>{e}</button>
@@ -597,18 +798,39 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                 })}
                 <div class="wa-compose-row">
                     <button type="button" class="icon-btn" title="Emoji" aria-pressed=move || emoji_open.get().to_string() on:click=move |_| emoji_open.update(|o| *o = !*o)><Icon name="smile" size=19/></button>
+                    <button type="button" class="icon-btn" title="Attach a photo, video or file (or paste or drop it)" on:click=move |_| { if let Some(i) = file_pick.get_untracked() { i.click() } }><Icon name="paperclip" size=18/></button>
+                    <input node_ref=file_pick type="file" hidden on:change=move |e| {
+                        let i: web_sys::HtmlInputElement = event_target(&e);
+                        if let Some(f) = i.files().and_then(|l| l.get(0)) { cx.pick(f) }
+                        i.set_value("");
+                    }/>
                     <button type="button" class="icon-btn" title="Draft a reply with your model (what you typed is the hint)" disabled=move || drafting.get() on:click=draft>
                         <Icon name=move || if drafting.get() { "loading" } else { "sparkle" } size=16/>
                     </button>
                     <textarea class="wa-input" rows="1" node_ref=cx.input placeholder=move || if drafting.get() { "Your model is drafting…" } else { "Write a message" }
                         on:input=move |e| { cx.text.set(event_target_value(&e)); if let Some(el) = cx.input.get_untracked() { fit(&el); } }
-                        on:keydown=keydown></textarea>
-                    <button type="button" class="wa-send" title="Send (Enter)" disabled=move || cx.text.with(|t| t.trim().is_empty()) on:click=move |_| submit()>
+                        on:keydown=keydown
+                        on:paste=move |e: leptos::ev::ClipboardEvent| {
+                            if let Some(f) = e.clipboard_data().and_then(|d| d.files()).and_then(|l| l.get(0)) { e.prevent_default(); cx.pick(f) }
+                        }></textarea>
+                    <button type="button" class="wa-send" title="Send (Enter)" disabled=move || cx.text.with(|t| t.trim().is_empty()) && cx.attach.with(Option::is_none) on:click=move |_| submit()>
                         <Icon name=move || if cx.editing.with(Option::is_some) { "check" } else { "send" } size=17/>
                     </button>
                 </div>
             </div>
         </section>
+        {move || cx.lightbox.get().map(|u| {
+            let dl = format!("{u}&download=1");
+            view! {
+                <div class="wa-lightbox" on:click=move |_| cx.lightbox.set(None)>
+                    <img src=u alt="Photo" on:click=|e| e.stop_propagation()/>
+                    <div class="wa-lightbox-bar" on:click=|e| e.stop_propagation()>
+                        <a class="icon-btn" href=dl download="" title="Download"><Icon name="download" size=18/></a>
+                        <button type="button" class="icon-btn" title="Close (Esc)" on:click=move |_| cx.lightbox.set(None)><Icon name="x" size=18/></button>
+                    </div>
+                </div>
+            }
+        })}
         {move || panel.get().then(|| view! { <Info id=chat.get_value() head=head tick=tick review=review panel=panel/> })}
     }
 }
