@@ -247,6 +247,10 @@ fn Shell() -> impl IntoView {
             store::set("agentum.sidebar.hidden", if hidden.get_untracked() { "1" } else { "" });
             return;
         }
+        if k == "escape" && agentum_ui::dnd::dragging().get_untracked() {
+            agentum_ui::dnd::end();
+            return;
+        }
         if k == "escape" && mobile_open.get_untracked() {
             mobile_open.set(false);
             return;
@@ -270,18 +274,54 @@ fn Shell() -> impl IntoView {
             Pane::Left => write(r.unwrap_or_else(|| "dashboard".into()), None, nav::pane_params(&now, true), true),
         }
     };
-    // Open what was dropped on a half.
+    // Open what was dropped on a half. What the other half already shows moves over (one
+    // thread in both panes helps nobody): the other half closes.
     let drop_on = move |e: leptos::ev::DragEvent, at: Where| {
         e.prevent_default();
         agentum_ui::dnd::end();
-        if let Some(o) = agentum_ui::dnd::read(&e) {
-            open(&o.page, at, o.params);
+        let Some(o) = agentum_ui::dnd::read(&e) else { return };
+        let now = nav::read();
+        let (other, other_params) = match at {
+            Where::Right => (Some(left.get_untracked()), nav::pane_params(&now, false)),
+            _ => (right.get_untracked(), nav::pane_params(&now, true)),
+        };
+        let same = |page: &str, params: &BTreeMap<String, String>| page == o.page && o.params.iter().all(|(k, v)| params.get(k).map(String::as_str).unwrap_or("") == v.as_str());
+        let moving = right.get_untracked().is_some() && other.as_deref().is_some_and(|p| same(p, &other_params));
+        match (moving, at) {
+            // Dropped on the left: it replaces the left, and the right (the same thing) closes.
+            (true, Where::Left) => write(o.page, None, o.params, true),
+            // Dropped on the right what the left shows: the panes swap.
+            (true, _) => {
+                let (l, r) = (left.get_untracked(), right.get_untracked().unwrap_or_default());
+                let mut q = nav::pane_params(&now, true);
+                for (k, v) in nav::pane_params(&now, false) {
+                    q.insert(format!("r_{k}"), v);
+                }
+                write(r, Some(l), q, true)
+            }
+            _ => open(&o.page, at, o.params),
         }
     };
     let drop_over = RwSignal::new(None::<Pane>);
-    agentum_ui::on_window(leptos::ev::dragend, move |_| {
-        agentum_ui::dnd::end();
-        drop_over.set(None);
+    let stop_drag = move || {
+        if agentum_ui::dnd::dragging().get_untracked() {
+            agentum_ui::dnd::end();
+            drop_over.set(None);
+        }
+    };
+    agentum_ui::on_window(leptos::ev::dragend, move |_| stop_drag());
+    // The drag's end can get lost (its source redrawn mid-drag, or dropped outside the window):
+    // the pointer moving again, a drop anywhere or Esc also clear the zones (none of them happen
+    // during a drag).
+    agentum_ui::on_window(leptos::ev::pointermove, move |_| stop_drag());
+    agentum_ui::on_window(leptos::ev::drop, move |_| stop_drag());
+    // A narrow window shows one pane and the sidebar as a drawer over it: the drawer gets out of
+    // the way of the drop zone.
+    let narrow = || web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
+    Effect::new(move |_| {
+        if agentum_ui::dnd::dragging().get() && mobile_open.get_untracked() {
+            mobile_open.set(false);
+        }
     });
     // "This pane" for handlers without a component context: the one last touched.
     let touch = move |e: &web_sys::Event| {
@@ -486,7 +526,7 @@ fn Shell() -> impl IntoView {
                 <Show when=move || right.get().is_some() && maxed.get().is_none_or(|m| m == Pane::Right)>{pane(Pane::Right)}</Show>
                 <Show when=move || agentum_ui::dnd::dragging().get()>
                     <div class="drop-zones active">
-                        {[(Pane::Left, Where::Left, "Open on the left"), (Pane::Right, Where::Right, "Open on the right")].into_iter().map(|(p, at, label)| view! {
+                        {move || if narrow() { vec![(Pane::Left, Where::Left, "Open here")] } else { vec![(Pane::Left, Where::Left, "Open on the left"), (Pane::Right, Where::Right, "Open on the right")] }.into_iter().map(|(p, at, label)| view! {
                             <div class=move || if drop_over.get() == Some(p) { "over" } else { "" }
                                 on:dragover=move |e| { e.prevent_default(); drop_over.set(Some(p)) }
                                 on:dragleave=move |_| drop_over.set(None)

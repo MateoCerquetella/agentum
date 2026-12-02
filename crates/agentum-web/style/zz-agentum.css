@@ -88,6 +88,8 @@
 .drop-zones.active { grid-template-columns: 1fr 1fr; background: color-mix(in srgb, var(--bg) 35%, transparent); }
 .drop-zones > div { border: 2px dashed color-mix(in srgb, var(--primary) 40%, transparent); font-size: 13px; font-weight: 600; background: color-mix(in srgb, var(--bg) 60%, transparent); }
 .drop-zones > div.over { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, var(--bg)); }
+/* A narrow window has one pane: one zone, the whole of it. */
+@media (max-width: 760px) { .drop-zones.active { grid-template-columns: 1fr; } }
 
 /* ── Dockside ── */
 .dk { display: flex; flex-direction: column; min-height: 0; flex: 1; }
