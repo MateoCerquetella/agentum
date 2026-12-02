@@ -311,9 +311,12 @@ fn Shell() -> impl IntoView {
     };
     agentum_ui::on_window(leptos::ev::dragend, move |_| stop_drag());
     // The drag's end can get lost (its source redrawn mid-drag, or dropped outside the window):
-    // the pointer moving again, a drop anywhere or Esc also clear the zones (none of them happen
-    // during a drag).
-    agentum_ui::on_window(leptos::ev::pointermove, move |_| stop_drag());
+    // the pointer moving again with no button down, a drop anywhere or Esc also clear the zones.
+    agentum_ui::on_window(leptos::ev::pointermove, move |e: web_sys::PointerEvent| {
+        if e.buttons() == 0 {
+            stop_drag()
+        }
+    });
     agentum_ui::on_window(leptos::ev::drop, move |_| stop_drag());
     // A narrow window shows one pane and the sidebar as a drawer over it: the drawer gets out of
     // the way of the drop zone.

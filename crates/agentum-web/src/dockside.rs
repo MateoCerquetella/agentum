@@ -418,7 +418,8 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Option<String>>, 
         <li class="dk-li">
             <div class=move || format!("dk-card{}{}{}", if is_on.get() { " on" } else { "" }, if t.unread { " unread" } else { "" }, if mark.receded() { " receded" } else { "" })
                 draggable="true"
-                on:dragstart=move |e| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); agentum_ui::dnd::start(&e, "code", &[("thread", &id_drag)]) }
+                on:dragstart=move |e| { let _ = timer.try_set_value(None); agentum_ui::dnd::start(&e, "code", &[("thread", &id_drag)]) }
+                on:dragend=move |_| { let _ = hover.try_set(false); }
                 on:contextmenu=move |e| context_menu(&e, menu_for(&t_menu))
                 on:mouseenter=move |_| timer.set_value(Some(gloo_timers::callback::Timeout::new(500, move || { let _ = hover.try_set(true); })))
                 on:mouseleave=move |_| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); }>
@@ -624,22 +625,38 @@ fn Shelf(label: &'static str, items: Vec<ThreadSummary>, on: Signal<Option<Strin
 pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>) -> impl IntoView {
     store::start();
     let live = overview();
-    // The list as drawn: it holds still while something is dragged. Redrawn mid-drag, the card
-    // under the pointer is replaced, and the browser can lose the drag's end (the drop zones stay).
+    // Minute clock: snoozes wake on time.
+    let clock = RwSignal::new(now_ms());
+    let tick = StoredValue::new_local(Some(gloo_timers::callback::Interval::new(60_000, move || clock.set(now_ms()))));
+    on_cleanup(move || tick.set_value(None));
+    // The list as drawn. Every thread update draws it anew (new cards), so it holds still from a
+    // press on it until the press or the drag ends: a card replaced under the pointer loses the
+    // click, never starts its drag, or ends it (Chrome drops a drag whose source goes away).
+    let held = RwSignal::new(false);
     let ov = RwSignal::new(live.get_untracked());
+    let now = RwSignal::new(clock.get_untracked());
     Effect::new(move |_| {
-        if agentum_ui::dnd::dragging().get() {
+        if held.get() || agentum_ui::dnd::dragging().get() {
             live.track();
+            clock.track();
         } else {
             ov.set(live.get());
+            now.set(clock.get());
         }
     });
+    let release = move || held.set(false);
+    agentum_ui::on_window(leptos::ev::pointerup, move |_| release());
+    agentum_ui::on_window(leptos::ev::dragend, move |_| release());
+    agentum_ui::on_window(leptos::ev::drop, move |_| release());
+    // A cancelled press (a touch scroll; a drag starting, which then holds it itself).
+    let cancel = move || {
+        gloo_timers::callback::Timeout::new(400, move || {
+            let _ = held.try_set(false);
+        })
+        .forget();
+    };
     let (l_thread, r_thread) = (use_param("thread"), use_param("r_thread"));
     let current = Signal::derive(move || l_thread.get().filter(|t| !t.is_empty()).or_else(|| r_thread.get()));
-    // Minute clock: snoozes wake on time.
-    let now = RwSignal::new(now_ms());
-    let tick = StoredValue::new_local(Some(gloo_timers::callback::Interval::new(60_000, move || now.set(now_ms()))));
-    on_cleanup(move || tick.set_value(None));
     // ⌘1–9 open the visible threads in order; ⌘⇧[ / ] the previous and next.
     let visible = Memo::new(move |_| ov.with(|o| o.as_ref().map(|o| order(&o.threads, now.get())).unwrap_or_default()));
     agentum_ui::on_window(leptos::ev::keydown, move |e| {
@@ -715,7 +732,12 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                     <span class="dk-count">{move || ov.with(|o| o.as_ref().map(|o| group(&o.threads, now.get(), "").projects.len()).unwrap_or(0))}</span>
                 </div>
                 <div class="dk-scroll"
-                    on:pointerdown=move |e| press.set_value((e.button() == 0).then(|| hit_thread(&e).map(|id| (id, e.client_x(), e.client_y()))).flatten())
+                    on:pointerdown=move |e| {
+                        if e.button() == 0 {
+                            held.set(true)
+                        }
+                        press.set_value((e.button() == 0).then(|| hit_thread(&e).map(|id| (id, e.client_x(), e.client_y()))).flatten())
+                    }
                     on:pointerup=move |e| {
                         // A press and release on the same row, without dragging, opens it.
                         if let Some((id, x, y)) = press.get_value() {
@@ -725,7 +747,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                             }
                         }
                     }
-                    on:pointercancel=move |_| press.set_value(None)>
+                    on:pointercancel=move |_| { press.set_value(None); cancel(); }>
                     {list}
                 </div>
             </div>
