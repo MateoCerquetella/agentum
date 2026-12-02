@@ -644,17 +644,19 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
             now.set(clock.get());
         }
     });
-    let release = move || held.set(false);
-    agentum_ui::on_window(leptos::ev::pointerup, move |_| release());
-    agentum_ui::on_window(leptos::ev::dragend, move |_| release());
-    agentum_ui::on_window(leptos::ev::drop, move |_| release());
-    // A cancelled press (a touch scroll; a drag starting, which then holds it itself).
-    let cancel = move || {
-        gloo_timers::callback::Timeout::new(400, move || {
+    let release_after = move |ms: u32| {
+        gloo_timers::callback::Timeout::new(ms, move || {
             let _ = held.try_set(false);
         })
         .forget();
     };
+    // Not on the pointerup itself: the click comes after it, and a list redrawn in between has
+    // taken the button away (a row's Settle or Snooze did nothing while threads worked).
+    agentum_ui::on_window(leptos::ev::pointerup, move |_| release_after(0));
+    agentum_ui::on_window(leptos::ev::dragend, move |_| held.set(false));
+    agentum_ui::on_window(leptos::ev::drop, move |_| held.set(false));
+    // A cancelled press (a touch scroll; a drag starting, which then holds it itself).
+    let cancel = move || release_after(400);
     // The threads open in the panes (slots 0–3), by their URL params whatever pane is active.
     let open_in: Vec<Signal<Option<String>>> = (0..agentum_ui::nav::MAX_PANES).map(|i| agentum_ui::nav::use_query(format!("{}thread", agentum_ui::nav::prefix(i)))).collect();
     let on = Signal::derive(move || open_in.iter().filter_map(|s| s.get()).filter(|t| !t.is_empty()).collect::<Vec<_>>());
