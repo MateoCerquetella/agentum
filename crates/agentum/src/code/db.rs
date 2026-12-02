@@ -54,10 +54,11 @@ pub fn thread_of(r: &Row) -> rusqlite::Result<ThreadSummary> {
     let asking: Option<String> = r.get(20)?;
     let usage: Option<Usage> = r.get::<_, Option<String>>(22)?.and_then(|s| serde_json::from_str(&s).ok());
     let jobs: Vec<Job> = r.get::<_, Option<String>>(29)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let agent = AgentKind::parse(&r.get::<_, String>(2)?).unwrap_or(AgentKind::ClaudeCode);
     Ok(ThreadSummary {
         id: r.get(0)?,
         machine: r.get(1)?,
-        agent: AgentKind::parse(&r.get::<_, String>(2)?).unwrap_or(AgentKind::ClaudeCode),
+        agent,
         model: r.get(3)?,
         effort: r.get(4)?,
         permission: parse_enum::<Permission>(&r.get::<_, String>(5)?).unwrap_or_default(),
@@ -85,7 +86,8 @@ pub fn thread_of(r: &Row) -> rusqlite::Result<ThreadSummary> {
         snoozed_until: r.get(25)?,
         archived_at: r.get(26)?,
         title_set: r.get::<_, i64>(27)? != 0,
-        goal: r.get::<_, Option<String>>(28)?.and_then(|s| serde_json::from_str(&s).ok()),
+        // Goals are Codex's own: one left from before a switch to another agent can't be managed.
+        goal: (agent == AgentKind::Codex).then(|| r.get::<_, Option<String>>(28)).transpose()?.flatten().and_then(|s| serde_json::from_str(&s).ok()),
     })
 }
 

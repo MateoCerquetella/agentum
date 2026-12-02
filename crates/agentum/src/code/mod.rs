@@ -853,6 +853,8 @@ pub async fn patch_thread(app: &App, id: &str, p: PatchThread) -> R<ThreadSummar
         t.agent = a;
         t.model = None;
         t.effort = None;
+        // A goal is Codex's, kept in its session: it ends with that session.
+        t.goal = None;
     }
     if let Some(v) = p.title {
         // Yours from now on; clearing it hands it back to the automatic titles (code/titles.rs).
