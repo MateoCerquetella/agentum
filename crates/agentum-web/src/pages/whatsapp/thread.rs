@@ -123,6 +123,27 @@ fn kind_label(kind: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+/// A row of the thread, keyed by what it shows.
+#[derive(Clone, PartialEq)]
+struct Row {
+    key: String,
+    what: RowKind,
+}
+#[derive(Clone, PartialEq)]
+enum RowKind {
+    Day(String),
+    Unread(i64),
+    /// The message, and (first of a run, in a group, flashing, picking a reaction, video playing).
+    Msg(Value, (bool, bool, bool, bool, bool)),
+}
+/// Changes whenever anything shown of a message does (status, words, reactions, media…).
+fn fingerprint(m: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    m.to_string().hash(&mut h);
+    h.finish()
+}
+
 /// What the chat's messages share: the chat, the list, the composer's state.
 #[derive(Clone, Copy)]
 struct Ctx {
@@ -254,6 +275,10 @@ fn fit(t: &web_sys::HtmlTextAreaElement) {
 fn media_view(m: &Value, kind: &str, id: &str, playing: bool, cx: Ctx) -> Option<AnyView> {
     let mi = &m["media"];
     let local = id.starts_with("tmp-");
+    // Media from before agentum-wa kept it can't be fetched: a label, not a request that fails.
+    if !local && !mi.is_object() {
+        return None;
+    }
     // Yours, still sending: the picked file itself; otherwise through the hub.
     let url = if local { m["preview"].as_str().map(String::from)? } else { media_url(&cx.chat.get_value(), id) };
     let thumb = m["thumb"].as_str().map(|t| format!("data:image/jpeg;base64,{t}"));
@@ -659,6 +684,25 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
         if e.key() == "Enter" && !e.shift_key() && !e.is_composing() {
             e.prevent_default();
             submit();
+        } else if e.key() == "ArrowUp" && cx.text.with_untracked(String::is_empty) && cx.attach.with_untracked(Option::is_none) {
+            // As in WhatsApp: ↑ in an empty composer edits your last message (for 15 minutes).
+            let last = msgs.with_untracked(|v| {
+                v.iter().rev().find(|m| m["from_me"] == true).filter(|m| {
+                    let id = m["id"].as_str().unwrap_or("");
+                    m["kind"] == "text" && !id.starts_with("tmp-") && !id.starts_with("agentum-") && now_ms() / 1000 - m["ts"].as_i64().unwrap_or(0) < EDIT_SECS
+                }).cloned()
+            });
+            if let Some(m) = last {
+                e.prevent_default();
+                let t = m["text"].as_str().unwrap_or("").to_string();
+                cx.reply_to.set(None);
+                cx.text.set(t.clone());
+                cx.editing.set(Some(m));
+                if let Some(el) = cx.input.get_untracked() {
+                    el.set_value(&t);
+                    fit(&el);
+                }
+            }
         } else if e.key() == "Escape" {
             if cx.editing.get_untracked().is_some() {
                 cx.text.set(String::new());
@@ -673,44 +717,58 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
         }
     };
 
-    // ---- the thread
+    // ---- the thread: one row per day line, unread line and message, keyed by what it shows, so
+    // an update redraws only the messages that changed (a playing voice note keeps playing).
+    let rows = Memo::new(move |_| {
+        let mut out: Vec<Row> = vec![];
+        if !loaded.get() {
+            return out;
+        }
+        let (fu, fl, rf, pl) = (first_unread.get(), cx.flash.get(), cx.react_for.get(), cx.playing.get());
+        let group = head.with(|h| h.as_ref().is_some_and(|h| h["group"] == true));
+        msgs.with(|v| {
+            let mut last_day = String::new();
+            for (i, m) in v.iter().enumerate() {
+                let ts = m["ts"].as_i64().unwrap_or(0);
+                let day = ymd(ts);
+                let new_day = day != last_day;
+                if new_day {
+                    out.push(Row { key: format!("day {day}"), what: RowKind::Day(day.clone()) });
+                    last_day = day;
+                }
+                let mid = m["id"].as_str().unwrap_or("").to_string();
+                let is_unread = fu.as_deref() == Some(mid.as_str());
+                if is_unread {
+                    out.push(Row { key: "unread".into(), what: RowKind::Unread(unread_n) });
+                }
+                let first = new_day
+                    || is_unread
+                    || i == 0
+                    || v.get(i - 1).is_none_or(|p| p["from_me"] != m["from_me"] || p["sender"] != m["sender"] || ts - p["ts"].as_i64().unwrap_or(0) > 300);
+                let flags = (first, group, fl.as_deref() == Some(mid.as_str()), rf.as_deref() == Some(mid.as_str()), pl.as_deref() == Some(mid.as_str()));
+                out.push(Row { key: format!("{mid} {:?} {:x}", flags, fingerprint(m)), what: RowKind::Msg(m.clone(), flags) });
+            }
+        });
+        out
+    });
+    // Only whether there's anything: the rows below update themselves.
+    let empty = Memo::new(move |_| msgs.with(Vec::is_empty));
     let thread = move || {
         if !loaded.get() {
             return view! { <div class="wa-thread-note">"Loading…"</div> }.into_any();
         }
-        let v = msgs.get();
-        if v.is_empty() {
+        if empty.get() {
             return view! { <div class="wa-thread-note">"No messages kept from this chat yet. Write the first one below."</div> }.into_any();
         }
-        let (fu, fl, rf, pl) = (first_unread.get(), cx.flash.get(), cx.react_for.get(), cx.playing.get());
-        let group = head.with(|h| h.as_ref().is_some_and(|h| h["group"] == true));
-        let mut out: Vec<AnyView> = vec![];
-        if more.get() {
-            out.push(view! { <div class="wa-thread-note">{move || if older_busy.get() { "Loading older messages…" } else { "Scroll up for older messages" }}</div> }.into_any());
-        } else {
-            out.push(view! { <div class="wa-thread-note">"The start of what Agentum keeps of this chat"</div> }.into_any());
+        view! {
+            <div class="wa-thread-note">{move || if !more.get() { "The start of what Agentum keeps of this chat" } else if older_busy.get() { "Loading older messages…" } else { "Scroll up for older messages" }}</div>
+            <For each=move || rows.get() key=|r| r.key.clone() children=move |r: Row| match r.what {
+                RowKind::Day(day) => view! { <div class="wa-day"><span>{day_short(&day).0}</span></div> }.into_any(),
+                RowKind::Unread(n) => view! { <div class="wa-unread-line"><span>{if n == 1 { "1 unread message".to_string() } else { format!("{n} unread messages") }}</span></div> }.into_any(),
+                RowKind::Msg(m, (first, group, flash, pick, playing)) => bubble(m, first, group, flash, pick, playing, cx),
+            }/>
         }
-        let mut last_day = String::new();
-        for (i, m) in v.iter().enumerate() {
-            let ts = m["ts"].as_i64().unwrap_or(0);
-            let day = ymd(ts);
-            let new_day = day != last_day;
-            if new_day {
-                out.push(view! { <div class="wa-day"><span>{day_short(&day).0}</span></div> }.into_any());
-                last_day = day;
-            }
-            let is_unread = fu.as_deref().is_some_and(|f| m["id"] == f);
-            if is_unread {
-                out.push(view! { <div class="wa-unread-line"><span>{if unread_n == 1 { "1 unread message".to_string() } else { format!("{unread_n} unread messages") }}</span></div> }.into_any());
-            }
-            let first = new_day
-                || is_unread
-                || i == 0
-                || v.get(i - 1).is_none_or(|p| p["from_me"] != m["from_me"] || p["sender"] != m["sender"] || ts - p["ts"].as_i64().unwrap_or(0) > 300);
-            let mid = m["id"].as_str().unwrap_or("");
-            out.push(bubble(m.clone(), first, group, fl.as_deref() == Some(mid), rf.as_deref() == Some(mid), pl.as_deref() == Some(mid), cx));
-        }
-        out.collect_view().into_any()
+        .into_any()
     };
 
     // ---- the header
@@ -736,6 +794,12 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
         if let Some(p) = phone() {
             r["phone"] = json!(p);
         }
+        head.with_untracked(|h| {
+            if let Some(h) = h {
+                r["business"] = h["business"].clone();
+                r["group"] = h["group"].clone();
+            }
+        });
         context_menu(&e, chat_menu(&r));
     };
     let reply_bar = move || {
@@ -883,12 +947,18 @@ fn Info(id: String, head: RwSignal<Option<Value>>, tick: RwSignal<u32>, review: 
                     view! { <div class="small subdue">"No recap: your model isn't set up."</div> }.into_any()
                 }}
             </section>
+            // A business or a bot (WhatsApp says so, or it sends codes, or you said so) is never
+            // "waiting on you". Change it from the ⋯ menu; here only when it's on.
+            {business.then(|| view! {
+                <section class="wa-info-sec">
+                    <div class="small muted">"Counted as a business or a bot: never “waiting on you”."</div>
+                    <button class="btn ghost small" on:click=move |_| { let id = id4.clone(); spawn_local(async move {
+                        match api_post::<Value>("/whatsapp/business", &json!({"chat": id, "business": false})).await { Ok(_) => tick.update(|t| *t += 1), Err(e) => toast_bad(e.message) }
+                    }) }>"It's a person"</button>
+                </section>
+            })}
             <section class="wa-info-sec wa-info-acts">
-                <button class="btn ghost small" style=if v["group"] == true { "display:none" } else { "" } title=if business { "Counts as a person again: can be waiting on you" } else { "A business or a bot never waits on you" }
-                    on:click=move |_| { let id = id4.clone(); spawn_local(async move {
-                        match api_post::<Value>("/whatsapp/business", &json!({"chat": id, "business": !business})).await { Ok(_) => tick.update(|t| *t += 1), Err(e) => toast_bad(e.message) }
-                    }) }>{if business { "It's a person" } else { "It's a business" }}</button>
-                <button class="btn ghost small danger" on:click=leave.clone()>"Leave out of Agentum"</button>
+                <button class="btn ghost small danger" title="Delete what Agentum kept of this chat and keep nothing new" on:click=leave.clone()>"Leave out of Agentum"</button>
             </section>
         }
         .into_any()

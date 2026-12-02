@@ -89,7 +89,9 @@ export function parseMessage(msg, lidToPn) {
 	if (!chat_kind || !msg.key.id) return null;
 	const m = normalizeMessageContent(msg.message);
 	if (!m) return null;
-	const type = Object.keys(m).find((k) => k !== 'messageContextInfo');
+	// A group message often carries the sender's new key next to its content
+	// (senderKeyDistributionMessage first): the content is what counts, not the key.
+	const type = Object.keys(m).find((k) => k !== 'messageContextInfo' && k !== 'senderKeyDistributionMessage') ?? Object.keys(m)[0];
 	if (!type || SKIP.includes(type)) return null;
 	const from_me = Boolean(msg.key.fromMe);
 	const sender = chat_kind === 'group' ? preferPn(msg.key.participant ?? msg.participant ?? null, msg.key.participantAlt, lidToPn) : from_me ? null : jid;

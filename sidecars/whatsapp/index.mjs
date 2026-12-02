@@ -156,6 +156,7 @@ const BATCH_BYTES = 1_500_000;
 const AUDIO_BYTES = 1_400_000;
 async function forward(messages, { history = false } = {}) {
 	const since = Date.now() / 1000 - HISTORY_DAYS * 86400;
+	const audioLater = [];
 	let out = [];
 	let bytes = 0;
 	let sent = 0;
@@ -187,17 +188,12 @@ async function forward(messages, { history = false } = {}) {
 				logger.warn({ err: String(e) }, 'media message not kept');
 			}
 		}
-		// Voice notes from history only for the last 3 days: older media links have often expired.
-		let r = history && rec.ts < Date.now() / 1000 - 3 * 86400 ? rec : await withAudio(msg, rec);
-		if (r.audio && r.audio.b64.length > AUDIO_BYTES) {
-			const { audio, ...rest } = r;
-			r = rest;
-		}
-		if (r.audio) {
-			await post({ type: 'messages', history, messages: [r] });
-			sent++;
-			continue;
-		}
+		// How late WhatsApp delivered it (live messages only), for /status.
+		if (!history) lagged(Date.now() / 1000 - rec.ts);
+		// A voice note's audio follows on its own (below): the message itself goes now. From history
+		// only for the last 3 days: older media links have often expired.
+		if (rec.kind === 'audio' && !rec.from_me && !(history && rec.ts < Date.now() / 1000 - 3 * 86400)) audioLater.push([msg, rec]);
+		const r = rec;
 		const size = JSON.stringify(r).length;
 		if (out.length >= 100 || bytes + size > BATCH_BYTES) await flush();
 		out.push(r);
@@ -205,6 +201,19 @@ async function forward(messages, { history = false } = {}) {
 	}
 	await flush();
 	if (history && sent) console.log(`agentum-wa: history: ${sent} messages passed to the hub`);
+	for (const [msg, rec] of audioLater) {
+		const r = await withAudio(msg, rec);
+		if (r.audio && r.audio.b64.length <= AUDIO_BYTES) await post({ type: 'audio', chat: rec.chat, id: rec.id, ts: rec.ts, audio: r.audio });
+	}
+}
+
+/** The last delivery delays (seconds from WhatsApp's own time to here), for /status. */
+const lags = [];
+function lagged(s) {
+	lags.push(Math.max(0, Math.round(s)));
+	if (lags.length > 100) lags.shift();
+	const sorted = [...lags].sort((a, b) => a - b);
+	stats.lag = { last: lags[lags.length - 1], median: sorted[sorted.length >> 1], max: sorted[sorted.length - 1], of: lags.length };
 }
 
 async function linked() {
@@ -371,19 +380,23 @@ async function connect() {
 	s.ev.on('contacts.update', names);
 }
 
-// The watchdog: a link can look open while WhatsApp stopped sending to it (Bandely saw this). Every
-// 15 minutes ask WhatsApp something small; no answer in 30 s and the link is rebuilt.
+// The watchdog: a link can look open while WhatsApp stopped sending to it (Bandely saw this, and so
+// did we: queries timing out, messages arriving only at the next reconnect). Every 2 minutes ask
+// WhatsApp something small; no answer in 20 s and the link is rebuilt (WhatsApp then delivers what
+// it held back).
 setInterval(async () => {
 	if (state !== 'open' || !sock || !me?.id) return;
 	const s = sock;
 	const phone = me.id.split(':')[0].split('@')[0];
 	try {
-		await Promise.race([s.onWhatsApp(phone), new Promise((_, no) => setTimeout(() => no(new Error('no answer')), 30_000))]);
+		await Promise.race([s.onWhatsApp(phone), new Promise((_, no) => setTimeout(() => no(new Error('no answer in 20 s')), 20_000))]);
+		stats.watchdog = { ok: new Date().toISOString(), rebuilds: stats.watchdog?.rebuilds ?? 0 };
 	} catch (e) {
 		console.error(`agentum-wa: watchdog: ${e?.message ?? e}; reconnecting`);
+		stats.watchdog = { ...(stats.watchdog ?? {}), rebuilds: (stats.watchdog?.rebuilds ?? 0) + 1, last_rebuild: new Date().toISOString() };
 		if (sock === s) s.end(new Error('watchdog'));
 	}
-}, 15 * 60_000).unref();
+}, 2 * 60_000).unref();
 
 function fail(e) {
 	console.error('agentum-wa:', e?.message ?? e);

@@ -7,6 +7,12 @@
 .wa-list { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--sidebar); }
 .wa-list-head { display: flex; flex-direction: column; gap: 8px; padding: 12px 12px 6px; }
 .wa-list-title { align-self: flex-start; border: 0; background: none; padding: 0; font: inherit; font-size: 17px; font-weight: 650; color: var(--hi); cursor: pointer; }
+.wa-link-dot { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 2px 4px; font: inherit; font-size: 11.5px; color: var(--base); cursor: default; }
+.wa-link-dot span { width: 8px; height: 8px; border-radius: 50%; background: var(--positive); }
+.wa-link-dot.warn span { background: var(--warm); animation: wa-pulse 1.2s ease-in-out infinite; }
+.wa-link-dot.bad { cursor: pointer; color: var(--negative); }
+.wa-link-dot.bad span { background: var(--negative); }
+@keyframes wa-pulse { 50% { opacity: .35; } }
 .wa-search { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 999px; background: var(--widget); border: 1px solid var(--border); color: var(--subdue); }
 .wa-search:focus-within { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); }
 .wa-search input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); outline: none; font-size: 13px; }

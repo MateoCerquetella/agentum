@@ -116,6 +116,22 @@ pub(super) fn chat_menu(c: &Value) -> Vec<PaneAction> {
         PaneAction::new("pin", if pinned { "Unpin" } else { "Pin to the top" }, move || flag(i1.clone(), json!({"pinned": !pinned}))),
         PaneAction::new("dot", if unread { "Mark as read" } else { "Mark as unread" }, move || flag(i2.clone(), json!({"read": unread}))),
     ];
+    // A business or a bot is never "waiting on you" (Today, the Waiting filter, the Secretary).
+    if c["group"] != true {
+        let (i3, business) = (id.clone(), c["business"] == true);
+        v.push(PaneAction::new(
+            "user",
+            if business { "It's a person (can be waiting on you)" } else { "It's a business or a bot (never waiting on you)" },
+            move || {
+                let id = i3.clone();
+                spawn_local(async move {
+                    if let Err(e) = api_post::<Value>("/whatsapp/business", &json!({"chat": id, "business": !business})).await {
+                        toast_bad(e.message);
+                    }
+                })
+            },
+        ));
+    }
     if let Some(p) = c["phone"].as_str().filter(|p| !p.is_empty()) {
         let href = format!("https://wa.me/{p}");
         v.push(PaneAction::new("link", "Open in WhatsApp", move || {
@@ -149,24 +165,83 @@ fn WhatsAppPage() -> impl IntoView {
             }
         });
     });
+    // The link to WhatsApp (agentum-wa), for the dot by "Chats".
+    let link = RwSignal::new(None::<Value>);
     let load = move || {
         let qq = q.get_untracked();
         spawn_local(async move {
             if let Ok(v) = api_get::<Vec<Value>>(&format!("/whatsapp/chats?q={}", enc(&qq))).await {
                 let _ = chats.try_set(Some(v));
             }
+            if let Ok(v) = api_get::<Value>("/whatsapp/link").await {
+                let _ = link.try_set(Some(v));
+            }
+        })
+    };
+    let link_dot = move || {
+        let v = link.get()?;
+        let st = v["state"].as_str().unwrap_or("").to_string();
+        let lag = v["lag"]["median"].as_i64();
+        let (class, label) = match st.as_str() {
+            "open" => ("good", "Connected"),
+            "connecting" => ("warn", "Reconnecting…"),
+            "pairing" | "idle" | "logged_out" => ("bad", "Not linked"),
+            "down" => ("bad", "WhatsApp service down"),
+            _ => ("warn", "Connecting…"),
+        };
+        let last = v["last"].as_i64().map(|t| format!("last message {}", agentum_ui::fmt::ago(t))).unwrap_or_default();
+        let title = [Some(label.to_string()), (!last.is_empty()).then_some(last), lag.map(|l| format!("messages arrive about {l}s after they're sent"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let linkable = class == "bad";
+        Some(view! {
+            <button type="button" class=format!("wa-link-dot {class}") title=title
+                on:click=move |_| if linkable { navigate("settings", Where::Replace, &[("tab", "integrations")]) }>
+                <span></span>{(class != "good").then_some(label)}
+            </button>
         })
     };
     load();
+    // Fresh whenever anything changed: WhatsApp's events (a burst, like a message and its ticks,
+    // is one refresh), a reconnect (events missed meanwhile), coming back to the tab, and every
+    // 20 s while it's shown (in case anything slipped through). The hub answers in milliseconds.
+    let queued = StoredValue::new(false);
+    let refresh = move || {
+        if queued.try_get_value() != Some(false) {
+            return;
+        }
+        queued.set_value(true);
+        set_timeout(
+            move || {
+                // try_set_value gives the value back (Some) only when the page is gone.
+                if queued.try_set_value(false).is_some() {
+                    return;
+                }
+                load();
+                tick_n.update(|t| *t += 1);
+            },
+            std::time::Duration::from_millis(150),
+        );
+    };
     subscribe(&["app"]);
     on_ws(move |m| {
         if let WsOut::App { payload } = m {
             if payload["kind"] == "whatsapp" {
-                load();
-                tick_n.update(|t| *t += 1);
+                refresh();
             }
         }
     });
+    let conn = agentum_ui::ws::connected();
+    Effect::new(move |prev: Option<u32>| {
+        let n = conn.get();
+        if prev.is_some_and(|p| p != n) {
+            refresh();
+        }
+        n
+    });
+    on_window(leptos::ev::focus, move |_| refresh());
+    let shown = || web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.visibility_state() == web_sys::VisibilityState::Visible);
+    if let Ok(h) = set_interval_with_handle(move || if shown() { refresh() }, std::time::Duration::from_secs(20)) {
+        on_cleanup(move || h.clear());
+    }
     let search = move |e: leptos::ev::Event| {
         q.set(event_target_value(&e));
         load();
@@ -230,7 +305,10 @@ fn WhatsAppPage() -> impl IntoView {
         <div class=move || format!("wa{}{}", if has_chat() { " has-chat" } else { "" }, if has_chat() && panel.get() { " with-panel" } else { "" })>
             <aside class="wa-list">
                 <div class="wa-list-head">
-                    <button type="button" class="wa-list-title" title="The day's recap" on:click=move |_| set_param("chat", None)>"Chats"</button>
+                    <span class="row" style="gap:8px;align-items:center">
+                        <button type="button" class="wa-list-title" title="The day's recap" on:click=move |_| set_param("chat", None)>"Chats"</button>
+                        {link_dot}
+                    </span>
                     <label class="wa-search"><Icon name="search" size=14/><input placeholder="Search people and messages" prop:value=q on:input=search/></label>
                 </div>
                 <div class="wa-filter">{seg("all", "All")}{seg("unread", "Unread")}{seg("waiting", "Waiting")}{seg("review", "To review")}</div>
