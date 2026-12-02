@@ -387,11 +387,11 @@ fn row_click(e: leptos::ev::MouseEvent, id: &str) {
 
 /// One root thread (two lines) and its side chats.
 #[component]
-fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Option<String>>, on_r: Signal<Option<String>>) -> impl IntoView {
+fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>) -> impl IntoView {
     let id = t.id.clone();
     let is_on = {
         let id = id.clone();
-        Signal::derive(move || on.get().as_deref() == Some(id.as_str()) || on_r.get().as_deref() == Some(id.as_str()))
+        Signal::derive(move || on.with(|v| v.iter().any(|x| *x == id)))
     };
     // Anything not running or asking can be parked (a failed thread too).
     let can_park = !working(&t) && t.asking.is_none() && t.state != ThreadState::Waiting;
@@ -468,7 +468,7 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Option<String>>, 
             </div>
             {has_kids.then(|| view! {
                 <Show when=move || kids_open.get()>
-                    <ul class="dk-kids">{kids.clone().into_iter().map(|k| view! { <Slim t=k on=on on_r=on_r/> }).collect_view()}</ul>
+                    <ul class="dk-kids">{kids.clone().into_iter().map(|k| view! { <Slim t=k on=on/> }).collect_view()}</ul>
                 </Show>
             })}
         </li>
@@ -477,11 +477,11 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Option<String>>, 
 
 /// A one-line row: a side chat, or a parked thread on a shelf.
 #[component]
-fn Slim(t: ThreadSummary, on: Signal<Option<String>>, on_r: Signal<Option<String>>, #[prop(optional)] restore: Option<&'static str>) -> impl IntoView {
+fn Slim(t: ThreadSummary, on: Signal<Vec<String>>, #[prop(optional)] restore: Option<&'static str>) -> impl IntoView {
     let id = t.id.clone();
     let is_on = {
         let id = id.clone();
-        Signal::derive(move || on.get().as_deref() == Some(id.as_str()) || on_r.get().as_deref() == Some(id.as_str()))
+        Signal::derive(move || on.with(|v| v.iter().any(|x| *x == id)))
     };
     let (id_c, id_d, id_r) = (id.clone(), id.clone(), id.clone());
     let t_menu = t.clone();
@@ -510,7 +510,7 @@ fn Slim(t: ThreadSummary, on: Signal<Option<String>>, on_r: Signal<Option<String
 }
 
 #[component]
-fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Signal<Option<String>>, on_r: Signal<Option<String>>, force: bool, shown: Vec<String>) -> impl IntoView {
+fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Signal<Vec<String>>, force: bool, shown: Vec<String>) -> impl IntoView {
     // Drag the header to move the project; it lands before or after the one under the pointer.
     let drag_class = {
         let p = path.clone();
@@ -591,14 +591,14 @@ fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Sign
                     on:click=move |_| navigate("code", Where::Replace, &[("thread", ""), ("machine", &m2), ("project", &p2)])><Icon name="plus" size=13/></button>
             </div>
             <Show when=move || open.get() || force>
-                <ul class="dk-list">{fam.clone().into_iter().map(|(r, kids)| view! { <Card t=r kids=kids on=on on_r=on_r/> }).collect_view()}</ul>
+                <ul class="dk-list">{fam.clone().into_iter().map(|(r, kids)| view! { <Card t=r kids=kids on=on/> }).collect_view()}</ul>
             </Show>
         </section>
     }
 }
 
 #[component]
-fn Shelf(label: &'static str, items: Vec<ThreadSummary>, on: Signal<Option<String>>, on_r: Signal<Option<String>>, restore: &'static str) -> impl IntoView {
+fn Shelf(label: &'static str, items: Vec<ThreadSummary>, on: Signal<Vec<String>>, restore: &'static str) -> impl IntoView {
     // Kept in storage: the list redraws on every thread update, which would fold it again.
     let key = format!("agentum.dk.shelf.{label}");
     let open = RwSignal::new(agentum_ui::store::flag(&key));
@@ -614,7 +614,7 @@ fn Shelf(label: &'static str, items: Vec<ThreadSummary>, on: Signal<Option<Strin
                 <Icon name="chevron" size=12 class=Signal::derive(move || if open.get() { "dk-chev open".to_string() } else { "dk-chev".to_string() })/>
             </button>
             <Show when=move || open.get()>
-                <ul class="dk-list">{items.clone().into_iter().map(|t| view! { <Slim t=t on=on on_r=on_r restore=restore/> }).collect_view()}</ul>
+                <ul class="dk-list">{items.clone().into_iter().map(|t| view! { <Slim t=t on=on restore=restore/> }).collect_view()}</ul>
             </Show>
         </section>
     })
@@ -655,8 +655,10 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
         })
         .forget();
     };
-    let (l_thread, r_thread) = (use_param("thread"), use_param("r_thread"));
-    let current = Signal::derive(move || l_thread.get().filter(|t| !t.is_empty()).or_else(|| r_thread.get()));
+    // The threads open in the panes (slots 0–3), by their URL params whatever pane is active.
+    let open_in: Vec<Signal<Option<String>>> = (0..agentum_ui::nav::MAX_PANES).map(|i| agentum_ui::nav::use_query(format!("{}thread", agentum_ui::nav::prefix(i)))).collect();
+    let on = Signal::derive(move || open_in.iter().filter_map(|s| s.get()).filter(|t| !t.is_empty()).collect::<Vec<_>>());
+    let current = Signal::derive(move || on.with(|v| v.first().cloned()));
     // ⌘1–9 open the visible threads in order; ⌘⇧[ / ] the previous and next.
     let visible = Memo::new(move |_| ov.with(|o| o.as_ref().map(|o| order(&o.threads, now.get())).unwrap_or_default()));
     agentum_ui::on_window(leptos::ev::keydown, move |e| {
@@ -685,8 +687,6 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
         }
     });
     let press = StoredValue::new(None::<(String, i32, i32)>);
-    let on = Signal::derive(move || l_thread.get());
-    let on_r = Signal::derive(move || r_thread.get());
     let mail_folded = crate::pages::mail::side::folded();
     let dock_on = move || crate::plugins::is_on("dockside");
     let list = move || {
@@ -700,7 +700,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                 v.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated_at.cmp(&a.updated_at)));
                 let empty = v.is_empty();
                 return view! {
-                    <ul class="dk-list">{v.into_iter().map(|t| view! { <Card t=t kids=vec![] on=on on_r=on_r/> }).collect_view()}</ul>
+                    <ul class="dk-list">{v.into_iter().map(|t| view! { <Card t=t kids=vec![] on=on/> }).collect_view()}</ul>
                     {empty.then(|| view! { <p class="dk-empty">"No threads yet."</p> })}
                 }.into_any();
             }
@@ -709,10 +709,10 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
             view! {
                 {{
                     let shown: Vec<String> = g.projects.iter().map(|(p, _)| p.clone()).collect();
-                    g.projects.into_iter().map(|(p, fam)| view! { <Project path=p fam=fam on=on on_r=on_r force=searching shown=shown.clone()/> }).collect_view()
+                    g.projects.into_iter().map(|(p, fam)| view! { <Project path=p fam=fam on=on force=searching shown=shown.clone()/> }).collect_view()
                 }}
-                <Shelf label="Snoozed" items=g.snoozed on=on on_r=on_r restore="snooze"/>
-                <Shelf label="Settled" items=g.settled on=on on_r=on_r restore="settle"/>
+                <Shelf label="Snoozed" items=g.snoozed on=on restore="snooze"/>
+                <Shelf label="Settled" items=g.settled on=on restore="settle"/>
                 {(total == 0).then(|| view! { <p class="dk-empty">{if searching { "No threads found." } else { "No threads yet." }}</p> })}
             }
             .into_any()
