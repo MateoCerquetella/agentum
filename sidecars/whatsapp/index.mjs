@@ -10,7 +10,7 @@
 //   AGENTUM_WA_TOKEN  shared with the hub (same variable in the hub's env file)
 //   AGENTUM_WA_DIR    where the link's keys live (default ./data; keep it private)
 //   AGENTUM_WA_PORT   this service's control port on 127.0.0.1 (default 7011): /status, /pair, /logout,
-//                     /send, /send_media, /react, /edit, /delete, /read, /avatar, /media, /check
+//                     /send, /send_media, /react, /edit, /delete, /read, /avatar, /media, /check, /resolve
 //   AGENTUM_WA_HISTORY_DAYS  how far back the first link imports (default 30)
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
@@ -89,6 +89,32 @@ function catchUp(why) {
 /** @lid → phone-number id, from Baileys 7's mappings and contacts (so chats stay one per person). */
 const lidToPn = new Map();
 const chatOf = (key) => preferPn(key?.remoteJid, key?.remoteJidAlt, lidToPn);
+
+/**
+ * WhatsApp now often names a person by their LID (an id without the number) and doesn't always say
+ * the number alongside, so one person became two chats (the number's and the LID's). Baileys keeps
+ * the LID → number pairs it has seen (lid-mapping in the keys): look up the LIDs of an event there
+ * before handling it, so everything lands in the number's chat.
+ */
+async function learn(jids) {
+	const lids = [...new Set(jids.filter((j) => typeof j === 'string' && j.endsWith('@lid') && !lidToPn.has(j)))];
+	if (!lids.length || !sock?.signalRepository?.lidMapping) return;
+	try {
+		const pairs = (await sock.signalRepository.lidMapping.getPNsForLIDs(lids)) ?? [];
+		for (const { lid, pn } of pairs) {
+			const n = pnJid(pn);
+			if (n) lidToPn.set(lid, n);
+		}
+	} catch (e) {
+		logger.warn({ err: String(e) }, 'lid lookup failed');
+	}
+}
+const keyJids = (k) => [k?.remoteJid, k?.participant];
+/** "5491122334455:3@s.whatsapp.net" (or a bare number) as the chat id "5491122334455@s.whatsapp.net". */
+function pnJid(pn) {
+	const user = String(pn ?? '').split('@')[0].split(':')[0];
+	return /^\d{6,16}$/.test(user) ? `${user}@s.whatsapp.net` : null;
+}
 
 const counts = (jid) => {
 	if (config.left_out?.includes(jid)) return false;
@@ -331,11 +357,13 @@ async function connect() {
 		if (!live()) return;
 		seen();
 		lastMessageAt = Date.now();
+		await learn(messages.flatMap((m) => [...keyJids(m.key), m.participant]));
 		await forward(messages);
 	});
 	// Edits and deletions (Baileys reports both as updates of the original message).
 	s.ev.on('messages.update', async (updates) => {
 		if (!live()) return;
+		await learn(updates.flatMap((u) => keyJids(u.key)));
 		for (const u of updates) {
 			const chat = chatOf(u.key);
 			if (!chat || !u.key?.id || !counts(chat)) continue;
@@ -349,6 +377,7 @@ async function connect() {
 	// An empty emoji takes a reaction back.
 	s.ev.on('messages.reaction', async (rs) => {
 		if (!live()) return;
+		await learn(rs.flatMap(({ key, reaction }) => [...keyJids(key), ...keyJids(reaction?.key)]));
 		for (const { key, reaction } of rs) {
 			const chat = chatOf(key);
 			if (!chat || !counts(chat) || !key?.id) continue;
@@ -359,7 +388,8 @@ async function connect() {
 		}
 	});
 	// Archived, muted and read, as on your phone (unread 0: you read it, here or anywhere).
-	const chatState = (chats) => {
+	const chatState = async (chats) => {
+		await learn((chats ?? []).map((c) => c?.id));
 		const v = (chats ?? [])
 			.filter((c) => c?.id && (c.archived !== undefined || c.muteEndTime !== undefined || typeof c.unreadCount === 'number'))
 			.map((c) => ({ id: preferPn(c.id, undefined, lidToPn), ...(c.archived !== undefined && c.archived !== null ? { archived: Boolean(c.archived) } : {}), ...(c.muteEndTime !== undefined && c.muteEndTime !== null ? { mute_end: Number(c.muteEndTime) } : {}),
@@ -371,6 +401,7 @@ async function connect() {
 	// Calls you missed or declined (one to one).
 	s.ev.on('call', async (calls) => {
 		if (!live()) return;
+		await learn(calls.flatMap((c) => [c.from, c.chatId]));
 		const v = calls
 			.filter((c) => !c.isGroup && (c.status === 'timeout' || c.status === 'reject') && counts(preferPn(c.from ?? c.chatId, undefined, lidToPn)))
 			.map((c) => ({ id: c.id, chat: preferPn(c.from ?? c.chatId, undefined, lidToPn), ts: Math.floor(new Date(c.date ?? Date.now()).getTime() / 1000), video: Boolean(c.isVideo), status: c.status }));
@@ -379,14 +410,15 @@ async function connect() {
 	s.ev.on('messaging-history.set', async ({ messages, contacts, chats }) => {
 		if (!live()) return;
 		seen();
-		chatState(chats);
 		if (contacts?.length) names(contacts);
+		await chatState(chats);
+		if (messages?.length) await learn(messages.flatMap((m) => [...keyJids(m.key), m.participant]));
 		if (messages?.length) await forward(messages, { history: true });
 	});
 	const names = (contacts) => {
 		const v = [];
 		for (const c of contacts ?? []) {
-			if (c?.lid && c?.phoneNumber) lidToPn.set(c.lid, c.phoneNumber);
+			if (c?.lid && pnJid(c?.phoneNumber)) lidToPn.set(c.lid, pnJid(c.phoneNumber));
 			const name = c?.name ?? c?.notify ?? c?.verifiedName;
 			if (!c?.id || !name) continue;
 			v.push({ id: preferPn(c.id, c.phoneNumber, lidToPn), name });
@@ -394,7 +426,7 @@ async function connect() {
 		if (v.length) post({ type: 'contacts', contacts: v });
 	};
 	s.ev.on('lid-mapping.update', (m) => {
-		for (const x of [m].flat()) if (x?.lid && x?.pn) lidToPn.set(x.lid, x.pn);
+		for (const x of [m].flat()) if (x?.lid && pnJid(x?.pn)) lidToPn.set(x.lid, pnJid(x.pn));
 	});
 	s.ev.on('contacts.upsert', names);
 	s.ev.on('contacts.update', names);
@@ -525,6 +557,12 @@ const actions = {
 		if (digits.length < 6 || digits.length > 16) throw new Error('a phone number with its country code, please');
 		const [r] = (await sock.onWhatsApp(digits)) ?? [];
 		return r?.exists ? { jid: r.jid } : { none: true };
+	},
+	/** {lids: [...]} → {pairs: [{lid, pn}]}: the number behind each LID the hub still has a chat for */
+	async resolve(b) {
+		const lids = (Array.isArray(b.lids) ? b.lids : []).filter((l) => typeof l === 'string' && l.endsWith('@lid')).slice(0, 500);
+		await learn(lids);
+		return { pairs: lids.filter((l) => lidToPn.has(l)).map((l) => ({ lid: l, pn: lidToPn.get(l) })) };
 	},
 	/** {chat, id} → {mime, name, b64}: the file of a photo, video, document, sticker or voice note */
 	async media(b) {

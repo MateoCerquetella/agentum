@@ -16,9 +16,11 @@ export function chatKind(jid) {
  * @lid and its number, and Reply can open wa.me. Groups and numbers stay as they are.
  */
 export function preferPn(jid, alt, lidToPn) {
-	if (!jid || jid.endsWith('@s.whatsapp.net') || jid.endsWith('@g.us')) return jid;
-	if (alt?.endsWith('@s.whatsapp.net')) return alt;
-	return lidToPn?.get?.(jid) ?? jid;
+	// A device suffix ("…:3@s.whatsapp.net") would make the same person another chat.
+	const bare = (j) => (j?.endsWith('@s.whatsapp.net') ? `${j.split('@')[0].split(':')[0]}@s.whatsapp.net` : j);
+	if (!jid || jid.endsWith('@s.whatsapp.net') || jid.endsWith('@g.us')) return bare(jid);
+	if (alt?.endsWith('@s.whatsapp.net')) return bare(alt);
+	return bare(lidToPn?.get?.(jid)) ?? jid;
 }
 
 /** The phone number in a person's id ("5491122334455@s.whatsapp.net"); none for an @lid id. */
