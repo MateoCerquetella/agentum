@@ -276,6 +276,7 @@ async function connect() {
 	let shownQr = false;
 
 	s.ev.on('creds.update', saveCreds);
+	workarounds(s, live);
 	s.ev.on('connection.update', async (u) => {
 		if (!live()) return;
 		if (u.qr) {
@@ -406,6 +407,58 @@ async function connect() {
 	});
 	s.ev.on('contacts.upsert', names);
 	s.ev.on('contacts.update', names);
+}
+
+// ---- two Baileys 7.0.0 bugs that made WhatsApp hold messages back (2026-12-02: 45–80 min late)
+//
+// 1. WhatsApp now sends a contact's status as a top-level <status> stanza, and Baileys never acks it
+//    (WhiskeySockets/Baileys#2858, fix in PR #2883, not released): WhatsApp then holds back every
+//    message on the link and, ~50 minutes later, ends the stream ("Stream Errored (ack)"); after the
+//    reconnect the same status comes again. Ack it, as WhatsApp Web does (no error code: a nack keeps
+//    it pending).
+// 2. Baileys asks for the first 100 of the offline queue and never for the rest (devlikeapro/waha#2349,
+//    Baileys#2954): with more queued, the end marker never comes and live messages stay held (the
+//    "Buffer timeout reached, auto-flushing" 30 s after connecting). Ask again every 5 s until it
+//    comes; past the cap, rebuild the link (the next connect resumes the queue).
+function workarounds(s, live) {
+	s.ws.on('CB:status', (node) => {
+		if (!live()) return;
+		stats.status_acks = (stats.status_acks ?? 0) + 1;
+		s.sendMessageAck(node).catch((e) => logger.warn({ err: String(e) }, 'status ack failed'));
+	});
+	let pump = null;
+	const stop = () => {
+		if (pump) clearInterval(pump);
+		pump = null;
+	};
+	s.ws.on('CB:ib,,offline_preview', (node) => {
+		if (!live()) return;
+		const preview = (Array.isArray(node.content) ? node.content : []).find((c) => c?.tag === 'offline_preview');
+		const queued = Number(preview?.attrs?.count ?? 0) || 0;
+		const cap = Math.max(200, Math.ceil(queued / 50) + 20);
+		let asked = 1; // Baileys asked once already
+		stats.offline = { queued, asked, done: false, at: new Date().toISOString() };
+		stop();
+		pump = setInterval(() => {
+			if (!live()) return stop();
+			if (asked >= cap) {
+				stop();
+				console.error(`agentum-wa: offline queue not drained after ${asked} batches; reconnecting`);
+				s.end(new Error('offline queue not drained'));
+				return;
+			}
+			asked++;
+			stats.offline.asked = asked;
+			s.sendNode({ tag: 'ib', attrs: {}, content: [{ tag: 'offline_batch', attrs: { count: '100' } }] }).catch(() => {});
+		}, 5000);
+	});
+	s.ws.on('CB:ib,,offline', () => {
+		stop();
+		if (stats.offline) stats.offline.done = true;
+	});
+	s.ev.on('connection.update', (u) => {
+		if (u.connection === 'close') stop();
+	});
 }
 
 // The watchdog: a link can look open while WhatsApp stopped sending to it (Bandely saw this, and so
