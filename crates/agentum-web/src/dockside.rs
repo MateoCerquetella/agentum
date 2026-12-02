@@ -417,9 +417,7 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>) -> 
     view! {
         <li class="dk-li">
             <div class=move || format!("dk-card{}{}{}", if is_on.get() { " on" } else { "" }, if t.unread { " unread" } else { "" }, if mark.receded() { " receded" } else { "" })
-                draggable="true"
-                on:dragstart=move |e| { let _ = timer.try_set_value(None); agentum_ui::dnd::start(&e, "code", &[("thread", &id_drag)]) }
-                on:dragend=move |_| { let _ = hover.try_set(false); }
+                on:pointerdown={ let label = title.clone(); move |e| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); agentum_ui::dnd::press(&e, &label, "code", &[("thread", &id_drag)]) } }
                 on:contextmenu=move |e| context_menu(&e, menu_for(&t_menu))
                 on:mouseenter=move |_| timer.set_value(Some(gloo_timers::callback::Timeout::new(500, move || { let _ = hover.try_set(true); })))
                 on:mouseleave=move |_| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); }>
@@ -490,8 +488,8 @@ fn Slim(t: ThreadSummary, on: Signal<Vec<String>>, #[prop(optional)] restore: Op
         _ => ago_ms(t.archived_at.unwrap_or(t.updated_at)),
     };
     view! {
-        <li class=move || if is_on.get() { "dk-slim on" } else { "dk-slim" } draggable="true"
-            on:dragstart=move |e| agentum_ui::dnd::start(&e, "code", &[("thread", &id_d)])
+        <li class=move || if is_on.get() { "dk-slim on" } else { "dk-slim" }
+            on:pointerdown={ let label = t.title.clone(); move |e| agentum_ui::dnd::press(&e, &label, "code", &[("thread", &id_d)]) }
             on:contextmenu=move |e| context_menu(&e, menu_for(&t_menu))>
             <a class="dk-hit" href=format!("/code?thread={}", id_c) data-thread=id_c.clone() draggable="false"
                 on:click=move |e: leptos::ev::MouseEvent| row_click(e, &id_c)/>
@@ -523,6 +521,11 @@ fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Sign
     let on_dragstart = {
         let p = path.clone();
         move |e: web_sys::DragEvent| {
+            // A press on its + drags a new thread instead.
+            if agentum_ui::dnd::pressed() {
+                e.prevent_default();
+                return;
+            }
             if let Some(dt) = e.data_transfer() {
                 let _ = dt.set_data("text/x-agentum-project", &p);
                 dt.set_effect_allowed("move");
@@ -586,8 +589,8 @@ fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Sign
                     <span class="dk-count">{n}</span>
                     <Icon name="chevron" size=12 class=Signal::derive(move || if open.get() || force { "dk-chev open".to_string() } else { "dk-chev".to_string() })/>
                 </button>
-                <button class="icon-btn dk-proj-new" title=format!("New thread in {name} · drag to a side of the window") draggable="true"
-                    on:dragstart={ let (m, p) = (m2.clone(), p2.clone()); move |e| agentum_ui::dnd::start(&e, "code", &[("thread", ""), ("machine", &m), ("project", &p)]) }
+                <button class="icon-btn dk-proj-new" title=format!("New thread in {name} · drag to a side of the window")
+                    on:pointerdown={ let (m, p) = (m2.clone(), p2.clone()); move |e| agentum_ui::dnd::press(&e, &format!("New thread in {}", p.rsplit('/').next().unwrap_or(&p)), "code", &[("thread", ""), ("machine", &m), ("project", &p)]) }
                     on:click=move |_| navigate("code", Where::Replace, &[("thread", ""), ("machine", &m2), ("project", &p2)])><Icon name="plus" size=13/></button>
             </div>
             <Show when=move || open.get() || force>
@@ -748,7 +751,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                         // A press and release on the same row, without dragging, opens it.
                         if let Some((id, x, y)) = press.get_value() {
                             press.set_value(None);
-                            if e.button() == 0 && hit_thread(&e).as_deref() == Some(id.as_str()) && (e.client_x() - x).abs() + (e.client_y() - y).abs() < 6 {
+                            if e.button() == 0 && !agentum_ui::dnd::dragging().get_untracked() && hit_thread(&e).as_deref() == Some(id.as_str()) && (e.client_x() - x).abs() + (e.client_y() - y).abs() < 6 {
                                 open_thread(&e, &id)
                             }
                         }
