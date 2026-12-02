@@ -416,6 +416,22 @@ async fn agentd_against_a_fake_hub() {
     assert!(evs.iter().any(|e| matches!(&e.kind, EventKind::Session { session_id, .. } if session_id == "fake-session-1")));
     let log = std::fs::read_to_string(home.join("claude.log")).unwrap();
     assert!(log.lines().filter(|l| l.starts_with("start")).last().unwrap().contains("resume=fake-session-1"), "resumed with --resume: {log}");
+    last = evs.last().unwrap().seq;
+    c.ack(last);
+
+    // /clear: the session ends and is forgotten; the next message starts a fresh one.
+    c.ok(Req::Send { thread: THREAD.into(), input: input("/clear"), mode: SendMode::Queue }).await;
+    let evs = c.events_until(|e| matches!(e.kind, EventKind::Notice { .. })).await;
+    assert_contiguous(&evs, last + 1);
+    assert!(evs.iter().any(|e| matches!(&e.kind, EventKind::Session { session_id, .. } if session_id.is_empty())), "{:?}", kinds(&evs));
+    assert!(!evs.iter().any(|e| matches!(e.kind, EventKind::TurnStarted { .. })), "/clear is no turn: {:?}", kinds(&evs));
+    last = evs.last().unwrap().seq;
+    c.ack(last);
+    c.ok(Req::Send { thread: THREAD.into(), input: input("fresh start"), mode: SendMode::Queue }).await;
+    let evs = c.events_until(|e| matches!(e.kind, EventKind::State { state: ThreadState::Idle })).await;
+    assert_contiguous(&evs, last + 1);
+    let log = std::fs::read_to_string(home.join("claude.log")).unwrap();
+    assert!(log.lines().filter(|l| l.starts_with("start")).last().unwrap().contains("resume=none"), "started fresh: {log}");
     c.ack(evs.last().unwrap().seq);
 
     // Sleep ends the process; the next send resumes it.
