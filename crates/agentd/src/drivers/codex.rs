@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 #[derive(Debug, PartialEq)]
 pub enum Act {
     Ev(EventKind),
+    QuotaBlocked,
     Write(Value),
 }
 
@@ -118,6 +119,9 @@ impl Translator {
                     "interrupted" => StopReason::Interrupted,
                     _ => StopReason::Error,
                 };
+                if stop == StopReason::Error && t["error"]["codexErrorInfo"] == "usageLimitExceeded" {
+                    out.push(Act::QuotaBlocked);
+                }
                 if stop == StopReason::Error && !self.error_this_turn {
                     let msg = t.get("error").map(|e| s(e, "message")).filter(|m| !m.is_empty()).unwrap_or_else(|| "The turn failed".into());
                     out.push(ev(EventKind::Error { message: msg, fatal: false }));
@@ -138,6 +142,9 @@ impl Translator {
                     out.push(ev(EventKind::Notice { text: format!("Retrying: {msg}") }));
                 } else {
                     self.error_this_turn = true;
+                    if p["error"]["codexErrorInfo"] == "usageLimitExceeded" {
+                        out.push(Act::QuotaBlocked);
+                    }
                     out.push(ev(EventKind::Error { message: msg, fatal: false }));
                 }
             }
@@ -506,6 +513,9 @@ fn emit(acts: Vec<Act>, out: &Tx, writer: &tokio::sync::mpsc::UnboundedSender<St
             Act::Ev(e) => {
                 let _ = out.send(DriverOut::Event(e));
             }
+            Act::QuotaBlocked => {
+                let _ = out.send(DriverOut::QuotaBlocked);
+            }
             Act::Write(v) => {
                 let _ = writer.send(v.to_string());
             }
@@ -786,9 +796,9 @@ impl Session for Live {
 mod tests {
     use super::*;
 
-    fn run(t: &mut Translator, fixture: &str) -> (Vec<EventKind>, Vec<Value>) {
+    fn run(t: &mut Translator, fixture: &str) -> (Vec<EventKind>, bool) {
         let mut evs = Vec::new();
-        let mut writes = Vec::new();
+        let mut quota_blocked = false;
         for l in fixture.lines().filter(|l| !l.trim().is_empty()) {
             let v: Value = serde_json::from_str(l).unwrap();
             let method = v.get("method").and_then(|m| m.as_str());
@@ -800,18 +810,20 @@ mod tests {
             for a in acts {
                 match a {
                     Act::Ev(e) => evs.push(e),
-                    Act::Write(w) => writes.push(w),
+                    Act::QuotaBlocked => quota_blocked = true,
+                    Act::Write(_) => {}
                 }
             }
         }
-        (evs, writes)
+        (evs, quota_blocked)
     }
 
     #[test]
     fn real_usage_limit_failure() {
         // Recorded on this machine: the account was over its weekly limit.
         let mut t = Translator::new("/tmp/agentd-rec/proj", 0);
-        let (evs, _) = run(&mut t, include_str!("../../tests/fixtures/codex_limit.jsonl"));
+        let (evs, quota_blocked) = run(&mut t, include_str!("../../tests/fixtures/codex_limit.jsonl"));
+        assert!(quota_blocked);
         let limits = evs.iter().find_map(|e| if let EventKind::RateLimits { limits, .. } = e { Some(limits.clone()) } else { None }).unwrap();
         assert_eq!(limits[0].window, "5h");
         assert_eq!(limits[1].window, "weekly");
@@ -829,7 +841,8 @@ mod tests {
         // recorded while the account was rate limited.
         let mut t = Translator::new("/r", 3);
         t.turn_started();
-        let (evs, _) = run(&mut t, include_str!("../../tests/fixtures/codex_turn.jsonl"));
+        let (evs, quota_blocked) = run(&mut t, include_str!("../../tests/fixtures/codex_turn.jsonl"));
+        assert!(!quota_blocked);
         let (first, evs) = evs.split_first().unwrap();
         assert_eq!(*first, EventKind::TurnStarted { turn: 0 });
         let kinds: Vec<&str> = evs
