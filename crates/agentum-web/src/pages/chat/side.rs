@@ -118,38 +118,13 @@ pub fn meta(s: &Session) -> String {
     if s.count == 1 { "1 message".into() } else { format!("{} messages", s.count) }
 }
 
-thread_local! {
-    /// The sidebar's chat list is open (remembered on this device; folded until you open it).
-    static CHATS_OPEN: RwSignal<bool> = agentum_ui::global(agentum_ui::store::flag("agentum.chats.open"));
-}
-fn chats_open() -> RwSignal<bool> {
-    CHATS_OPEN.with(|o| *o)
-}
-
-/// On the Secretary's card: how many chats there are, and the arrow that shows them under it.
-#[component]
-pub fn ChatsToggle() -> impl IntoView {
-    let all = sessions();
-    let open = chats_open();
-    let n = move || all.with(|v| v.as_ref().map(|v| v.iter().filter(|s| !s.archived).count()).unwrap_or(0));
-    view! {
-        <button type="button" class="side-bot-chats" aria-expanded=move || open.get().to_string()
-            title=move || if open.get() { "Hide your chats".to_string() } else { format!("Your {} chats", n()) }
-            on:click=move |_| { let v = !open.get_untracked(); open.set(v); agentum_ui::store::set("agentum.chats.open", if v { "1" } else { "" }) }>
-            <span class="side-bot-n">{n}</span>
-            <Icon name="chevron" size=12 class=Signal::derive(move || if open.get() { "dk-chev open".to_string() } else { "dk-chev".to_string() })/>
-        </button>
-    }
-}
-
-/// The Personal side's list of chats with the Secretary, under its card (opened from the card).
+/// The Chat tab's list of chats with the Secretary, under its card.
 #[component]
 pub fn PersonalChats() -> impl IntoView {
     let all = sessions();
     follow_changes();
     let on = use_param("chat");
     let find = RwSignal::new(String::new());
-    let open = chats_open();
     let delete_all = move || spawn_local(async move {
         let n = all.with_untracked(|v| v.as_ref().map(|v| v.len()).unwrap_or(0));
         if n == 0 || !confirm(format!("Delete all {n} chats?"), "Every chat with the Secretary and its messages. This can't be undone.", "Delete all", true).await {
@@ -171,7 +146,6 @@ pub fn PersonalChats() -> impl IntoView {
         all.get().unwrap_or_default().into_iter().filter(|s| !s.archived && (q.is_empty() || s.title().to_lowercase().contains(&q))).take(40).collect::<Vec<_>>()
     };
     view! {
-        <Show when=move || open.get()>
         <div class="side-bot-tools">
             <input class="dock-find" placeholder="Find a chat" aria-label="Find a chat" prop:value=find
                 on:input=move |e| find.set(event_target_value(&e)) on:keydown=move |e| if e.key() == "Escape" { find.set(String::new()) }/>
@@ -205,6 +179,5 @@ pub fn PersonalChats() -> impl IntoView {
                 }).collect_view().into_any()
             }}
         </div>
-        </Show>
     }
 }
