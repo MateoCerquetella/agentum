@@ -10,9 +10,10 @@
 //   AGENTUM_WA_TOKEN  shared with the hub (same variable in the hub's env file)
 //   AGENTUM_WA_DIR    where the link's keys live (default ./data; keep it private)
 //   AGENTUM_WA_PORT   this service's control port on 127.0.0.1 (default 7011): /status, /pair, /logout,
-//                     /send, /send_media, /react, /edit, /delete, /read, /avatar, /media
+//                     /send, /send_media, /react, /edit, /delete, /read, /avatar, /media, /check
 //   AGENTUM_WA_HISTORY_DAYS  how far back the first link imports (default 30)
 import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
 import { mkdir, rm, access } from 'node:fs/promises';
 import { join } from 'node:path';
 import P from 'pino';
@@ -503,8 +504,11 @@ const actions = {
 		if (buf.length > 30 * 1024 * 1024) throw new Error('That file is over 30 MB.');
 		const caption = String(b.caption ?? '').slice(0, 4000) || undefined;
 		const mimetype = String(b.mime || 'application/octet-stream');
+		// A voice note (recorded on the page) goes as WhatsApp's own: Ogg/Opus, "ptt".
+		const voice = b.kind === 'voice' ? await toVoice(buf, mimetype) : null;
 		const content =
-			b.kind === 'image' ? { image: buf, caption, mimetype }
+			voice ? { audio: voice, mimetype: 'audio/ogg; codecs=opus', ptt: true, ...(b.seconds ? { seconds: Math.round(b.seconds) } : {}) }
+			: b.kind === 'image' ? { image: buf, caption, mimetype }
 			: b.kind === 'video' ? { video: buf, caption, mimetype }
 			: b.kind === 'audio' ? { audio: buf, mimetype }
 			: { document: buf, mimetype, fileName: String(b.name || 'file'), caption };
@@ -514,6 +518,13 @@ const actions = {
 		// Ours too can be opened again later.
 		if (r?.key?.id) media().save(b.chat, r.key.id, Math.floor(Date.now() / 1000), r);
 		return { id: r?.key?.id ?? null, ts: Math.floor(Date.now() / 1000) };
+	},
+	/** {phone} → {jid} for a number on WhatsApp, or {none: true} */
+	async check(b) {
+		const digits = String(b.phone ?? '').replace(/\D/g, '');
+		if (digits.length < 6 || digits.length > 16) throw new Error('a phone number with its country code, please');
+		const [r] = (await sock.onWhatsApp(digits)) ?? [];
+		return r?.exists ? { jid: r.jid } : { none: true };
 	},
 	/** {chat, id} → {mime, name, b64}: the file of a photo, video, document, sticker or voice note */
 	async media(b) {
@@ -576,6 +587,22 @@ const actions = {
 		return v;
 	}
 };
+
+/** A recording as WhatsApp's voice notes are: Ogg/Opus, mono (ffmpeg; Ogg/Opus already goes as it is). */
+function toVoice(buf, mime) {
+	if (/ogg/i.test(mime) && /opus/i.test(mime)) return Promise.resolve(buf);
+	return new Promise((ok, no) => {
+		const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-vn', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', '32k', '-f', 'ogg', 'pipe:1']);
+		const out = [];
+		let err = '';
+		ff.stdout.on('data', (d) => out.push(d));
+		ff.stderr.on('data', (d) => (err += d));
+		ff.on('error', (e) => no(new Error(`ffmpeg: ${e.message}`)));
+		ff.on('close', (code) => (code === 0 && out.length ? ok(Buffer.concat(out)) : no(new Error(`ffmpeg couldn't convert the recording: ${err.trim().slice(0, 200)}`))));
+		ff.stdin.on('error', () => {});
+		ff.stdin.end(buf);
+	});
+}
 
 async function bodyOf(req) {
 	let raw = '';

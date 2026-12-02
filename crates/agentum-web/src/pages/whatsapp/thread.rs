@@ -463,6 +463,16 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
     let emoji_open = RwSignal::new(false);
     let drafting = RwSignal::new(false);
     let file_pick = NodeRef::<leptos::html::Input>::new();
+    // Showing the messages around a search result (not the latest): live updates wait behind
+    // "To the latest".
+    let windowed = RwSignal::new(false);
+    let searching = RwSignal::new(false);
+    let sq = RwSignal::new(String::new());
+    let hits = RwSignal::new(None::<Vec<Value>>);
+    // A voice note being recorded: when it started (ms), and the recorder.
+    let recording = RwSignal::new(None::<f64>);
+    let rec_secs = RwSignal::new(0i64);
+    let rec = StoredValue::new_local(None::<crate::pages::chat::voice::Recording>);
     let cx = Ctx {
         chat,
         msgs,
@@ -501,6 +511,11 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                 return;
             };
             let fresh = v["messages"].as_array().cloned().unwrap_or_default();
+            // Reading around a search result: keep that window; the button shows there's more.
+            if !first && windowed.try_get_untracked() == Some(true) {
+                let _ = below.try_update(|b| *b = (*b).max(1));
+                return;
+            }
             let stick = at_bottom.try_get_untracked().unwrap_or(true);
             let mut added = 0;
             if msgs.try_update(|m| added = merge(m, fresh)).is_none() {
@@ -582,6 +597,123 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
         if el.scroll_top() < 160 {
             load_older();
         }
+    };
+
+    // Back to the latest messages (from a search result's window, or scrolled up).
+    let go_latest = move || {
+        if !windowed.get_untracked() {
+            to_bottom();
+            return;
+        }
+        let c = chat.get_value();
+        spawn_local(async move {
+            if let Ok(v) = api_get::<Value>(&format!("/whatsapp/messages?chat={}&limit=60", enc(&c))).await {
+                let _ = msgs.try_set(v["messages"].as_array().cloned().unwrap_or_default());
+                let _ = more.try_set(v["more"] == true);
+                let _ = windowed.try_set(false);
+                request_animation_frame(to_bottom);
+            }
+        });
+    };
+    // Search in this chat: results as you type; one opens the messages around it.
+    let search_now = move || {
+        let (c, q) = (chat.get_value(), sq.get_untracked());
+        if q.trim().chars().count() < 2 {
+            hits.set(None);
+            return;
+        }
+        spawn_local(async move {
+            if let Ok(v) = api_get::<Vec<Value>>(&format!("/whatsapp/search?chat={}&q={}", enc(&c), enc(&q))).await {
+                // Only if it's still what's typed.
+                if sq.try_get_untracked().as_deref() == Some(q.as_str()) {
+                    let _ = hits.try_set(Some(v));
+                }
+            }
+        });
+    };
+    let open_hit = move |id: String, ts: i64| {
+        let c = chat.get_value();
+        searching.set(false);
+        spawn_local(async move {
+            match api_get::<Value>(&format!("/whatsapp/messages?chat={}&around={ts}", enc(&c))).await {
+                Ok(v) => {
+                    let _ = first_unread.try_set(None);
+                    let _ = msgs.try_set(v["messages"].as_array().cloned().unwrap_or_default());
+                    let _ = more.try_set(v["more"] == true);
+                    let _ = windowed.try_set(v["newer"] == true);
+                    request_animation_frame(move || cx.jump(id));
+                }
+                Err(e) => toast_bad(e.message),
+            }
+        });
+    };
+    // Voice notes: record, then send (as WhatsApp's own) or throw away.
+    let rec_start = move || {
+        spawn_local(async move {
+            match crate::pages::chat::voice::record().await {
+                Ok(r) => {
+                    rec.set_value(Some(r));
+                    let _ = rec_secs.try_set(0);
+                    let _ = recording.try_set(Some(now_ms() as f64));
+                }
+                Err(e) => toast_bad(e),
+            }
+        });
+    };
+    if let Ok(h) = set_interval_with_handle(
+        move || {
+            if let Some(Some(t0)) = recording.try_get_untracked() {
+                let _ = rec_secs.try_set(((now_ms() as f64 - t0) / 1000.0) as i64);
+            }
+        },
+        std::time::Duration::from_millis(500),
+    ) {
+        on_cleanup(move || {
+            h.clear();
+            // Leaving the chat while recording: the mic goes off, nothing is sent.
+            if let Some(Some(r)) = rec.try_update_value(Option::take) {
+                r.cancel();
+            }
+        });
+    }
+    let rec_cancel = move || {
+        if let Some(r) = rec.try_update_value(Option::take).flatten() {
+            r.cancel();
+        }
+        recording.set(None);
+    };
+    let rec_send = move || {
+        let Some(r) = rec.try_update_value(Option::take).flatten() else { return };
+        let secs = recording.get_untracked().map(|t0| (now_ms() as f64 - t0) / 1000.0).unwrap_or(0.0);
+        recording.set(None);
+        let c = chat.get_value();
+        let q = cx.reply_to.get_untracked();
+        cx.reply_to.set(None);
+        spawn_local(async move {
+            let blob = r.stop().await;
+            if blob.size() < 800.0 || secs < 0.7 {
+                toast("Too short: hold on a little longer.");
+                return;
+            }
+            let Ok(buf) = JsFuture::from(blob.array_buffer()).await else { return toast_bad("Couldn't read the recording.") };
+            let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+            let mime = Some(blob.type_()).filter(|t| !t.is_empty()).unwrap_or_else(|| "audio/webm".into());
+            let preview = web_sys::Url::create_object_url_with_blob(&blob).ok();
+            let tmp = format!("tmp-{}", now_ms());
+            let qid = q.as_ref().and_then(|q| q["id"].as_str().map(String::from));
+            let _ = msgs.try_update(|m| {
+                m.push(json!({"id": tmp, "ts": now_ms() / 1000, "from_me": true, "kind": "audio", "text": "", "status": "pending", "media": {"mime": mime, "seconds": secs.round() as i64},
+                    "preview": preview, "quoted": q.as_ref().map(|q| q["text"].clone()), "quoted_id": qid, "reactions": []}))
+            });
+            request_animation_frame(to_bottom);
+            let ext = if mime.contains("mp4") { "m4a" } else if mime.contains("ogg") { "ogg" } else { "webm" };
+            match api_post::<Value>("/whatsapp/send_media", &json!({"chat": c, "name": format!("voice.{ext}"), "mime": mime, "b64": b64(&bytes), "voice": true, "seconds": secs, "quoted_id": qid})).await {
+                Ok(v) if v["status"] == "failed" => toast_bad(format!("Not sent: {}", v["error"].as_str().unwrap_or(""))),
+                Ok(_) => {}
+                Err(e) => toast_bad(e.message),
+            }
+            let _ = tick.try_update(|n| *n += 1);
+        });
     };
 
     // ---- the composer
@@ -834,12 +966,48 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                 </button>
                 <span class="grow"></span>
                 {move || phone().map(|p| view! { <a class="icon-btn" href=format!("https://wa.me/{p}") target="_blank" rel="noopener" title="Open in WhatsApp"><Icon name="link" size=16/></a> })}
+                <button class="icon-btn" title="Search in this chat" aria-pressed=move || searching.get().to_string()
+                    on:click=move |_| { searching.update(|s| *s = !*s); if searching.get_untracked() { request_animation_frame(|| { if let Some(i) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("wa-chat-q")) { let _ = i.dyn_into::<web_sys::HtmlElement>().map(|e| e.focus()); } }); } }>
+                    <Icon name="search" size=16/>
+                </button>
                 <button class="icon-btn" title="Info: recap and to review" aria-pressed=move || panel.get().to_string() on:click=move |_| panel.update(|p| *p = !*p)><Icon name="panel-right" size=16/></button>
                 <button class="icon-btn" title="More" on:click=menu><Icon name="more" size=16/></button>
             </header>
+            {move || searching.get().then(|| view! {
+                <div class="wa-chat-search">
+                    <label class="wa-search"><Icon name="search" size=14/>
+                        <input id="wa-chat-q" placeholder="Search this chat" prop:value=sq
+                            on:input=move |e| {
+                                sq.set(event_target_value(&e));
+                                set_timeout(search_now, std::time::Duration::from_millis(250));
+                            }
+                            on:keydown=move |e: leptos::ev::KeyboardEvent| if e.key() == "Escape" { searching.set(false) }/>
+                    </label>
+                    {move || hits.get().map(|v| {
+                        if v.is_empty() {
+                            return view! { <div class="wa-hits"><div class="small muted wa-pad">"Nothing in this chat with those words."</div></div> }.into_any();
+                        }
+                        view! {
+                            <div class="wa-hits">
+                                {v.into_iter().map(|h| {
+                                    let (id, ts) = (h["id"].as_str().unwrap_or("").to_string(), h["ts"].as_i64().unwrap_or(0));
+                                    let who = if h["from_me"] == true { "You".to_string() } else { h["who"].as_str().unwrap_or("").to_string() };
+                                    view! {
+                                        <button type="button" class="wa-hit" on:click=move |_| open_hit(id.clone(), ts)>
+                                            <span class="wa-row-top"><b class="truncate">{who}</b><small>{format!("{} {}", day_short(&ymd(ts)).0, hhmm(ts))}</small></span>
+                                            <span class="wa-hit-text">{h["text"].as_str().unwrap_or("").to_string()}</span>
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </div>
+                        }
+                        .into_any()
+                    })}
+                </div>
+            })}
             <div class="wa-thread" node_ref=cx.scroller on:scroll=on_scroll>{thread}</div>
-            {move || (!at_bottom.get()).then(|| view! {
-                <button type="button" class="wa-jump" title="To the latest" on:click=move |_| to_bottom()>
+            {move || (!at_bottom.get() || windowed.get()).then(|| view! {
+                <button type="button" class="wa-jump" title="To the latest" on:click=move |_| go_latest()>
                     <Icon name="chevron" size=18/>{move || (below.get() > 0).then(|| view! { <span>{below.get()}</span> })}
                 </button>
             })}
@@ -860,7 +1028,16 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                         <button type="button" on:click=move |_| { cx.text.update(|t| t.push_str(e)); if let Some(el) = cx.input.get_untracked() { el.set_value(&cx.text.get_untracked()); } cx.focus(); }>{e}</button>
                     }).collect_view()}</div>
                 })}
-                <div class="wa-compose-row">
+                {move || recording.get().is_some().then(|| view! {
+                    <div class="wa-compose-row wa-recording">
+                        <button type="button" class="icon-btn" title="Throw it away" on:click=move |_| rec_cancel()><Icon name="trash" size=18/></button>
+                        <span class="wa-rec-dot"></span>
+                        <span class="wa-rec-time">{move || { let s = rec_secs.get(); format!("{}:{:02}", s / 60, s % 60) }}</span>
+                        <span class="grow small muted">"Recording a voice note…"</span>
+                        <button type="button" class="wa-send" title="Send the voice note" on:click=move |_| rec_send()><Icon name="send" size=17/></button>
+                    </div>
+                })}
+                <div class="wa-compose-row" style=move || if recording.get().is_some() { "display:none" } else { "" }>
                     <button type="button" class="icon-btn" title="Emoji" aria-pressed=move || emoji_open.get().to_string() on:click=move |_| emoji_open.update(|o| *o = !*o)><Icon name="smile" size=19/></button>
                     <button type="button" class="icon-btn" title="Attach a photo, video or file (or paste or drop it)" on:click=move |_| { if let Some(i) = file_pick.get_untracked() { i.click() } }><Icon name="paperclip" size=18/></button>
                     <input node_ref=file_pick type="file" hidden on:change=move |e| {
@@ -877,9 +1054,20 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                         on:paste=move |e: leptos::ev::ClipboardEvent| {
                             if let Some(f) = e.clipboard_data().and_then(|d| d.files()).and_then(|l| l.get(0)) { e.prevent_default(); cx.pick(f) }
                         }></textarea>
-                    <button type="button" class="wa-send" title="Send (Enter)" disabled=move || cx.text.with(|t| t.trim().is_empty()) && cx.attach.with(Option::is_none) on:click=move |_| submit()>
-                        <Icon name=move || if cx.editing.with(Option::is_some) { "check" } else { "send" } size=17/>
-                    </button>
+                    {move || {
+                        // Nothing written: the mic (a voice note), as in WhatsApp.
+                        let empty = cx.text.with(|t| t.trim().is_empty()) && cx.attach.with(Option::is_none) && cx.editing.with(Option::is_none);
+                        if empty {
+                            view! { <button type="button" class="wa-send" title="Record a voice note" on:click=move |_| rec_start()><Icon name="mic" size=18/></button> }.into_any()
+                        } else {
+                            view! {
+                                <button type="button" class="wa-send" title="Send (Enter)" on:click=move |_| submit()>
+                                    <Icon name=move || if cx.editing.with(Option::is_some) { "check" } else { "send" } size=17/>
+                                </button>
+                            }
+                            .into_any()
+                        }
+                    }}
                 </div>
             </div>
         </section>
