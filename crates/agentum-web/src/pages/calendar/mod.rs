@@ -376,6 +376,7 @@ struct Sum {
 
 #[component]
 fn CalendarPage(pane: Pane) -> impl IntoView {
+    let _ = pane; // (the header strip is found by slot)
     let p_view = use_param("view");
     let p_date = use_param("date");
     // A phone shows a week as squeezed columns: it opens on the day instead (a link's ?view= still wins).
@@ -611,8 +612,8 @@ fn CalendarPage(pane: Pane) -> impl IntoView {
 
     // The pane header's tools: sync now.
     let tools = RwSignal::new_local(None::<web_sys::Element>);
+    let id = agentum_ui::nav::tools_id(agentum_ui::nav::slot());
     Effect::new(move |_| {
-        let id = if pane == Pane::Left { "pane-tools-left" } else { "pane-tools-right" };
         tools.set(web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)));
     });
 

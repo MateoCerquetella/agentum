@@ -31,7 +31,7 @@ pub fn App() -> impl IntoView {
     }
 }
 
-fn read_url() -> (String, Option<String>) {
+fn read_url() -> (String, Option<String>, Vec<String>) {
     let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();
     let seg = path.trim_start_matches('/').split('/').next().unwrap_or("").to_string();
     // A plugin's page: /p/<id>.
@@ -41,7 +41,9 @@ fn read_url() -> (String, Option<String>) {
     let left = legacy.unwrap_or_else(|| if pages::def(&seg).is_some() { seg } else { "dashboard".into() });
     // Any page on either side, the same page on both too (two threads).
     let right = q.get("side").cloned().filter(|s| pages::def(s).is_some());
-    (left, right)
+    // Slots 2 and 3 (a 2×2 grid), only with a right pane.
+    let more = if right.is_some() { (2..nav::MAX_PANES).map_while(|i| q.get(nav::page_key(i)).cloned().filter(|s| pages::def(s).is_some())).collect() } else { vec![] };
+    (left, right, more)
 }
 
 fn side_of(p: &str) -> Option<Side> {
@@ -50,10 +52,12 @@ fn side_of(p: &str) -> Option<Side> {
 
 #[component]
 fn Shell() -> impl IntoView {
-    let (l0, r0) = read_url();
+    let (l0, r0, m0) = read_url();
     let left = RwSignal::new(l0);
     let right = RwSignal::new(r0);
-    let maxed = RwSignal::new(None::<Pane>);
+    // Slots 2 and 3.
+    let more = RwSignal::new(m0);
+    let maxed = RwSignal::new(None::<u8>);
     let ratio = RwSignal::new(store::get("agentum.split").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.5));
     let collapsed = RwSignal::new(store::get("agentum.sidebar").as_deref() == Some("collapsed"));
     let hidden = RwSignal::new(store::flag("agentum.sidebar.hidden"));
@@ -67,61 +71,80 @@ fn Shell() -> impl IntoView {
     let ui_prefs = RwSignal::new(Value::Null);
     let counts = RwSignal::new(BTreeMap::<String, u64>::new());
 
-    let write = move |l: String, r: Option<String>, params: BTreeMap<String, String>, push: bool| {
-        let mut q = params;
-        if let Some(r) = &r {
-            q.insert("side".into(), r.clone());
+    // The pages on screen, slot by slot, and each one's params.
+    let pages_now = move || {
+        let mut v = vec![left.get_untracked()];
+        v.extend(right.get_untracked());
+        v.extend(more.get_untracked());
+        v
+    };
+    let count = move || 1 + right.with(|r| r.is_some() as usize) + more.with(Vec::len);
+    let several = move || count() > 1;
+    let quad = move || count() > 2 && maxed.get().is_none();
+    let params_now = move |n: usize| {
+        let now = nav::read();
+        (0..n as u8).map(|i| nav::slot_params(&now, i)).collect::<Vec<_>>()
+    };
+    // Each slot's params under its prefix ("", "r_", "s2_", "s3_"), its page under its key.
+    let write_all = move |pages: Vec<String>, params: Vec<BTreeMap<String, String>>, push: bool| {
+        let mut q = BTreeMap::new();
+        for (i, (page, ps)) in pages.iter().zip(params).enumerate().take(nav::MAX_PANES as usize) {
+            let i = i as u8;
+            if i > 0 {
+                q.insert(nav::page_key(i).to_string(), page.clone());
+            }
+            for (k, v) in ps {
+                q.insert(format!("{}{k}", nav::prefix(i)), v);
+            }
         }
-        let url = format!("/{l}{}", nav::query(&q));
+        let url = format!("/{}{}", pages[0], nav::query(&q));
         if let Some(h) = web_sys::window().and_then(|w| w.history().ok()) {
             let _ = if push { h.push_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&url)) } else { h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&url)) };
         }
-        left.set(l);
-        right.set(r);
+        left.set(pages[0].clone());
+        right.set(pages.get(1).cloned());
+        more.set(pages.iter().skip(2).take(nav::MAX_PANES as usize - 2).cloned().collect());
         maxed.set(None);
         nav::refresh();
     };
-    // Each pane keeps its own params: the left's plain, the right's "r_"-prefixed.
+    // Replace: where the page already is (the first slot showing it), else slot 0. A slot past
+    // the panes open adds one.
     let open = move |p: &str, at: Where, params: BTreeMap<String, String>| {
         mobile_open.set(false);
-        let (cl, cr) = (left.get_untracked(), right.get_untracked());
-        let now = nav::read();
-        let (lp, rp) = (nav::pane_params(&now, false), nav::pane_params(&now, true));
+        let mut pages = pages_now();
+        let mut ps = params_now(pages.len());
         let p = p.to_string();
-        let at = match at {
-            Where::Replace if cr.as_deref() == Some(p.as_str()) && cl != p => Where::Right,
-            Where::Replace => Where::Left,
-            w => w,
+        let slot = match at.slot() {
+            Some(i) => i as usize,
+            None => pages.iter().position(|x| *x == p).unwrap_or(0),
         };
-        let join = |l: BTreeMap<String, String>, r: &BTreeMap<String, String>| {
-            let mut q = l;
-            for (k, v) in r {
-                q.insert(format!("r_{k}"), v.clone());
-            }
-            q
-        };
-        match at {
-            Where::Right => write(cl, Some(p), join(lp, &params), true),
-            _ => write(p, cr, join(params, &rp), true),
+        if slot < pages.len() {
+            pages[slot] = p;
+            ps[slot] = params;
+        } else {
+            pages.push(p);
+            ps.push(params);
         }
+        write_all(pages, ps, true)
     };
     nav::set_opener(open);
 
-    // The sidebar's side follows the left page, and remembers the page it was on.
+    // The sidebar's side follows the left page.
     Effect::new(move |_| {
         let l = left.get();
         if let Some(s) = side_of(&l) {
             side.set(s);
             store::set("agentum.side", if s == Side::Work { "work" } else { "life" });
-            store::set(if s == Side::Work { "agentum.side.work" } else { "agentum.side.life" }, &l);
         }
     });
 
     agentum_ui::on_window(leptos::ev::popstate, move |_| {
         mobile_open.set(false);
-        let (l, r) = read_url();
+        let (l, r, m) = read_url();
         left.set(l);
         right.set(r);
+        more.set(m);
+        maxed.set(None);
         nav::refresh();
     });
     // Turned sideways or widened: the drawer is desktop furniture again.
@@ -265,38 +288,41 @@ fn Shell() -> impl IntoView {
         }
     });
 
-    let close = move |p: Pane| {
-        let (l, r) = (left.get_untracked(), right.get_untracked());
-        let now = nav::read();
-        match p {
-            Pane::Right => write(l, None, nav::pane_params(&now, false), true),
-            // The right pane moves left, with its params.
-            Pane::Left => write(r.unwrap_or_else(|| "dashboard".into()), None, nav::pane_params(&now, true), true),
+    // The panes after it move up a slot, with their params.
+    let close = move |slot: u8| {
+        let mut pages = pages_now();
+        let mut ps = params_now(pages.len());
+        if (slot as usize) < pages.len() {
+            pages.remove(slot as usize);
+            ps.remove(slot as usize);
         }
+        if pages.is_empty() {
+            pages.push("dashboard".into());
+            ps.push(BTreeMap::new());
+        }
+        write_all(pages, ps, true)
     };
-    // Open what was dropped on a half. What the other half already shows moves over (one
-    // thread in both panes helps nobody): the other half closes.
+    // Open what was dropped on a slot. What another pane already shows trades places with it
+    // (one thread in two panes helps nobody).
     let finish = move |o: agentum_ui::dnd::Open, at: Where| {
-        let now = nav::read();
-        let (other, other_params) = match at {
-            Where::Right => (Some(left.get_untracked()), nav::pane_params(&now, false)),
-            _ => (right.get_untracked(), nav::pane_params(&now, true)),
-        };
-        let same = |page: &str, params: &BTreeMap<String, String>| page == o.page && o.params.iter().all(|(k, v)| params.get(k).map(String::as_str).unwrap_or("") == v.as_str());
-        let moving = right.get_untracked().is_some() && other.as_deref().is_some_and(|p| same(p, &other_params));
-        match (moving, at) {
-            // Dropped on the left: it replaces the left, and the right (the same thing) closes.
-            (true, Where::Left) => write(o.page, None, o.params, true),
-            // Dropped on the right what the left shows: the panes swap.
-            (true, _) => {
-                let (l, r) = (left.get_untracked(), right.get_untracked().unwrap_or_default());
-                let mut q = nav::pane_params(&now, true);
-                for (k, v) in nav::pane_params(&now, false) {
-                    q.insert(format!("r_{k}"), v);
-                }
-                write(r, Some(l), q, true)
+        let mut pages = pages_now();
+        let mut ps = params_now(pages.len());
+        let target = at.slot().unwrap_or(0) as usize;
+        let same = |i: usize| pages[i] == o.page && o.params.iter().all(|(k, v)| ps[i].get(k).map(String::as_str).unwrap_or("") == v.as_str());
+        match (0..pages.len()).find(|&j| j != target && same(j)) {
+            Some(j) if target < pages.len() => {
+                pages.swap(target, j);
+                ps.swap(target, j);
+                write_all(pages, ps, true)
             }
-            _ => open(&o.page, at, o.params),
+            // Onto a new slot: it moves there.
+            Some(j) => {
+                let (pg, pr) = (pages.remove(j), ps.remove(j));
+                pages.push(pg);
+                ps.push(pr);
+                write_all(pages, ps, true)
+            }
+            None => open(&o.page, at, o.params),
         }
     };
     let drop_on = move |e: leptos::ev::DragEvent, at: Where| {
@@ -308,7 +334,19 @@ fn Shell() -> impl IntoView {
         }
     };
     let narrow = || web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
-    let drop_over = RwSignal::new(None::<Pane>);
+    let drop_over = RwSignal::new(None::<u8>);
+    // The drop zones: two halves while one pane is open, then the 2×2 grid's four quarters (one
+    // past the panes open adds a pane); one zone in a narrow window.
+    let zones = move || -> Vec<(u8, &'static str)> {
+        let n = count() as u8;
+        if narrow() {
+            vec![(0, "Open here")]
+        } else if n < 2 {
+            vec![(0, "Open on the left"), (1, "Open on the right")]
+        } else {
+            (0..nav::MAX_PANES).map(|i| (i, if i < n { "Open here" } else { "New pane here" })).collect()
+        }
+    };
     let stop_drag = move || {
         if agentum_ui::dnd::dragging().get_untracked() {
             agentum_ui::dnd::end();
@@ -325,7 +363,13 @@ fn Shell() -> impl IntoView {
             let b = m.get_bounding_client_rect();
             let (x, y) = (e.client_x() as f64, e.client_y() as f64);
             if x > b.left() && x < b.right() && y > b.top() && y < b.bottom() {
-                finish(o, if narrow() || x < b.left() + b.width() / 2.0 { Where::Left } else { Where::Right });
+                let (col, row) = ((x >= b.left() + b.width() / 2.0) as u8, (y >= b.top() + b.height() / 2.0) as u8);
+                let slot = match zones().len() {
+                    1 => 0,
+                    2 => col,
+                    _ => row * 2 + col,
+                };
+                finish(o, Where::At(slot));
             }
         }
         stop_drag()
@@ -347,16 +391,22 @@ fn Shell() -> impl IntoView {
     });
     // "This pane" for handlers without a component context: the one last touched.
     let touch = move |e: &web_sys::Event| {
-        let right = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()).and_then(|el| el.closest(".pane").ok().flatten()).and_then(|p| p.get_attribute("data-side")).is_some_and(|s| s == "right");
-        nav::set_active_pane(right);
+        let slot = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()).and_then(|el| el.closest(".pane").ok().flatten()).and_then(|p| p.get_attribute("data-slot")).and_then(|s| s.parse::<u8>().ok());
+        nav::set_active_pane(slot.unwrap_or(0));
     };
     agentum_ui::on_window(leptos::ev::pointerdown, move |e| touch(&e));
     agentum_ui::on_window(leptos::ev::focusin, move |e| touch(&e));
 
-    let pane = move |p: Pane| {
-        let id = Memo::new(move |_| if p == Pane::Left { left.get() } else { right.get().unwrap_or_default() });
+    let pane = move |slot: u8| {
+        // Pages know their column: what "beside" means (slots 1 and 3 are the right one).
+        let p = if slot % 2 == 1 { Pane::Right } else { Pane::Left };
+        let id = Memo::new(move |_| match slot {
+            0 => left.get(),
+            1 => right.get().unwrap_or_default(),
+            i => more.with(|m| m.get(i as usize - 2).cloned().unwrap_or_default()),
+        });
         let def = move || pages::def(&id.get());
-        let ctx = nav::PaneCtx::new(p == Pane::Right);
+        let ctx = nav::PaneCtx::new(slot);
         // A new page in this pane starts with a clean header.
         Effect::new(move |prev: Option<String>| {
             let now = id.get();
@@ -369,8 +419,15 @@ fn Shell() -> impl IntoView {
         provide_context(ctx);
         let body = move || def().map(|d| d.render(p)).unwrap_or_else(|| pages::todo("This page"));
         view! {
-            <section class="pane" data-side=if p == Pane::Left { "left" } else { "right" }
-                style=move || if right.get().is_some() && maxed.get().is_none() { format!("flex:{}", if p == Pane::Left { ratio.get() } else { 1.0 - ratio.get() }) } else { String::new() }>
+            <section class="pane" data-side=if p == Pane::Left { "left" } else { "right" } data-slot=slot.to_string()
+                style=move || {
+                    // Two panes: side by side at the splitter's ratio. Three: the third spans the
+                    // bottom row.
+                    if maxed.get().is_some() { String::new() }
+                    else if count() == 2 { format!("flex:{}", if slot == 0 { ratio.get() } else { 1.0 - ratio.get() }) }
+                    else if count() == 3 && slot == 2 { "grid-column:1 / -1".into() }
+                    else { String::new() }
+                }>
                 <header class="pane-head"
                     on:pointerdown=move |e: web_sys::PointerEvent| {
                         if !e.is_primary() || e.button() != 0 {
@@ -405,7 +462,7 @@ fn Shell() -> impl IntoView {
                     on:pointercancel=move |_| head_start.set_value(None)
                     on:lostpointercapture=move |_| head_start.set_value(None)>
                     <button class="icon-btn mobile-bar" aria-label="Menu" on:click=move |_| { collapsed.set(false); mobile_open.set(true); }><Icon name="menu"/></button>
-                    {(p == Pane::Left).then(|| view! {
+                    {(slot == 0).then(|| view! {
                         <Show when=move || hidden.get()>
                             <button class="icon-btn side-toggle" title="Show the sidebar (⌘B)"
                                 on:click=move |_| { hidden.set(false); store::set("agentum.sidebar.hidden", "") }>
@@ -415,7 +472,7 @@ fn Shell() -> impl IntoView {
                     <span class="title truncate">{move || ctx.title.get().filter(|t| !t.is_empty()).unwrap_or_else(|| def().map(|d| d.title).unwrap_or("").to_string())}</span>
                     {move || ctx.sub.get().map(|s| view! { <span class="pane-sub truncate">{s}</span> })}
                     <span class="grow"/>
-                    <div id=if p == Pane::Left { "pane-tools-left" } else { "pane-tools-right" } class="row"/>
+                    <div id=nav::tools_id(slot) class="row"/>
                     <crate::launcher::Launcher ctx=ctx/>
                     {move || ctx.actions.get().into_iter().map(|a| {
                         let run = a.run;
@@ -429,19 +486,19 @@ fn Shell() -> impl IntoView {
                     <Show when=move || !ctx.menu.with(|m| m.is_empty())>
                         <agentum_ui::picker::Menu items=Signal::derive(move || {
                             let mut m = ctx.menu.get();
-                            if right.get_untracked().is_some() {
-                                m.push(PaneAction::new(if maxed.get_untracked().is_some() { "minimize" } else { "maximize" }, if maxed.get_untracked().is_some() { "Restore" } else { "Maximize" }, move || maxed.update(|x| *x = if x.is_some() { None } else { Some(p) })));
+                            if count() > 1 {
+                                m.push(PaneAction::new(if maxed.get_untracked().is_some() { "minimize" } else { "maximize" }, if maxed.get_untracked().is_some() { "Restore" } else { "Maximize" }, move || maxed.update(|x| *x = if x.is_some() { None } else { Some(slot) })));
                             }
                             m
                         }) title="More"/>
                     </Show>
-                    <Show when=move || ctx.menu.with(|m| m.is_empty()) && right.get().is_some()>
+                    <Show when=move || ctx.menu.with(|m| m.is_empty()) && several()>
                         <button class="icon-btn" title=move || if maxed.get().is_some() { "Restore" } else { "Maximize" }
-                            on:click=move |_| maxed.update(|m| *m = if m.is_some() { None } else { Some(p) })>
+                            on:click=move |_| maxed.update(|m| *m = if m.is_some() { None } else { Some(slot) })>
                             <Icon name=Signal::derive(move || if maxed.get().is_some() { "minimize".to_string() } else { "maximize".to_string() })/></button>
                     </Show>
-                    <Show when=move || right.get().is_some() || id.get() != "dashboard">
-                        <button class="icon-btn" title="Close" on:click=move |_| close(p)><Icon name="x"/></button>
+                    <Show when=move || several() || id.get() != "dashboard">
+                        <button class="icon-btn" title="Close" on:click=move |_| close(slot)><Icon name="x"/></button>
                     </Show>
                 </header>
                 <div class="pane-body">{body}</div>
@@ -517,16 +574,13 @@ fn Shell() -> impl IntoView {
                     </button>
                 </div>
                 <crate::side::SideSwitch side=side collapsed=collapsed on_set=Callback::new(move |s: Side| {
+                    // Only the sidebar switches: what's open stays (open or drag a page from it).
                     side.set(s);
-                    let key = if s == Side::Work { "agentum.side.work" } else { "agentum.side.life" };
-                    if side_of(&left.get_untracked()) != Some(s) {
-                        let last = store::get(key).filter(|p| side_of(p) == Some(s)).unwrap_or_else(|| if s == Side::Work { "code".into() } else { "dashboard".into() });
-                        open(&last, Where::Replace, BTreeMap::new());
-                    }
+                    store::set("agentum.side", if s == Side::Work { "work" } else { "life" });
                 })/>
                 {move || match side.get() {
                     Side::Life => view! { <crate::side::Personal left=left right=right collapsed=collapsed hidden=hidden counts=counts prefs=ui_prefs/> }.into_any(),
-                    Side::Work => view! { <crate::dockside::Dockside collapsed=collapsed mail_open=Signal::derive(move || !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail")))/> }.into_any(),
+                    Side::Work => view! { <crate::dockside::Dockside collapsed=collapsed mail_open=Signal::derive(move || !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail") || more.with(|m| m.iter().any(|p| p == "mail"))))/> }.into_any(),
                     // (Dockside off: the same component draws a plain list.)
                 }}
                 <div class="grow"/>
@@ -535,23 +589,27 @@ fn Shell() -> impl IntoView {
             <Show when=move || palette.get()>
                 <crate::palette::Palette on_close=Callback::new(move |_| palette.set(false))/>
             </Show>
-            <main class="main" node_ref=main_ref
+            <main node_ref=main_ref
+                class=move || if quad() { "main quad" } else { "main" }
+                style=move || if quad() { format!("grid-template-columns:{}fr {}fr", ratio.get(), 1.0 - ratio.get()) } else { String::new() }
                 on:dragenter=move |e| {
                     let ours = e.data_transfer().map(|dt| { let t = dt.types(); (0..t.length()).any(|i| t.get(i).as_string().as_deref() == Some(agentum_ui::dnd::MIME)) }).unwrap_or(false);
                     if ours { agentum_ui::dnd::dragging().set(true) }
                 }>
-                <Show when=move || maxed.get().is_none_or(|m| m == Pane::Left)>{pane(Pane::Left)}</Show>
-                <Show when=move || right.get().is_some() && maxed.get().is_none()>
+                <Show when=move || maxed.get().is_none_or(|m| m == 0)>{pane(0)}</Show>
+                <Show when=move || count() == 2 && maxed.get().is_none()>
                     <div class="splitter" on:pointerdown=start_resize on:dblclick=move |_| { ratio.set(0.5); store::remove("agentum.split") }/>
                 </Show>
-                <Show when=move || right.get().is_some() && maxed.get().is_none_or(|m| m == Pane::Right)>{pane(Pane::Right)}</Show>
+                {(1..nav::MAX_PANES).map(|i| view! {
+                    <Show when=move || (i as usize) < count() && maxed.get().is_none_or(|m| m == i)>{pane(i)}</Show>
+                }).collect_view()}
                 <Show when=move || agentum_ui::dnd::dragging().get()>
-                    <div class="drop-zones active">
-                        {move || if narrow() { vec![(Pane::Left, Where::Left, "Open here")] } else { vec![(Pane::Left, Where::Left, "Open on the left"), (Pane::Right, Where::Right, "Open on the right")] }.into_iter().map(|(p, at, label)| view! {
-                            <div class=move || if drop_over.get() == Some(p) { "over" } else { "" }
-                                on:dragover=move |e: web_sys::DragEvent| { e.prevent_default(); if let Some(dt) = e.data_transfer() { dt.set_drop_effect("copy") } drop_over.set(Some(p)) }
+                    <div class=move || if zones().len() == 4 { "drop-zones active quad" } else { "drop-zones active" }>
+                        {move || zones().into_iter().map(|(i, label)| view! {
+                            <div class=move || if drop_over.get() == Some(i) { "over" } else { "" }
+                                on:dragover=move |e: web_sys::DragEvent| { e.prevent_default(); if let Some(dt) = e.data_transfer() { dt.set_drop_effect("copy") } drop_over.set(Some(i)) }
                                 on:dragleave=move |_| drop_over.set(None)
-                                on:drop=move |e| { drop_over.set(None); drop_on(e, at) }>{label}</div>
+                                on:drop=move |e| { drop_over.set(None); drop_on(e, Where::At(i)) }>{label}</div>
                         }).collect_view()}
                     </div>
                 </Show>

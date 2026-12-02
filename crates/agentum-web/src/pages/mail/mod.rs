@@ -785,8 +785,8 @@ fn Mail(side: Pane) -> impl IntoView {
 
     // The New / sync / bell / keys buttons go in the pane's header.
     let tools_el = RwSignal::new(None::<SendWrapper<web_sys::Element>>);
+    let id = agentum_ui::nav::tools_id(agentum_ui::nav::slot());
     Effect::new(move |_| {
-        let id = if side == Pane::Left { "pane-tools-left" } else { "pane-tools-right" };
         tools_el.set(web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)).map(SendWrapper::new));
     });
     let bell_title = move || {

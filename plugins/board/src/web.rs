@@ -170,11 +170,11 @@ fn Board() -> impl IntoView {
     }
 
     // A thread opens in the other pane, so the board stays.
-    let right = here() == Where::Right;
-    let other = if right { Where::Left } else { Where::Right };
+    let slot = agentum_ui::nav::slot();
+    let other = if slot % 2 == 1 { Where::Left } else { Where::Right };
     let open = move |id: &str| navigate("code", other, &[("thread", id)]);
     let filter = use_param("project");
-    let set_filter = move |v: String| agentum_ui::nav::set_param_in(right, "project", Some(v.as_str()).filter(|v| !v.is_empty()));
+    let set_filter = move |v: String| agentum_ui::nav::set_param_at(slot, "project", Some(v.as_str()).filter(|v| !v.is_empty()));
 
     let hosts = Memo::new(move |_| {
         let mut v: Vec<Host> = ov.with(|o| {

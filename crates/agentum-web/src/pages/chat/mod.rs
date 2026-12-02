@@ -520,6 +520,7 @@ pub fn page(pane: Pane) -> AnyView {
 
 #[component]
 fn Secretary(pane: Pane) -> impl IntoView {
+    let _ = pane; // (the header strip is found by slot)
     let p_chat = use_param("chat");
     let p_action = use_param("action");
     let p_q = use_param("q");
@@ -665,8 +666,8 @@ fn Secretary(pane: Pane) -> impl IntoView {
 
     // The pane's header: new chat, the list of chats, the Secretary's panel.
     let tools_el = RwSignal::new_local(None::<web_sys::Element>);
+    let id = agentum_ui::nav::tools_id(agentum_ui::nav::slot());
     Effect::new(move |_| {
-        let id = if pane == Pane::Left { "pane-tools-left" } else { "pane-tools-right" };
         tools_el.set(web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)));
     });
     let tools = move || {
