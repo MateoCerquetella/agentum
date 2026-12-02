@@ -656,6 +656,87 @@ async fn send_media_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<
     Ok(Json(out))
 }
 
+// ---- one chat per person
+
+/// One person's two chats become one: what was kept under their LID (`from`) moves to their
+/// number's chat (`to`): messages, what was found to review, voice notes waiting, missed calls;
+/// the chat keeps the earliest unread point, pins, marks and a name. If there was no number chat,
+/// the LID chat just takes the number's id.
+pub fn merge_chat(c: &rusqlite::Connection, from: &str, to: &str) -> rusqlite::Result<()> {
+    let tx = c.unchecked_transaction()?;
+    for t in ["wa_messages", "wa_audio"] {
+        tx.execute(&format!("UPDATE OR IGNORE {t} SET chat=?2 WHERE chat=?1"), params![from, to])?;
+        tx.execute(&format!("DELETE FROM {t} WHERE chat=?1"), [from])?;
+    }
+    tx.execute("UPDATE wa_items SET chat=?2 WHERE chat=?1", params![from, to])?;
+    tx.execute("UPDATE wa_calls SET chat=?2 WHERE chat=?1", params![from, to])?;
+    tx.execute("DELETE FROM wa_avatars WHERE chat=?1", [from])?;
+    let phone = to.split('@').next().unwrap_or("").to_string();
+    let has_to: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM wa_chats WHERE id=?1)", [to], |r| r.get(0))?;
+    if has_to {
+        tx.execute(
+            "UPDATE wa_chats SET name=coalesce(wa_chats.name, f.name), read_ts=max(wa_chats.read_ts, f.read_ts), pinned=max(wa_chats.pinned, f.pinned),
+               unread_mark=max(wa_chats.unread_mark, f.unread_mark), done_ts=max(wa_chats.done_ts, f.done_ts), is_business=max(wa_chats.is_business, f.is_business),
+               archived=CASE WHEN f.last_ts>wa_chats.last_ts THEN f.archived ELSE wa_chats.archived END,
+               mute_end=CASE WHEN f.last_ts>wa_chats.last_ts THEN f.mute_end ELSE wa_chats.mute_end END
+             FROM (SELECT * FROM wa_chats WHERE id=?1) AS f WHERE wa_chats.id=?2",
+            params![from, to],
+        )?;
+        tx.execute("DELETE FROM wa_chats WHERE id=?1", [from])?;
+    } else {
+        tx.execute("UPDATE wa_chats SET id=?2, phone=coalesce(phone, ?3) WHERE id=?1", params![from, to, phone])?;
+    }
+    super::relast(&tx, to)?;
+    tx.commit()
+}
+
+/// Chats still kept under a LID: agentum-wa says which number each is (Baileys' own LID → number
+/// pairs) and they merge into that number's chat. Run in WhatsApp's loop (cheap when there's none).
+pub async fn merge_lids(app: &App) -> usize {
+    let lids: Vec<String> = app
+        .db
+        .call(|c| {
+            let mut st = c.prepare("SELECT id FROM wa_chats WHERE id LIKE '%@lid' LIMIT 500")?;
+            let v = st.query_map([], |r| r.get(0))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await
+        .unwrap_or_default();
+    if lids.is_empty() {
+        return 0;
+    }
+    let Ok(v) = ask(app, "resolve", json!({"lids": lids}), 20).await else { return 0 };
+    let pairs: Vec<(String, String)> = v["pairs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p["lid"].as_str()?.to_string(), p["pn"].as_str().filter(|x| x.ends_with("@s.whatsapp.net"))?.to_string())))
+        .collect();
+    let n = pairs.len();
+    if n == 0 {
+        return 0;
+    }
+    let done = app
+        .db
+        .call(move |c| {
+            let mut k = 0;
+            for (lid, pn) in &pairs {
+                match merge_chat(c, lid, pn) {
+                    Ok(()) => k += 1,
+                    Err(e) => tracing::warn!("whatsapp: merging {lid} into {pn}: {e}"),
+                }
+            }
+            Ok(k)
+        })
+        .await
+        .unwrap_or(0);
+    if done > 0 {
+        tracing::info!("whatsapp: {done} chats kept under a LID merged into their number's chat");
+        app.emit(json!({"kind": "whatsapp"}));
+    }
+    done
+}
+
 /// 2 sent, 3 delivered, 4 read, 5 played; 0 failed. A tick only goes up.
 pub fn status_of(n: i64) -> Option<&'static str> {
     match n {
@@ -735,6 +816,31 @@ mod tests {
         assert_eq!(phone_digits("+54 9 11 2233-4455").as_deref(), Some("5491122334455"));
         assert_eq!(phone_digits("(011) 15"), None);
         assert_eq!(phone_digits("1234567890123456789"), None);
+    }
+
+    #[test]
+    fn one_persons_two_chats_become_one() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        super::super::migrate(&c).unwrap();
+        c.execute_batch(
+            "INSERT INTO wa_chats(id, name, phone, is_group, last_ts, last_from_me, last_text, read_ts, pinned) VALUES
+               ('549111@s.whatsapp.net','Agus','549111',0,100,1,'viejo',100,0), ('777@lid','Agus',NULL,0,300,0,'nuevo',150,50),
+               ('888@lid','Robert',NULL,0,200,0,'solo lid',0,0);
+             INSERT INTO wa_messages(chat,id,ts,from_me,kind,text) VALUES ('549111@s.whatsapp.net','A',100,1,'text','viejo'),
+               ('777@lid','B',300,0,'text','nuevo'), ('777@lid','A',100,1,'text','viejo'), ('888@lid','C',200,0,'text','solo lid');
+             INSERT INTO wa_items(id,chat,msg_id,kind,title,created) VALUES ('i1','777@lid','B','todo','Traer pan',1);",
+        )
+        .unwrap();
+        merge_chat(&c, "777@lid", "549111@s.whatsapp.net").unwrap();
+        merge_chat(&c, "888@lid", "549222@s.whatsapp.net").unwrap();
+        let chats: Vec<(String, i64, String, i64, i64)> = c
+            .prepare("SELECT id, last_ts, last_text, read_ts, pinned FROM wa_chats ORDER BY id").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().map(Result::unwrap).collect();
+        assert_eq!(chats, [("549111@s.whatsapp.net".into(), 300, "nuevo".into(), 150, 50), ("549222@s.whatsapp.net".into(), 200, "solo lid".into(), 0, 0)]);
+        let n: i64 = c.query_row("SELECT count(*) FROM wa_messages WHERE chat='549111@s.whatsapp.net'", [], |r| r.get(0)).unwrap();
+        let item: String = c.query_row("SELECT chat FROM wa_items WHERE id='i1'", [], |r| r.get(0)).unwrap();
+        let phone: String = c.query_row("SELECT phone FROM wa_chats WHERE id='549222@s.whatsapp.net'", [], |r| r.get(0)).unwrap();
+        assert_eq!((n, item.as_str(), phone.as_str()), (2, "549111@s.whatsapp.net", "549222"));
     }
 
     #[test]

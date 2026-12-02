@@ -829,6 +829,8 @@ pub fn start(app: App) {
                 tokio::time::sleep(std::time::Duration::from_secs(600)).await;
                 continue;
             }
+            // One chat per person: what's still kept under a LID joins the number's chat.
+            chat::merge_lids(&app).await;
             transcribe_pending(&app).await;
             review::analyze_pending(&app).await;
             if n % 36 == 0 {

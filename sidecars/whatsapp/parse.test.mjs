@@ -82,3 +82,13 @@ test("a group message that also carries the sender's key is still kept", () => {
 	assert.equal(g.text, 'yy comió dago??');
 	assert.equal(parseMessage({ key: key('120363000000000000@g.us'), messageTimestamp: 1, message: { senderKeyDistributionMessage: { groupId: 'x' } } }), null);
 });
+
+test('one chat per person: a LID or a device suffix becomes the number', () => {
+	const map = new Map([['274379841757307@lid', '5491132879882@s.whatsapp.net']]);
+	assert.equal(preferPn('274379841757307@lid', undefined, map), '5491132879882@s.whatsapp.net');
+	assert.equal(preferPn('5491132879882:12@s.whatsapp.net', undefined, map), '5491132879882@s.whatsapp.net');
+	assert.equal(preferPn('99999@lid', '5491100000000:3@s.whatsapp.net', map), '5491100000000@s.whatsapp.net');
+	assert.equal(preferPn('99999@lid', undefined, map), '99999@lid');
+	const m = parseMessage({ key: { remoteJid: '274379841757307@lid', id: 'X', fromMe: false }, messageTimestamp: 1, message: { conversation: 'hola' } }, map);
+	assert.equal(m.chat, '5491132879882@s.whatsapp.net');
+});
