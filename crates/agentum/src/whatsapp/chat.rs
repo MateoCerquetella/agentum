@@ -5,7 +5,7 @@
 //! (delivered, read), arrive through the hook like everything else.
 use super::{mask_cards, pretty_name, shown, token};
 use crate::{state::App, util::*};
-use axum::{extract::{Query, State}, http::header, response::IntoResponse, routing::{get, post}, Json, Router};
+use axum::{extract::{DefaultBodyLimit, Query, State}, http::header, response::IntoResponse, routing::{get, post}, Json, Router};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
 
@@ -21,6 +21,8 @@ pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("wa_messages", "error", "TEXT"),
         ("wa_messages", "edited", "INTEGER NOT NULL DEFAULT 0"),
         ("wa_messages", "reactions", "TEXT"),
+        ("wa_messages", "thumb", "TEXT"),
+        ("wa_messages", "media", "TEXT"),
         ("wa_chats", "read_ts", "INTEGER NOT NULL DEFAULT 0"),
         ("wa_chats", "pinned", "INTEGER NOT NULL DEFAULT 0"),
         ("wa_chats", "unread_mark", "INTEGER NOT NULL DEFAULT 0"),
@@ -46,6 +48,8 @@ pub fn routes() -> Router<App> {
         .route("/api/whatsapp/unsend", post(unsend_api))
         .route("/api/whatsapp/chat_flag", post(flag_api))
         .route("/api/whatsapp/avatar", get(avatar_api))
+        .route("/api/whatsapp/media", get(media_api))
+        .route("/api/whatsapp/send_media", post(send_media_api).layer(DefaultBodyLimit::max(42 * 1024 * 1024)))
 }
 
 /// One of agentum-wa's actions (send, react, edit, delete, read, avatar), with its answer or why not.
@@ -92,12 +96,14 @@ struct MsgsQ {
 fn message_json(r: &rusqlite::Row) -> rusqlite::Result<Value> {
     let (kind, text, tr): (String, String, String) = (r.get(5)?, r.get(6)?, r.get(7)?);
     let reactions: Value = r.get::<_, Option<String>>(13)?.and_then(|x| serde_json::from_str(&x).ok()).unwrap_or(json!([]));
+    let media: Value = r.get::<_, Option<String>>(15)?.and_then(|x| serde_json::from_str(&x).ok()).unwrap_or(Value::Null);
     Ok(json!({"id": r.get::<_, String>(0)?, "ts": r.get::<_, i64>(1)?, "from_me": r.get::<_, i64>(2)? != 0, "sender": r.get::<_, Option<String>>(3)?,
         "who": r.get::<_, Option<String>>(4)?.map(|w| pretty_name(&w)), "kind": kind, "text": text, "transcript": tr.trim(),
         "quoted": r.get::<_, Option<String>>(8)?, "quoted_id": r.get::<_, Option<String>>(9)?, "status": r.get::<_, Option<String>>(10)?,
-        "error": r.get::<_, Option<String>>(11)?, "edited": r.get::<_, i64>(12)? != 0, "reactions": reactions}))
+        "error": r.get::<_, Option<String>>(11)?, "edited": r.get::<_, i64>(12)? != 0, "reactions": reactions,
+        "thumb": r.get::<_, Option<String>>(14)?, "media": media}))
 }
-const MSG_COLS: &str = "id, ts, from_me, sender, sender_name, coalesce(kind,'text'), coalesce(text,''), coalesce(transcript,''), quoted, quoted_id, status, error, edited, reactions";
+const MSG_COLS: &str = "id, ts, from_me, sender, sender_name, coalesce(kind,'text'), coalesce(text,''), coalesce(transcript,''), quoted, quoted_id, status, error, edited, reactions, thumb, media";
 
 /// A chat's messages, oldest first: the latest `limit` (60, at most 200), or those before `before`
 /// (older ones as you scroll up). `more`: there are older ones still.
@@ -383,6 +389,174 @@ async fn avatar_api(State(app): State<App>, Query(q): Query<AvatarQ>) -> R<axum:
     Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=86400".to_string())], bytes).into_response())
 }
 
+// ---- photos, videos, documents, voice notes
+
+/// Fetched files, kept on the hub (1 GB at most, the oldest go first).
+const MEDIA_CAP: u64 = 1024 * 1024 * 1024;
+
+fn media_dir(app: &App) -> std::path::PathBuf {
+    std::path::Path::new(&app.cfg.data_dir).join("wa-media")
+}
+fn media_key(chat: &str, id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(&Sha256::digest(format!("{chat}\n{id}").as_bytes())[..16])
+}
+/// Shown in the page (inline) only for what can't run scripts; anything else is a download.
+pub fn inline_ok(mime: &str) -> bool {
+    let m = mime.to_ascii_lowercase();
+    (m.starts_with("image/") && !m.contains("svg")) || m.starts_with("video/") || m.starts_with("audio/") || m == "application/pdf"
+}
+/// What kind of WhatsApp message a file goes as.
+pub fn send_kind(mime: &str) -> &'static str {
+    match mime.to_ascii_lowercase().as_str() {
+        "image/jpeg" | "image/png" | "image/webp" => "image",
+        "video/mp4" | "video/3gpp" | "video/quicktime" => "video",
+        m if m.starts_with("audio/") => "audio",
+        _ => "document",
+    }
+}
+
+fn cache_put(app: &App, chat: &str, id: &str, mime: &str, name: Option<&str>, bytes: &[u8]) {
+    let dir = media_dir(app);
+    let key = media_key(chat, id);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let _ = std::fs::write(dir.join(&key), bytes);
+    let _ = std::fs::write(dir.join(format!("{key}.json")), json!({"mime": mime, "name": name}).to_string());
+    // Over the cap: the oldest files go until it's under 80%.
+    let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| !e.file_name().to_string_lossy().ends_with(".json"))
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            Some((m.modified().ok()?, m.len(), e.path()))
+        })
+        .collect();
+    let total: u64 = files.iter().map(|f| f.1).sum();
+    if total > MEDIA_CAP {
+        files.sort_by_key(|f| f.0);
+        let mut over = total - MEDIA_CAP * 8 / 10;
+        for (_, len, path) in files {
+            if over == 0 {
+                break;
+            }
+            let _ = std::fs::remove_file(path.with_extension("json"));
+            let _ = std::fs::remove_file(&path);
+            over = over.saturating_sub(len);
+        }
+    }
+}
+fn cache_get(app: &App, chat: &str, id: &str) -> Option<(Vec<u8>, String, Option<String>)> {
+    let dir = media_dir(app);
+    let key = media_key(chat, id);
+    let bytes = std::fs::read(dir.join(&key)).ok()?;
+    let meta: Value = std::fs::read_to_string(dir.join(format!("{key}.json"))).ok().and_then(|x| serde_json::from_str(&x).ok()).unwrap_or(Value::Null);
+    Some((bytes, meta["mime"].as_str().unwrap_or("application/octet-stream").to_string(), meta["name"].as_str().map(String::from)))
+}
+
+#[derive(serde::Deserialize)]
+struct MediaQ {
+    chat: String,
+    id: String,
+    download: Option<u8>,
+}
+/// A message's photo, video, document, sticker or voice note: from the hub's cache, else fetched
+/// through agentum-wa (WhatsApp keeps the file). Shown inline only when it can't run scripts.
+async fn media_api(State(app): State<App>, Query(q): Query<MediaQ>) -> R<axum::response::Response> {
+    kept(&app, &q.chat).await?;
+    let (bytes, mime, name) = match cache_get(&app, &q.chat, &q.id) {
+        Some(x) => x,
+        None => {
+            let v = ask(&app, "media", json!({"chat": q.chat, "id": q.id}), 120).await.map_err(bad)?;
+            use base64::Engine;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(v["b64"].as_str().unwrap_or("")).map_err(|_| bad("WhatsApp sent something unreadable."))?;
+            let mime = v["mime"].as_str().unwrap_or("application/octet-stream").to_string();
+            let name = v["name"].as_str().map(String::from);
+            cache_put(&app, &q.chat, &q.id, &mime, name.as_deref(), &bytes);
+            (bytes, mime, name)
+        }
+    };
+    let inline = inline_ok(&mime) && q.download.is_none();
+    let fname = name.unwrap_or_else(|| format!("whatsapp-{}", q.id)).chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect::<String>();
+    let ctype = if inline { mime.split(';').next().unwrap_or("application/octet-stream").to_string() } else { "application/octet-stream".into() };
+    Ok((
+        [
+            (header::CONTENT_TYPE, ctype),
+            (header::CONTENT_DISPOSITION, format!("{}; filename=\"{fname}\"", if inline { "inline" } else { "attachment" })),
+            (header::CACHE_CONTROL, "private, max-age=604800".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'; img-src data:; media-src 'self'".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+/// `{chat, name, mime, b64, caption?, quoted_id?}`: a photo, video, voice or any file (30 MB at
+/// most), with your words as its caption. Kept as pending, then sent or failed, like a message.
+async fn send_media_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let chat = s(&b, "chat");
+    kept(&app, &chat).await?;
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(s(&b, "b64")).map_err(|_| bad("That file couldn't be read."))?;
+    if bytes.is_empty() || bytes.len() > 30 * 1024 * 1024 {
+        return Err(bad("Files up to 30 MB, please."));
+    }
+    let (name, mime, caption) = (s(&b, "name"), s(&b, "mime"), s(&b, "caption").trim().to_string());
+    let mime = if mime.is_empty() { "application/octet-stream".to_string() } else { mime };
+    let kind = send_kind(&mime);
+    let local = format!("agentum-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
+    let q = b["quoted_id"].as_str().filter(|q| !q.is_empty()).map(String::from);
+    let media = json!({"mime": mime, "name": name, "size": bytes.len()});
+    let text = if caption.is_empty() && kind == "document" { name.clone() } else { caption.clone() };
+    let (c2, l2, q2, m2, t2) = (chat.clone(), local.clone(), q.clone(), media.to_string(), text.clone());
+    let quoted: Option<Value> = app
+        .db
+        .call(move |c| {
+            let now = now_ts();
+            let quoted = match &q2 {
+                Some(q) => c
+                    .query_row("SELECT id, from_me, sender, coalesce(nullif(text,''), transcript, '') FROM wa_messages WHERE chat=?1 AND id=?2", params![c2, q], |r| {
+                        Ok(json!({"id": r.get::<_, String>(0)?, "from_me": r.get::<_, i64>(1)? != 0, "sender": r.get::<_, Option<String>>(2)?, "text": r.get::<_, String>(3)?}))
+                    })
+                    .optional()?,
+                None => None,
+            };
+            c.execute(
+                "INSERT INTO wa_messages(chat, id, ts, from_me, kind, text, quoted, quoted_id, status, media, analyzed) VALUES(?1,?2,?3,1,?4,?5,?6,?7,'pending',?8,1)",
+                params![c2, l2, now, kind, mask_cards(&t2), quoted.as_ref().and_then(|x| x["text"].as_str()).map(|x| x.chars().take(300).collect::<String>()), q2, m2],
+            )?;
+            c.execute("UPDATE wa_chats SET last_ts=?2, last_from_me=1, last_text=?3, read_ts=?2, unread_mark=0 WHERE id=?1", params![c2, now, shown(kind, &t2, "")])?;
+            Ok(quoted)
+        })
+        .await?;
+    // Ours is shown at once, from the hub, whatever WhatsApp does.
+    cache_put(&app, &chat, &local, &mime, Some(&name), &bytes);
+    app.emit(json!({"kind": "whatsapp"}));
+    let res = ask(&app, "send_media", json!({"chat": chat, "kind": kind, "mime": mime, "name": name, "b64": s(&b, "b64"), "caption": caption, "quoted": quoted}), 180).await;
+    let (c4, l4) = (chat.clone(), local.clone());
+    let out = match res {
+        Ok(v) if v["id"].as_str().is_some_and(|i| !i.is_empty()) => {
+            let real = s(&v, "id");
+            cache_put(&app, &chat, &real, &mime, Some(&name), &bytes);
+            let r2 = real.clone();
+            app.db.call(move |c| settle(c, &c4, &l4, &r2)).await?;
+            json!({"id": real, "status": "sent"})
+        }
+        other => {
+            let err = other.err().unwrap_or_else(|| "WhatsApp didn't say it was sent.".into());
+            let e2 = err.clone();
+            app.db.call(move |c| c.execute("UPDATE wa_messages SET status='failed', error=?3 WHERE chat=?1 AND id=?2", params![c4, l4, e2])).await?;
+            json!({"id": local, "status": "failed", "error": err})
+        }
+    };
+    app.emit(json!({"kind": "whatsapp"}));
+    Ok(Json(out))
+}
+
 /// 2 sent, 3 delivered, 4 read, 5 played; 0 failed. A tick only goes up.
 pub fn status_of(n: i64) -> Option<&'static str> {
     match n {
@@ -448,6 +622,13 @@ mod tests {
             INSERT INTO wa_messages VALUES ('a','old',1,0,'x',NULL),('a','mine',2,1,NULL,'read'),('a','t1',3,0,'x',NULL),('a','t2',4,0,'x',NULL),('a','agentum-1',5,1,NULL,'pending');").unwrap();
         let v = unanswered(&c, "a").unwrap();
         assert_eq!(v.iter().map(|x| x["id"].as_str().unwrap()).collect::<Vec<_>>(), ["t2", "t1"]);
+    }
+
+    #[test]
+    fn files_that_could_run_scripts_are_only_downloads() {
+        assert!(inline_ok("image/jpeg") && inline_ok("video/mp4") && inline_ok("audio/ogg; codecs=opus") && inline_ok("application/pdf"));
+        assert!(!inline_ok("text/html") && !inline_ok("image/svg+xml") && !inline_ok("application/xhtml+xml") && !inline_ok("application/octet-stream"));
+        assert_eq!((send_kind("image/png"), send_kind("video/mp4"), send_kind("audio/mpeg"), send_kind("image/gif"), send_kind("application/pdf")), ("image", "video", "audio", "document", "document"));
     }
 
     #[test]

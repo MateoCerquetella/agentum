@@ -60,3 +60,17 @@ test('a person new-style @lid id becomes their number when WhatsApp gives it', (
 	const g = parseMessage({ key: { remoteJid: '120363@g.us', participant: '222@lid', participantAlt: '5491100000001@s.whatsapp.net', id: 'G1' }, messageTimestamp: 1, message: { conversation: 'hola grupo' } });
 	assert.equal(g.sender, '5491100000001@s.whatsapp.net');
 });
+
+test('photos, documents and stickers carry what the page needs before loading them', () => {
+	const thumb = Buffer.from('fake-jpeg');
+	const img = parseMessage({ key: key('5491122334455@s.whatsapp.net'), messageTimestamp: 1, message: { imageMessage: { caption: 'look', mimetype: 'image/jpeg', width: 1200, height: 900, fileLength: { toNumber: () => 204800 }, jpegThumbnail: thumb } } });
+	assert.deepEqual(img.media, { mime: 'image/jpeg', size: 204800, w: 1200, h: 900 });
+	assert.equal(img.thumb, thumb.toString('base64'));
+	const doc = parseMessage({ key: key('5491122334455@s.whatsapp.net'), messageTimestamp: 1, message: { documentMessage: { fileName: 'factura.pdf', mimetype: 'application/pdf', fileLength: '51200', pageCount: 2 } } });
+	assert.deepEqual(doc.media, { mime: 'application/pdf', name: 'factura.pdf', size: 51200, pages: 2 });
+	assert.equal(doc.text, 'factura.pdf');
+	assert.equal(doc.thumb, undefined);
+	const big = parseMessage({ key: key('5491122334455@s.whatsapp.net'), messageTimestamp: 1, message: { videoMessage: { seconds: 12, jpegThumbnail: Buffer.alloc(40_000) } } });
+	assert.equal(big.thumb, undefined);
+	assert.equal(big.media.seconds, 12);
+});

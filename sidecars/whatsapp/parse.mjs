@@ -50,6 +50,33 @@ function quotedOf(m, type) {
 	return { quoted_id: ctx.stanzaId ?? null, quoted: q || (ctx.quotedMessage.audioMessage ? '🎤 voice note' : '…') };
 }
 
+/** A number from protobuf (a Long, a string or a number), or null. */
+function num(x) {
+	if (x === null || x === undefined) return null;
+	const n = typeof x === 'object' && typeof x.toNumber === 'function' ? x.toNumber() : Number(x);
+	return Number.isFinite(n) ? n : null;
+}
+
+/** WhatsApp's tiny preview of a photo, video or document (a few KB of JPEG), base64; none when big. */
+function thumbOf(t) {
+	if (!t || !t.length) return null;
+	const b64 = Buffer.from(t).toString('base64');
+	return b64.length <= 24_000 ? b64 : null;
+}
+
+/** What the page needs to show a photo, video, document, sticker or voice note before it's loaded. */
+function mediaOf(x) {
+	if (!x) return {};
+	const media = Object.fromEntries(
+		Object.entries({ mime: x.mimetype ?? null, name: x.fileName ?? null, size: num(x.fileLength), w: num(x.width), h: num(x.height), pages: num(x.pageCount), seconds: num(x.seconds) }).filter(([, v]) => v !== null && v !== '')
+	);
+	const thumb = thumbOf(x.jpegThumbnail);
+	return { media, ...(thumb ? { thumb } : {}) };
+}
+
+/** The kinds whose file can be fetched later (see media.mjs). */
+export const MEDIA_KINDS = ['image', 'video', 'document', 'sticker', 'audio'];
+
 const SKIP = ['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'pollUpdateMessage', 'keepInChatMessage', 'pinInChatMessage', 'encReactionMessage'];
 
 /**
@@ -75,15 +102,15 @@ export function parseMessage(msg, lidToPn) {
 		case 'extendedTextMessage':
 			return { ...base, kind: 'text', text: cap(m.extendedTextMessage?.text) };
 		case 'imageMessage':
-			return { ...base, kind: 'image', text: cap(m.imageMessage?.caption) };
+			return { ...base, kind: 'image', text: cap(m.imageMessage?.caption), ...mediaOf(m.imageMessage) };
 		case 'videoMessage':
-			return { ...base, kind: 'video', text: cap(m.videoMessage?.caption) };
+			return { ...base, kind: 'video', text: cap(m.videoMessage?.caption), ...mediaOf(m.videoMessage) };
 		case 'documentMessage':
-			return { ...base, kind: 'document', text: cap(m.documentMessage?.caption || m.documentMessage?.fileName) };
+			return { ...base, kind: 'document', text: cap(m.documentMessage?.caption || m.documentMessage?.fileName), ...mediaOf(m.documentMessage) };
 		case 'audioMessage':
-			return { ...base, kind: 'audio', text: '', seconds: m.audioMessage?.seconds ?? null, voice: Boolean(m.audioMessage?.ptt) };
+			return { ...base, kind: 'audio', text: '', seconds: m.audioMessage?.seconds ?? null, voice: Boolean(m.audioMessage?.ptt), ...mediaOf(m.audioMessage) };
 		case 'stickerMessage':
-			return { ...base, kind: 'sticker', text: '' };
+			return { ...base, kind: 'sticker', text: '', ...mediaOf(m.stickerMessage) };
 		case 'locationMessage':
 		case 'liveLocationMessage': {
 			const l = m[type];

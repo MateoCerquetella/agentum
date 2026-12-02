@@ -209,8 +209,9 @@ async fn store(app: &App, cfg: &Value, msgs: Vec<Value>) -> anyhow::Result<()> {
                 let text: String = if code { "🔒 code hidden".into() } else { mask_cards(&s(m, "text")).chars().take(8000).collect() };
                 let kind = if code { "code".to_string() } else { s(m, "kind") };
                 let n = tx.execute(
-                    "INSERT OR IGNORE INTO wa_messages(chat, id, ts, from_me, sender, sender_name, kind, text, quoted, quoted_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-                    params![chat, id, ts, from_me as i64, m["sender"].as_str(), m["sender_name"].as_str(), kind, text, m["quoted"].as_str().map(|q| mask_cards(q).chars().take(300).collect::<String>()), m["quoted_id"].as_str()],
+                    "INSERT OR IGNORE INTO wa_messages(chat, id, ts, from_me, sender, sender_name, kind, text, quoted, quoted_id, thumb, media) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+                    params![chat, id, ts, from_me as i64, m["sender"].as_str(), m["sender_name"].as_str(), kind, text, m["quoted"].as_str().map(|q| mask_cards(q).chars().take(300).collect::<String>()), m["quoted_id"].as_str(),
+                        m["thumb"].as_str().filter(|t| t.len() <= 24_000), m["media"].is_object().then(|| m["media"].to_string())],
                 )?;
                 if n == 0 {
                     continue;
