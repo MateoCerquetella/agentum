@@ -1,13 +1,15 @@
 // agentum-wa: Agentum's WhatsApp link. One linked device (like WhatsApp Web) through Baileys, the
-// same library Bandely uses. It only reads: it never marks a chat read, never shows you online and
-// never sends a message. Everything it hears goes to the hub's POST /hooks/whatsapp (Bearer token);
-// the hub keeps it, decides what counts (people only, or groups too) and answers with that choice.
+// same library Bandely uses. Everything it hears goes to the hub's POST /hooks/whatsapp (Bearer
+// token); the hub keeps it, decides what counts (people only, or groups too) and answers with that
+// choice. It sends only what you write on Agentum's WhatsApp page (the hub asks on the control
+// port: /send, /react, /edit, /delete, /read); it never shows you online.
 //
 // Environment (see deploy/agentum-wa.env.example):
 //   AGENTUM_WA_HUB    the hub, e.g. http://192.168.88.250:7000
 //   AGENTUM_WA_TOKEN  shared with the hub (same variable in the hub's env file)
 //   AGENTUM_WA_DIR    where the link's keys live (default ./data; keep it private)
-//   AGENTUM_WA_PORT   this service's control port on 127.0.0.1 (default 7011): /status, /pair, /logout
+//   AGENTUM_WA_PORT   this service's control port on 127.0.0.1 (default 7011): /status, /pair, /logout,
+//                     /send, /react, /edit, /delete, /read, /avatar
 //   AGENTUM_WA_HISTORY_DAYS  how far back the first link imports (default 30)
 import { createServer } from 'node:http';
 import { mkdir, rm, access } from 'node:fs/promises';
@@ -292,23 +294,29 @@ async function connect() {
 			if (!chat || !u.key?.id || !counts(chat)) continue;
 			if (u.update?.message === null && u.update?.messageStubType) await post({ type: 'delete', chat, id: u.key.id });
 			else if (u.update?.message?.editedMessage?.message) await post({ type: 'edit', chat, id: u.key.id, text: textOf(u.update.message.editedMessage.message).slice(0, 8000) });
+			// Ticks on your own messages: 2 sent, 3 delivered, 4 read, 5 played (0 failed).
+			else if (u.key.fromMe && typeof u.update?.status === 'number') await post({ type: 'receipt', chat, id: u.key.id, status: u.update.status });
 		}
 	});
-	// Your reaction to their message answers it (a 👍 is a reply).
+	// Reactions, yours and theirs (shown under the message); yours also answers it (a 👍 is a reply).
+	// An empty emoji takes a reaction back.
 	s.ev.on('messages.reaction', async (rs) => {
 		if (!live()) return;
 		for (const { key, reaction } of rs) {
 			const chat = chatOf(key);
-			if (!reaction?.key?.fromMe || !chat || !counts(chat) || !reaction.text) continue;
-			const ts = Math.floor(Number(reaction.senderTimestampMs ?? 0) / 1000) || Math.floor(Date.now() / 1000);
-			await post({ type: 'reaction', chat, target: key.id, ts, emoji: reaction.text });
+			if (!chat || !counts(chat) || !key?.id) continue;
+			const from_me = Boolean(reaction?.key?.fromMe);
+			const sender = from_me ? null : preferPn(reaction?.key?.participant ?? reaction?.key?.remoteJid ?? null, reaction?.key?.participantAlt ?? reaction?.key?.remoteJidAlt, lidToPn);
+			const ts = Math.floor(Number(reaction?.senderTimestampMs ?? 0) / 1000) || Math.floor(Date.now() / 1000);
+			await post({ type: 'reaction', chat, target: key.id, ts, emoji: reaction?.text ?? '', from_me, sender });
 		}
 	});
-	// Archived and muted, as on your phone.
+	// Archived, muted and read, as on your phone (unread 0: you read it, here or anywhere).
 	const chatState = (chats) => {
 		const v = (chats ?? [])
-			.filter((c) => c?.id && (c.archived !== undefined || c.muteEndTime !== undefined))
-			.map((c) => ({ id: preferPn(c.id, undefined, lidToPn), ...(c.archived !== undefined && c.archived !== null ? { archived: Boolean(c.archived) } : {}), ...(c.muteEndTime !== undefined && c.muteEndTime !== null ? { mute_end: Number(c.muteEndTime) } : {}) }));
+			.filter((c) => c?.id && (c.archived !== undefined || c.muteEndTime !== undefined || typeof c.unreadCount === 'number'))
+			.map((c) => ({ id: preferPn(c.id, undefined, lidToPn), ...(c.archived !== undefined && c.archived !== null ? { archived: Boolean(c.archived) } : {}), ...(c.muteEndTime !== undefined && c.muteEndTime !== null ? { mute_end: Number(c.muteEndTime) } : {}),
+				...(typeof c.unreadCount === 'number' ? { unread: c.unreadCount } : {}) }));
 		if (v.length) post({ type: 'chat_state', chats: v });
 	};
 	s.ev.on('chats.upsert', (c) => { seen(); chatState(c); });
@@ -364,6 +372,79 @@ function fail(e) {
 	state = 'idle';
 }
 
+// ---- what you do on Agentum's WhatsApp page, on your behalf
+
+/** A message's key as WhatsApp wants it: the chat, the id, yours or not, and in a group who wrote it. */
+const keyOf = (chat, id, fromMe, participant) => ({ remoteJid: chat, id, fromMe: Boolean(fromMe), ...(chat.endsWith('@g.us') && participant ? { participant } : {}) });
+// A person or a group (not status updates, channels or broadcasts), and not one you left out.
+const sendable = (chat) => typeof chat === 'string' && chatKind(chat) !== null && !config.left_out?.includes(chat);
+/** Profile photos (small), kept an hour: the hub caches them longer, this only spares WhatsApp. */
+const avatars = new Map();
+
+const actions = {
+	/** {chat, text, quoted?: {id, from_me, sender, text}, read?: [{id, sender}]} → {id, ts} */
+	async send(b) {
+		if (!sendable(b.chat) || typeof b.text !== 'string' || !b.text.trim()) throw new Error('chat and text, please');
+		const opts = {};
+		if (b.quoted?.id) opts.quoted = { key: keyOf(b.chat, b.quoted.id, b.quoted.from_me, b.quoted.sender), message: { conversation: String(b.quoted.text ?? '') } };
+		const r = await sock.sendMessage(b.chat, { text: b.text.slice(0, 65000) }, opts);
+		// You answered: what they wrote before is read (blue ticks), as when you reply on the phone.
+		if (Array.isArray(b.read) && b.read.length) await sock.readMessages(b.read.slice(-50).map((k) => keyOf(b.chat, k.id, false, k.sender))).catch(() => {});
+		return { id: r?.key?.id ?? null, ts: Math.floor(Date.now() / 1000) };
+	},
+	/** {chat, id, from_me, sender, emoji} (an empty emoji takes yours back) */
+	async react(b) {
+		if (!sendable(b.chat) || !b.id) throw new Error('chat and id, please');
+		await sock.sendMessage(b.chat, { react: { text: String(b.emoji ?? ''), key: keyOf(b.chat, b.id, b.from_me, b.sender) } });
+		return { ok: true };
+	},
+	/** {chat, id, text}: your own message only */
+	async edit(b) {
+		if (!sendable(b.chat) || !b.id || !String(b.text ?? '').trim()) throw new Error('chat, id and text, please');
+		await sock.sendMessage(b.chat, { text: String(b.text).slice(0, 65000), edit: keyOf(b.chat, b.id, true) });
+		return { ok: true };
+	},
+	/** {chat, id}: deletes your own message for everyone */
+	async delete(b) {
+		if (!sendable(b.chat) || !b.id) throw new Error('chat and id, please');
+		await sock.sendMessage(b.chat, { delete: keyOf(b.chat, b.id, true) });
+		return { ok: true };
+	},
+	/** {chat, keys: [{id, sender}]}: blue ticks for their messages */
+	async read(b) {
+		if (!sendable(b.chat) || !Array.isArray(b.keys) || !b.keys.length) return { ok: true };
+		await sock.readMessages(b.keys.slice(-50).map((k) => keyOf(b.chat, k.id, false, k.sender)));
+		return { ok: true };
+	},
+	/** {chat} → {mime, b64} or {none: true} */
+	async avatar(b) {
+		if (typeof b.chat !== 'string' || chatKind(b.chat) === null) throw new Error('chat, please');
+		const hit = avatars.get(b.chat);
+		if (hit && Date.now() - hit.at < 3_600_000) return hit.v;
+		let v = { none: true };
+		const url = await sock.profilePictureUrl(b.chat, 'preview').catch(() => null);
+		if (url) {
+			const r = await fetch(url, { signal: AbortSignal.timeout(15_000) }).catch(() => null);
+			if (r?.ok) {
+				const buf = Buffer.from(await r.arrayBuffer());
+				if (buf.length <= 512 * 1024) v = { mime: r.headers.get('content-type') ?? 'image/jpeg', b64: buf.toString('base64') };
+			}
+		}
+		avatars.set(b.chat, { at: Date.now(), v });
+		if (avatars.size > 2000) avatars.delete(avatars.keys().next().value);
+		return v;
+	}
+};
+
+async function bodyOf(req) {
+	let raw = '';
+	for await (const chunk of req) {
+		raw += chunk;
+		if (raw.length > 1_000_000) throw new Error('too big');
+	}
+	return raw ? JSON.parse(raw) : {};
+}
+
 // ---- control, on 127.0.0.1 only, with the same token
 createServer(async (req, res) => {
 	const reply = (code, body) => {
@@ -371,6 +452,17 @@ createServer(async (req, res) => {
 		res.end(JSON.stringify(body));
 	};
 	if (req.headers.authorization !== `Bearer ${TOKEN}`) return reply(401, { error: 'unauthorized' });
+	const name = req.url?.slice(1) ?? '';
+	const act = req.method === 'POST' && Object.hasOwn(actions, name) && actions[name];
+	if (act) {
+		if (state !== 'open' || !sock) return reply(503, { error: `WhatsApp isn't connected (${state})` });
+		try {
+			return reply(200, await act(await bodyOf(req)));
+		} catch (e) {
+			console.error(`agentum-wa: ${req.url}: ${e?.message ?? e}`);
+			return reply(502, { error: String(e?.message ?? e).slice(0, 300) });
+		}
+	}
 	if (req.method === 'GET' && req.url === '/status') return reply(200, { state, me, linked: await linked(), ...stats, queued: queue.length });
 	if (req.method === 'POST' && req.url === '/pair') {
 		if (state === 'idle') connect().catch(fail);

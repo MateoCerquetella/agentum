@@ -1,5 +1,5 @@
 //! Settings → Integrations → WhatsApp: link it like WhatsApp Web (scan the QR code the hub draws),
-//! choose which chats count, voice notes on or off, unlink, or delete what was kept. Read only.
+//! choose which chats count, voice notes on or off, unlink, or delete what was kept.
 use agentum_proto::api::WsOut;
 use agentum_ui::prelude::*;
 
@@ -173,8 +173,8 @@ pub fn WhatsApp() -> impl IntoView {
     };
     view! {
         <div class="card col" style="padding:14px;gap:10px">
-            <div class="row"><Icon name="send" size=15/><b class="grow">"WhatsApp"</b><span class="small subdue">"read only"</span></div>
-            <div class="small muted">"Linked like WhatsApp Web. Agentum keeps your chats on this hub for your own model: who is waiting on you (Today), the Secretary, the Journal, voice notes as text. It never sends a message, marks a chat read or shows you online. It's an unofficial link, so WhatsApp may break it."</div>
+            <div class="row"><Icon name="send" size=15/><b class="grow">"WhatsApp"</b></div>
+            <div class="small muted">"Linked like WhatsApp Web. Agentum keeps your chats on this hub for your own model: who is waiting on you (Today), the Secretary, the Journal, voice notes as text. On the WhatsApp page you read and write as in WhatsApp; nothing is sent on its own. Opening a chat doesn't mark it read (a reply does, as on your phone), and it never shows you online. It's an unofficial link, so WhatsApp may break it."</div>
             {body}
         </div>
     }

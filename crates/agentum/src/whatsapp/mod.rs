@@ -1,8 +1,9 @@
-//! WhatsApp, read only. `sidecars/whatsapp` (agentum-wa, Baileys) is linked like WhatsApp Web and
-//! POSTs what it hears to `/hooks/whatsapp` (Bearer `AGENTUM_WA_TOKEN`, outside /api, no session).
-//! Here we keep people's chats (and the groups you pick), transcribe voice notes with your speech
-//! server, and answer who is waiting on you. It all stays on the hub for your own model: Today's
-//! Inbox and brief, the Secretary (whatsapp_* tools) and the Journal. Nothing is ever sent.
+//! WhatsApp. `sidecars/whatsapp` (agentum-wa, Baileys) is linked like WhatsApp Web and POSTs what
+//! it hears to `/hooks/whatsapp` (Bearer `AGENTUM_WA_TOKEN`, outside /api, no session). Here we
+//! keep people's chats (and the groups you pick), transcribe voice notes with your speech server,
+//! and answer who is waiting on you. It all stays on the hub for your own model: Today's Inbox and
+//! brief, the Secretary (whatsapp_* tools) and the Journal. Only what you write on the WhatsApp
+//! page is sent (`chat.rs`); nothing is sent on its own.
 //!
 //! The service's control port (`AGENTUM_WA_URL`, default http://127.0.0.1:7011, same token) takes
 //! Settings → Integrations' Link and Unlink.
@@ -12,6 +13,7 @@ use rusqlite::params;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
+pub mod chat;
 pub mod review;
 
 pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS wa_chats (id TEXT PRIMARY KEY, name TEXT, phone TEXT, is_group INTEGER NOT NULL DEFAULT 0,
@@ -31,7 +33,8 @@ pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
             c.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {ty}"))?;
         }
     }
-    review::migrate(c)
+    review::migrate(c)?;
+    chat::migrate(c)
 }
 
 /// Never kept: verification codes ("tu código es 482913", "123-456 is your code"). The message
@@ -84,6 +87,7 @@ pub fn routes() -> Router<App> {
         .route("/api/whatsapp/business", post(set_business))
         .route("/api/whatsapp/draft", post(draft))
         .merge(review::routes())
+        .merge(chat::routes())
 }
 
 fn token() -> Option<String> {
@@ -172,6 +176,7 @@ async fn hook(State(app): State<App>, h: HeaderMap, Json(b): Json<Value>) -> R<J
         }
         "messages" => store(&app, &cfg, b["messages"].as_array().cloned().unwrap_or_default()).await?,
         "reaction" | "edit" | "delete" if counts(&cfg, &s(&b, "chat")) => change(&app, &b).await?,
+        "receipt" if counts(&cfg, &s(&b, "chat")) => chat::receipt(&app, &s(&b, "chat"), &s(&b, "id"), b["status"].as_i64().unwrap_or(-1)).await?,
         "chat_state" => chat_state(&app, b["chats"].as_array().cloned().unwrap_or_default()).await?,
         "call" => calls_in(&app, &cfg, b["calls"].as_array().cloned().unwrap_or_default()).await?,
         "contacts" | "groups" => names(&app, b[if s(&b, "type") == "groups" { "groups" } else { "contacts" }].as_array().cloned().unwrap_or_default()).await?,
@@ -204,8 +209,8 @@ async fn store(app: &App, cfg: &Value, msgs: Vec<Value>) -> anyhow::Result<()> {
                 let text: String = if code { "🔒 code hidden".into() } else { mask_cards(&s(m, "text")).chars().take(8000).collect() };
                 let kind = if code { "code".to_string() } else { s(m, "kind") };
                 let n = tx.execute(
-                    "INSERT OR IGNORE INTO wa_messages(chat, id, ts, from_me, sender, sender_name, kind, text, quoted) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                    params![chat, id, ts, from_me as i64, m["sender"].as_str(), m["sender_name"].as_str(), kind, text, m["quoted"].as_str().map(|q| mask_cards(q).chars().take(300).collect::<String>())],
+                    "INSERT OR IGNORE INTO wa_messages(chat, id, ts, from_me, sender, sender_name, kind, text, quoted, quoted_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                    params![chat, id, ts, from_me as i64, m["sender"].as_str(), m["sender_name"].as_str(), kind, text, m["quoted"].as_str().map(|q| mask_cards(q).chars().take(300).collect::<String>()), m["quoted_id"].as_str()],
                 )?;
                 if n == 0 {
                     continue;
@@ -529,7 +534,7 @@ pub async fn day(app: &App, from: i64, to: i64) -> Vec<Value> {
 // ---- what else WhatsApp tells us: reactions, edits, deletions, archived/muted, calls
 
 /// The chat's last message again (after a deletion or an edit).
-fn relast(c: &rusqlite::Connection, chat: &str) -> rusqlite::Result<()> {
+pub(crate) fn relast(c: &rusqlite::Connection, chat: &str) -> rusqlite::Result<()> {
     use rusqlite::OptionalExtension;
     let last: Option<(i64, i64, String, String, String)> = c
         .query_row("SELECT ts, from_me, coalesce(kind,''), coalesce(text,''), coalesce(transcript,'') FROM wa_messages WHERE chat=?1 ORDER BY ts DESC LIMIT 1", [chat], |r| {
@@ -543,21 +548,31 @@ fn relast(c: &rusqlite::Connection, chat: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Your reaction answers their message; an edit changes the words (read again for review); a
-/// deletion removes the message and what was found in it.
+/// A reaction is kept on its message (and yours answers theirs); an edit changes the words (read
+/// again for review); a deletion removes the message and what was found in it.
 async fn change(app: &App, b: &Value) -> anyhow::Result<()> {
     let (kind, chat) = (s(b, "type"), s(b, "chat"));
     let (id, target, ts) = (s(b, "id"), s(b, "target"), b["ts"].as_i64().unwrap_or_else(now_ts));
     let text = mask_cards(&s(b, "text"));
+    // An older agentum-wa only told us about your own reactions (no from_me).
+    let mine = b["from_me"].as_bool().unwrap_or(true);
+    let emoji = !s(b, "emoji").is_empty();
+    if kind == "reaction" {
+        chat::store_reaction(app, &chat, &target, mine, &s(b, "sender"), &s(b, "emoji")).await?;
+        if !mine {
+            app.emit(json!({"kind": "whatsapp"}));
+            return Ok(());
+        }
+    }
     app.db
         .call(move |c| {
             match kind.as_str() {
                 // A 👍 after their last message: not waiting until they write again.
-                "reaction" => {
+                "reaction" if emoji => {
                     c.execute("UPDATE wa_chats SET done_ts=max(done_ts, ?2) WHERE id=?1 AND last_from_me=0 AND last_ts<=?2", params![chat, ts])?;
                 }
                 "edit" if !is_code(&text) => {
-                    c.execute("UPDATE wa_messages SET text=?3, analyzed=0 WHERE chat=?1 AND id=?2", params![chat, id, text.chars().take(8000).collect::<String>()])?;
+                    c.execute("UPDATE wa_messages SET text=?3, analyzed=0, edited=1 WHERE chat=?1 AND id=?2", params![chat, id, text.chars().take(8000).collect::<String>()])?;
                     relast(c, &chat)?;
                 }
                 "delete" => {
@@ -576,7 +591,8 @@ async fn change(app: &App, b: &Value) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Archived and muted, as on the phone (`mute_end`: unix seconds, -1 for always).
+/// Archived, muted and read, as on the phone (`mute_end`: unix seconds, -1 for always; `unread`:
+/// WhatsApp's count, 0 once you've read the chat anywhere).
 async fn chat_state(app: &App, v: Vec<Value>) -> anyhow::Result<()> {
     app.db
         .call(move |c| {
@@ -584,6 +600,10 @@ async fn chat_state(app: &App, v: Vec<Value>) -> anyhow::Result<()> {
                 let id = s(x, "id");
                 if let Some(a) = x["archived"].as_bool() {
                     c.execute("UPDATE wa_chats SET archived=?2 WHERE id=?1", params![id, a as i64])?;
+                }
+                // Read on the phone: read here too.
+                if x["unread"].as_i64() == Some(0) {
+                    c.execute("UPDATE wa_chats SET read_ts=max(read_ts, last_ts), unread_mark=0 WHERE id=?1", [&id])?;
                 }
                 if let Some(m) = x["mute_end"].as_i64() {
                     let m = if m > 100_000_000_000 { m / 1000 } else { m };
@@ -852,19 +872,26 @@ async fn chats_api(State(app): State<App>, axum::extract::Query(q): axum::extrac
         .call(move |c| {
             let mut st = c.prepare(
                 "SELECT ch.id, coalesce(ch.name, ch.phone, ch.id), ch.phone, ch.is_group, ch.last_ts, ch.last_from_me, coalesce(ch.last_text,''), ch.done_ts,
-                   (SELECT count(*) FROM wa_messages m WHERE m.chat=ch.id), ch.archived, ch.is_business, ch.mute_end
+                   (SELECT count(*) FROM wa_messages m WHERE m.chat=ch.id), ch.archived, ch.is_business, ch.mute_end,
+                   (SELECT count(*) FROM wa_messages m WHERE m.chat=ch.id AND m.from_me=0 AND m.ts>max(ch.read_ts,
+                      coalesce((SELECT max(ts) FROM wa_messages y WHERE y.chat=ch.id AND y.from_me=1), 0))),
+                   ch.unread_mark, ch.pinned,
+                   (SELECT coalesce(status,'sent') FROM wa_messages m WHERE m.chat=ch.id AND m.from_me=1 AND m.ts=ch.last_ts LIMIT 1)
                  FROM wa_chats ch WHERE ch.last_ts>0 AND (?1='%%' OR ch.name LIKE ?1 OR ch.phone LIKE ?1
                    OR EXISTS (SELECT 1 FROM wa_messages m WHERE m.chat=ch.id AND (m.text LIKE ?1 OR m.transcript LIKE ?1)))
-                 ORDER BY ch.last_ts DESC LIMIT 200",
+                 ORDER BY ch.pinned>0 DESC, ch.last_ts DESC LIMIT 200",
             )?;
             let v = st
                 .query_map([like], |r| {
                     let (last_ts, from_me, done): (i64, i64, i64) = (r.get(4)?, r.get(5)?, r.get(7)?);
                     let (archived, business, mute): (i64, i64, i64) = (r.get(9)?, r.get(10)?, r.get(11)?);
-                    let quiet = archived != 0 || business != 0 || mute == -1 || mute > now_ts();
+                    let muted = mute == -1 || mute > now_ts();
+                    let quiet = archived != 0 || business != 0 || muted;
+                    let (unread, mark, pinned): (i64, i64, i64) = (r.get(12)?, r.get(13)?, r.get(14)?);
                     Ok(json!({"id": r.get::<_, String>(0)?, "name": pretty_name(&r.get::<_, String>(1)?), "phone": r.get::<_, Option<String>>(2)?,
                         "group": r.get::<_, i64>(3)? != 0, "ts": last_ts, "from_me": from_me != 0, "text": r.get::<_, String>(6)?, "messages": r.get::<_, i64>(8)?,
-                        "waiting": from_me == 0 && last_ts > since && done < last_ts && !quiet, "archived": archived != 0, "business": business != 0}))
+                        "waiting": from_me == 0 && last_ts > since && done < last_ts && !quiet, "archived": archived != 0, "business": business != 0,
+                        "muted": muted, "unread": if mark != 0 { unread.max(1) } else { unread }, "pinned": pinned > 0, "tick": r.get::<_, Option<String>>(15)?}))
                 })?
                 .filter_map(Result::ok)
                 .collect();
