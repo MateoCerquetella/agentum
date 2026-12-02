@@ -118,7 +118,20 @@ pub fn meta(s: &Session) -> String {
     if s.count == 1 { "1 message".into() } else { format!("{} messages", s.count) }
 }
 
-/// The Chat tab's list of chats with the Secretary, under its card.
+thread_local! {
+    /// Your chats are folded under the sidebar's Chat row (remembered on this device).
+    static FOLDED: RwSignal<bool> = agentum_ui::global(agentum_ui::store::flag("agentum.chats.folded"));
+}
+pub fn folded() -> RwSignal<bool> {
+    FOLDED.with(|f| *f)
+}
+pub fn toggle_folded() {
+    let f = folded();
+    f.update(|v| *v = !*v);
+    agentum_ui::store::set("agentum.chats.folded", if f.get_untracked() { "1" } else { "" });
+}
+
+/// Your chats with the Secretary, under the sidebar's Chat row while Chat is open.
 #[component]
 pub fn PersonalChats() -> impl IntoView {
     let all = sessions();

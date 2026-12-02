@@ -160,7 +160,7 @@ pub fn Palette(on_close: Callback<()>) -> impl IntoView {
 /// All in one: from a coding thread, a personal page (Mail, Calendar…) opens on the right, beside the
 /// thread, instead of replacing it; on a phone (one pane) it still replaces it.
 fn beside_code(page: &str, at: Where) -> Where {
-    if !matches!(at, Where::Replace) || !matches!(pages::def(page).and_then(|d| d.side), Some(pages::Side::Life | pages::Side::Chat)) {
+    if !matches!(at, Where::Replace) || pages::def(page).and_then(|d| d.side) != Some(pages::Side::Life) {
         return at;
     }
     let Some(w) = web_sys::window() else { return at };
