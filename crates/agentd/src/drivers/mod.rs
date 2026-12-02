@@ -20,6 +20,8 @@ pub mod opencode;
 #[derive(Debug)]
 pub enum DriverOut {
     Event(EventKind),
+    /// The provider refused requests because its usage quota was exhausted.
+    QuotaBlocked,
     /// The process ended (with what it said on stderr, when it failed).
     Exited(Option<String>),
 }

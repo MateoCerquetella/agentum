@@ -1,7 +1,7 @@
 //! SQLite (`agentd.db`), owned by one dedicated thread so the runtime never blocks on it.
 //!
 //! Jobs are closures run on that thread; whatever is queued together runs in one transaction.
-use agentum_proto::{AgentKind, Event, ThreadSpec, ThreadState};
+use agentum_proto::{AgentKind, Event, Ms, ThreadSpec, ThreadState};
 use anyhow::Context;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
@@ -32,6 +32,7 @@ pub struct ThreadRow {
     pub last_seq: u64,
     pub acked: u64,
     pub turn: u32,
+    pub retry_at: Option<Ms>,
 }
 
 const SCHEMA: &str = "
@@ -71,6 +72,14 @@ impl Db {
         }
         let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
         conn.execute_batch(SCHEMA)?;
+        let has_retry_at: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('threads') WHERE name = 'retry_at')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_retry_at {
+            conn.execute("ALTER TABLE threads ADD COLUMN retry_at INTEGER", [])?;
+        }
         let (tx, rx) = mpsc::channel::<Msg>();
         std::thread::Builder::new().name("agentd-db".into()).spawn(move || run(conn, rx))?;
         Ok(Db { tx })
@@ -99,10 +108,10 @@ impl Db {
     pub fn save_thread(&self, row: ThreadRow) {
         self.exec("save thread", move |c| {
             c.execute(
-                "INSERT INTO threads (id, agent, spec, session_id, state, last_seq, acked, turn, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "INSERT INTO threads (id, agent, spec, session_id, state, last_seq, acked, turn, updated_at, retry_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT(id) DO UPDATE SET agent=?2, spec=?3, session_id=?4, state=?5,
-                   last_seq=MAX(last_seq, ?6), acked=MAX(acked, ?7), turn=?8, updated_at=?9",
+                   last_seq=MAX(last_seq, ?6), acked=MAX(acked, ?7), turn=?8, updated_at=?9, retry_at=?10",
                 params![
                     row.id,
                     row.agent.id(),
@@ -112,7 +121,8 @@ impl Db {
                     row.last_seq as i64,
                     row.acked as i64,
                     row.turn,
-                    crate::util::now_ms()
+                    crate::util::now_ms(),
+                    row.retry_at
                 ],
             )?;
             Ok(())
@@ -149,7 +159,7 @@ impl Db {
 
     pub async fn load_threads(&self) -> anyhow::Result<Vec<(ThreadRow, Vec<Event>)>> {
         self.call(|c| {
-            let mut st = c.prepare("SELECT id, agent, spec, session_id, state, last_seq, acked, turn FROM threads")?;
+            let mut st = c.prepare("SELECT id, agent, spec, session_id, state, last_seq, acked, turn, retry_at FROM threads")?;
             let rows: Vec<ThreadRow> = st
                 .query_map([], |r| {
                     let agent: String = r.get(1)?;
@@ -164,6 +174,7 @@ impl Db {
                         last_seq: r.get::<_, i64>(5)? as u64,
                         acked: r.get::<_, i64>(6)? as u64,
                         turn: r.get(7)?,
+                        retry_at: r.get(8)?,
                     })
                 })?
                 .collect::<Result<_, _>>()?;
@@ -252,6 +263,7 @@ mod tests {
                 last_seq: 0,
                 acked: 0,
                 turn: 1,
+                retry_at: None,
             });
             for seq in 1..=3 {
                 db.insert_event("t_a", &Event { seq, ts: 1, kind: EventKind::Notice { text: format!("n{seq}") } }, || {});

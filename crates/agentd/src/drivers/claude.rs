@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 #[derive(Debug, PartialEq)]
 pub enum Act {
     Ev(EventKind),
+    QuotaBlocked,
     /// Write this to the CLI's stdin.
     Write(Value),
     /// A control_response to one of our requests (request id, ok, response).
@@ -111,7 +112,11 @@ impl Translator {
             "user" => self.user(v, &mut out),
             "result" => self.result(v, &mut out),
             "rate_limit_event" => {
-                if let Some(l) = rate_limits(v.get("rate_limit_info").unwrap_or(&Value::Null))
+                let info = &v["rate_limit_info"];
+                if quota_blocked(info) {
+                    out.push(Act::QuotaBlocked);
+                }
+                if let Some(l) = rate_limits(info)
                     && !l.is_empty()
                 {
                     out.push(Act::Ev(EventKind::RateLimits { limits: l, plan: subscription() }));
@@ -187,6 +192,10 @@ impl Translator {
 
     fn assistant(&mut self, v: &Value, out: &mut Vec<Act>) {
         let m = v.get("message").unwrap_or(&Value::Null);
+        // A refused request ("You've hit your 5-hour limit · resets …") comes as a synthetic reply.
+        if v["error"] == "rate_limit" {
+            out.push(Act::QuotaBlocked);
+        }
         let msg = s(m, "id");
         if !msg.is_empty() {
             self.msg_id = msg.clone();
@@ -548,6 +557,10 @@ pub fn iso_ms(s: &str) -> Option<i64> {
     Some(((days * 86_400 + h * 3600 + mi * 60 - off_min * 60) as f64 * 1000.0 + sec * 1000.0) as i64)
 }
 
+fn quota_blocked(info: &Value) -> bool {
+    info["status"] == "rejected" && info["isUsingOverage"] != true && info["overageStatus"] != "allowed"
+}
+
 /// Claude's `rate_limit_info` → windows (utilization is a fraction).
 pub fn rate_limits(info: &Value) -> Option<Vec<RateLimit>> {
     let mut out = Vec::new();
@@ -569,6 +582,13 @@ pub fn rate_limits(info: &Value) -> Option<Vec<RateLimit>> {
         }
     } else if let (Some(k), Some(u)) = (info.get("rateLimitType").and_then(|k| k.as_str()), info.get("utilization").and_then(|u| u.as_f64())) {
         out.push(RateLimit { window: window(k), used_percent: u * 100.0, resets_at: info.get("resetsAt").and_then(|r| r.as_i64()).map(|r| r * 1000) });
+    }
+    if quota_blocked(info)
+        && let (Some(kind), Some(at)) = (info["rateLimitType"].as_str(), info["resetsAt"].as_i64())
+    {
+        let name = window(kind);
+        out.retain(|w| w.window != name);
+        out.push(RateLimit { window: name, used_percent: 100.0, resets_at: Some(at * 1000) });
     }
     out.sort_by(|a, b| a.window.cmp(&b.window));
     Some(out)
@@ -656,6 +676,9 @@ async fn spawn(opts: &StartOpts, out: Tx) -> anyhow::Result<(Live, Value)> {
             match a {
                 Act::Ev(e) => {
                     let _ = o2.send(DriverOut::Event(e));
+                }
+                Act::QuotaBlocked => {
+                    let _ = o2.send(DriverOut::QuotaBlocked);
                 }
                 Act::Write(v) => {
                     let _ = writer.send(v.to_string());
@@ -996,6 +1019,20 @@ mod usage_tests {
         assert_eq!(plan_label(Some("max".into()), Some("default_claude_max_20x".into())).as_deref(), Some("Max (20x)"));
         assert_eq!(plan_label(Some("pro".into()), None).as_deref(), Some("Pro"));
         assert_eq!(plan_label(None, None), None);
+    }
+
+    #[test]
+    fn a_refused_turn_is_quota_blocked() {
+        // As Claude Code 2.1 sends it when the 5-hour window is used up.
+        let mut t = Translator::new("/r");
+        let info = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1796238600, "rateLimitType": "five_hour", "overageStatus": "rejected", "isUsingOverage": false}});
+        let acts = t.line(&info);
+        assert_eq!(acts[0], Act::QuotaBlocked);
+        assert!(matches!(&acts[1], Act::Ev(EventKind::RateLimits { limits, .. }) if limits.iter().any(|w| w.used_percent == 100.0 && w.resets_at == Some(1_796_238_600_000))));
+        let reply = json!({"type": "assistant", "error": "rate_limit", "message": {"id": "x", "model": "<synthetic>", "content": [{"type": "text", "text": "You've hit your 5-hour limit · resets 4:10pm"}]}});
+        assert_eq!(t.line(&reply)[0], Act::QuotaBlocked);
+        let ok = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 1796238600, "rateLimitType": "five_hour"}});
+        assert!(!t.line(&ok).contains(&Act::QuotaBlocked));
     }
 }
 
