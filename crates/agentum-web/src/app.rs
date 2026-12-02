@@ -217,7 +217,8 @@ fn Shell() -> impl IntoView {
         }
     };
     load_counts();
-    // WhatsApp's count: what your model found in your chats for you to review.
+    // WhatsApp's count: chats with something unread (as on the phone; muted, archived and
+    // businesses don't count).
     let load_wa_count = move || {
         if crate::plugins::app_off("whatsapp") {
             return counts.update(|c| {
@@ -225,9 +226,9 @@ fn Shell() -> impl IntoView {
             });
         }
         spawn_local(async move {
-            if let Ok(v) = api_get::<Vec<Value>>("/whatsapp/review").await {
+            if let Ok(v) = api_get::<Value>("/whatsapp/unread").await {
                 counts.update(|c| {
-                    c.insert("whatsapp".into(), v.len() as u64);
+                    c.insert("whatsapp".into(), v["chats"].as_u64().unwrap_or(0));
                 });
             }
         });
@@ -241,7 +242,10 @@ fn Shell() -> impl IntoView {
             match payload["kind"].as_str() {
                 Some("settings") => load_settings(),
                 Some("mail") => load_counts(),
-                Some("whatsapp") => load_wa_count(),
+                Some("whatsapp") => {
+                    load_wa_count();
+                    crate::pages::whatsapp::toast_new(&payload["new"]);
+                }
                 // A plugin's notification (HubCtx::notify), in every open page.
                 Some("toast") => {
                     let s = |k: &str| payload[k].as_str().unwrap_or("").to_string();

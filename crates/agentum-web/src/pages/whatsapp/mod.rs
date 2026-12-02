@@ -14,6 +14,42 @@ pub(crate) use review::{day_short, reopen, review_act};
 use review::Review;
 use thread::Conversation;
 
+const NOTIFY_KEY: &str = "agentum-whatsapp-notify";
+/// Toasts for new WhatsApp messages (on unless turned off with the bell on the WhatsApp page).
+pub(crate) fn notify_on() -> bool {
+    agentum_ui::store::get(NOTIFY_KEY).as_deref() != Some("off")
+}
+fn whatsapp_on_screen() -> bool {
+    let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();
+    path.trim_start_matches('/').split('/').next() == Some("whatsapp") || agentum_ui::nav::read().get("side").map(String::as_str) == Some("whatsapp")
+}
+
+/// New messages while you're elsewhere in Agentum: a toast you can click to open the chat (one per
+/// person, or "N new messages"). Not while the WhatsApp page is on screen, nor with the bell off.
+pub(crate) fn toast_new(new: &Value) {
+    let Some(v) = new.as_array().filter(|v| !v.is_empty()) else { return };
+    if !notify_on() || whatsapp_on_screen() {
+        return;
+    }
+    use agentum_ui::ui::{notice, Notice};
+    let chats: std::collections::BTreeSet<&str> = v.iter().filter_map(|m| m["chat"].as_str()).collect();
+    if chats.len() == 1 {
+        let m = &v[v.len() - 1];
+        let chat = m["chat"].as_str().unwrap_or("").to_string();
+        let body = if v.len() > 1 { format!("{} (+{} more)", m["text"].as_str().unwrap_or(""), v.len() - 1) } else { m["text"].as_str().unwrap_or("").to_string() };
+        notice(
+            Notice { status: "WhatsApp".into(), title: m["name"].as_str().unwrap_or("").to_string(), body, icon: "send", tone: "good" },
+            Some(Box::new(move || navigate("whatsapp", Where::Replace, &[("chat", &chat)]))),
+        );
+    } else {
+        let names: Vec<&str> = v.iter().filter_map(|m| m["name"].as_str()).collect::<std::collections::BTreeSet<_>>().into_iter().take(3).collect();
+        notice(
+            Notice { status: "WhatsApp".into(), title: format!("{} new messages", v.len()), body: format!("From {}", names.join(", ")), icon: "send", tone: "good" },
+            Some(Box::new(|| navigate("whatsapp", Where::Replace, &[]))),
+        );
+    }
+}
+
 pub fn page(_pane: Pane) -> AnyView {
     view! { <WhatsAppPage/> }.into_any()
 }
@@ -165,6 +201,7 @@ fn WhatsAppPage() -> impl IntoView {
             }
         });
     });
+    let bell = RwSignal::new(notify_on());
     // The link to WhatsApp (agentum-wa), for the dot by "Chats".
     let link = RwSignal::new(None::<Value>);
     let load = move || {
@@ -237,8 +274,8 @@ fn WhatsAppPage() -> impl IntoView {
         }
         n
     });
-    // While this page is shown, WhatsApp is told you're here (as WhatsApp Web does): it then sends
-    // messages at once, and a link that went quiet catches up. Left, unavailable again.
+    // While this page is shown, agentum-wa hears about it: a link that went quiet catches up (you
+    // aren't shown online).
     let here = |active: bool| {
         spawn_local(async move {
             let _ = api_post::<Value>("/whatsapp/presence", &json!({"active": active})).await;
@@ -329,9 +366,19 @@ fn WhatsAppPage() -> impl IntoView {
         <div class=move || format!("wa{}{}", if has_chat() { " has-chat" } else { "" }, if has_chat() && panel.get() { " with-panel" } else { "" })>
             <aside class="wa-list">
                 <div class="wa-list-head">
-                    <span class="row" style="gap:8px;align-items:center">
+                    <span class="row" style="gap:8px;align-items:center;width:100%">
                         <button type="button" class="wa-list-title" title="The day's recap" on:click=move |_| set_param("chat", None)>"Chats"</button>
                         {link_dot}
+                        <span class="grow"></span>
+                        {move || {
+                            let on = bell.get();
+                            view! {
+                                <button type="button" class="icon-btn" title=if on { "New messages show a toast anywhere in Agentum (click to turn off)" } else { "No toasts for new messages (click to turn on)" }
+                                    aria-pressed=on.to_string() on:click=move |_| { let n = !bell.get_untracked(); agentum_ui::store::set(NOTIFY_KEY, if n { "on" } else { "off" }); bell.set(n); }>
+                                    <Icon name=if on { "bell" } else { "bell-off" } size=15/>
+                                </button>
+                            }
+                        }}
                     </span>
                     <label class="wa-search"><Icon name="search" size=14/><input placeholder="Search people and messages" prop:value=q on:input=search/></label>
                 </div>
