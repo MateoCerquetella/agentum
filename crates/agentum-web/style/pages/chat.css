@@ -28,6 +28,7 @@
 .md pre code { padding: 0; background: none; }
 .md ul, .md ol { margin: 0 0 8px; padding-left: 20px; }
 .md blockquote { margin: 0 0 8px; border-left: 2px solid var(--border-strong); padding-left: 10px; color: var(--base); }
+.md img { display: block; max-width: 100%; max-height: 70vh; object-fit: contain; margin: 6px 0; border-radius: 8px; border: 1px solid var(--border); }
 .md-h { color: var(--hi); margin: 6px 0 4px; }
 .tool { font-size: 12px; color: var(--base); }
 .tool summary { cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }

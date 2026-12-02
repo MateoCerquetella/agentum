@@ -32,7 +32,23 @@ fn highlight(lang: &str, code: &str) -> String {
     g.finalize()
 }
 
-pub fn markdown(src: &str) -> String {
+/// An image's `src`: web and data images as they are, and a local path (in the thread's workspace
+/// or a temp dir, where screenshots go) through the hub's image route for `thread`.
+fn image_src(dest: &str, thread: &str) -> String {
+    let d = dest.trim();
+    if d.starts_with("https://") || d.starts_with("data:image/") || d.starts_with("/api/") {
+        return d.to_string();
+    }
+    let path = d.strip_prefix("workspace:").or_else(|| d.strip_prefix("file://")).unwrap_or(d);
+    if path.is_empty() || path.contains("://") || path.starts_with("data:") || thread.is_empty() {
+        return String::new();
+    }
+    let q: String = url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
+    format!("/api/code/threads/{thread}/image?path={q}")
+}
+
+/// Markdown of a message in `thread` (its local images are served from there).
+pub fn markdown(src: &str, thread: &str) -> String {
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES);
     let mut out: Vec<Event> = vec![];
@@ -66,8 +82,7 @@ pub fn markdown(src: &str) -> String {
                 out.push(Event::Start(Tag::Link { link_type, dest_url: dest, title, id }));
             }
             Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
-                let safe = dest_url.starts_with("https://") || dest_url.starts_with("data:image/");
-                out.push(Event::Start(Tag::Image { link_type, dest_url: if safe { dest_url } else { CowStr::from("") }, title, id }));
+                out.push(Event::Start(Tag::Image { link_type, dest_url: CowStr::from(image_src(&dest_url, thread)), title, id }));
             }
             e => out.push(e),
         }
@@ -94,10 +109,18 @@ pub fn syntax_css() -> &'static str {
 mod tests {
     #[test]
     fn escapes_and_fences() {
-        let h = super::markdown("hi <script>x</script>\n\n```rust\nfn a() {}\n```\n\n```ui\nCard(\"x\")\n```\n[a](javascript:alert(1))");
+        let h = super::markdown("hi <script>x</script>\n\n```rust\nfn a() {}\n```\n\n```ui\nCard(\"x\")\n```\n[a](javascript:alert(1))", "t1");
         assert!(!h.contains("<script>"));
         assert!(h.contains("sy-"));
         assert!(h.contains("<agentum-fence data-lang=\"ui\">Card(&quot;x&quot;)") || h.contains("<agentum-fence data-lang=\"ui\">Card(\"x\")"));
+        assert!(!h.contains("javascript:"));
+    }
+
+    #[test]
+    fn local_images_go_through_the_thread() {
+        let h = super::markdown("![shot](</tmp/surf 1.png>) ![w](https://x.dev/a.png) ![bad](javascript:alert(1))", "t1");
+        assert!(h.contains("src=\"/api/code/threads/t1/image?path=%2Ftmp%2Fsurf+1.png\""), "{h}");
+        assert!(h.contains("src=\"https://x.dev/a.png\""));
         assert!(!h.contains("javascript:"));
     }
 }

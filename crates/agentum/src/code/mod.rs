@@ -383,7 +383,7 @@ fn view_of(app: &App, thread: &str, e: Event) -> EventView {
         if let Some(h) = app.code.html.lock().unwrap().get(&key) {
             return h.to_string();
         }
-        let h: Arc<str> = render::markdown(&s).into();
+        let h: Arc<str> = render::markdown(&s, thread).into();
         let mut cache = app.code.html.lock().unwrap();
         if cache.len() > 4000 {
             cache.clear();
@@ -614,6 +614,7 @@ pub async fn machine_call(app: &App, machine: &str, req: Req) -> Result<Value, S
     let needs = match &req {
         Req::Commands { .. } => Some(("commands", "slash commands")),
         Req::Queued { .. } => Some(("queued", "steering a queued message")),
+        Req::Fs(FsReq::Image { .. }) => Some(("image", "showing images")),
         _ => None,
     };
     if let Some((f, what)) = needs
