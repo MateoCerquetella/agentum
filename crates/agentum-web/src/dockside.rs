@@ -418,7 +418,7 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Option<String>>, 
         <li class="dk-li">
             <div class=move || format!("dk-card{}{}{}", if is_on.get() { " on" } else { "" }, if t.unread { " unread" } else { "" }, if mark.receded() { " receded" } else { "" })
                 draggable="true"
-                on:dragstart=move |e| agentum_ui::dnd::start(&e, "code", &[("thread", &id_drag)])
+                on:dragstart=move |e| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); agentum_ui::dnd::start(&e, "code", &[("thread", &id_drag)]) }
                 on:contextmenu=move |e| context_menu(&e, menu_for(&t_menu))
                 on:mouseenter=move |_| timer.set_value(Some(gloo_timers::callback::Timeout::new(500, move || { let _ = hover.try_set(true); })))
                 on:mouseleave=move |_| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); }>
@@ -459,7 +459,8 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Option<String>>, 
                         <StatusMark mark=mark id=id.clone()/>
                     </div>
                 </div>
-                {move || hover.get().then(|| {
+                // Not while dragging: it would sit over the left pane's drop zone.
+                {move || (hover.get() && !agentum_ui::dnd::dragging().get()).then(|| {
                     let views = crate::plugins::thread_hover(&t_hover);
                     (!views.is_empty()).then(|| view! { <div class="hover-card">{views}</div> })
                 })}
@@ -622,7 +623,17 @@ fn Shelf(label: &'static str, items: Vec<ThreadSummary>, on: Signal<Option<Strin
 #[component]
 pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>) -> impl IntoView {
     store::start();
-    let ov = overview();
+    let live = overview();
+    // The list as drawn: it holds still while something is dragged. Redrawn mid-drag, the card
+    // under the pointer is replaced, and the browser can lose the drag's end (the drop zones stay).
+    let ov = RwSignal::new(live.get_untracked());
+    Effect::new(move |_| {
+        if agentum_ui::dnd::dragging().get() {
+            live.track();
+        } else {
+            ov.set(live.get());
+        }
+    });
     let (l_thread, r_thread) = (use_param("thread"), use_param("r_thread"));
     let current = Signal::derive(move || l_thread.get().filter(|t| !t.is_empty()).or_else(|| r_thread.get()));
     // Minute clock: snoozes wake on time.
