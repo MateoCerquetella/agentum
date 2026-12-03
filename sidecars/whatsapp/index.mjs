@@ -15,6 +15,7 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { mkdir, rm, access } from 'node:fs/promises';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import P from 'pino';
 import { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason, downloadMediaMessage } from 'baileys';
@@ -200,6 +201,7 @@ const AUDIO_BYTES = 1_400_000;
 async function forward(messages, { history = false } = {}) {
 	const since = Date.now() / 1000 - HISTORY_DAYS * 86400;
 	const audioLater = [];
+	const late = [];
 	let out = [];
 	let bytes = 0;
 	let sent = 0;
@@ -232,7 +234,10 @@ async function forward(messages, { history = false } = {}) {
 			}
 		}
 		// How late WhatsApp delivered it (live messages only), for /status.
-		if (!history) lagged(Date.now() / 1000 - rec.ts);
+		if (!history) {
+			lagged(Date.now() / 1000 - rec.ts);
+			if (Date.now() / 1000 - rec.ts > LATE_SECS) late.push(rec.ts);
+		}
 		// A voice note's audio follows on its own (below): the message itself goes now. From history
 		// only for the last 3 days: older media links have often expired.
 		if (rec.kind === 'audio' && !rec.from_me && !(history && rec.ts < Date.now() / 1000 - 3 * 86400)) audioLater.push([msg, rec]);
@@ -243,10 +248,42 @@ async function forward(messages, { history = false } = {}) {
 		bytes += size;
 	}
 	await flush();
+	if (late.length) noteLate(late);
 	if (history && sent) console.log(`agentum-wa: history: ${sent} messages passed to the hub`);
 	for (const [msg, rec] of audioLater) {
 		const r = await withAudio(msg, rec);
 		if (r.audio && r.audio.b64.length <= AUDIO_BYTES) await post({ type: 'audio', chat: rec.chat, id: rec.id, ts: rec.ts, audio: r.audio });
+	}
+}
+
+/**
+ * Messages WhatsApp delivered more than 2 minutes late, kept across restarts (DIR/late.jsonl, the
+ * last 500 batches) so a delay someone noticed can be looked up afterwards: when, how many, how
+ * late, and how long the link had been open. Times only, never content.
+ */
+const LATE_SECS = 120;
+const LATE_FILE = join(DIR, 'late.jsonl');
+function noteLate(tss) {
+	const now = Date.now();
+	const max = Math.round(now / 1000 - Math.min(...tss));
+	const e = { at: new Date(now).toISOString(), n: tss.length, max, open_for: openedAt ? Math.round((now - openedAt) / 1000) : null, state };
+	console.error(`agentum-wa: ${e.n} message${e.n > 1 ? 's' : ''} arrived late (up to ${Math.round(max / 60)} min; link open for ${Math.round((e.open_for ?? 0) / 60)} min)`);
+	try {
+		appendFileSync(LATE_FILE, JSON.stringify(e) + '\n');
+		const lines = readFileSync(LATE_FILE, 'utf8').trim().split('\n');
+		if (lines.length > 1000) writeFileSync(LATE_FILE, lines.slice(-500).join('\n') + '\n');
+	} catch (err) {
+		logger.warn({ err: String(err) }, 'late note not kept');
+	}
+}
+/** The last day of late deliveries, for /status. */
+function lateDay() {
+	try {
+		const since = Date.now() - 86400_000;
+		const v = readFileSync(LATE_FILE, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((e) => Date.parse(e.at) > since);
+		return { batches: v.length, messages: v.reduce((a, e) => a + e.n, 0), worst_min: Math.round(Math.max(0, ...v.map((e) => e.max)) / 60), last: v.at(-1)?.at ?? null };
+	} catch {
+		return { batches: 0, messages: 0, worst_min: 0, last: null };
 	}
 }
 
@@ -690,7 +727,7 @@ createServer(async (req, res) => {
 			return reply(502, { error: String(e?.message ?? e).slice(0, 300) });
 		}
 	}
-	if (req.method === 'GET' && req.url === '/status') return reply(200, { state, me, linked: await linked(), ...stats, queued: queue.length, media_kept: mediaStore?.size() ?? null });
+	if (req.method === 'GET' && req.url === '/status') return reply(200, { state, me, linked: await linked(), ...stats, queued: queue.length, media_kept: mediaStore?.size() ?? null, late: lateDay() });
 	if (req.method === 'POST' && req.url === '/pair') {
 		if (state === 'idle') connect().catch(fail);
 		return reply(200, { ok: true, state });
