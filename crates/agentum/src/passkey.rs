@@ -69,7 +69,7 @@ pub const PAGES: &[(&str, &[&str])] = &[
 /// The sidebar's unread counts: numbers only, never locked.
 const BADGES: &[&str] = &["/api/mail/counts", "/api/whatsapp/unread"];
 /// Changes that can need Touch ID. (The password, passkeys and this list itself always do.)
-pub const ACTIONS: &[&str] = &["machines", "accounts", "servers", "send_mail", "send_whatsapp"];
+pub const ACTIONS: &[&str] = &["machines", "accounts", "servers", "plugins", "send_mail", "send_whatsapp", "secretary", "mail_bulk", "finance_edit", "delete"];
 const DEFAULT_ACTIONS: &[&str] = &["machines", "accounts", "servers"];
 const MINUTES: &[i64] = &[10, 60, 240, 480];
 
@@ -112,13 +112,26 @@ fn what_locks(p: &Value, method: &Method, path: &str) -> Option<Value> {
     let on = |a: &str| has(p, "actions", a);
     let action = write
         && (path == "/api/auth/password" || path == "/api/auth/protect" || under(path, "/api/auth/passkey/register") || (method == Method::DELETE && path.starts_with("/api/auth/passkey/"))
-            || (on("machines") && method == Method::POST && path == "/api/code/machines")
+            || (on("machines") && ((method == Method::POST && path == "/api/code/machines") || (method == Method::DELETE && under(path, "/api/code/machines"))))
             || (on("accounts") && (under(path, "/api/accounts") || under(path, "/api/github") || path == "/api/journal/config" || path == "/api/meetings/eardrop/token" || path == "/api/whatsapp/logout" || path == "/api/whatsapp/delete"))
+            || (on("plugins") && method == Method::PUT && under(path, "/api/plugins"))
             || (on("send_mail") && path == "/api/mail/send")
-            || (on("send_whatsapp") && (path == "/api/whatsapp/send" || path == "/api/whatsapp/send_media")));
+            || (on("send_whatsapp") && matches!(path, "/api/whatsapp/send" | "/api/whatsapp/send_media" | "/api/whatsapp/edit" | "/api/whatsapp/unsend"))
+            || (on("mail_bulk") && (under(path, "/api/mail/bulk") || path == "/api/mail/rules/apply" || path == "/api/mail/rules/delete"))
+            || (on("finance_edit") && under(path, "/api/finance"))
+            || (on("delete") && method == Method::DELETE && !["/api/auth", "/api/todos", "/api/floatnotes", "/api/floatnotes-trash"].iter().any(|x| under(path, x))));
+    // (The Secretary's approvals: chat::approve asks itself, only for an approve, not a no.)
     if action { return Some(json!({})); }
     if BADGES.contains(&path) { return None; }
     PAGES.iter().find(|(id, pre)| has(p, "pages", id) && pre.iter().any(|x| under(path, x))).map(|(id, _)| json!({"page": id}))
+}
+
+/// The pages locked for this request right now: chosen in Settings → Security, and this session
+/// hasn't unlocked. The Secretary and ⌘K search leave them out too.
+pub async fn locked_pages(app: &App, h: &HeaderMap) -> Vec<String> {
+    let pages: Vec<String> = protect(app).await["pages"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+    if pages.is_empty() || !needs_unlock(app, h).await { return vec![]; }
+    pages
 }
 
 /// A passkey exists and this session hasn't unlocked lately.
@@ -324,6 +337,16 @@ mod tests {
         assert_eq!(d["minutes"], 10);
         assert_eq!(what_locks(&d, &w, "/api/code/machines"), Some(json!({})));
         assert_eq!(what_locks(&d, &g, "/api/finance/accounts"), None);
+        let all = clean(&json!({"actions": ACTIONS}));
+        let del = Method::DELETE;
+        assert_eq!(what_locks(&all, &del, "/api/notes/abc"), Some(json!({})));
+        assert_eq!(what_locks(&all, &del, "/api/todos/abc"), None); // too everyday
+        assert_eq!(what_locks(&all, &del, "/api/code/machines/m1"), Some(json!({})));
+        assert_eq!(what_locks(&all, &Method::PUT, "/api/plugins/x"), Some(json!({})));
+        assert_eq!(what_locks(&all, &w, "/api/mail/bulk/archive-old"), Some(json!({})));
+        assert_eq!(what_locks(&all, &w, "/api/finance/entries"), Some(json!({})));
+        assert_eq!(what_locks(&all, &g, "/api/finance/entries"), None); // reading isn't a change
+        assert_eq!(what_locks(&all, &w, "/api/whatsapp/unsend"), Some(json!({})));
     }
     use p256::ecdsa::{signature::Signer, SigningKey};
     #[test]

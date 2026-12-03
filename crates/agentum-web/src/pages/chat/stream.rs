@@ -20,19 +20,31 @@ pub async fn post_stream(path: &str, body: &Value, signal: &web_sys::AbortSignal
     init.set_headers(&headers);
     let w = web_sys::window().ok_or("no window")?;
     let aborted = || signal.aborted();
-    let res: web_sys::Response = match JsFuture::from(w.fetch_with_str_and_init(&format!("/api{path}"), &init)).await {
-        Ok(r) => r.unchecked_into(),
-        Err(_) if aborted() => return Err(String::new()),
-        Err(e) => return Err(err(e)),
-    };
-    if !res.ok() {
+    let mut asked = false;
+    let res = loop {
+        let res: web_sys::Response = match JsFuture::from(w.fetch_with_str_and_init(&format!("/api{path}"), &init)).await {
+            Ok(r) => r.unchecked_into(),
+            Err(_) if aborted() => return Err(String::new()),
+            Err(e) => return Err(err(e)),
+        };
+        if res.ok() {
+            break res;
+        }
         let text = match res.text() {
             Ok(p) => JsFuture::from(p).await.ok().and_then(|t| t.as_string()).unwrap_or_default(),
             Err(_) => String::new(),
         };
-        let msg = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"].as_str().map(str::to_string)).unwrap_or_else(|| res.status_text());
+        let v = serde_json::from_str::<Value>(&text).unwrap_or_default();
+        // Kept behind Touch ID (Settings → Security): ask, then send it again once.
+        if res.status() == 403 && v["locked"] == true && !asked {
+            asked = true;
+            if agentum_ui::api::ask_unlock(v.clone()).await {
+                continue;
+            }
+        }
+        let msg = v["error"].as_str().map(str::to_string).unwrap_or_else(|| res.status_text());
         return Err(if res.status() == 401 { "You're signed out. Reload to sign in.".into() } else { msg });
-    }
+    };
     let Some(stream) = res.body() else { return Err("no answer".into()) };
     let reader: web_sys::ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
     let mut buf: Vec<u8> = vec![];
