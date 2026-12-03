@@ -54,8 +54,8 @@ pub async fn passkey_platform() -> bool {
 /// Add a passkey for this device, unlocking with `password` first when passkeys exist already.
 /// Err("") when the person cancelled.
 pub async fn passkey_add_here(password: &str) -> Result<(), String> {
-    let n = api_get::<Value>("/auth/passkey/state").await.map(|s| s["count"].as_u64().unwrap_or(0)).unwrap_or(0);
-    if n > 0 {
+    let some = api_get::<Value>("/auth/passkey/available").await.map(|v| v["passkeys"] == true).unwrap_or(false);
+    if some {
         passkey::unlock_with_password(password).await?;
     }
     passkey::add(passkey::device_name()).await.map(|_| ())

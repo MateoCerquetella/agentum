@@ -67,3 +67,5 @@ label.sec-item:has(input:checked) .sec-ico { color: var(--primary); background: 
 .sec-seg button:hover { color: var(--hi); }
 .sec-seg button.on { color: var(--hi); background: var(--hl); box-shadow: 0 1px 2px #0000001a; }
 @media (max-width: 760px) { .sec-presets { grid-template-columns: 1fr; } .sec-hero { flex-wrap: wrap; } .sec-seg { align-self: stretch; } .sec-seg button { flex: 1; } }
+.sec-hero.sec-locked { border-color: var(--border); background: var(--widget); }
+.sec-hero.sec-locked .sec-hero-icon { color: var(--primary); background: color-mix(in oklch, var(--primary) 14%, transparent); }

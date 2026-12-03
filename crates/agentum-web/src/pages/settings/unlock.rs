@@ -29,11 +29,21 @@ fn answer(v: bool) {
     }
 }
 
-/// The page is open, on either side (`/finance`, `?side=finance`).
+/// The page is open, on either side (`/finance`, `?side=finance`); "security" is Settings' section.
 fn showing(page: &str) -> bool {
     let Some(loc) = web_sys::window().map(|w| w.location()) else { return false };
     let path = loc.pathname().unwrap_or_default();
-    path.trim_start_matches('/').split('/').next() == Some(page) || agentum_ui::nav::read().get("side").is_some_and(|s| s == page)
+    let q = agentum_ui::nav::read();
+    if page == "security" {
+        return (path.trim_start_matches('/').starts_with("settings") || q.get("side").is_some_and(|s| s == "settings"))
+            && (q.get("section").or(q.get("tab"))).is_some_and(|s| s == "security");
+    }
+    path.trim_start_matches('/').split('/').next() == Some(page) || q.get("side").is_some_and(|s| s == page)
+}
+
+/// Asked again at once (a "Unlock" button after a Cancel).
+pub fn retry() {
+    DECLINED.with(|d| *d.borrow_mut() = None);
 }
 
 /// Ask; true once unlocked. A locked page's data asked for from elsewhere (Today's cards, the
@@ -109,7 +119,7 @@ pub fn UnlockPrompt() -> impl IntoView {
             busy.set(false);
         });
     };
-    let page = move || why.with(|w| w["page"].as_str().map(|p| crate::pages::def(p).map(|d| d.title.to_string()).unwrap_or_else(|| p.to_string())));
+    let page = move || why.with(|w| w["page"].as_str().map(|p| if p == "security" { "Security".to_string() } else { crate::pages::def(p).map(|d| d.title.to_string()).unwrap_or_else(|| p.to_string()) }));
     let stays = move || why.with(|w| w["minutes"].as_i64()).map(|m| format!(" It stays unlocked for {}.", span(m))).unwrap_or_default();
     move || {
         open.get().then(|| {

@@ -122,6 +122,8 @@ fn what_locks(p: &Value, method: &Method, path: &str) -> Option<Value> {
             || (on("delete") && method == Method::DELETE && !["/api/auth", "/api/todos", "/api/floatnotes", "/api/floatnotes-trash"].iter().any(|x| under(path, x))));
     // (The Secretary's approvals: chat::approve asks itself, only for an approve, not a no.)
     if action { return Some(json!({})); }
+    // Settings → Security itself: who's signed in, the passkeys, what's locked. Always.
+    if under(path, "/api/auth/sessions") || path == "/api/auth/passkey/state" || path == "/api/auth/protect" { return Some(json!({"page": "security"})); }
     if BADGES.contains(&path) { return None; }
     PAGES.iter().find(|(id, pre)| has(p, "pages", id) && pre.iter().any(|x| under(path, x))).map(|(id, _)| json!({"page": id}))
 }
@@ -332,6 +334,10 @@ mod tests {
         assert_eq!(what_locks(&p, &w, "/api/code/machines"), None); // not chosen
         assert_eq!(what_locks(&p, &w, "/api/auth/protect"), Some(json!({}))); // always
         assert_eq!(what_locks(&p, &w, "/api/auth/password"), Some(json!({})));
+        assert_eq!(what_locks(&p, &g, "/api/auth/sessions"), Some(json!({"page": "security"})));
+        assert_eq!(what_locks(&p, &g, "/api/auth/passkey/state"), Some(json!({"page": "security"})));
+        assert_eq!(what_locks(&p, &g, "/api/auth/protect"), Some(json!({"page": "security"})));
+        assert_eq!(what_locks(&p, &g, "/api/auth/passkey/available"), None); // the sign-in page's
         let d = clean(&Value::Null);
         assert_eq!(d["actions"], json!(["machines", "accounts", "servers"]));
         assert_eq!(d["minutes"], 10);
