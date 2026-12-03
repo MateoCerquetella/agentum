@@ -33,7 +33,7 @@
 .td-mts .who a, .td-as .tx small a { color: var(--primary); cursor: pointer; }
 .td-mts .who a:hover { text-decoration: underline; }
 .td .mt-pay, .td .mt-busy { --tc: var(--warm); } .td .mt-now, .td .mt-next, .td .mt-free { --tc: var(--positive); }
-.td .mt-rain, .td .mt-cold, .td .mt-mail { --tc: var(--primary); } .td .mt-code { --tc: var(--warm); } .td .mt-shipped { --tc: var(--positive); } .td .mt-wa { --tc: var(--positive); } .td .mt-heat { --tc: var(--warm); }
+.td .mt-rain, .td .mt-cold, .td .mt-mail { --tc: var(--primary); } .td .mt-code { --tc: var(--warm); } .td .mt-shipped { --tc: var(--positive); } .td .mt-wa { --tc: var(--positive); } .td .mt-promise { --tc: var(--warm); } .td .mt-heat { --tc: var(--warm); }
 .td .mt-weekend, .td .mt-holiday, .td .mt-birthday { --tc: var(--negative); }
 .td-by, .td-by2 { margin-top: 10px; font-size: 11px; color: var(--subdue); text-transform: uppercase; letter-spacing: .12em; }
 .td-by2 { margin-top: 8px; }
@@ -174,6 +174,7 @@
 .td-ib .ti small { display: block; color: var(--subdue); font-size: 11.5px; }
 .td-ib-go { font-size: 11.5px; padding: 3px 9px; border-radius: 7px; border: 1px solid var(--border); background: transparent; color: var(--base); white-space: nowrap; }
 .td-ib-go:hover { color: var(--hi); border-color: var(--subdue); }
+.td-ib-acts { display: flex; gap: 6px; }
 .td-tip { margin: 12px 0 0; font-size: 11.5px; color: var(--subdue); }
 
 /* Studio: sentence-case headings in Geist's weights */
@@ -199,6 +200,7 @@
   .td-chip { height: 24px; font-size: 12px; }
   .td-ib { grid-template-columns: 18px minmax(0, 1fr); }
   .td-ib .td-ib-go { grid-column: 2; justify-self: start; }
+  .td-ib .td-ib-acts { grid-column: 2; }
   .td-as li { grid-template-columns: 30px minmax(0, 1fr); row-gap: 6px; }
   .td-as li .acts { grid-column: 2; justify-content: flex-start; }
   .td-as li .acts:empty { display: none; }

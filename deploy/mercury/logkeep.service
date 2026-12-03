@@ -1,0 +1,12 @@
+[Unit]
+Description=Keep the system journal on disk (DietPi empties /var/log, a RAM disk, every hour)
+After=systemd-journald.service
+
+[Service]
+ExecStart=/usr/local/sbin/logkeep
+Restart=always
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

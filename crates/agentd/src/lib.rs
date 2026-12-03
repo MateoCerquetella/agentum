@@ -154,7 +154,7 @@ impl App {
             projects: self.projects.lock().unwrap().clone(),
             threads: self.threads.live(),
             stats: machine::stats(),
-            features: vec!["secrets".into(), "usage".into(), "commands".into(), "queued".into(), "codex-goals".into()],
+            features: vec!["secrets".into(), "usage".into(), "commands".into(), "queued".into(), "codex-goals".into(), "switch-agent".into(), "image".into()],
         }
     }
 
@@ -312,6 +312,9 @@ impl App {
 
     async fn surf_req(self: &Arc<Self>, req: agentum_proto::machine::SurfReq) -> anyhow::Result<Value> {
         use agentum_proto::machine::SurfReq;
+        if matches!(req, SurfReq::Ensure { .. } | SurfReq::List) {
+            self.surf.docker_here().await?;
+        }
         match req {
             SurfReq::Ensure { project, idle_hours } => {
                 if let Some(h) = idle_hours {

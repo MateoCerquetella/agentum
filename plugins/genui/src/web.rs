@@ -25,6 +25,8 @@ impl WebPlugin for Plugin {
 struct G {
     tree: Memo<Vec<Val>>,
     state: RwSignal<State>,
+    /// Where Send goes when the block isn't in a coding thread (the Secretary's chat).
+    send: Option<Callback<String>>,
 }
 
 type NodeSig = Signal<Option<Arc<Node>>>;
@@ -37,7 +39,8 @@ fn GenUi(src: String) -> impl IntoView {
     let p2 = prog.clone();
     let tree = Memo::new(move |_| state.with(|s| p2.roots(s)));
     let shape = Memo::new(move |_| tree.with(|t| lang::shape(t)));
-    let g = G { tree, state };
+    let send = use_context::<agentum_ui::nav::SendHere>().map(|s| s.0);
+    let g = G { tree, state, send };
     let show_src = RwSignal::new(false);
     view! {
         <div class="gu-root">
@@ -171,7 +174,7 @@ fn container(g: G, name: &str, node: NodeSig, kids: Vec<AnyView>) -> AnyView {
                 if lines.is_empty() {
                     toast_bad("Nothing to send yet.");
                 } else {
-                    send_text(lines.join("\n"));
+                    send_text(g, lines.join("\n"));
                 }
             };
             view! {
@@ -374,8 +377,11 @@ fn input(g: G, name: &str, node: NodeSig) -> AnyView {
 
 // ───────────────────────────── actions ─────────────────────────────
 
-/// Send text to the thread this block is in, as the person.
-fn send_text(text: String) {
+/// Send text to the thread (or chat) this block is in, as the person.
+fn send_text(g: G, text: String) {
+    if let Some(send) = g.send {
+        return send.run(text);
+    }
     let Some(thread) = agentum_ui::nav::read().get("thread").cloned().filter(|t| !t.is_empty()) else {
         toast_bad("Open the thread to send this.");
         return;
@@ -391,7 +397,7 @@ fn run(g: G, actions: &Val) {
     for a in lang::flatten(actions) {
         let Val::Node(n) = a else { continue };
         match n.name.as_str() {
-            "Send" => send_text(n.str(0, "text")),
+            "Send" => send_text(g, n.str(0, "text")),
             "Set" => match n.bind(0) {
                 Some(b) => {
                     let (b, v) = (b.to_string(), n.get(1, "value").clone());
@@ -419,6 +425,21 @@ fn run(g: G, actions: &Val) {
             other => toast_bad(format!("{other} isn't an action (Send, Set, OpenUrl, Copy)")),
         }
     }
+}
+
+/// A local path in the thread's workspace becomes the hub's authenticated image URL.
+fn image_src(raw: &str) -> Option<String> {
+    let src = raw.trim();
+    if src.is_empty() {
+        return None;
+    }
+    if src.starts_with("https://") || src.starts_with("http://") || src.starts_with("data:image/") || src.starts_with("/api/") {
+        return Some(src.to_string());
+    }
+    let src = src.strip_prefix("workspace:").unwrap_or(src);
+    let thread = agentum_ui::nav::read().get("thread").cloned().filter(|t| !t.is_empty())?;
+    let path = js_sys::encode_uri_component(src).as_string().unwrap_or_default();
+    Some(format!("/api/code/threads/{thread}/image?path={path}"))
 }
 
 // ───────────────────────────── leaves ─────────────────────────────
@@ -610,9 +631,11 @@ fn leaf(g: G, n: &Node) -> AnyView {
         }
         "Button" => {
             let label = n.str(0, "label");
+            // No action, or one that isn't an action (a model's `action: "add"`): it sends its label,
+            // so the click still asks for what the button says.
             let action = match n.get(1, "action") {
-                Val::Null => Val::Node(Arc::new(Node { name: "Send".into(), args: vec![Val::Str(label.clone())], named: vec![], binds: vec![] })),
-                a => a.clone(),
+                a if lang::flatten(a).iter().any(|x| matches!(x, Val::Node(_))) => a.clone(),
+                _ => Val::Node(Arc::new(Node { name: "Send".into(), args: vec![Val::Str(label.clone())], named: vec![], binds: vec![] })),
             };
             let cls = match n.str(2, "variant").as_str() {
                 "primary" => "btn primary",
@@ -632,17 +655,32 @@ fn leaf(g: G, n: &Node) -> AnyView {
             view! {
                 <div class="gu-follow">{prompts.into_iter().map(|p| {
                     let p2 = p.clone();
-                    view! { <button class="gu-fu" on:click=move |_| send_text(p2.clone())><Icon name="send" size=12/>{p}</button> }
+                    view! { <button class="gu-fu" on:click=move |_| send_text(g, p2.clone())><Icon name="send" size=12/>{p}</button> }
                 }).collect_view()}</div>
             }
             .into_any()
         }
         "Image" => {
-            let src = n.str(0, "src");
-            if src.starts_with("https://") || src.starts_with("data:image/") {
-                view! { <img class="gu-img" src=src alt=n.str(1, "alt") loading="lazy"/> }.into_any()
-            } else {
-                unknown(g, n, Some(format!("Image · {src}")))
+            let raw = n.str(0, "src");
+            let src = image_src(&raw);
+            match src {
+                Some(src) => {
+                    let alt = n.str(1, "alt");
+                    let cap = alt.clone();
+                    let failed = RwSignal::new(false);
+                    view! {
+                        <figure class="gu-fig">
+                            <Show when=move || !failed.get() fallback=move || view! { <div class="gu-unknown"><span class="gu-unknown-name"><Icon name="alert" size=12/>{format!("Couldn't load {raw}")}</span></div> }>
+                                <a href=src.clone() target="_blank" rel="noopener noreferrer">
+                                    <img class="gu-img" src=src.clone() alt=alt.clone() loading="lazy" on:error=move |_| failed.set(true)/>
+                                </a>
+                            </Show>
+                            {(!cap.is_empty()).then(|| view! { <figcaption>{cap}</figcaption> })}
+                        </figure>
+                    }
+                    .into_any()
+                }
+                None => unknown(g, n, Some(format!("Image · {raw}"))),
             }
         }
         "Error" => view! { <div class="gu-error"><Icon name="alert" size=13/>{n.str(0, "message")}</div> }.into_any(),

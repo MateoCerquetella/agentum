@@ -10,6 +10,7 @@ use agentum_proto::api::ThreadSummary;
 use agentum_proto::machine::{GitReq, Req};
 use agentum_proto::{Event, EventKind};
 use serde_json::{json, Value};
+use std::time::Duration;
 
 pub struct Plugin {
     /// One writer of the `badges` map at a time.
@@ -18,9 +19,15 @@ pub struct Plugin {
 pub static PLUGIN: Plugin = Plugin { badges: tokio::sync::Mutex::const_new(()) };
 
 const FRESH_MS: i64 = 5 * 60 * 1000;
+const POLL_EVERY: Duration = Duration::from_secs(60);
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+/// Threads whose checks are still running or queued: the ones worth asking GitHub about again.
+fn pending(badges: &Value) -> Vec<String> {
+    badges.as_object().into_iter().flatten().filter(|(_, b)| b["checks"] == "pending").map(|(id, _)| id.clone()).collect()
 }
 
 impl Plugin {
@@ -90,5 +97,43 @@ impl HubPlugin for Plugin {
         if matches!(e.kind, EventKind::TurnDone { .. }) {
             let _ = self.fetch(cx, t).await;
         }
+    }
+
+    /// Checks keep running after the turn: ask again while they do, so the sidebar's badge and
+    /// "Waiting for CI" stay true instead of freezing at the first look.
+    fn start(&self, cx: Ctx) {
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(POLL_EVERY).await;
+                if !cx.enabled().await {
+                    continue;
+                }
+                let Some(all) = cx.kv_get("badges").await else { continue };
+                for id in pending(&all) {
+                    let Some(t) = cx.thread(&id).await.filter(|t| !t.archived) else { continue };
+                    let checked = cx.kv_get(&format!("t:{id}")).await.and_then(|c| c["at"].as_i64());
+                    if checked.is_some_and(|at| now_ms() - at < 20_000) {
+                        continue;
+                    }
+                    let _ = PLUGIN.fetch(&cx, &t).await;
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_pending_checks_are_polled() {
+        let badges = json!({
+            "t_1": {"number": 1, "checks": "pending"},
+            "t_2": {"number": 2, "checks": "pass"},
+            "t_3": {"number": 3, "checks": "fail"},
+            "t_4": null
+        });
+        assert_eq!(pending(&badges), ["t_1"]);
     }
 }

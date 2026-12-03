@@ -290,6 +290,28 @@ pub struct Event {
     pub kind: EventKind,
 }
 
+/// An inner agent or a background job the thread's agent runs (OpenCode's jobs: a subagent, a
+/// background shell, a code-mode run…). The summary keeps the running ones; the events keep all.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Job {
+    pub id: String,
+    /// "subagent", "shell", "image", "video", "codemode", as the agent names it.
+    #[serde(default)]
+    pub kind: String,
+    pub title: String,
+    /// A subagent's agent name, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// "running", "completed", "error" or "cancelled".
+    #[serde(default)]
+    pub state: String,
+}
+impl Job {
+    pub fn running(&self) -> bool {
+        self.state == "running"
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "k", rename_all = "kebab-case")]
 pub enum EventKind {
@@ -318,6 +340,11 @@ pub enum EventKind {
         diffs: Vec<FileDiff>,
     },
     Plan { entries: Vec<PlanEntry> },
+    /// An inner agent or background job started or finished: `state` says which.
+    Job {
+        #[serde(flatten)]
+        job: Job,
+    },
     /// A permission prompt or a question; the turn waits until it is answered.
     Ask {
         id: String,

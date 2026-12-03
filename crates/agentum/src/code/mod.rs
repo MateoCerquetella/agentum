@@ -7,6 +7,7 @@ pub mod agentd;
 pub mod bridge;
 pub mod browser;
 pub mod db;
+pub mod image;
 pub mod render;
 pub mod surf;
 pub mod titles;
@@ -372,20 +373,6 @@ async fn scheduled(app: &App) {
     }
 }
 
-/// A machine (re)connected: threads the hub thinks are running there but agentd doesn't have
-/// are interrupted (agentd restarted).
-pub async fn machine_online(app: &App, machine: &str) {
-    let live: Vec<String> = app.code.conn(machine).map(|c| c.hello.read().unwrap().threads.iter().filter(|t| t.state.busy()).map(|t| t.thread.clone()).collect()).unwrap_or_default();
-    let stale: Vec<ThreadSummary> = app.code.threads.read().unwrap().values().filter(|t| t.machine == machine && t.state.busy() && !live.contains(&t.id)).cloned().collect();
-    for mut t in stale {
-        t.state = ThreadState::Interrupted;
-        t.attention = db::attention_of(&t);
-        let t2 = t.clone();
-        let _ = app.db.call(move |c| db::save_thread(c, &t2)).await;
-        app.code.set_summary(t);
-    }
-}
-
 fn view_of(app: &App, thread: &str, e: Event) -> EventView {
     let src = match &e.kind {
         EventKind::User { text, .. } | EventKind::Message { text, .. } => Some(text.clone()),
@@ -396,7 +383,7 @@ fn view_of(app: &App, thread: &str, e: Event) -> EventView {
         if let Some(h) = app.code.html.lock().unwrap().get(&key) {
             return h.to_string();
         }
-        let h: Arc<str> = render::markdown(&s).into();
+        let h: Arc<str> = render::markdown(&s, thread).into();
         let mut cache = app.code.html.lock().unwrap();
         if cache.len() > 4000 {
             cache.clear();
@@ -405,6 +392,23 @@ fn view_of(app: &App, thread: &str, e: Event) -> EventView {
         h.to_string()
     });
     EventView { event: e, html }
+}
+
+/// Does this event mean the agent is working? A session woken by a background result sends these
+/// with no turn started from the hub.
+fn starts_work(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Delta { .. }
+            | EventKind::Message { .. }
+            | EventKind::ThinkingDelta { .. }
+            | EventKind::Thinking { .. }
+            | EventKind::Tool { .. }
+            | EventKind::ToolOutput { .. }
+            | EventKind::ToolDone { .. }
+            | EventKind::Plan { .. }
+            | EventKind::Ask { .. }
+    )
 }
 
 /// Events from agentd: store, update the summary, ack, push to browsers, tell plugins.
@@ -421,6 +425,11 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
             continue;
         }
         max_seq = e.seq;
+        // A background result wakes a session by itself, and an older agentd sends its work with
+        // no turn started from the hub: show it Working instead of leaving the row idle.
+        if t.state == ThreadState::Idle && starts_work(&e.kind) {
+            t.state = ThreadState::Running;
+        }
         let ch = format!("thread:{thread}");
         if e.kind.is_delta() {
             let mut p = app.code.partial.lock().unwrap();
@@ -487,8 +496,18 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
             }
             EventKind::State { state } => {
                 t.state = *state;
-                if !state.busy() {
+                // Only a waiting turn has an open question.
+                if *state != ThreadState::Waiting {
                     t.asking = None;
+                }
+                if matches!(*state, ThreadState::Interrupted | ThreadState::Error) {
+                    t.jobs.clear();
+                }
+            }
+            EventKind::Job { job } => {
+                t.jobs.retain(|j| j.id != job.id);
+                if job.running() {
+                    t.jobs.push(job.clone());
                 }
             }
             EventKind::Title { title } => t.title = title.clone(),
@@ -548,6 +567,7 @@ pub fn routes() -> Router<App> {
         .route("/api/code/overview", get(overview))
         .route("/api/code/threads", get(list).post(create))
         .route("/api/code/threads/{id}", get(detail).patch(patch).delete(remove))
+        .route("/api/code/threads/{id}/image", get(image::thread_image))
         .route("/api/code/threads/{id}/send", post(send_h))
         .route("/api/code/threads/{id}/stop", post(stop))
         .route("/api/code/threads/{id}/answer", post(answer))
@@ -594,6 +614,7 @@ pub async fn machine_call(app: &App, machine: &str, req: Req) -> Result<Value, S
     let needs = match &req {
         Req::Commands { .. } => Some(("commands", "slash commands")),
         Req::Queued { .. } => Some(("queued", "steering a queued message")),
+        Req::Fs(FsReq::Image { .. }) => Some(("image", "showing images")),
         _ => None,
     };
     if let Some((f, what)) = needs
@@ -696,6 +717,7 @@ pub async fn create_thread(app: &App, b: NewThread) -> R<ThreadSummary> {
         preview: title_of(&b.text),
         asking: None,
         queued: 0,
+        jobs: vec![],
         usage: None,
         goal: None,
         cost_usd: 0.0,
@@ -718,6 +740,11 @@ pub async fn create_thread(app: &App, b: NewThread) -> R<ThreadSummary> {
         start_agent(app, &s, Input { text: b.text, images: b.images, context }, None).await?;
     }
     Ok(app.code.summary(&s.id).unwrap_or(s))
+}
+
+/// Where a thread waits to hand its conversation to the agent it was switched to.
+fn handoff_key(id: &str) -> String {
+    format!("code.handoff.{id}")
 }
 
 /// Start (or resume) the agent of a thread with this first input.
@@ -750,11 +777,27 @@ async fn start_agent(app: &App, s: &ThreadSummary, mut input: Input, resume: Opt
         let tail: String = ctx.chars().rev().take(12_000).collect::<Vec<_>>().into_iter().rev().collect();
         input.text = format!("You are a side chat about another coding thread in this same directory. Answer questions about it; don't change files unless asked. Its conversation so far:\n{tail}\n\n---\n\n{}", input.text);
     }
+    // The first turn after a switch to another agent: the conversation so far, for it only.
+    let handoff = app.db.kv_get(&handoff_key(&s.id)).await?.is_some() && resume.is_none();
+    if handoff {
+        let id2 = s.id.clone();
+        let evs = app.db.call(move |c| db::events(c, &id2, None, 400)).await?.0;
+        let past = bridge::transcript(&evs, 16_000);
+        let seed = format!("This thread was started with another coding agent and you continue it now, in the same directory. Its conversation so far (history, for context; the request to act on is the message above):\n{past}");
+        input.context = Some(match input.context.take() {
+            Some(c) => format!("{c}\n\n{seed}"),
+            None => seed,
+        });
+    }
     let instructions = crate::plugins::instructions(app, s).await;
     let spec = ThreadSpec { agent: Some(s.agent), model: s.model.clone(), effort: s.effort.clone(), permission: s.permission, cwd: s.cwd.clone(), instructions: instructions.clone() };
     let req = Req::Start { thread: s.id.clone(), spec, resume, input: Some(input), last_seq: s.last_seq };
     match machine_call(app, &s.machine, req).await {
         Ok(_) => {
+            if handoff {
+                let k = handoff_key(&s.id);
+                app.db.call(move |c| c.execute("DELETE FROM kv WHERE k=?1", [k]).map(|_| ())).await?;
+            }
             app.code.instructions.lock().unwrap().insert(s.id.clone(), instructions);
             let id = s.id.clone();
             app.db.call(move |c| db::set_started(c, &id)).await?;
@@ -798,6 +841,22 @@ pub async fn patch_thread(app: &App, id: &str, p: PatchThread) -> R<ThreadSummar
     let id = id.to_string();
     let mut t = app.code.summary(&id).ok_or_else(not_found)?;
     let mut model_changed = false;
+    // Another agent continues the thread (its model and effort come with it, or its defaults).
+    let switched = p.agent.filter(|a| *a != t.agent);
+    if let Some(a) = switched {
+        if t.state.busy() {
+            return Err(bad("Wait for the turn to end (or stop it) before switching to another agent"));
+        }
+        let conn = app.code.conn(&t.machine).ok_or_else(|| offline(&t.machine))?;
+        if !conn.hello.read().unwrap().features.iter().any(|f| f == "switch-agent") {
+            return Err(bad(&format!("agentd on {} is too old to switch agents: update it", t.machine)));
+        }
+        t.agent = a;
+        t.model = None;
+        t.effort = None;
+        // A goal is Codex's, kept in its session: it ends with that session.
+        t.goal = None;
+    }
     if let Some(v) = p.title {
         // Yours from now on; clearing it hands it back to the automatic titles (code/titles.rs).
         let v: String = v.trim().chars().take(200).collect();
@@ -845,6 +904,17 @@ pub async fn patch_thread(app: &App, id: &str, p: PatchThread) -> R<ThreadSummar
     let t2 = t.clone();
     app.db.call(move |c| db::save_thread(c, &t2)).await?;
     app.code.set_summary(t.clone());
+    if switched.is_some() {
+        // The last agent's session is done with: its process closes, and the next turn starts the
+        // new agent with the conversation so far (start_agent).
+        let id2 = id.clone();
+        app.db.call(move |c| c.execute("UPDATE code_threads SET session_id=NULL WHERE id=?1", [id2]).map(|_| ())).await?;
+        app.db.kv_set(&handoff_key(&id), &json!(true)).await?;
+        if let Some(c) = app.code.conn(&t.machine) {
+            c.fire(Req::Sleep { thread: id.clone() });
+        }
+        return Ok(t);
+    }
     if model_changed {
         if let (Some(c), Some(m)) = (app.code.conn(&t.machine), t.model.clone()) {
             c.fire(Req::SetModel { thread: id, model: m, effort: t.effort.clone() });
@@ -894,6 +964,10 @@ pub async fn send(app: &App, id: &str, b: SendBody) -> R<()> {
     let input = Input { text: b.text.clone(), images: b.images.clone(), context };
     let id2 = id.to_string();
     if !app.db.call(move |c| db::started(c, &id2)).await? {
+        return start_agent(app, &t, input, None).await;
+    }
+    // Switched to another agent: start it (a new session, given the conversation so far).
+    if !t.state.busy() && app.db.kv_get(&handoff_key(id)).await?.is_some() {
         return start_agent(app, &t, input, None).await;
     }
     if !t.state.busy() {
@@ -1097,6 +1171,15 @@ mod tests {
             account_label: account.map(|a| format!("{a} org")),
             machines: vec![],
         }
+    }
+
+    #[test]
+    fn self_woken_activity_is_work() {
+        assert!(starts_work(&EventKind::Delta { item: "m".into(), text: "hi".into() }));
+        assert!(starts_work(&EventKind::Tool { item: "t".into(), name: "shell".into(), kind: agentum_proto::ToolKind::Exec, title: "ls".into(), input: json!({}) }));
+        assert!(starts_work(&EventKind::Message { item: "m".into(), text: "done".into() }));
+        assert!(!starts_work(&EventKind::State { state: ThreadState::Running }));
+        assert!(!starts_work(&EventKind::Notice { text: "resumed".into() }));
     }
 
     #[test]

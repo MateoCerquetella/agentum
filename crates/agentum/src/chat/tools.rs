@@ -17,7 +17,8 @@ impl Access {
     }
 }
 
-pub fn defs(access: Access, finance: bool) -> Vec<Value> {
+/// `off`: the apps that are off (their tools are left out).
+pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
     if access == Access::Private { return vec![]; }
     let f = |name: &str, desc: &str, props: Value, req: &[&str]| json!({"type": "function", "function": {"name": name, "description": desc,
         "parameters": {"type": "object", "properties": props, "required": req}}});
@@ -61,6 +62,11 @@ pub fn defs(access: Access, finance: bool) -> Vec<Value> {
       f("whatsapp_waiting", "Who is waiting on a WhatsApp reply from the user (people whose last message they haven't answered, last 14 days).", json!({}), &[]),
       f("whatsapp_search", "Search the user's WhatsApp messages (text and voice-note transcripts) by words, newest first: who said it, when, and the message. Use for 'what did X send me', 'the address/time/price someone told me'.",
         json!({"query": {"type": "string"}}), &["query"]),
+      f("whatsapp_review", "What WhatsApp left for the user to review: promises they made (\"te lo mando mañana\"), things people asked them for, and events mentioned, each with its id, the person and the day. Act on one with whatsapp_review_act.", json!({}), &[]),
+      f("whatsapp_review_act", "Act on one WhatsApp suggestion (its id from whatsapp_review): add puts an event in the calendar, or a request or promise in the to-dos, with the day, time and place it shows; done marks it handled; dismiss drops it. The user must approve.",
+        json!({"id": {"type": "string", "description": "the id from whatsapp_review, like 8ec0c600b22a"}, "action": {"type": "string", "description": "add | done | dismiss"}}), &["id", "action"]),
+      f("whatsapp_send", "Send a WhatsApp message from the user's own WhatsApp to one person or group. Call it straight away with the name the user gave; never ask for a number first. Write it as the user would: their language and tone (see whatsapp_read first), short, no invented facts, dates or amounts. The user reviews and approves it before it's sent.",
+        json!({"to": {"type": "string", "description": "the person or group as the user named them (a first name is fine: the chat is found for you, and if several people match you're told who), or a phone number with country code"}, "text": {"type": "string", "description": "the message, exactly as it will be sent"}}), &["to", "text"]),
       f("whatsapp_read", "Read the latest messages of one WhatsApp chat, by the person's name or number.", json!({"chat": {"type": "string", "description": "name or phone number"}}), &["chat"]),
       f("code_read", "Read one coding thread: its project, agent, state and the latest of the conversation, including an open permission prompt or question. Use for 'what did the agent say', 'what is it asking', 'is it done'. The id comes from code_status (a title works too).",
         json!({"thread": {"type": "string", "description": "thread id like t_ab12cd34ef, or words of its title"}}), &["thread"]),
@@ -72,15 +78,16 @@ pub fn defs(access: Access, finance: bool) -> Vec<Value> {
       f("web_search", "Search the public web for current facts or when the user asks for an online lookup. Use a short public query without private details. Returns titles, links and snippets.", json!({"query": {"type": "string"}}), &["query"]),
       f("web_fetch", "Read a web page as text.", json!({"url": {"type": "string"}}), &["url"]),
     ].into_iter().filter(|tool| access.allows(tool["function"]["name"].as_str().unwrap_or_default())).collect();
-    if finance && access.allows("finance") {
-        defs.push(f("finance", "Read the user's money data from their own self-hosted Sure app: cash and account balances, net worth, spending, income, budgets, transactions, holdings, recurring bills and subscriptions, merchants, categories, tags. Read-only. Call it instead of guessing or telling the user to check an app. For 'how much cash do I have' use action=cash. Pass action plus optional args (e.g. {\"start_date\":\"2026-11-01\",\"end_date\":\"2026-11-30\"} for transactions, {\"months\":3} where supported).",
-            json!({"action": {"type": "string", "description": "cash | overview | accounts | balance_sheet | income_statement | budget | transactions | holdings | recurring | merchants | categories | tags | uncategorized | rules | bills | insights"},
-                   "args": {"type": "object", "description": "optional filters for Sure, such as start_date, end_date, months, account_ids"}}), &["action"]));
+    defs.retain(|tool| agentum_plugin::tool_app(tool["function"]["name"].as_str().unwrap_or_default()).is_none_or(|a| !off.contains(&a)));
+    if finance && access.allows("finance") && !off.contains(&"finance") {
+        defs.push(f("finance", "Read the user's money from their Finance pages in Agentum (accounts entered by hand, transactions, budgets): cash, net worth and every account's balance, spending and income by category over a period, a month's budget, transactions, recurring payments, savings goals. Read-only. Call it instead of guessing or telling the user to check an app. For 'how much cash do I have' use action=cash; for 'what did I spend on X in October' use action=spending with month or action=transactions with category.",
+            json!({"action": {"type": "string", "description": "cash | overview | spending | budget | transactions | uncategorized | recurring | goals"},
+                   "args": {"type": "object", "description": "optional: start_date and end_date (YYYY-MM-DD), month (YYYY-MM), months (last N months), query (words in the description), category, account, limit"}}), &["action"]));
     }
     defs
 }
 
-pub fn needs_approval(name: &str) -> bool { matches!(name, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer") }
+pub fn needs_approval(name: &str) -> bool { matches!(name, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer" | "whatsapp_send" | "whatsapp_review_act") }
 
 fn local_iso(v: &str) -> String { v.trim().to_string() }
 
@@ -98,6 +105,17 @@ pub async fn summary(app: &App, name: &str, a: &Value) -> String {
         "code_task" => format!("Start a coding task on {} (Claude, Opus 5.5): {}", s(a, "project"), s(a, "task")),
         "code_reply" => format!("Send to {}: {}", thread_title(app, &s(a, "thread")), s(a, "text")),
         "code_answer" => format!("Answer {}: {}{}", thread_title(app, &s(a, "thread")), s(a, "choice"), if s(a, "text").is_empty() { String::new() } else { format!(" ({})", s(a, "text")) }),
+        "whatsapp_send" => format!("Send on WhatsApp to {}{}: {}", s(a, "name"), a["phone"].as_str().filter(|p| !p.is_empty() && !s(a, "name").contains(p)).map(|p| format!(" (+{p})")).unwrap_or_default(), s(a, "text")),
+        "whatsapp_review_act" => {
+            let when = [s(a, "date"), s(a, "time")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+            let what = format!("“{}”{}{}", s(a, "title"), if when.is_empty() { String::new() } else { format!(" · {when}") }, if s(a, "place").is_empty() { String::new() } else { format!(" · {}", s(a, "place")) });
+            match (s(a, "action").as_str(), s(a, "kind").as_str()) {
+                ("add", "event") => format!("Add to your calendar: {what} (from {} on WhatsApp)", s(a, "name")),
+                ("add", _) => format!("Add a to-do: {what} (from {} on WhatsApp)", s(a, "name")),
+                ("done", _) => format!("Mark as handled: {what} ({})", s(a, "name")),
+                _ => format!("Dismiss: {what} ({})", s(a, "name")),
+            }
+        }
         _ => name.to_string(),
     }
 }
@@ -133,6 +151,22 @@ pub async fn preview(app: &App, name: &str, a: &Value) -> Value {
         if let Some(p) = pick { a["account_id"] = p["id"].clone(); a["from"] = p["from"].clone(); }
     }
     if name == "calendar_create" { a["calendar"] = json!(calendar_name(app, &s(&a, "calendar_id")).await); }
+    // WhatsApp: who it really goes to, and the suggestion as it will be added.
+    if name == "whatsapp_send" {
+        match crate::whatsapp::resolve(app, &s(&a, "to")).await {
+            Ok(t) => { for k in ["chat", "name", "phone", "group"] { a[k] = t[k].clone(); } }
+            Err(e) => a["_error"] = json!(e),
+        }
+    }
+    if name == "whatsapp_review_act" {
+        // As it is (edits are the WhatsApp page's): what the card shows is what gets added.
+        let action = s(&a, "action").trim().to_lowercase();
+        match crate::whatsapp::review::item(app, &s(&a, "id")).await {
+            Ok(i) => a = json!({"id": i["id"], "action": action, "kind": i["kind"], "name": i["name"], "source": i["source"], "title": i["title"], "date": i["date"], "time": i["time"], "place": i["place"]}),
+            Err(e) => a["_error"] = json!(e),
+        }
+        if !matches!(s(&a, "action").as_str(), "add" | "done" | "dismiss") { a["_error"] = json!("action: add, done or dismiss"); }
+    }
     a
 }
 
@@ -178,6 +212,22 @@ pub async fn run(app: &App, name: &str, a: &Value) -> Result<String, String> {
             "whatsapp_waiting" => crate::whatsapp::waiting_text(app).await,
             "whatsapp_search" => crate::whatsapp::search_text(app, &s(a, "query")).await,
             "whatsapp_read" => crate::whatsapp::read_text(app, &s(a, "chat")).await,
+            "whatsapp_review" => crate::whatsapp::review::text(app).await,
+            "whatsapp_send" => {
+                let mut chat = s(a, "chat");
+                if chat.is_empty() {
+                    let t = crate::whatsapp::resolve(app, &s(a, "to")).await.map_err(anyhow::Error::msg)?;
+                    chat = s(&t, "chat");
+                    if chat.is_empty() { chat = crate::whatsapp::chat::chat_for_number(app, &s(&t, "phone")).await.map_err(|e| anyhow::anyhow!(e.1))?; }
+                }
+                let v = crate::whatsapp::chat::send_text(app, &chat, &s(a, "text"), None).await.map_err(|e| anyhow::anyhow!(e.1))?;
+                if v["status"] == "sent" { Ok(format!("Sent on WhatsApp to {}.", if s(a, "name").is_empty() { s(a, "to") } else { s(a, "name") })) } else { anyhow::bail!("Not sent: {}", s(&v, "error")) }
+            }
+            "whatsapp_review_act" => {
+                let b = json!({"action": s(a, "action")});
+                let st = crate::whatsapp::review::act(app, &s(a, "id"), &b).await.map_err(|e| anyhow::anyhow!(if e.1 == "not found" { "That suggestion isn't open anymore.".to_string() } else { e.1 }))?;
+                Ok(match st { "added" => "Added.", "done" => "Marked as handled.", _ => "Dismissed." }.to_string())
+            }
             "journal" => {
                 let day = chrono::NaiveDate::parse_from_str(s(a, "day").trim(), "%Y-%m-%d").unwrap_or_else(|_| chrono::Utc::now().with_timezone(&app.tz()).date_naive());
                 Ok(crate::journal::text(app, day).await)
@@ -271,7 +321,6 @@ pub async fn run(app: &App, name: &str, a: &Value) -> Result<String, String> {
     r.map_err(|e| format!("{e:#}"))
 }
 
-/// The finance tool only exists when this deployment points at a Sure MCP server.
 /// The needs_me tool: agents, people and to-dos waiting on the user, most urgent first.
 async fn needs_me(app: &App) -> anyhow::Result<String> {
     let mut out = vec![];
@@ -290,104 +339,31 @@ async fn needs_me(app: &App) -> anyhow::Result<String> {
         let lines: Vec<String> = w.iter().take(8).map(|x| format!("- {} ({} days): \"{}\"", s(x, "name"), x["days"], s(x, "text"))).collect();
         if !lines.is_empty() { out.push(format!("Waiting on a WhatsApp reply:\n{}", lines.join("\n"))); }
     }
+    let due: Vec<String> = crate::whatsapp::review::promises_due(app).await.iter().map(|p| format!("- to {}: {} (due {})", s(p, "name"), s(p, "title"), s(p, "date"))).collect();
+    if !due.is_empty() { out.push(format!("Promises the user made on WhatsApp, due:\n{}", due.join("\n"))); }
+    let calls: Vec<String> = crate::whatsapp::missed_calls(app).await.unwrap_or_default().iter().map(|c| format!("- {} ({})", s(c, "name"), if s(c, "status") == "reject" { "declined" } else { "missed" })).collect();
+    if !calls.is_empty() { out.push(format!("WhatsApp calls the user missed:\n{}", calls.join("\n"))); }
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive().to_string();
     let due: Vec<String> = crate::notes::open_todos(app).await.unwrap_or_default().iter()
         .filter(|n| n["due"].as_str().is_some_and(|d| !d.is_empty() && d.get(..10).unwrap_or(d) <= today.as_str()))
         .take(10).map(|n| format!("- id={} | {} | due {}", s(n, "id"), s(n, "title"), s(n, "due"))).collect();
     if !due.is_empty() { out.push(format!("To-dos due today or overdue:\n{}", due.join("\n"))); }
+    let money: Vec<String> = crate::finance::mailread::questions(app, 8).await.unwrap_or_default().iter().map(|q| format!("- {}", s(q, "question"))).collect();
+    if !money.is_empty() { out.push(format!("Finance questions from the user's mail (they answer yes or no on Today or in Finance → From mail):\n{}", money.join("\n"))); }
     let working = code["working"].as_u64().unwrap_or(0);
     if working > 0 { out.push(format!("({working} coding agents are working; nothing needed from the user there.)")); }
     Ok(if out.is_empty() { "Nothing is waiting on the user.".into() } else { out.join("\n\n") })
 }
 
+/// Finance is part of Agentum now: the tool is always there (it says so when there's no data).
 pub fn finance_configured() -> bool {
-    std::env::var("SURE_MCP_TOKEN").map(|t| !t.trim().is_empty()).unwrap_or(false)
+    true
 }
 
-fn sure_url() -> String {
-    std::env::var("SURE_MCP_URL").ok().map(|u| u.trim().to_string()).filter(|u| !u.is_empty())
-        .unwrap_or_else(|| "http://127.0.0.1:12121/mcp".to_string())
-}
-
-/// MCP answers JSON, or SSE when the client accepts the stream: keep the last data: line.
-fn jsonrpc_value(body: &str) -> anyhow::Result<Value> {
-    let v = body.trim();
-    let data = v.lines().rev().find_map(|l| l.trim_start().strip_prefix("data:").map(|d| d.trim().to_string()));
-    Ok(serde_json::from_str(data.as_deref().unwrap_or(v))?)
-}
-
-/// One read-only call to Sure's MCP endpoint: initialize, then tools/call.
-async fn mcp_call(app: &App, tool: &str, args: &Value) -> anyhow::Result<String> {
-    let token = std::env::var("SURE_MCP_TOKEN").unwrap_or_default().trim().to_string();
-    if token.is_empty() { anyhow::bail!("finance is not configured"); }
-    let url = sure_url();
-    let auth = format!("Bearer {token}");
-    let r = app.http.post(&url).header("Authorization", &auth).header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}))
-        .timeout(Duration::from_secs(15)).send().await
-        .map_err(|e| anyhow::anyhow!("finance data source is unreachable: {e}"))?;
-    let status = r.status();
-    let session = r.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).map(String::from);
-    let body = r.text().await.unwrap_or_default();
-    if !status.is_success() { anyhow::bail!("finance data source returned {status}"); }
-    jsonrpc_value(&body)?;
-
-    let mut req = app.http.post(&url).header("Authorization", &auth).header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream");
-    if let Some(s) = session { req = req.header("Mcp-Session-Id", s); }
-    let r = req.json(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": tool, "arguments": args}}))
-        .timeout(Duration::from_secs(30)).send().await
-        .map_err(|e| anyhow::anyhow!("finance data source is unreachable: {e}"))?;
-    let status = r.status();
-    let body = r.text().await.unwrap_or_default();
-    if !status.is_success() { anyhow::bail!("finance data source returned {status}"); }
-    let v = jsonrpc_value(&body)?;
-    if let Some(e) = v["error"]["message"].as_str() { anyhow::bail!("finance: {e}"); }
-    let text = v["result"]["content"].as_array().and_then(|c| c.iter().find_map(|p| p["text"].as_str())).unwrap_or("");
-    if text.trim().is_empty() { anyhow::bail!("finance returned no data"); }
-    Ok(text.chars().take(12_000).collect())
-}
-
-/// Read-only actions, each mapped to one Sure MCP tool.
+/// Read-only answers from the Finance pages.
 async fn finance(app: &App, a: &Value) -> anyhow::Result<String> {
-    let action = s(a, "action").trim().to_lowercase();
-    if action == "cash" {
-        let text = mcp_call(app, "get_accounts", &json!({})).await?;
-        let v: Value = serde_json::from_str(&text)?;
-        let rows = v.as_array().or_else(|| v["accounts"].as_array()).cloned().unwrap_or_default();
-        let mut totals: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
-        let mut lines = vec![];
-        for acc in rows.iter().filter(|x| x["type"] == "Depository" && x["status"] == "active") {
-            let ccy = s(acc, "currency");
-            let bal: f64 = s(acc, "balance").parse().unwrap_or(0.0);
-            *totals.entry(ccy.clone()).or_default() += bal;
-            lines.push(format!("- {}: {} {}", s(acc, "name"), s(acc, "balance_formatted"), ccy));
-        }
-        if lines.is_empty() { return Ok("No cash accounts.".into()); }
-        let total = totals.iter().map(|(c, t)| format!("{t:.2} {c}")).collect::<Vec<_>>().join(" + ");
-        return Ok(format!("Cash (depository accounts, active):\n{}\nTotal: {}", lines.join("\n"), total));
-    }
-    let tool = match action.as_str() {
-        "overview" | "balance_sheet" => "get_balance_sheet",
-        "accounts" => "get_accounts",
-        "income_statement" => "get_income_statement",
-        "budget" => "get_budget",
-        "transactions" => "get_transactions",
-        "holdings" => "get_holdings",
-        "recurring" => "get_recurring_transactions",
-        "merchants" => "get_merchants",
-        "categories" => "get_categories",
-        "tags" => "get_tags",
-        "uncategorized" => "get_uncategorized_transactions",
-        "rules" => "get_rules",
-        "bills" => "get_bills",
-        "insights" => "get_insights",
-        other => anyhow::bail!("unknown finance action {other}; use one of: overview, accounts, balance_sheet, income_statement, budget, transactions, holdings, recurring, merchants, categories, tags, uncategorized"),
-    };
     let args = if a["args"].is_object() { a["args"].clone() } else { json!({}) };
-    mcp_call(app, tool, &args).await
+    crate::finance::ask::answer(app, &s(a, "action"), &args).await
 }
 
 async fn web_search(app: &App, q: &str) -> anyhow::Result<String> {

@@ -1,13 +1,15 @@
-//! Settings: the tabs on the left (`?tab=…`, so the palette can open Plugins or Machines), the
+//! Settings: the tabs on the left (`?tab=…`, so the palette can open Machines), the
 //! tab's body on the right. With a passkey set up, Settings opens with Touch ID / Face ID (or the
 //! password) for 10 minutes, as the hub asks before it changes anything.
 mod accounts;
 mod fields;
-mod integrations;
+mod finance;
+pub mod integrations;
 mod machines;
 mod passkey;
-mod plugins;
+pub mod plugins;
 mod prefs;
+pub mod unlock;
 mod whatsapp;
 
 use super::Pane;
@@ -28,14 +30,15 @@ const TABS: &[(&str, &str, &str)] = &[
     ("voice", "Voice", "Talk to the Secretary and hear its replies, through your speech server (Whisper writes out what you say, Kokoro reads replies aloud)."),
     ("look", "Appearance", "How Agentum looks on this device. Each device keeps its own; a new one starts with your last pick."),
     ("sidebar", "Sidebar", "The app's name, the order of your pages and Home Assistant."),
-    ("security", "Security", "Your password, passkeys (Touch ID / Face ID) and signing out."),
+    ("security", "Security", "Touch ID, what it guards, where you’re signed in, and your password."),
+    ("finance", "Finance", "What your model reads in your mail for Finance: statements, purchases, transfers and bills."),
     ("integrations", "Integrations", "Apps that send things to Agentum: Eardrop's meeting notes and WhatsApp."),
     ("machines", "Machines", "The computers your coding agents run on. Each runs agentd, which connects to this hub."),
-    ("plugins", "Plugins", "Turn each plugin on or off, and set it up."),
 ];
 
 pub fn page(_pane: Pane) -> AnyView {
-    view! { <Gate/> }.into_any()
+    // Open to read and change; the few changes behind Touch ID ask when they're made (unlock.rs).
+    view! { <Body/> }.into_any()
 }
 
 /// Can this browser use passkeys (a secure page and WebAuthn)?
@@ -43,69 +46,29 @@ pub fn passkeys_work() -> bool {
     passkey::works()
 }
 
+/// Touch ID / Face ID on this device itself.
+pub async fn passkey_platform() -> bool {
+    passkey::platform().await
+}
+
+/// Add a passkey for this device, unlocking with `password` first when passkeys exist already.
+/// Err("") when the person cancelled.
+pub async fn passkey_add_here(password: &str) -> Result<(), String> {
+    let n = api_get::<Value>("/auth/passkey/state").await.map(|s| s["count"].as_u64().unwrap_or(0)).unwrap_or(0);
+    if n > 0 {
+        passkey::unlock_with_password(password).await?;
+    }
+    passkey::add(passkey::device_name()).await.map(|_| ())
+}
+
+/// What this device is called in the passkey list (Mac, iPhone…).
+pub fn device_name() -> &'static str {
+    passkey::device_name()
+}
+
 /// Sign in with a passkey. Err("") when the person cancelled.
 pub async fn passkey_sign_in() -> Result<Value, String> {
     passkey::sign_in().await
-}
-
-/// Locked while a passkey exists and this session hasn't unlocked in the last 10 minutes.
-#[component]
-fn Gate() -> impl IntoView {
-    let state = RwSignal::new(None::<(u64, i64)>);
-    let load = move || {
-        spawn_local(async move {
-            let s = api_get::<Value>("/auth/passkey/state").await.unwrap_or(json!({}));
-            state.set(Some((s["count"].as_u64().unwrap_or(0), s["unlocked_until"].as_i64().unwrap_or(0))));
-        })
-    };
-    load();
-    // Lock again when the unlock runs out.
-    let relock = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
-    Effect::new(move |_| {
-        if let Some((_, until)) = state.get().filter(|(_, u)| *u > 0) {
-            let ms = (until * 1000 - now_ms()).max(0) + 500;
-            relock.set_value(Some(gloo_timers::callback::Timeout::new(ms.min(i32::MAX as i64) as u32, load)));
-        }
-    });
-    let locked = Memo::new(move |_| state.get().map(|(c, u)| c > 0 && u * 1000 <= now_ms()));
-    let pw = RwSignal::new(String::new());
-    let unlock_pw = move |e: leptos::ev::SubmitEvent| {
-        e.prevent_default();
-        let body = json!({"password": pw.get_untracked()});
-        spawn_local(async move {
-            match api_post::<Value>("/auth/passkey/unlock/password", &body).await {
-                Ok(_) => {
-                    pw.set(String::new());
-                    load();
-                }
-                Err(e) => toast_bad(e.message),
-            }
-        });
-    };
-    move || match locked.get() {
-        None => view! { <div class="empty">"Loading…"</div> }.into_any(),
-        Some(false) => view! { <Body/> }.into_any(),
-        Some(true) => view! {
-            <div class="set-lock">
-                <Icon name="lock" size=30/>
-                <div class="hi">"Settings are locked"</div>
-                <div class="muted small">"Unlock with Touch ID or Face ID; it stays open for 10 minutes."</div>
-                <Show when=passkey::works>
-                    <button class="btn primary" on:click=move |_| spawn_local(async move {
-                        match passkey::unlock().await {
-                            Ok(_) => load(),
-                            Err(e) if e.is_empty() => {}
-                            Err(e) => toast_bad(e),
-                        }
-                    })><Icon name="fingerprint" size=15/>"Unlock"</button>
-                </Show>
-                <form class="row" on:submit=unlock_pw>
-                    <input type="password" placeholder="or your password" autocomplete="current-password" prop:value=pw on:input=move |e| pw.set(event_target_value(&e))/>
-                    <button class="btn" disabled=move || pw.get().is_empty()>"Unlock"</button>
-                </form>
-            </div>
-        }.into_any(),
-    }
 }
 
 /// What the hub's settings say (`GET /api/settings`) and the edits not saved yet.
@@ -186,7 +149,7 @@ fn Body() -> impl IntoView {
                 <h2>{move || info().1}</h2>
                 <div class="muted small" style="margin-bottom:14px">{move || info().2}</div>
                 {move || {
-                    if cx.d.with(|d| d.is_none()) && !matches!(tab.get(), "machines" | "plugins" | "security" | "memory" | "accounts" | "integrations") {
+                    if cx.d.with(|d| d.is_none()) && !matches!(tab.get(), "machines" | "security" | "memory" | "accounts" | "integrations" | "finance") {
                         return view! { <div class="muted small">"Loading…"</div> }.into_any();
                     }
                     match tab.get() {
@@ -197,7 +160,7 @@ fn Body() -> impl IntoView {
                         "security" => view! { <prefs::Security/> }.into_any(),
                         "machines" => view! { <machines::Machines/> }.into_any(),
                         "integrations" => view! { <integrations::Integrations/> }.into_any(),
-                        "plugins" => view! { <plugins::Plugins/> }.into_any(),
+                        "finance" => view! { <finance::FinanceMail/> }.into_any(),
                         sec => view! {
                             <fields::Fields cx=cx section=sec/>
                             {(sec == "voice").then(|| view! { <prefs::VoiceStatus/> })}

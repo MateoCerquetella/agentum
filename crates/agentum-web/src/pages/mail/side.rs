@@ -8,6 +8,19 @@ use agentum_ui::store;
 use std::collections::BTreeSet;
 
 const OPEN_KEY: &str = "agentum.mail.side.open";
+const FOLD_KEY: &str = "agentum.mail.side.folded";
+
+/// The folders are folded away under Mail's row (this device); a click on the row while Mail is
+/// open, in either sidebar, folds or unfolds them.
+pub fn folded() -> RwSignal<bool> {
+    thread_local! { static F: RwSignal<bool> = agentum_ui::global(store::flag(FOLD_KEY)); }
+    F.with(|f| *f)
+}
+pub fn toggle_folded() {
+    let f = folded();
+    f.update(|v| *v = !*v);
+    store::set(FOLD_KEY, if f.get_untracked() { "1" } else { "" });
+}
 
 /// A mailbox: folder, Unread or not, its label and icon.
 const BOXES: [(&str, bool, &str, &str); 5] = [("inbox", false, "Inbox", "inbox"), ("inbox", true, "Unread", "circle"), ("archive", false, "Archive", "archive"), ("sent", false, "Sent", "send"), ("junk", false, "Junk", "spam")];
@@ -43,7 +56,7 @@ pub fn Folders() -> impl IntoView {
         let a = acct.clone();
         view! {
             <button type="button" class=move || format!("{cls}{}", if on.get() { " on" } else { "" }) aria-current=move || on.get().then_some("true")
-                on:click=move |_| { let a = a.clone(); pick(Box::new(move |f| { f.account = a.clone(); f.folder = folder.into(); f.unread = unread; })) }>
+                on:click=move |_| { let a = a.clone(); pick(Box::new(move |f| { f.account = a.clone(); f.folder = folder.into(); f.unread = unread; f.tag.clear(); })) }>
                 <Icon name=icon size=15 class=if icon == "circle" { "fill" } else { "" }/>
                 <span class="truncate">{label}</span>
                 {count.map(|n| view! { <Show when=move || { n.get() > 0 }><span class=if folder == "junk" { "count quiet" } else { "count" }>{move || n.get()}</span></Show> })}
@@ -87,15 +100,35 @@ pub fn Folders() -> impl IntoView {
             <button type="button" class="side-mail-acct" aria-expanded=move || open.with(|o| o.contains("labels")).to_string() on:click=move |_| toggle("labels".into())>
                 <Icon name="chevron" size=12 class=Signal::derive(move || if open.with(|o| o.contains("labels")) { "open".to_string() } else { String::new() })/>
                 <span class="truncate">"Labels"</span>
-                <Show when=move || sh.filter.with(|f| !f.cat.is_empty())><span class="count">{move || sh.filter.with(|f| cat(&f.cat))}</span></Show>
+                <Show when=move || sh.filter.with(|f| !f.cat.is_empty() || !f.tag.is_empty())>
+                    <span class="count">{move || sh.filter.with(|f| if f.tag.is_empty() { cat(&f.cat) } else { f.tag.clone() })}</span>
+                </Show>
             </button>
             <Show when=move || open.with(|o| o.contains("labels"))>
+                <Show when=move || !sh.tags.with(Vec::is_empty)>
+                    <div class="side-mail-sub">"Tags"</div>
+                    {move || sh.tags.get().into_iter().map(|t| {
+                        let name = t.name.clone();
+                        let name2 = t.name.clone();
+                        let on = move || sh.filter.with(|f| f.tag == name);
+                        view! {
+                            <button type="button" class=move || if on() { "nav side-mbox sub on" } else { "nav side-mbox sub" }
+                                title=format!("Show only mail tagged {}", t.name)
+                                on:click=move |_| { let n = name2.clone(); pick(Box::new(move |f| { f.tag = if f.tag == n { String::new() } else { n.clone() }; f.cat.clear(); })) }>
+                                <Icon name="tag" size=14/>
+                                <span class="truncate">{t.name.clone()}</span>
+                                <span class="count">{t.count}</span>
+                            </button>
+                        }
+                    }).collect_view()}
+                </Show>
+                <div class="side-mail-sub">"Kinds"</div>
                 {CAT.iter().map(|(k, l)| {
                     let k = *k;
                     let on = move || sh.filter.with(|f| f.cat == k);
                     view! {
                         <button type="button" class=move || if on() { "nav side-mbox sub on" } else { "nav side-mbox sub" } title="Show only this kind of email; click again for all"
-                            on:click=move |_| pick(Box::new(move |f| { f.cat = if f.cat == k { String::new() } else { k.into() } }))>
+                            on:click=move |_| pick(Box::new(move |f| { f.cat = if f.cat == k { String::new() } else { k.into() }; f.tag.clear(); }))>
                             <i class="ml-dot" style=format!("--acct:{}", color_of_name(k))/>
                             <span class="truncate">{*l}</span>
                         </button>

@@ -31,33 +31,44 @@ pub fn SideSwitch(side: RwSignal<Side>, collapsed: RwSignal<bool>, on_set: Callb
     }
 }
 
-/// Personal: the Secretary, then your pages (drag one onto another to reorder).
+/// The Personal sidebar's pages in your order (`ui` settings: `sidebar`, `ha_url`): the apps that
+/// are on, plugin pages, then Plugins; one missing from the saved order goes at the end.
+pub fn pages_in_order(ui: &Value) -> Vec<&'static str> {
+    let mut on: Vec<&'static str> = pages::NAV.to_vec();
+    if ui["ha_url"].as_str().is_some_and(|u| !u.is_empty()) {
+        on.push("home");
+    }
+    on.extend(crate::plugins::nav_pages());
+    on.retain(|p| !crate::plugins::app_off(p));
+    // Plugins is a page like the others: it moves too.
+    on.push("plugins");
+    let saved: Vec<String> = ui["sidebar"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+    let mut out: Vec<&'static str> = saved.iter().filter_map(|s| on.iter().copied().find(|p| p == s)).collect();
+    for p in on {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    out
+}
+
+/// Personal: your pages, Chat among them (drag one onto another to reorder).
 #[component]
 pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collapsed: RwSignal<bool>, hidden: RwSignal<bool>, counts: RwSignal<BTreeMap<String, u64>>, prefs: RwSignal<Value>) -> impl IntoView {
-    let order = Memo::new(move |_| {
-        let has_ha = prefs.with(|p| p["ha_url"].as_str().is_some_and(|u| !u.is_empty()));
-        let mut on: Vec<&'static str> = pages::NAV.to_vec();
-        if has_ha {
-            on.push("home");
-        }
-        on.extend(crate::plugins::nav_pages());
-        let saved: Vec<String> = prefs.with(|p| p["sidebar"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default());
-        let mut out: Vec<&'static str> = saved.iter().filter_map(|s| on.iter().copied().find(|p| p == s)).collect();
-        for p in on {
-            if !out.contains(&p) {
-                out.push(p);
-            }
-        }
-        out
-    });
+    let order = Memo::new(move |_| prefs.with(|p| pages_in_order(p)));
     let dragging = RwSignal::new(None::<&'static str>);
-    let over = RwSignal::new(None::<&'static str>);
-    let move_nav = move |p: &'static str, before: &'static str| {
-        if p == before {
+    let folded = crate::pages::mail::side::folded();
+    let folders_here = move || !collapsed.get() && !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail"));
+    let chats_folded = crate::pages::chat::side::folded();
+    let chats_here = move || !collapsed.get() && !hidden.get() && (left.get() == "chat" || right.get().as_deref() == Some("chat"));
+    // The row under the pointer, and whether the drop goes below it (its lower half).
+    let over = RwSignal::new(None::<(&'static str, bool)>);
+    let move_nav = move |p: &'static str, target: &'static str, after: bool| {
+        if p == target {
             return;
         }
         let mut next: Vec<&'static str> = order.get_untracked().into_iter().filter(|x| *x != p).collect();
-        let i = next.iter().position(|x| *x == before).unwrap_or(next.len());
+        let i = next.iter().position(|x| *x == target).map(|i| i + usize::from(after)).unwrap_or(next.len());
         next.insert(i, p);
         prefs.update(|u| {
             if !u.is_object() {
@@ -69,39 +80,81 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
             let _ = api_put::<Value>("/settings/sidebar", &json!({"order": next})).await;
         });
     };
+    Effect::new(move |_| {
+        if !agentum_ui::dnd::dragging().get() {
+            dragging.set(None);
+            over.set(None);
+        }
+    });
     view! {
         <Show when=move || !collapsed.get()>
-            // (New private chat: the + beside Go to….)
-            <div class=move || if left.get() == "chat" || right.get().as_deref() == Some("chat") { "side-bot on" } else { "side-bot" }>
-                <button class="side-bot-main" title="The Secretary: your private chats, on your own model" on:click=move |_| navigate("chat", Where::Replace, &[])>
-                    <span class="side-bot-face"><Icon name="bot" size=20/></span>
-                    <span class="side-bot-text"><b>"Secretary"</b><span class="truncate">"Private · on your model"</span></span>
-                </button>
-            </div>
-            <crate::pages::chat::side::PersonalChats/>
             <div class="nav-label side-pages">"Pages"</div>
         </Show>
         <For each=move || order.get() key=|p| *p let:id>
             {pages::def(id).map(|d| view! {
-                <button draggable="true"
-                    class=move || format!("nav{}{}", if left.get() == id || right.get().as_deref() == Some(id) { " on" } else { "" }, if over.get() == Some(id) && dragging.get().is_some_and(|x| x != id) { " drop-before" } else { "" })
-                    title=format!("{} · drag onto another item to move it", d.title)
-                    on:dragstart=move |e| { agentum_ui::dnd::start(&e, id, &[]); dragging.set(Some(id)) }
-                    on:dragend=move |_| { dragging.set(None); over.set(None); agentum_ui::dnd::end() }
-                    on:dragover=move |e| { if dragging.get_untracked().is_some() { e.prevent_default(); over.set(Some(id)) } }
-                    on:drop=move |e| { e.prevent_default(); if let Some(p) = dragging.get_untracked() { move_nav(p, id) } dragging.set(None); over.set(None) }
-                    on:click=move |e| navigate(id, if e.alt_key() || e.meta_key() { Where::Right } else { Where::Replace }, &[])>
+                <button
+                    class=move || {
+                        let mark = match over.get() {
+                            Some((o, after)) if o == id && dragging.get().is_some_and(|x| x != id) => if after { " drop-after" } else { " drop-before" },
+                            _ => "",
+                        };
+                        format!("nav{}{mark}", if left.get() == id || right.get().as_deref() == Some(id) { " on" } else { "" })
+                    }
+                    title=format!("{} · drag to move it", d.title)
+                    on:pointerdown=move |e| { agentum_ui::dnd::press(&e, d.title, id, &[]); dragging.set(Some(id)) }
+                    on:pointermove=move |e| {
+                        if agentum_ui::dnd::dragging().get_untracked() && dragging.get_untracked().is_some() {
+                            let after = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                                .map(|el| { let r = el.get_bounding_client_rect(); f64::from(e.client_y()) > r.top() + r.height() / 2.0 })
+                                .unwrap_or(false);
+                            over.set(Some((id, after)))
+                        }
+                    }
+                    on:pointerleave=move |_| if over.get_untracked().is_some_and(|(o, _)| o == id) { over.set(None) }
+                    // Before the drag ends (on the window): dropped on a row, it moves there.
+                    on:pointerup=move |_| {
+                        if agentum_ui::dnd::dragging().get_untracked() && let (Some(p), Some((o, after))) = (dragging.get_untracked(), over.get_untracked()) && o == id {
+                            move_nav(p, id, after)
+                        }
+                    }
+                    on:click=move |e| {
+                        // Mail open: its row folds or unfolds the folders under it.
+                        if id == "mail" && folders_here() && !e.alt_key() && !e.meta_key() {
+                            return crate::pages::mail::side::toggle_folded();
+                        }
+                        // Chat open: its row folds or unfolds your chats under it.
+                        if id == "chat" && chats_here() && !e.alt_key() && !e.meta_key() {
+                            return crate::pages::chat::side::toggle_folded();
+                        }
+                        navigate(id, if e.alt_key() || e.meta_key() { Where::Right } else { Where::Replace }, &[])
+                    }>
                     <Icon name=d.icon/>
                     <Show when=move || !collapsed.get()><span>{d.title}</span></Show>
                     <Show when=move || { !collapsed.get() && counts.with(|c| c.get(id).copied().unwrap_or(0)) > 0 }>
                         <span class="count">{move || counts.with(|c| c.get(id).copied().unwrap_or(0))}</span>
                     </Show>
+                    {(id == "mail").then(|| view! {
+                        <Show when=folders_here>
+                            <Icon name="chevron" size=12 class=Signal::derive(move || if folded.get() { "side-chev".to_string() } else { "side-chev open".to_string() })/>
+                        </Show>
+                    })}
+                    {(id == "chat").then(|| view! {
+                        <Show when=chats_here>
+                            <Icon name="chevron" size=12 class=Signal::derive(move || if chats_folded.get() { "side-chev".to_string() } else { "side-chev open".to_string() })/>
+                        </Show>
+                    })}
                 </button>
-                // Mail's folders, under it while it's open (Mail has no sidebar of its own; with the
-                // sidebar folded or hidden, Mail shows its pickers instead).
+                // Mail's folders, under it while it's open and unfolded (Mail has no sidebar of its
+                // own; with them folded, or the sidebar narrow or hidden, Mail shows its pickers).
                 {(id == "mail").then(|| view! {
-                    <Show when=move || !collapsed.get() && !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail"))>
+                    <Show when=move || folders_here() && !folded.get()>
                         <crate::pages::mail::side::Folders/>
+                    </Show>
+                })}
+                // Your chats with the Secretary, the same way under Chat.
+                {(id == "chat").then(|| view! {
+                    <Show when=move || chats_here() && !chats_folded.get()>
+                        <crate::pages::chat::side::PersonalChats/>
                     </Show>
                 })}
             })}

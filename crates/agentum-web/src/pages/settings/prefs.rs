@@ -69,21 +69,7 @@ pub fn SidebarPrefs(cx: Ctx) -> impl IntoView {
     let ui = move || cx.d.with(|d| d.as_ref().map(|d| d["ui"].clone()).unwrap_or(json!({})));
     let ha = RwSignal::new(cx.d.with_untracked(|d| d.as_ref().and_then(|d| d["ui"]["ha_url"].as_str().map(str::to_string))).unwrap_or_default());
     let order = RwSignal::new(Vec::<&'static str>::new());
-    Effect::new(move |_| {
-        let u = ui();
-        let mut on: Vec<&'static str> = crate::pages::NAV.to_vec();
-        if u["ha_url"].as_str().is_some_and(|h| !h.is_empty()) {
-            on.push("home");
-        }
-        let saved: Vec<String> = u["sidebar"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
-        let mut out: Vec<&'static str> = saved.iter().filter_map(|s| on.iter().copied().find(|p| p == s)).collect();
-        for p in on {
-            if !out.contains(&p) {
-                out.push(p);
-            }
-        }
-        order.set(out);
-    });
+    Effect::new(move |_| order.set(crate::side::pages_in_order(&ui())));
     let shift = move |i: usize, by: isize| {
         let mut v = order.get_untracked();
         let j = i as isize + by;
@@ -167,96 +153,117 @@ pub fn SidebarPrefs(cx: Ctx) -> impl IntoView {
     }
 }
 
-/// The password, and the passkeys that sign in without it.
+/// Touch ID at the top (on or off, what it guards), the passkeys, what asks for it, where you're
+/// signed in, the password.
 #[component]
 pub fn Security() -> impl IntoView {
-    let cur = RwSignal::new(String::new());
-    let new = RwSignal::new(String::new());
-    let change = move |_| {
-        let body = json!({"current": cur.get_untracked(), "new": new.get_untracked()});
+    // The passkeys ({"passkeys": [..]}) and what's behind Touch ID ({"pages", "actions", "minutes"}).
+    let keys = RwSignal::new(None::<Value>);
+    let cfg = RwSignal::new(None::<Value>);
+    let load = move || {
         spawn_local(async move {
-            match api_post::<Value>("/auth/password", &body).await {
-                Ok(_) => {
-                    toast("Password changed.");
-                    cur.set(String::new());
-                    new.set(String::new());
-                }
-                Err(e) => toast_bad(e.message),
+            if let Ok(s) = api_get::<Value>("/auth/passkey/state").await {
+                keys.set(Some(s));
             }
-        });
+            cfg.set(api_get::<Value>("/auth/protect").await.ok());
+        })
     };
+    load();
+    let reload = Callback::new(move |_: ()| load());
     view! {
-        <div class="col" style="gap:0">
-            <div class="set-row">
-                <div class="set-label">"Password"</div>
-                <div class="set-ctl col">
-                    <input type="password" placeholder="Current password" autocomplete="current-password" prop:value=cur on:input=move |e| cur.set(event_target_value(&e))/>
-                    <input type="password" placeholder="New password (8+ characters)" autocomplete="new-password" prop:value=new on:input=move |e| new.set(event_target_value(&e))/>
-                    <button class="btn" style="align-self:flex-start" disabled=move || { cur.get().is_empty() || new.get().chars().count() < 8 } on:click=change>"Change password"</button>
-                </div>
-            </div>
-            <Passkeys/>
-            <div class="set-row">
-                <div class="set-label">"This device"</div>
-                <div class="set-ctl">
-                    <button class="btn" on:click=move |_| spawn_local(async {
-                        let _ = api_post::<Value>("/auth/logout", &json!({})).await;
-                        let _ = web_sys::window().unwrap().location().reload();
-                    })>"Sign out"</button>
-                </div>
-            </div>
+        <div class="col sec" style="gap:0">
+            <Status keys cfg reload/>
+            <Passkeys keys reload/>
+            <Protected cfg keys/>
+            <Devices/>
+            <Password/>
         </div>
     }
 }
 
-fn date_of(secs: i64) -> String {
-    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(secs as f64 * 1000.0));
-    d.to_locale_date_string("default", &wasm_bindgen::JsValue::UNDEFINED).into()
+fn count(keys: RwSignal<Option<Value>>) -> usize {
+    keys.with(|k| k.as_ref().and_then(|k| k["passkeys"].as_array().map(Vec::len)).unwrap_or(0))
+}
+fn list(cfg: &Value, k: &str) -> Vec<String> {
+    cfg[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+/// "Finance, Mail and WhatsApp".
+fn and_list(v: &[String]) -> String {
+    match v {
+        [] => String::new(),
+        [a] => a.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+fn add_here(reload: Callback<()>) {
+    spawn_local(async move {
+        match passkey::add(passkey::device_name()).await {
+            Ok(_) => {
+                toast("Passkey added: next time, Touch ID / Face ID.");
+                reload.run(());
+            }
+            Err(e) if e.is_empty() => {}
+            Err(e) => toast_bad(e),
+        }
+    })
+}
+
+/// On: how many passkeys, what's locked, how long an unlock lasts. Off: add one.
+#[component]
+fn Status(keys: RwSignal<Option<Value>>, cfg: RwSignal<Option<Value>>, reload: Callback<()>) -> impl IntoView {
+    let on = move || count(keys) > 0;
+    let detail = move || {
+        let n = count(keys);
+        let Some(c) = cfg.get() else { return String::new() };
+        let pages: Vec<String> = list(&c, "pages").iter().map(|p| crate::pages::def(p).map(|d| d.title.to_string()).unwrap_or_else(|| p.clone())).collect();
+        let changes = list(&c, "actions").len() + 1;
+        let locked = if pages.is_empty() { "no pages locked".to_string() } else { format!("{} locked", and_list(&pages)) };
+        format!(
+            "{n} passkey{} · {locked} · {changes} kinds of change ask · an unlock lasts {}",
+            if n == 1 { "" } else { "s" },
+            super::unlock::span(c["minutes"].as_i64().unwrap_or(10))
+        )
+    };
+    view! {
+        <div class="sec-hero" class:on=on>
+            <div class="sec-hero-icon"><Icon name=Signal::derive(move || if on() { "shield".to_string() } else { "fingerprint".to_string() }) size=22/></div>
+            <div class="col grow" style="gap:3px;min-width:0">
+                <span class="sec-hero-title">{move || if on() { "Touch ID is on" } else { "Touch ID is off" }}</span>
+                <span class="small subdue">{move || if on() { detail() } else {
+                    format!("Add a passkey for this {}: sign in with {}, and lock the pages and changes you pick below.", passkey::device_name(), if passkey::device_name() == "iPhone" { "Face ID" } else { "Touch ID" })
+                }}</span>
+            </div>
+            <Show when=move || !on() && passkey::works()>
+                <button class="btn primary" on:click=move |_| add_here(reload)><Icon name="fingerprint" size=14/>{format!("Add this {}", passkey::device_name())}</button>
+            </Show>
+        </div>
+    }
 }
 
 #[component]
-fn Passkeys() -> impl IntoView {
-    let st = RwSignal::new(None::<Value>);
-    let load = move || {
-        spawn_local(async move {
-            if let Ok(s) = api_get::<Value>("/auth/passkey/state").await {
-                st.set(Some(s));
-            }
-        })
-    };
-    load();
-    let add = move |_| {
-        spawn_local(async move {
-            match passkey::add(passkey::device_name()).await {
-                Ok(_) => {
-                    toast("Passkey added: next time, Touch ID / Face ID.");
-                    load();
-                }
-                Err(e) if e.is_empty() => {}
-                Err(e) => toast_bad(e),
-            }
-        })
-    };
+fn Passkeys(keys: RwSignal<Option<Value>>, reload: Callback<()>) -> impl IntoView {
     view! {
         <div class="set-row">
-            <div class="set-label">"Touch ID / Face ID"</div>
+            <div class="set-label">"Passkeys"<div class="small subdue">"Sign in without the password. Your password still works if the device isn’t at hand."</div></div>
             <div class="set-ctl col" style="gap:6px">
-                {move || st.get().map(|s| s["passkeys"].as_array().cloned().unwrap_or_default()).unwrap_or_default().into_iter().map(|p| {
+                {move || keys.get().map(|s| s["passkeys"].as_array().cloned().unwrap_or_default()).unwrap_or_default().into_iter().map(|p| {
                     let id = p["id"].as_str().unwrap_or("").to_string();
                     let name = p["name"].as_str().unwrap_or("Passkey").to_string();
                     let used = p["last_used"].as_i64().filter(|t| *t > 0).map(|t| format!(" · used {} ago", ago(t))).unwrap_or_default();
                     let n2 = name.clone();
                     view! {
-                        <div class="row small">
-                            <Icon name="fingerprint" size=14 class="muted"/>
-                            <span class="hi">{name}</span>
-                            <span class="subdue grow">"added "{date_of(p["created"].as_i64().unwrap_or(0))}{used}</span>
+                        <div class="sec-item">
+                            <span class="sec-ico"><Icon name="fingerprint" size=15/></span>
+                            <div class="col grow" style="gap:1px;min-width:0">
+                                <span class="hi">{name}</span>
+                                <span class="small subdue">"Added "{date_of(p["created"].as_i64().unwrap_or(0))}{used}</span>
+                            </div>
                             <button class="btn ghost small" on:click=move |_| {
                                 let (id, name) = (id.clone(), n2.clone());
                                 spawn_local(async move {
                                     if !confirm(format!("Remove the passkey “{name}”?"), "That device signs in with the password again.", "Remove", true).await { return; }
                                     match api_delete::<Value>(&format!("/auth/passkey/{}", js_sys::encode_uri_component(&id))).await {
-                                        Ok(_) => load(),
+                                        Ok(_) => reload.run(()),
                                         Err(e) => toast_bad(e.message),
                                     }
                                 });
@@ -265,14 +272,283 @@ fn Passkeys() -> impl IntoView {
                     }
                 }).collect_view()}
                 {if passkey::works() {
-                    view! { <button class="btn" style="align-self:flex-start" on:click=add><Icon name="plus" size=13/>{format!("Add this {}", passkey::device_name())}</button> }.into_any()
+                    view! { <button class="btn" style="align-self:flex-start" on:click=move |_| add_here(reload)><Icon name="plus" size=13/>{format!("Add this {}", passkey::device_name())}</button> }.into_any()
                 } else {
                     view! { <span class="small err">"Passkeys need a secure page: open Agentum over https."</span> }.into_any()
                 }}
-                <span class="small subdue">"Sign in without the password; Settings asks for it before you change anything (or your password, if the device isn’t at hand). Passkeys sync to your other Apple devices through iCloud Keychain."</span>
+                <span class="small subdue">"Passkeys sync to your other Apple devices through iCloud Keychain."</span>
             </div>
         </div>
     }
+}
+
+/// The changes that can ask for Touch ID, by group: (id, icon, title, detail).
+const CHANGES: &[(&str, &[(&str, &str, &str, &str)])] = &[
+    ("Access", &[
+        ("machines", "server", "Adding or removing a machine", "What can run code and open terminals for you"),
+        ("accounts", "link", "Accounts and tokens", "Mail and calendar sign-ins, GitHub, Eardrop, unlinking WhatsApp"),
+        ("servers", "globe", "Server addresses", "Settings that send your data to another server"),
+        ("plugins", "puzzle", "Plugins", "Turning them on or off, and their settings"),
+    ]),
+    ("On your behalf", &[
+        ("send_mail", "mail", "Sending email", "From the Mail page"),
+        ("send_whatsapp", "send", "Sending WhatsApp messages", "Sending, editing and unsending"),
+        ("secretary", "sparkle", "Approving the Secretary", "When you approve something it wants to do (a “no” never asks)"),
+    ]),
+    ("Your data", &[
+        ("finance_edit", "money", "Changing Finance", "Entries, accounts, budgets, rules and imports"),
+        ("mail_bulk", "broom", "Mail clean-ups", "Archive old, unsubscribe, block, applying rules"),
+        ("delete", "trash", "Deleting", "Notes, events, meetings, memories, chats and finance data (not to-dos)"),
+    ]),
+];
+const LOCKABLE_PAGES: &[&str] = &["finance", "mail", "whatsapp", "journal", "notes", "calendar", "chat"];
+/// One tap: (name, what it says, pages, changes).
+const PRESETS: &[(&str, &str, &[&str], &[&str])] = &[
+    ("Light", "Only what hands out access", &[], &["machines", "accounts", "servers"]),
+    ("Balanced", "Plus money, plugins, deleting and the Secretary", &["finance"], &["machines", "accounts", "servers", "plugins", "secretary", "finance_edit", "delete"]),
+    ("Strict", "Every page and every change here", &["finance", "mail", "whatsapp", "journal", "notes", "calendar", "chat"], &["machines", "accounts", "servers", "plugins", "send_mail", "send_whatsapp", "secretary", "finance_edit", "mail_bulk", "delete"]),
+];
+
+/// What waits for Touch ID: pages that ask as they open, and changes. The password, the passkeys
+/// and this list always do; changing the list needs Touch ID itself.
+#[component]
+fn Protected(cfg: RwSignal<Option<Value>>, keys: RwSignal<Option<Value>>) -> impl IntoView {
+    let reload = move || spawn_local(async move { cfg.set(api_get::<Value>("/auth/protect").await.ok()) });
+    let save = move |next: Value| {
+        let before = cfg.get_untracked();
+        cfg.set(Some(next.clone())); // at once; put back if the hub says no
+        spawn_local(async move {
+            match api_post::<Value>("/auth/protect", &next).await {
+                Ok(_) => {}
+                Err(e) => {
+                    if !e.message.contains("Touch ID") {
+                        toast_bad(e.message);
+                    }
+                    cfg.set(before);
+                    reload();
+                }
+            }
+        })
+    };
+    let has = move |k: &'static str, id: &'static str| cfg.with(|c| c.as_ref().is_some_and(|c| c[k].as_array().is_some_and(|a| a.iter().any(|x| x == id))));
+    let flip = move |k: &'static str, id: &'static str| {
+        let Some(mut c) = cfg.get_untracked() else { return };
+        let mut v = list(&c, k);
+        if v.iter().any(|x| x == id) { v.retain(|x| x != id) } else { v.push(id.to_string()) }
+        c[k] = json!(v);
+        save(c)
+    };
+    let preset_on = move |pages: &[&str], actions: &[&str]| {
+        cfg.with(|c| {
+            c.as_ref().is_some_and(|c| {
+                let same = |k: &str, want: &[&str]| { let mut a = list(c, k); a.sort(); let mut b: Vec<String> = want.iter().map(|x| x.to_string()).collect(); b.sort(); a == b };
+                same("pages", pages) && same("actions", actions)
+            })
+        })
+    };
+    let off = move || count(keys) == 0;
+    view! {
+        <div class="sec-block" class:dim=off>
+            <div class="row sec-block-head">
+                <div class="col grow" style="gap:2px">
+                    <span class="hi">"What asks for Touch ID"</span>
+                    <span class="small subdue">{move || if off() { "Nothing asks yet: this takes effect once you add a passkey." } else { "Pages ask as they open; changes ask before they happen." }}</span>
+                </div>
+            </div>
+            <div class="sec-presets">
+                {PRESETS.iter().map(|(name, what, pages, actions)| {
+                    let on = move || preset_on(pages, actions);
+                    view! {
+                        <button class="sec-preset" class:on=on on:click=move |_| {
+                            let Some(mut c) = cfg.get_untracked() else { return };
+                            c["pages"] = json!(pages);
+                            c["actions"] = json!(actions);
+                            save(c)
+                        }>
+                            <span class="row" style="gap:6px"><span class="hi">{*name}</span><Show when=on><Icon name="check" size=13 class="sec-tick"/></Show></span>
+                            <span class="small subdue">{*what}</span>
+                        </button>
+                    }
+                }).collect_view()}
+            </div>
+
+            <div class="sec-sub">"Pages"</div>
+            <div class="sec-tiles">
+                {LOCKABLE_PAGES.iter().map(|id| {
+                    let d = crate::pages::def(id);
+                    let (title, icon) = d.map(|d| (d.title, d.icon)).unwrap_or((id, "file"));
+                    let on = move || has("pages", id);
+                    view! {
+                        <button class="sec-tile" class:on=on aria-pressed=move || on().to_string() on:click=move |_| flip("pages", id)>
+                            <Icon name=icon size=16/>
+                            <span class="grow">{title}</span>
+                            <Show when=on><Icon name="lock" size=13 class="sec-lock"/></Show>
+                        </button>
+                    }
+                }).collect_view()}
+            </div>
+            <span class="small subdue">"While locked, the Secretary and search can’t see them either: open the page (Touch ID) and both can. Totals can still show in Today, the brief and notifications."</span>
+
+            {CHANGES.iter().map(|(group, items)| view! {
+                <div class="sec-sub">{*group}</div>
+                <div class="sec-list">
+                    {items.iter().map(|(id, icon, title, detail)| {
+                        let on = move || has("actions", id);
+                        view! {
+                            <label class="sec-item">
+                                <span class="sec-ico"><Icon name=*icon size=15/></span>
+                                <div class="col grow" style="gap:1px;min-width:0">
+                                    <span class="hi">{*title}</span>
+                                    <span class="small subdue">{*detail}</span>
+                                </div>
+                                <span class="ag-switch">
+                                    <input type="checkbox" role="switch" aria-label=*title prop:checked=on on:change=move |_| flip("actions", id)/>
+                                    <span/>
+                                </span>
+                            </label>
+                        }
+                    }).collect_view()}
+                </div>
+            }).collect_view()}
+            <div class="sec-list always" style="margin-top:6px">
+                <div class="sec-item">
+                    <span class="sec-ico"><Icon name="lock" size=15/></span>
+                    <div class="col grow" style="gap:1px">
+                        <span class="hi">"Your password, passkeys and this list"</span>
+                        <span class="small subdue">"So nobody can turn it off without you."</span>
+                    </div>
+                    <span class="badge">"Always"</span>
+                </div>
+            </div>
+
+            <div class="sec-sub">"After Touch ID, stay unlocked for"</div>
+            <div class="sec-seg" role="radiogroup">
+                {[10i64, 60, 240, 480].into_iter().map(|m| {
+                    let on = move || cfg.with(|c| c.as_ref().is_some_and(|c| c["minutes"] == m));
+                    view! { <button role="radio" aria-checked=move || on().to_string() class:on=on on:click=move |_| {
+                        if let Some(mut c) = cfg.get_untracked() { c["minutes"] = json!(m); save(c) }
+                    }>{super::unlock::span(m)}</button> }
+                }).collect_view()}
+            </div>
+        </div>
+    }
+}
+
+/// The password, behind a button; then signing this device out.
+#[component]
+fn Password() -> impl IntoView {
+    let open = RwSignal::new(false);
+    let cur = RwSignal::new(String::new());
+    let new = RwSignal::new(String::new());
+    let change = move |_| {
+        let body = json!({"current": cur.get_untracked(), "new": new.get_untracked()});
+        spawn_local(async move {
+            match api_post::<Value>("/auth/password", &body).await {
+                Ok(_) => {
+                    toast("Password changed. Every other device is signed out.");
+                    cur.set(String::new());
+                    new.set(String::new());
+                    open.set(false);
+                }
+                Err(e) => toast_bad(e.message),
+            }
+        });
+    };
+    view! {
+        <div class="set-row">
+            <div class="set-label">"Password"<div class="small subdue">"Changing it signs out every other device."</div></div>
+            <div class="set-ctl col" style="gap:8px">
+                <Show when=move || open.get() fallback=move || view! {
+                    <button class="btn" style="align-self:flex-start" on:click=move |_| open.set(true)><Icon name="edit" size=13/>"Change password"</button>
+                }>
+                    <input type="password" placeholder="Current password" autocomplete="current-password" prop:value=cur on:input=move |e| cur.set(event_target_value(&e))/>
+                    <input type="password" placeholder="New password (8+ characters)" autocomplete="new-password" prop:value=new on:input=move |e| new.set(event_target_value(&e))/>
+                    <div class="row" style="gap:6px">
+                        <button class="btn primary" disabled=move || { cur.get().is_empty() || new.get().chars().count() < 8 } on:click=change>"Change password"</button>
+                        <button class="btn ghost" on:click=move |_| open.set(false)>"Cancel"</button>
+                    </div>
+                </Show>
+            </div>
+        </div>
+        <div class="set-row">
+            <div class="set-label">"This device"</div>
+            <div class="set-ctl">
+                <button class="btn" on:click=move |_| spawn_local(async {
+                    let _ = api_post::<Value>("/auth/logout", &json!({})).await;
+                    let _ = web_sys::window().unwrap().location().reload();
+                })><Icon name="logout" size=13/>"Sign out"</button>
+            </div>
+        </div>
+    }
+}
+
+/// Where you're signed in: each device, when it was last used, from where; sign any out.
+#[component]
+fn Devices() -> impl IntoView {
+    let list = RwSignal::new(Vec::<Value>::new());
+    let load = move || {
+        spawn_local(async move {
+            if let Ok(v) = api_get::<Vec<Value>>("/auth/sessions").await {
+                list.set(v);
+            }
+        })
+    };
+    load();
+    let end = move |id: String, what: String| {
+        spawn_local(async move {
+            let others = id == "others";
+            let (title, body) = if others {
+                ("Sign out every other device?".to_string(), "They'll need Touch ID / Face ID or the password again. This one stays signed in.".to_string())
+            } else {
+                (format!("Sign out {what}?"), "It'll need Touch ID / Face ID or the password again.".to_string())
+            };
+            if !confirm(title, body, "Sign out", true).await {
+                return;
+            }
+            match api_delete::<Value>(&format!("/auth/sessions/{id}")).await {
+                Ok(v) => {
+                    toast(format!("Signed out {} device{}.", v["signed_out"], if v["signed_out"] == 1 { "" } else { "s" }));
+                    load();
+                }
+                Err(e) => toast_bad(e.message),
+            }
+        })
+    };
+    view! {
+        <div class="set-row">
+            <div class="set-label">"Signed in"<div class="small subdue">"Each new sign-in sends you a notification."</div></div>
+            <div class="set-ctl col" style="gap:6px">
+                {move || list.get().into_iter().map(|d| {
+                    let id = d["id"].to_string();
+                    let device = d["device"].as_str().unwrap_or("").to_string();
+                    let current = d["current"].as_bool().unwrap_or(false);
+                    let seen = d["last_seen"].as_i64().filter(|t| *t > 0).map(|t| if current { "now".to_string() } else { let a = ago(t); if a == "now" { "active now".to_string() } else { format!("{a} ago") } }).unwrap_or_else(|| "a while ago".into());
+                    let how = match d["how"].as_str().unwrap_or("") { "passkey" => " · Touch ID / Face ID", "password" => " · password", _ => "" };
+                    let ip = d["ip"].as_str().filter(|s| !s.is_empty()).map(|s| format!(" · {s}")).unwrap_or_default();
+                    let dv = device.clone();
+                    view! {
+                        <div class="sec-item">
+                            <span class="sec-ico"><Icon name="monitor" size=15/></span>
+                            <div class="col grow" style="gap:1px;min-width:0">
+                                <span class="row" style="gap:6px"><span class="hi">{device.clone()}</span>{current.then(|| view! { <span class="badge">"this device"</span> })}</span>
+                                <span class="small subdue">{format!("{seen}{ip}{how}")}</span>
+                            </div>
+                            {(!current).then(|| view! { <button class="btn ghost small" on:click=move |_| end(id.clone(), dv.clone())>"Sign out"</button> })}
+                        </div>
+                    }
+                }).collect_view()}
+                <Show when=move || list.with(|l| l.iter().filter(|d| d["current"] != true).count() > 1)>
+                    <button class="btn" style="align-self:flex-start" on:click=move |_| end("others".into(), String::new())><Icon name="logout" size=13/>"Sign out all other devices"</button>
+                </Show>
+                <span class="small subdue">"A sign-in ends after 30 days without use."</span>
+            </div>
+        </div>
+    }
+}
+
+fn date_of(secs: i64) -> String {
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(secs as f64 * 1000.0));
+    d.to_locale_date_string("default", &wasm_bindgen::JsValue::UNDEFINED).into()
 }
 
 /// What the Secretary remembers: add, fix, forget.

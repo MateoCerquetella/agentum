@@ -82,6 +82,9 @@ fn js_err(e: JsValue) -> String {
     if name == "NotAllowedError" || name == "AbortError" {
         return String::new();
     }
+    if name == "InvalidStateError" {
+        return "This device already has a passkey for Agentum.".into();
+    }
     Reflect::get(&e, &"message".into()).ok().and_then(|m| m.as_string()).filter(|m| !m.is_empty()).unwrap_or_else(|| format!("{e:?}"))
 }
 
@@ -113,6 +116,23 @@ async fn assert(start: &str, finish: &str) -> Result<Value, String> {
 /// Passkeys need a secure page (https, or localhost) and a browser that has them.
 pub fn works() -> bool {
     web_sys::window().is_some_and(|w| w.is_secure_context() && Reflect::has(&w, &"PublicKeyCredential".into()).unwrap_or(false))
+}
+
+/// Does this device have its own Touch ID / Face ID / Windows Hello (not only a phone or a key)?
+pub async fn platform() -> bool {
+    if !works() {
+        return false;
+    }
+    let Some(w) = web_sys::window() else { return false };
+    let Ok(pkc) = Reflect::get(&w, &"PublicKeyCredential".into()) else { return false };
+    let Ok(f) = Reflect::get(&pkc, &"isUserVerifyingPlatformAuthenticatorAvailable".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) else { return false };
+    let Ok(p) = f.call0(&pkc).and_then(|p| p.dyn_into::<js_sys::Promise>()) else { return false };
+    JsFuture::from(p).await.ok().and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
+/// Unlock with the password (adding a passkey when one exists already needs the unlock).
+pub async fn unlock_with_password(password: &str) -> Result<(), String> {
+    api_post::<Value>("/auth/passkey/unlock/password", &json!({"password": password})).await.map(|_| ()).map_err(|e| e.message)
 }
 
 /// A name for the passkey this device makes.

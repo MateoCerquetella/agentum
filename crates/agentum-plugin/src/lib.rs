@@ -10,13 +10,15 @@
 //!   composer, a code fence, Settings, a page of its own, an overlay).
 //!
 //! Both parts share one [`Manifest`]. The hub lists every hub part in `crates/agentum/src/plugins.rs`
-//! and the web app every web part in `crates/agentum-web/src/plugins.rs`; Settings → Plugins turns
-//! each one on or off.
+//! and the web app every web part in `crates/agentum-web/src/plugins.rs`; the Plugins page turns
+//! each one on or off. Agentum's own apps ([`APPS`]) are switched the same way.
 use serde::Serialize;
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Group {
+    /// Agentum's own apps: Mail, Calendar, Finance… ([`APPS`]).
+    Apps,
     /// git, PRs, files, the editor, history, terminals, the browser.
     Code,
     /// What happens around a thread: hover cards, timestamps, drafts, nudges, side chats.
@@ -58,6 +60,42 @@ pub struct Manifest {
     /// On for a new install.
     pub default_on: bool,
     pub settings: &'static [SettingDef],
+}
+
+const fn app(id: &'static str, name: &'static str, description: &'static str, icon: &'static str, default_on: bool) -> Manifest {
+    Manifest { id, name, description, icon, group: Group::Apps, default_on, settings: &[] }
+}
+
+/// Agentum's own apps. Each is optional like a plugin: one that is off leaves the sidebar, stops its
+/// background sync and its Secretary tools, and keeps its data for when it is on again. The id is
+/// the app's page. A new install starts with the Dashboard only (Agents, the coding side, is always
+/// there); you install the rest from the Plugins page.
+pub static APPS: &[Manifest] = &[
+    app("dashboard", "Dashboard", "Your widgets and the morning brief.", "dashboard", true),
+    app("today", "Today", "The day's brief and suggestions.", "today", false),
+    app("mail", "Mail", "Your inboxes, replies waiting and mail search.", "mail", false),
+    app("calendar", "Calendar", "Your calendars, synced from your accounts.", "calendar", false),
+    app("notes", "Notes", "Your Markdown notes and to-dos.", "notes", false),
+    app("finance", "Finance", "Your accounts, spending and budgets; statements read from your mail.", "money", false),
+    app("journal", "Journal", "What you got done each day, and your standup.", "book", false),
+    app("home", "Home", "Home Assistant, once its address is set.", "house", false),
+    app("whatsapp", "WhatsApp", "Who is waiting on a reply, and message search.", "chat", false),
+    app("meetings", "Meetings", "Your recorded meetings from Eardrop.", "mic", false),
+];
+
+/// The app (from [`APPS`]) a Secretary tool belongs to.
+pub fn tool_app(tool: &str) -> Option<&'static str> {
+    let prefix = |p: &str| tool == p || tool.starts_with(&format!("{p}_"));
+    Some(match tool {
+        _ if prefix("calendar") => "calendar",
+        _ if prefix("mail") => "mail",
+        _ if prefix("finance") => "finance",
+        _ if prefix("whatsapp") => "whatsapp",
+        "meetings_search" | "meeting_read" => "meetings",
+        "notes_search" | "note_read" | "note_add" => "notes",
+        "journal" | "standup" => "journal",
+        _ => return None,
+    })
 }
 
 #[cfg(feature = "hub")]
@@ -213,7 +251,7 @@ pub mod web {
         fn code_fence(&self, _lang: &str, _code: &str) -> Option<AnyView> {
             None
         }
-        /// Its section in Settings → Plugins.
+        /// Its section on the Plugins page.
         fn settings(&self) -> Option<AnyView> {
             None
         }
@@ -232,6 +270,26 @@ pub mod web {
         /// targets `html[data-theme="<id>"]`.
         fn themes(&self) -> &'static [(&'static str, &'static str, &'static str)] {
             &[]
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_belong_to_their_app() {
+        assert_eq!(tool_app("calendar_create"), Some("calendar"));
+        assert_eq!(tool_app("mail_send"), Some("mail"));
+        assert_eq!(tool_app("finance"), Some("finance"));
+        assert_eq!(tool_app("whatsapp_read"), Some("whatsapp"));
+        assert_eq!(tool_app("meeting_read"), Some("meetings"));
+        assert_eq!(tool_app("standup"), Some("journal"));
+        assert_eq!(tool_app("todo_add"), None);
+        assert_eq!(tool_app("code_task"), None);
+        for app in ["calendar", "mail", "finance", "whatsapp", "meetings", "notes", "journal"] {
+            assert!(APPS.iter().any(|m| m.id == app), "{app} is not in APPS");
         }
     }
 }

@@ -1,8 +1,7 @@
 //! New mail while Agentum is open: one poller for the whole app, not only the Mail page (a toast
 //! also appears on the Dashboard, Today or Calendar), independent of Web Push. Clicking the toast
-//! opens the message.
+//! opens the message; dragging it onto a pane opens it there.
 use super::lib::Msg;
-use agentum_ui::nav::Where;
 use agentum_ui::prelude::*;
 use agentum_ui::store;
 
@@ -43,11 +42,16 @@ async fn check() {
     if fresh.len() == 1 {
         let subject = if latest.subject.is_empty() { "(no subject)".to_string() } else { latest.subject.clone() };
         let id = format!("{}:{}", latest.account, latest.uid);
-        notice(Notice { status: "New email".into(), title: latest.who().to_string(), body: subject, icon: "mail", tone: "info" }, Some(Box::new(move || navigate("mail", Where::Replace, &[("msg", &id), ("folder", "INBOX")]))));
+        notice(Notice { status: "New email".into(), title: latest.who().to_string(), body: subject, icon: "mail", tone: "info", person: true, open: Some(opens(&[("msg", &id), ("folder", "INBOX")])) }, None);
     } else {
         let who: Vec<String> = fresh.iter().take(3).map(|m| m.who().to_string()).collect();
-        notice(Notice { status: "New email".into(), title: format!("{} new emails", fresh.len()), body: format!("From {}", who.join(", ")), icon: "mail", tone: "info" }, Some(Box::new(|| navigate("mail", Where::Replace, &[]))));
+        notice(Notice { status: "New email".into(), title: format!("{} new emails", fresh.len()), body: format!("From {}", who.join(", ")), icon: "mail", tone: "info", person: false, open: Some(opens(&[])) }, None);
     }
+}
+
+/// The mail page with these params (what a notice opens, by a click or a drag onto a pane).
+fn opens(params: &[(&str, &str)]) -> agentum_ui::dnd::Open {
+    agentum_ui::dnd::Open { page: "mail".into(), params: params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }
 }
 
 /// Start the poller (once; the shell calls it after sign-in).

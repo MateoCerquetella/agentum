@@ -50,17 +50,25 @@ impl WebPlugin for Plugin {
         let cost = (t.cost_usd > 0.0).then(|| if t.cost_usd < 0.1 { format!("${:.3}", t.cost_usd) } else { format!("${:.2}", t.cost_usd) });
         let (state, updated, preview) = (t.state, t.updated_at, t.preview.clone());
         let said = move || card.with(|c| c.as_ref().and_then(|c| c.said.clone())).or_else(|| (!preview.is_empty()).then(|| preview.clone()));
-        let line = move || card.with(|c| state_line(state, c.as_ref().unwrap_or(&Card::default()), updated, now_ms()));
+        let jobs = t.jobs.clone();
+        let job_titles = jobs.iter().map(|j| format!("{}: {}", if j.kind == "subagent" { "agent" } else { "job" }, j.title)).collect::<Vec<_>>().join(" · ");
+        let line = move || {
+            if !jobs.is_empty() {
+                let word = if jobs.len() == 1 { "job" } else { "jobs" };
+                return ("working", format!("Working · {} {word} running", jobs.len()));
+            }
+            card.with(|c| state_line(state, c.as_ref().unwrap_or(&Card::default()), updated, now_ms()))
+        };
         let queued = t.queued;
         Some(
             view! {
                 <div class="hc" role="tooltip">
                     <b class="hc-title">{title}</b>
                     <div class="hc-state">
-                        {move || { let (cls, _) = line(); view! { <i class=format!("code-dot {cls}")/> } }}
-                        <span>{move || line().1}</span>
+                        {move || { let (cls, text) = line(); view! { <i class=format!("code-dot {cls}")/><span>{text}</span> } }}
                         {(queued > 0).then(|| view! { <span class="subdue">{format!("· {queued} queued")}</span> })}
                     </div>
+                    {(!job_titles.is_empty()).then(|| view! { <div class="hc-ask"><Icon name="layers" size=12/><span>{job_titles}</span></div> })}
                     {move || said().map(|s| view! { <p class="hover-said">{s}</p> })}
                     {t.asking.clone().map(|a| view! { <div class="hc-ask"><Icon name="alert" size=12/><span>{a}</span></div> })}
                     <div class="hover-facts">

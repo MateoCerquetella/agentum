@@ -1,5 +1,5 @@
-//! Every plugin's web part, and the slots the app draws them in. A plugin that is turned off in
-//! Settings → Plugins draws nothing.
+//! Every plugin's web part, and the slots the app draws them in. A plugin that is turned off on
+//! the Plugins page draws nothing; neither does one of Agentum's own apps.
 use crate::pages::PageDef;
 use agentum_plugin::web::{RailTab, ThreadCx, WebPlugin};
 use agentum_proto::api::{EventView, ThreadSummary};
@@ -40,7 +40,7 @@ pub fn all() -> &'static [&'static dyn WebPlugin] {
 thread_local! {
     /// Plugin ids turned off (from /api/plugins).
     // Until /api/plugins answers, the plugins that are off by default are off.
-    static OFF: RwSignal<Vec<String>> = agentum_ui::global(ALL.iter().filter(|p| !p.manifest().default_on).map(|p| p.manifest().id.to_string()).collect());
+    static OFF: RwSignal<Vec<String>> = agentum_ui::global(agentum_plugin::APPS.iter().chain(ALL.iter().map(|p| p.manifest())).filter(|m| !m.default_on).map(|m| m.id.to_string()).collect());
     static LOADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub fn off() -> RwSignal<Vec<String>> {
@@ -102,8 +102,21 @@ pub fn themes() -> Vec<(&'static str, &'static str, &'static str)> {
     let off = OFF.with(|o| *o);
     all().iter().filter(|p| off.with_untracked(|o| !o.iter().any(|x| x == p.manifest().id))).flat_map(|p| p.themes().iter().copied()).collect()
 }
-pub fn settings_sections() -> Vec<(&'static agentum_plugin::Manifest, Option<AnyView>)> {
-    all().iter().map(|p| (p.manifest(), p.settings())).collect()
+/// Agentum's own apps, then every plugin.
+pub fn manifests() -> Vec<&'static agentum_plugin::Manifest> {
+    agentum_plugin::APPS.iter().chain(all().iter().map(|p| p.manifest())).collect()
+}
+/// The settings view a plugin draws itself, if it has one.
+pub fn settings_view(id: &str) -> Option<AnyView> {
+    // Meetings come from Eardrop: its details install and connect it.
+    if id == "meetings" {
+        return Some(view! { <crate::pages::settings::integrations::EardropCard/> }.into_any());
+    }
+    all().iter().find(|p| p.manifest().id == id).and_then(|p| p.settings())
+}
+/// Is this page one of Agentum's own apps that is turned off (live)?
+pub fn app_off(page: &str) -> bool {
+    agentum_plugin::APPS.iter().any(|m| m.id == page) && off().with(|o| o.iter().any(|x| x == page))
 }
 
 /// Plugin pages: /p/<id>.

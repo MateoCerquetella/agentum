@@ -26,6 +26,8 @@ enum Item {
     /// A run of tool calls in a row, folded into one quiet line (as the Empirical Factory does).
     Work { seq: u64, tools: Vec<Item> },
     Plan { seq: u64, entries: Vec<PlanEntry> },
+    /// An inner agent or background job the thread's agent runs (a subagent, a CI watch…).
+    Job { seq: u64, id: String, kind: String, title: String, agent: Option<String>, state: String },
     Ask { seq: u64, id: String, kind: AskKind, title: String, detail: Option<String>, options: Vec<AskOption>, answer: Option<(String, Option<String>)> },
     /// `steps`: the tool calls in the turn, `failed` of them failing.
     Turn { seq: u64, stop: StopReason, ms: u64, cost: Option<f64>, tokens: u64, steps: usize, failed: usize },
@@ -40,6 +42,7 @@ impl Item {
             // Stable while the run grows: the group is not redrawn, so its spinners don't restart.
             Item::Work { seq, .. } => format!("w{seq}"),
             Item::Ask { seq, answer, .. } => format!("{seq}:{}", answer.is_some()),
+            Item::Job { seq, state, .. } => format!("{seq}:{state}"),
             Item::User { seq, queued, .. } => format!("{seq}:{queued}"),
             Item::Message { seq, .. } | Item::Thinking { seq, .. } | Item::Plan { seq, .. } | Item::Turn { seq, .. } | Item::Error { seq, .. } | Item::Notice { seq, .. } => seq.to_string(),
         }
@@ -55,6 +58,7 @@ fn fold(events: &[EventView], known: &[agentum_proto::RateLimit]) -> Vec<Item> {
     let mut limits: Vec<agentum_proto::RateLimit> = known.to_vec();
     let mut out: Vec<Item> = vec![];
     let mut tools: BTreeMap<String, usize> = BTreeMap::new();
+    let mut jobs: BTreeMap<String, usize> = BTreeMap::new();
     let mut asks: BTreeMap<String, usize> = BTreeMap::new();
     let mut users: BTreeMap<u64, usize> = BTreeMap::new();
     // A card already shown (the same test run or file list) isn't repeated further down.
@@ -96,11 +100,39 @@ fn fold(events: &[EventView], known: &[agentum_proto::RateLimit]) -> Vec<Item> {
                 }
             }
             EventKind::Plan { entries } => {
-                // One plan, kept current: the newest replaces the last.
+                // One plan, kept current: the newest replaces the last. Removing it shifts the
+                // items after it, so the open tools, jobs, asks and users that point at them move too.
                 if let Some(i) = out.iter().rposition(|x| matches!(x, Item::Plan { .. })) {
                     out.remove(i);
+                    for map in [&mut tools, &mut jobs, &mut asks] {
+                        for at in map.values_mut() {
+                            if *at > i {
+                                *at -= 1;
+                            }
+                        }
+                    }
+                    for at in users.values_mut() {
+                        if *at > i {
+                            *at -= 1;
+                        }
+                    }
+                    if turn_start > i {
+                        turn_start -= 1;
+                    }
                 }
                 out.push(Item::Plan { seq, entries: entries.clone() })
+            }
+            EventKind::Job { job } => {
+                // One card per job, kept in place while it runs and after it ends.
+                if let Some(i) = jobs.get(&job.id).and_then(|i| out.get_mut(*i)) {
+                    if let Item::Job { state, seq: at, .. } = i {
+                        *state = job.state.clone();
+                        *at = seq;
+                    }
+                } else {
+                    jobs.insert(job.id.clone(), out.len());
+                    out.push(Item::Job { seq, id: job.id.clone(), kind: job.kind.clone(), title: job.title.clone(), agent: job.agent.clone(), state: job.state.clone() });
+                }
             }
             EventKind::Ask { id, kind, title, detail, options, .. } => {
                 asks.insert(id.clone(), out.len());
@@ -263,6 +295,7 @@ fn ToolRow(item: Item, thread: String, live: Signal<Option<String>>) -> impl Int
                 <Icon name=tool_icon(kind) size=13/>
                 <span class="tool-name">{head}</span>
                 <span class="tool-arg truncate grow subdue">{summary}</span>
+                {(kind == ToolKind::Task).then(|| view! { <span class="badge">"inner agent"</span> })}
                 {done.is_none().then(|| view! { <span class="spin-dot" aria-label="Running"/> })}
                 {has_diff.then(|| view! { <span class="badge">"diff"</span> })}
             </button>
@@ -460,6 +493,48 @@ fn RichCard(r: Rich) -> impl IntoView {
     }
 }
 
+/// An inner agent or background job: what it is doing, and whether it still runs.
+#[component]
+fn JobCard(item: Item, live: Signal<bool>) -> impl IntoView {
+    let Item::Job { kind, title, agent, state, .. } = item else { return ().into_any() };
+    // The job's last event says it runs; the thread's summary says whether the agent still has it.
+    let (s1, s2) = (state.clone(), state.clone());
+    let running = Signal::derive(move || s1 == "running" && live.get());
+    let cls = Signal::derive(move || match (running.get(), s2.as_str()) {
+        (true, _) => "running",
+        (_, "completed") => "done",
+        (_, "error") => "failed",
+        (_, "cancelled") => "cancelled",
+        _ => "ended",
+    });
+    let icon = if kind == "subagent" { "bot" } else if kind == "shell" { "terminal" } else { "layers" };
+    let what = if kind == "subagent" {
+        agent.as_ref().map(|a| format!("inner agent · {a}")).unwrap_or_else(|| "inner agent".into())
+    } else if kind == "shell" {
+        "background command".into()
+    } else {
+        format!("background {kind}")
+    };
+    view! {
+        <div class=move || format!("job {}", cls.get())>
+            <Icon name=icon size=13/>
+            <span class="job-title truncate">{title}</span>
+            <span class="job-what truncate grow subdue">{what}</span>
+            {move || running.get().then(|| view! { <span class="spin-dot" aria-label="Running"/> })}
+            {move || (!running.get()).then(|| {
+                let b = match state.as_str() {
+                    "completed" => "done",
+                    "error" => "failed",
+                    "cancelled" => "cancelled",
+                    _ => "ended",
+                };
+                view! { <span class=format!("badge {b}")>{b}</span> }
+            })}
+        </div>
+    }
+    .into_any()
+}
+
 #[component]
 fn AskCard(item: Item, thread: String) -> impl IntoView {
     let Item::Ask { id, kind, title, detail, options, answer, .. } = item else { return ().into_any() };
@@ -535,8 +610,10 @@ pub fn Timeline(
         let Some(seq) = at.get() else { return };
         items.track();
         stick.set(false);
+        // Several thread views stay mounted: look for the event in this timeline, not the page.
+        let root = scroller.get_untracked();
         request_animation_frame(move || {
-            if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(&format!("ev-{seq}"))) {
+            if let Some(el) = root.as_ref().and_then(|r| r.query_selector(&format!("#ev-{seq}")).ok().flatten()) {
                 agentum_ui::ui::reveal(&el, false);
                 let _ = el.class_list().add_1("flash");
             }
@@ -640,6 +717,11 @@ pub fn Timeline(
                                 <div class=format!("plan-item {}", e.status)><Icon name=match e.status.as_str() { "done" => "check", "in-progress" => "dot", _ => "circle" } size=12/>{e.text}</div>
                             }).collect_view()}</div>
                         }.into_any(),
+                        it @ Item::Job { .. } => {
+                            let jid = if let Item::Job { id, .. } = &it { id.clone() } else { String::new() };
+                            let live = Signal::derive(move || summary.with(|s| s.as_ref().is_some_and(|s| s.jobs.iter().any(|j| j.id == jid))));
+                            view! { <JobCard item=it live=live/> }.into_any()
+                        }
                         it @ Item::Ask { .. } => view! { <AskCard item=it thread=th/> }.into_any(),
                         Item::Turn { stop, ms, cost, tokens, steps, failed, .. } => view! {
                             <div class="turn-foot small subdue">
@@ -674,7 +756,7 @@ pub fn Timeline(
                     view! { <div class="msg agent streaming"><div class="md streaming-text">{p.text}</div></div> }.into_any()
                 }
             }).collect_view()}
-            <Show when=move || summary.with(|s| s.as_ref().is_some_and(|s| s.state.busy())) && partial.with(|p| p.is_empty())>
+            <Show when=move || summary.with(|s| s.as_ref().is_some_and(|s| s.state.busy() || !s.jobs.is_empty())) && partial.with(|p| p.is_empty())>
                 <div class="small subdue working-line"><span class="spin-dot"/>" Working…"</div>
             </Show>
         </div>

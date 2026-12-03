@@ -84,9 +84,9 @@ A manifest, a hub part and a web part.
   the components its web part draws; its tests evaluate the examples.
 - Web part: `impl WebPlugin` — slots: `rail_tabs` (the thread's side panel), `thread_header`,
   `thread_row` (sidebar badges), `thread_hover` (hover card), `message_meta`, `composer_actions`,
-  `code_fence` (```lang), `settings` (Settings → Plugins), `overlay`, `nav` (a page at `/p/<id>`),
+  `code_fence` (```lang), `settings` (the Plugins page), `overlay`, `nav` (a page at `/p/<id>`),
   `css`, `themes`.
-- Settings → Plugins turns each on or off (`GET/PUT /api/plugins`).
+- The Plugins page (sidebar) turns each on or off (`GET/PUT /api/plugins`), and Agentum's own apps (`agentum_plugin::APPS`: Mail, Calendar, Finance…) the same way. An app that is off leaves the sidebar and stops its background sync and Secretary tools; its data stays.
 - Board (`plugins/board`, `/p/board`): a kanban of every thread by `Attention` (Needs you, Working,
   Review = Ready, Done = settled this week) after an Ideas backlog in its storage; other parts hand
   it work with `POST /api/p/board/add {title, text?, project?: {machine, path}, source?}`.
@@ -179,4 +179,4 @@ the machine's **127.0.0.1 only**; nothing is opened to the network.
   (no live agent in the project, no open viewer) it is `docker stop`ped; the project's next agent
   starts it again. The person's Stop removes the container (the profile volume stays).
 
-See [Floatnote](FLOATNOTE.md) for its desktop app, plugin, and shared notes folder. The web build uses Bun 1.4.5 or newer to bundle the shared editor and Binaryen 133 to optimize the WASM.
+See [Floatnote](FLOATNOTE.md) for its plugin and shared notes folder. Companion desktop apps (Floatnote, Eardrop…) live in [agentum-plugins](https://github.com/MateoCerquetella/agentum-plugins) and sync into the hub. The web build uses Bun 1.4.5 or newer to bundle the shared editor and Binaryen 133 to optimize the WASM.

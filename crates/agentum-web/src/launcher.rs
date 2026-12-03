@@ -112,10 +112,9 @@ pub fn Launcher(ctx: PaneCtx) -> impl IntoView {
                                 let r2 = r.clone();
                                 view! {
                                     {head.map(|g| view! { <div class="pk-group">{g}</div> })}
-                                    <button type="button" draggable="true" class=move || if sel.get() == i { "pk-item sel" } else { "pk-item" }
+                                    <button type="button" class=move || if sel.get() == i { "pk-item sel" } else { "pk-item" }
                                         on:mouseenter=move |_| sel.set(i)
-                                        on:dragstart=move |e| { let p: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect(); agentum_ui::dnd::start(&e, page, &p) }
-                                        on:dragend=move |_| { dragging.set(false); open.set(false) }
+                                        on:pointerdown={ let label = r.label.clone(); move |e| { let p: Vec<(&str, &str)> = params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect(); agentum_ui::dnd::press(&e, &label, page, &p) } }
                                         on:click=move |_| run(&r2)>
                                         <Icon name=r.icon size=14/>
                                         <span class="pk-label">{r.label.clone()}</span>

@@ -121,7 +121,7 @@ pub async fn rule_matches(app: &App, rule: &Rule, m: &Msg, use_ai: bool) -> bool
 }
 
 /// Gmail label or IMAP keyword name for a label ("$Name_ok", ≤40).
-fn keyword(name: &str) -> String {
+pub(crate) fn keyword(name: &str) -> String {
     format!("${}", name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).take(40).collect::<String>())
 }
 

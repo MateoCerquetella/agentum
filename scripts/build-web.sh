@@ -5,6 +5,9 @@
 set -euo pipefail
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 cd "$(dirname "$0")/.."
+# Floatnote's lockfile needs Bun 1.4.5 or newer; an older one fails late with an unclear error.
+bun_v=$(bun --version 2>/dev/null || echo 0)
+[ "$(printf '%s\n1.4.5\n' "$bun_v" | sort -V | head -1)" = 1.4.5 ] || { echo "build-web.sh: needs Bun 1.4.5 or newer (found $bun_v): run bun upgrade, or put a newer bun first on PATH" >&2; exit 1; }
 WEB=crates/agentum-web
 DIST=$WEB/dist
 TARGET_DIR=${CARGO_TARGET_DIR:-target}
@@ -39,8 +42,8 @@ find "$WEB/style" -name '*.css' ! -name index.css ! -name fonts.css | sort | xar
 CSS=agentum-$(hash "$CSSF").css
 mv "$CSSF" "$DIST/assets/$CSS" && chmod 644 "$DIST/assets/$CSS"
 cp -r crates/agentum/public/. "$DIST/"
-(cd apps/floatnote/web && bun install --frozen-lockfile)
-PANEL=$(apps/floatnote/web/build.sh browser "$PWD/$DIST/assets")
+(cd plugins/floatnote/web && bun install --frozen-lockfile)
+PANEL=$(plugins/floatnote/web/build.sh browser "$PWD/$DIST/assets")
 sed -e "s/{{JS}}/$JS/g" -e "s/{{WASM}}/$WASM/g" -e "s/{{CSS}}/$CSS/g" \
     -e "s/{{FLOATNOTE}}/$PANEL/g" "$WEB/index.html" > "$DIST/index.html"
 # Precompressed copies: the hub sends them as they are (no compressing on every request).

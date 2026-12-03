@@ -36,7 +36,7 @@ impl HubPlugin for Plugin {
         let n = cx.threads().await.iter().filter(|t| t.machine == thread.machine && t.id != thread.id && running(t)).count() as u64;
         if n >= limit {
             let what = if n == 1 { "1 thread is".to_string() } else { format!("{n} threads are") };
-            return Err(format!("{what} already running on {}. Stop one, or raise the limit in Settings → Plugins.", thread.machine));
+            return Err(format!("{what} already running on {}. Stop one, or raise the limit in Plugins.", thread.machine));
         }
         Ok(())
     }

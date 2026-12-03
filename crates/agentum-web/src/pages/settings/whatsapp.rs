@@ -1,5 +1,5 @@
 //! Settings → Integrations → WhatsApp: link it like WhatsApp Web (scan the QR code the hub draws),
-//! choose which chats count, voice notes on or off, unlink, or delete what was kept. Read only.
+//! choose which chats count, voice notes on or off, unlink, or delete what was kept.
 use agentum_proto::api::WsOut;
 use agentum_ui::prelude::*;
 
@@ -94,12 +94,15 @@ pub fn WhatsApp() -> impl IntoView {
         let picked: Vec<String> = cfg["picked"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
         let groups = v["groups"].as_array().cloned().unwrap_or_default();
         let voice = cfg["voice"] != false;
+        let keep = cfg["keep_days"].as_i64().unwrap_or(90);
+        let left_out: Vec<(String, String)> = cfg["left_out_names"].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or(k).to_string())).collect()).unwrap_or_default();
         view! {
             <div class="row" style="gap:8px;align-items:center">
                 <span class="ag-dot" style=if state == "open" { "background:var(--positive)" } else { "background:var(--warm)" }/>
                 <b class="grow">{who}</b>
                 <span class="small subdue">{if state == "open" { stats } else { format!("{state} · {stats}") }}</span>
             </div>
+            {sync_line(&v["sync"])}
             <div class="col" style="gap:6px">
                 <div class="small subdue">"Which chats count"</div>
                 <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -136,6 +139,29 @@ pub fn WhatsApp() -> impl IntoView {
                     <input type="checkbox" prop:checked=voice on:change=move |_| save(json!({"voice": !voice}))/>
                     "Write out voice notes (your speech server, Settings → Voice)"
                 </label>
+                <div class="small subdue" style="margin-top:6px">"Keep messages for"</div>
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                    {[(30i64, "30 days"), (90, "90 days"), (365, "1 year"), (0, "Forever")].into_iter().map(|(d, label)| {
+                        let on = keep == d;
+                        view! { <button class=if on { "chip on" } else { "chip" } on:click=move |_| save(json!({"keep_days": d}))>{label}</button> }
+                    }).collect_view()}
+                </div>
+                {(!left_out.is_empty()).then(|| view! {
+                    <div class="small subdue" style="margin-top:6px">"Left out (never kept)"</div>
+                    <div class="col" style="gap:4px">
+                        {left_out.iter().map(|(id, name)| {
+                            let id = id.clone();
+                            view! {
+                                <div class="row small" style="gap:8px">
+                                    <span class="grow">{name.clone()}</span>
+                                    <button class="btn ghost small" on:click=move |_| { let id = id.clone(); spawn_local(async move {
+                                        match api_post::<Value>("/whatsapp/let_in", &json!({"chat": id})).await { Ok(_) => load(), Err(e) => toast_bad(e.message) }
+                                    }) }>"Let back in"</button>
+                                </div>
+                            }
+                        }).collect_view()}
+                    </div>
+                })}
             </div>
             <div class="row" style="gap:8px">
                 <button class="btn ghost small danger" disabled=move || busy.get()
@@ -148,9 +174,31 @@ pub fn WhatsApp() -> impl IntoView {
     };
     view! {
         <div class="card col" style="padding:14px;gap:10px">
-            <div class="row"><Icon name="send" size=15/><b class="grow">"WhatsApp"</b><span class="small subdue">"read only"</span></div>
-            <div class="small muted">"Linked like WhatsApp Web. Agentum keeps your chats on this hub for your own model: who is waiting on you (Today), the Secretary, the Journal, voice notes as text. It never sends a message, marks a chat read or shows you online. It's an unofficial link, so WhatsApp may break it."</div>
+            <div class="row"><Icon name="send" size=15/><b class="grow">"WhatsApp"</b></div>
+            <div class="small muted">"Linked like WhatsApp Web. Agentum keeps your chats on this hub for your own model: who is waiting on you (Today), the Secretary, the Journal, voice notes as text. On the WhatsApp page you read and write as in WhatsApp; nothing is sent on its own. Opening a chat doesn't mark it read (a reply does, as on your phone), and it never shows you online. It's an unofficial link, so WhatsApp may break it."</div>
             {body}
         </div>
     }
+}
+
+/// How well WhatsApp keeps up: how soon messages arrive, and any that came late in the last day
+/// (agentum-wa notes each batch more than 2 minutes late).
+fn sync_line(v: &Value) -> Option<AnyView> {
+    if v.is_null() {
+        return None;
+    }
+    let lag = v["lag"]["median"].as_i64().map(|l| format!("Messages arrive about {l} s after they're sent")).unwrap_or_else(|| "No new messages since the link started".into());
+    let late = v["late"]["messages"].as_i64().unwrap_or(0);
+    let (dot, late_txt) = if late == 0 {
+        ("var(--positive)", "none late in the last day".to_string())
+    } else {
+        let when = v["late"]["last"].as_str().map(js_sys::Date::parse).filter(|ms| ms.is_finite()).map(|ms| format!(", last {} ago", agentum_ui::fmt::ago((ms / 1000.0) as i64))).unwrap_or_default();
+        ("var(--warm)", format!("{late} late in the last day (up to {} min{when})", v["late"]["worst_min"].as_i64().unwrap_or(0)))
+    };
+    Some(view! {
+        <div class="row small subdue" style="gap:8px;align-items:center">
+            <span class="ag-dot" style=format!("background:{dot}")/>
+            <span>{format!("Sync: {lag} · {late_txt}")}</span>
+        </div>
+    }.into_any())
 }

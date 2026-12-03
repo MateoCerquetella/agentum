@@ -1,0 +1,596 @@
+//! WhatsApp, phase 2: what to review. Your own model reads new messages that look like they hold
+//! something (a day or a time, a request, a promise; every voice note once it's written out) and
+//! suggests:
+//! - an **event** (a day, maybe a time, that a message states or agrees on),
+//! - a **to-do** (the other person asks you to do, send or bring something),
+//! - a **promise** (you wrote that you'd do something: "te lo mando mañana").
+//! Nothing changes until you act: Add to calendar / Add to-do / Done / Dismiss. The rules the model
+//! gets are also checked here: a promise only from your own message, a to-do only from theirs, an
+//! event only with a real date near the message's. A small model still gets things wrong; that's
+//! why it's a list to review, never automatic.
+use super::{overlap, pretty_name, shown};
+use crate::{llm, state::App, util::*};
+use axum::{extract::{Path, Query, State}, routing::{get, post}, Json, Router};
+use chrono::{NaiveDate, NaiveTime};
+use regex::Regex;
+use rusqlite::params;
+use serde_json::{json, Value};
+use std::sync::LazyLock;
+
+pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS wa_items (id TEXT PRIMARY KEY, chat TEXT NOT NULL, msg_id TEXT NOT NULL, kind TEXT NOT NULL,
+    title TEXT NOT NULL, date TEXT, time TEXT, end_time TEXT, place TEXT, status TEXT NOT NULL DEFAULT 'open', created INTEGER NOT NULL, source TEXT);
+CREATE INDEX IF NOT EXISTS wa_items_open ON wa_items(status, chat);";
+
+/// wa_items, and wa_messages.analyzed (0 until phase 2 has looked at the message).
+pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
+    c.execute_batch(SCHEMA)?;
+    let has: bool = c.prepare("PRAGMA table_info(wa_messages)")?.query_map([], |r| r.get::<_, String>(1))?.filter_map(Result::ok).any(|n| n == "analyzed");
+    if !has {
+        c.execute_batch("ALTER TABLE wa_messages ADD COLUMN analyzed INTEGER NOT NULL DEFAULT 0")?;
+    }
+    Ok(())
+}
+
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route("/api/whatsapp/review", get(list_api))
+        .route("/api/whatsapp/review_bulk", post(bulk_api))
+        .route("/api/whatsapp/review/{id}", post(act_api))
+}
+
+/// How long an unanswered suggestion stays: a to-do or a promise 3 days past its day (or, with no
+/// day, 3 days after the message); a plan only until its day is over.
+const STALE_DAYS: i64 = 3;
+/// Messages older than this when the model gets to them (a history sync brings weeks at once) are
+/// marked read without asking: what they held is either done or already late.
+const BACKLOG_DAYS: i64 = 3;
+
+static TIME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(hoy|mañana|pasado mañana|lunes|martes|mi[ée]rcoles|jueves|viernes|s[áa]bado|domingo|finde|fin de semana|la semana que viene|a las \d|tipo \d|\d{1,2}(:\d{2})?\s*(hs|h|am|pm)\b|\d{1,2}/\d{1,2}|today|tomorrow|tonight|monday|tuesday|wednesday|thursday|friday|saturday|sunday|next week)").unwrap()
+});
+static PROMISE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(te (lo |la |los |las )?(mando|paso|env[íi]o|aviso|confirmo|llamo|escribo|devuelvo|traigo|llevo|transfiero|pago|busco)|lo (hago|veo|reviso|arreglo|mando|resuelvo)|me encargo|despu[ée]s te|en un rato|ahora te|ma[ñn]ana te|ya te|i'?ll|i will|let me|will send|will call)\b").unwrap()
+});
+static REQUEST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(me (mand[áa]s|pas[áa]s|envi[áa]s|tra[ée]s|confirm[áa]s|avis[áa]s|llam[áa]s|devolv[ée]s)|traete|tra[ée] |mandame|pasame|avisame|llamame|acordate|pod[ée]s|could you|can you|please|por favor|necesito)").unwrap()
+});
+
+/// Worth asking the model about: a day or time; your promise; their request; their voice note.
+pub fn candidate(from_me: bool, kind: &str, text: &str) -> bool {
+    if text.trim().is_empty() {
+        return false;
+    }
+    if kind == "audio" && !from_me {
+        return true;
+    }
+    TIME.is_match(text) || if from_me { PROMISE.is_match(text) } else { REQUEST.is_match(text) }
+}
+
+/// One thing to review.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub kind: &'static str,
+    pub title: String,
+    pub date: Option<NaiveDate>,
+    pub time: Option<String>,
+    pub end: Option<String>,
+    pub place: String,
+}
+
+fn hhmm(v: &Value) -> Option<String> {
+    NaiveTime::parse_from_str(v.as_str()?.trim(), "%H:%M").ok().map(|t| t.format("%H:%M").to_string())
+}
+fn day_in(v: &Value, from: NaiveDate, to: NaiveDate) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(v.as_str()?.trim(), "%Y-%m-%d").ok().filter(|d| *d >= from && *d <= to)
+}
+fn title(v: &Value, k: &str) -> String {
+    v[k].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ").trim_matches(|c: char| c == '"' || c == '.').chars().take(120).collect()
+}
+
+/// What the model found, kept only where the rules hold: promises from your own message, to-dos
+/// from theirs, events with a real date from a day before the message to six months after and not
+/// before today. A promise or a to-do already `STALE_DAYS` late is dropped (an old message read late).
+pub fn validate(v: &Value, from_me: bool, sent: NaiveDate, today: NaiveDate) -> Vec<Found> {
+    let mut out = vec![];
+    let near = |x: &Value| day_in(x, sent, sent + chrono::Duration::days(120));
+    let stale = |d: Option<NaiveDate>| d.is_some_and(|d| d < today - chrono::Duration::days(STALE_DAYS));
+    if from_me {
+        for p in v["promises"].as_array().into_iter().flatten().take(3) {
+            let t = title(p, "what");
+            let due = near(&p["due"]);
+            if !t.is_empty() && !stale(due) {
+                out.push(Found { kind: "promise", title: t, date: due, time: None, end: None, place: String::new() });
+            }
+        }
+    } else {
+        for p in v["todos"].as_array().into_iter().flatten().take(3) {
+            let t = title(p, "title");
+            let due = near(&p["due"]);
+            if !t.is_empty() && !stale(due) {
+                out.push(Found { kind: "todo", title: t, date: due, time: None, end: None, place: String::new() });
+            }
+        }
+    }
+    for e in v["events"].as_array().into_iter().flatten().take(2) {
+        let t = title(e, "title");
+        let Some(d) = day_in(&e["date"], (sent - chrono::Duration::days(1)).max(today), sent + chrono::Duration::days(180)) else { continue };
+        if !t.is_empty() {
+            out.push(Found { kind: "event", title: t, date: Some(d), time: hhmm(&e["time"]), end: hhmm(&e["end"]), place: title(e, "place") });
+        }
+    }
+    // "El viernes estoy ahí" is the event itself, not a promise besides it.
+    let events: Vec<Found> = out.iter().filter(|f| f.kind == "event").cloned().collect();
+    out.retain(|f| f.kind != "promise" || !events.iter().any(|e| e.date == f.date && overlap(&f.title, &format!("{} {}", e.title, e.place))));
+    out
+}
+
+fn local(app: &App, ts: i64) -> chrono::DateTime<chrono_tz::Tz> {
+    chrono::DateTime::from_timestamp(ts, 0).unwrap_or_default().with_timezone(&app.tz())
+}
+
+/// Read waiting messages (oldest first, a few each round). Only the last `BACKLOG_DAYS`; older
+/// ones are marked read without asking. A voice note waits for its words.
+pub async fn analyze_pending(app: &App) {
+    static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !llm::configured(app) || BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let recent = now_ts() - BACKLOG_DAYS * 86400;
+    // Too old to matter: done without the model.
+    let _ = app.db.call(move |c| c.execute("UPDATE wa_messages SET analyzed=1 WHERE analyzed=0 AND ts<?1", [recent])).await;
+    type Row = (String, String, i64, bool, String, String, String, bool, String);
+    let rows: Vec<Row> = app
+        .db
+        .call(|c| {
+            let mut st = c.prepare(
+                "SELECT m.chat, m.id, m.ts, m.from_me, coalesce(m.sender_name,''), m.kind, coalesce(nullif(m.text,''), m.transcript, ''),
+                   EXISTS (SELECT 1 FROM wa_audio a WHERE a.chat=m.chat AND a.id=m.id), coalesce(m.quoted,'')
+                 FROM wa_messages m WHERE m.analyzed=0 AND m.kind<>'code' ORDER BY m.ts LIMIT 30",
+            )?;
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await
+        .unwrap_or_default();
+    let mut found_any = false;
+    for (chat, id, ts, from_me, who, kind, text, audio_waiting, quoted) in rows {
+        if kind == "audio" && text.is_empty() && audio_waiting {
+            continue; // the speech server hasn't written it out yet
+        }
+        if candidate(from_me, &kind, &text) {
+            match ask(app, &chat, ts, from_me, &who, &text, &quoted).await {
+                Some(found) => found_any |= store(app, &chat, &id, &text, found).await > 0,
+                None => break, // the model is busy or away: next round
+            }
+        }
+        let (c2, i2) = (chat, id);
+        let _ = app.db.call(move |c| c.execute("UPDATE wa_messages SET analyzed=1 WHERE chat=?1 AND id=?2", params![c2, i2])).await;
+    }
+    if found_any {
+        app.emit(json!({"kind": "whatsapp"}));
+    }
+    BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The model's reading of one message (with the few lines before it), already validated.
+async fn ask(app: &App, chat: &str, ts: i64, from_me: bool, who: &str, text: &str, quoted: &str) -> Option<Vec<Found>> {
+    let (c, t) = (chat.to_string(), ts);
+    let before: Vec<(bool, String, String, String)> = app
+        .db
+        .call(move |db| {
+            let mut st = db.prepare("SELECT from_me, coalesce(sender_name,''), kind, coalesce(nullif(text,''), transcript, '') FROM wa_messages WHERE chat=?1 AND ts<?2 ORDER BY ts DESC LIMIT 4")?;
+            let v = st.query_map(params![c, t], |r| Ok((r.get::<_, i64>(0)? != 0, r.get(1)?, r.get(2)?, r.get(3)?)))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await
+        .unwrap_or_default();
+    let name = |me: bool, w: &str| if me { "You".to_string() } else if w.is_empty() { "Them".to_string() } else { pretty_name(w) };
+    let context: Vec<String> = before.iter().rev().map(|(me, w, k, x)| format!("{}: {}", name(*me, w), shown(k, x, ""))).collect();
+    let sent = local(app, ts);
+    let today = local(app, now_ts());
+    let sys = format!(
+        "You read one WhatsApp message and pull out only what it plainly says, for the user to review. Today is {}. The message was sent {}. \
+\"You\" is the user. Answer with a JSON object and nothing else: \
+{{\"promises\": [{{\"what\": what the user said they would do, \"due\": \"YYYY-MM-DD\" or null}}], \
+\"todos\": [{{\"title\": what the other person asks the user to do, send or bring, \"due\": \"YYYY-MM-DD\" or null}}], \
+\"events\": [{{\"title\": short name, \"date\": \"YYYY-MM-DD\", \"time\": \"HH:MM\" or null, \"end\": \"HH:MM\" or null, \"place\": \"\" or the place}}]}}. \
+Rules: promises only when the message is written by You and commits You to do something for someone (send, pay, call, check, bring, fix…); \
+saying where You'll be, a trip, or what You're up to is not a promise. todos only when the message is written by the other person and asks You for something. \
+events only when the message states or agrees on a day to meet or do something; resolve words like mañana, el sábado or next week against the day the message was sent. \
+Times are 24-hour HH:MM; an evening plan (a dinner, a cena, after work) \"a las 9\" or \"tipo 9\" is 21:00. \
+When the user agrees to a plan (\"el viernes a las 19 estoy ahí\"), that's an event, not a promise. \
+Short titles in the message's language, a few words that make sense alone (\"Mandar la factura a Ana\", not \"mandar algo\"); no notes or explanations in them. \
+Never invent anything; when nothing applies, use empty lists.",
+        today.format("%A %Y-%m-%d"),
+        sent.format("%A %Y-%m-%d %H:%M")
+    );
+    let replying = if quoted.is_empty() { String::new() } else { format!(", replying to \"{quoted}\"") };
+    let user = format!("Earlier lines:\n{}\n\nThe message, by {}{replying}:\n{}", if context.is_empty() { "(none)".to_string() } else { context.join("\n") }, name(from_me, who), text.chars().take(2000).collect::<String>());
+    let out = llm::complete(app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": user})], 400, llm::Prio::Bg).await?;
+    Some(super::json_of(&out).map(|v| validate(&v, from_me, sent.date_naive(), today.date_naive())).unwrap_or_default())
+}
+
+/// Keep what's new (not already open for this chat: same kind, same day, same thing).
+async fn store(app: &App, chat: &str, msg_id: &str, source: &str, found: Vec<Found>) -> usize {
+    if found.is_empty() {
+        return 0;
+    }
+    let (chat, msg_id, source) = (chat.to_string(), msg_id.to_string(), source.chars().take(300).collect::<String>());
+    app.db
+        .call(move |c| {
+            let mut n = 0;
+            for f in &found {
+                let date = f.date.map(|d| d.to_string());
+                let open: Vec<(String, String, String, Option<String>, Option<String>)> = {
+                    let mut st = c.prepare("SELECT id, kind, title, date, time FROM wa_items WHERE chat=?1 AND status='open'")?;
+                    let v = st.query_map([&chat], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.filter_map(Result::ok).collect();
+                    v
+                };
+                let alike = |t: &str| t.eq_ignore_ascii_case(&f.title) || overlap(t, &f.title);
+                match f.kind {
+                    // One event per chat and day: a later message fills in the time or the place.
+                    "event" => {
+                        if let Some((id, _, _, _, time)) = open.iter().find(|o| o.1 == "event" && o.3 == date) {
+                            if time.is_none() && f.time.is_some() {
+                                c.execute("UPDATE wa_items SET time=?2, end_time=?3 WHERE id=?1", params![id, f.time, f.end])?;
+                            }
+                            if !f.place.is_empty() {
+                                c.execute("UPDATE wa_items SET place=?2 WHERE id=?1 AND coalesce(place,'')=''", params![id, f.place])?;
+                            }
+                            continue;
+                        }
+                    }
+                    // Your promise replaces their matching request (you said when); a promise to be
+                    // at a plan already suggested is that plan.
+                    "promise" => {
+                        if open.iter().any(|o| o.1 == "event" && o.3.is_some() && o.3 == date && alike(&o.2)) {
+                            continue;
+                        }
+                        if let Some((id, ..)) = open.iter().find(|o| o.1 == "todo" && alike(&o.2)) {
+                            c.execute("UPDATE wa_items SET kind='promise', title=?2, date=coalesce(?3, date), msg_id=?4 WHERE id=?1", params![id, f.title, date, msg_id])?;
+                            continue;
+                        }
+                        if open.iter().any(|o| o.1 == "promise" && alike(&o.2)) {
+                            continue;
+                        }
+                    }
+                    _ => {
+                        if open.iter().any(|o| (o.1 == "todo" || o.1 == "promise") && alike(&o.2)) {
+                            continue;
+                        }
+                    }
+                }
+                let id = uuid::Uuid::new_v4().simple().to_string()[..12].to_string();
+                n += c.execute(
+                    "INSERT INTO wa_items(id, chat, msg_id, kind, title, date, time, end_time, place, created, source) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                    params![id, chat, msg_id, f.kind, f.title, date, f.time, f.end, f.place, now_ts(), source],
+                )?;
+            }
+            Ok(n)
+        })
+        .await
+        .unwrap_or(0)
+}
+
+/// Puts away what nobody acted on in time (see `STALE_DAYS`): a plan whose day is over, a to-do
+/// or a promise past its day, or after its message when it has no day.
+async fn expire(app: &App) -> anyhow::Result<usize> {
+    let (today, now) = (local(app, now_ts()).date_naive(), now_ts());
+    Ok(app.db.call(move |c| expire_in(c, today, now)).await?)
+}
+fn expire_in(c: &rusqlite::Connection, today: NaiveDate, now: i64) -> rusqlite::Result<usize> {
+    let late = (today - chrono::Duration::days(STALE_DAYS)).to_string();
+    c.execute(
+        "UPDATE wa_items SET status='expired' WHERE status='open' AND (
+           (kind='event' AND date<?1) OR (kind<>'event' AND date<?2) OR
+           (kind<>'event' AND date IS NULL AND coalesce((SELECT m.ts FROM wa_messages m WHERE m.chat=wa_items.chat AND m.id=wa_items.msg_id), created)<?3))",
+        params![today.to_string(), late, now - STALE_DAYS * 86400],
+    )
+}
+
+/// Open items, soonest first (no date last); `chat` narrows to one person. What's gone stale is
+/// put away first.
+pub async fn open_items(app: &App, chat: Option<String>) -> anyhow::Result<Vec<Value>> {
+    if let Err(e) = expire(app).await {
+        tracing::warn!("whatsapp: expire suggestions: {e:#}");
+    }
+    app.db
+        .call(move |c| {
+            let mut st = c.prepare(
+                "SELECT i.id, i.chat, coalesce(ch.name, ch.phone, i.chat), i.kind, i.title, i.date, i.time, i.end_time, coalesce(i.place,''), coalesce(i.source,''),
+                   coalesce((SELECT m.ts FROM wa_messages m WHERE m.chat=i.chat AND m.id=i.msg_id), i.created)
+                 FROM wa_items i LEFT JOIN wa_chats ch ON ch.id=i.chat WHERE i.status='open' AND (?1 IS NULL OR i.chat=?1)
+                 ORDER BY i.date IS NULL, i.date, i.created DESC LIMIT 100",
+            )?;
+            let v = st
+                .query_map([chat], |r| {
+                    Ok(json!({"id": r.get::<_, String>(0)?, "chat": r.get::<_, String>(1)?, "name": pretty_name(&r.get::<_, String>(2)?), "kind": r.get::<_, String>(3)?,
+                        "title": r.get::<_, String>(4)?, "date": r.get::<_, Option<String>>(5)?, "time": r.get::<_, Option<String>>(6)?, "end": r.get::<_, Option<String>>(7)?,
+                        "place": r.get::<_, String>(8)?, "source": r.get::<_, String>(9)?, "sent": r.get::<_, i64>(10)?}))
+                })?
+                .filter_map(Result::ok)
+                .collect();
+            Ok(v)
+        })
+        .await
+}
+
+/// Your open promises due today or earlier (for Today and the Secretary).
+pub async fn promises_due(app: &App) -> Vec<Value> {
+    if !crate::plugins::app_on(app, "whatsapp").await {
+        return vec![];
+    }
+    let today = local(app, now_ts()).date_naive().to_string();
+    open_items(app, None).await.unwrap_or_default().into_iter().filter(|i| i["kind"] == "promise" && i["date"].as_str().is_some_and(|d| d <= today.as_str())).collect()
+}
+
+#[derive(serde::Deserialize)]
+struct ListQ {
+    chat: Option<String>,
+}
+async fn list_api(State(app): State<App>, Query(q): Query<ListQ>) -> R<Json<Value>> {
+    Ok(Json(json!(open_items(&app, q.chat.filter(|c| !c.is_empty())).await?)))
+}
+
+/// Several at once: `{"action": "dismiss" | "reopen", "ids": [...]}` (Dismiss all, and its undo).
+async fn bulk_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let (from, to) = match s(&b, "action").as_str() {
+        "dismiss" => ("open", "dismissed"),
+        "reopen" => ("dismissed", "open"),
+        _ => return Err(bad("action: dismiss or reopen")),
+    };
+    let ids: Vec<String> = b["ids"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).take(500).collect();
+    let n = app
+        .db
+        .call(move |c| {
+            let mut n = 0;
+            for id in &ids {
+                n += c.execute("UPDATE wa_items SET status=?3 WHERE id=?1 AND status=?2", params![id, from, to])?;
+            }
+            Ok(n)
+        })
+        .await?;
+    if n > 0 {
+        app.emit(json!({"kind": "whatsapp"}));
+    }
+    Ok(Json(json!({"ok": true, "n": n})))
+}
+
+/// Your edits before adding: a title, date, time, end or place in the body replace the model's.
+/// An empty date, time or end clears it; an event still needs a date.
+fn edited(mut item: Value, b: &Value) -> Result<Value, String> {
+    if let Some(t) = b["title"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
+        item["title"] = json!(t);
+    }
+    if let Some(p) = b["place"].as_str() {
+        item["place"] = json!(p.trim());
+    }
+    for k in ["date", "time", "end"] {
+        let Some(v) = b[k].as_str().map(str::trim) else { continue };
+        let ok = if k == "date" { NaiveDate::parse_from_str(v, "%Y-%m-%d").is_ok() } else { NaiveTime::parse_from_str(v, "%H:%M").is_ok() };
+        if v.is_empty() {
+            item[k] = Value::Null;
+        } else if ok {
+            item[k] = json!(v);
+        } else {
+            return Err(format!("{k}: {v}?"));
+        }
+    }
+    if item["kind"] == "event" && item["date"].is_null() {
+        return Err("An event needs a date.".into());
+    }
+    Ok(item)
+}
+
+/// add (an event to the calendar, a to-do or a promise to your to-dos), done, dismiss; reopen
+/// undoes a done or a dismiss.
+async fn act_api(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let status = act(&app, &id, &b).await?;
+    Ok(Json(json!({"ok": true, "status": status})))
+}
+
+/// One suggestion acted on (the page, and the Secretary once you approve): `b` has the action and,
+/// for add, your edits. → the new status.
+pub async fn act(app: &App, id: &str, b: &Value) -> R<&'static str> {
+    let (app, id) = (app.clone(), id.to_string());
+    let action = s(b, "action");
+    if action == "reopen" {
+        let n = app.db.call(move |c| c.execute("UPDATE wa_items SET status='open' WHERE id=?1 AND status IN ('done','dismissed')", params![id])).await?;
+        if n == 0 {
+            return Err(not_found());
+        }
+        app.emit(json!({"kind": "whatsapp"}));
+        return Ok("open");
+    }
+    let id2 = id.clone();
+    let item = open_items(&app, None).await?.into_iter().find(|i| s(i, "id") == id2).ok_or_else(not_found)?;
+    let item = if action == "add" { edited(item, b).map_err(bad)? } else { item };
+    let status = match action.as_str() {
+        "add" => {
+            match s(&item, "kind").as_str() {
+                "event" => {
+                    let date = s(&item, "date");
+                    let (start, end, all_day) = match item["time"].as_str() {
+                        Some(t) => {
+                            let end = item["end"].as_str().map(String::from).unwrap_or_else(|| {
+                                NaiveTime::parse_from_str(t, "%H:%M").map(|x| (x + chrono::Duration::hours(1)).format("%H:%M").to_string()).unwrap_or_else(|_| t.to_string())
+                            });
+                            (format!("{date}T{t}"), json!(format!("{date}T{end}")), false)
+                        }
+                        None => (date.clone(), Value::Null, true),
+                    };
+                    let note = format!("From WhatsApp ({}): {}", s(&item, "name"), s(&item, "source"));
+                    crate::calendar::create_event(&app, json!({"summary": s(&item, "title"), "dtstart": start, "dtend": end, "all_day": all_day,
+                        "location": s(&item, "place"), "description": note, "calendar_id": Value::Null}))
+                        .await?;
+                }
+                _ => {
+                    let who = s(&item, "name");
+                    let title = if s(&item, "kind") == "promise" { format!("{} ({who})", s(&item, "title")) } else { format!("{} (for {who})", s(&item, "title")) };
+                    crate::notes::insert(&app, &json!({"title": title, "note_type": "todo", "due": item["date"].as_str().unwrap_or("")})).await?;
+                }
+            }
+            "added"
+        }
+        "done" => "done",
+        "dismiss" => "dismissed",
+        _ => return Err(bad("action: add, done, dismiss or reopen")),
+    };
+    app.db.call(move |c| c.execute("UPDATE wa_items SET status=?2 WHERE id=?1", params![id, status])).await?;
+    app.emit(json!({"kind": "whatsapp"}));
+    Ok(status)
+}
+
+/// One open suggestion for the Secretary: by its id, or by its words when a small model names it
+/// ("reserva_rey_de_copas") — only when one suggestion matches best; else why not.
+pub async fn item(app: &App, key: &str) -> Result<Value, String> {
+    let items = open_items(app, None).await.map_err(|e| format!("{e:#}"))?;
+    find(&items, key).cloned()
+}
+
+fn find<'a>(items: &'a [Value], key: &str) -> Result<&'a Value, String> {
+    let key = key.trim().trim_start_matches("id=");
+    if let Some(i) = items.iter().find(|i| s(i, "id") == key) {
+        return Ok(i);
+    }
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).map(String::from).collect::<std::collections::HashSet<_>>();
+    let want = words(key);
+    let score = |i: &Value| words(&format!("{} {}", s(i, "title"), s(i, "name"))).intersection(&want).count();
+    let best = items.iter().map(score).max().unwrap_or(0);
+    let top: Vec<&Value> = items.iter().filter(|i| best > 0 && best * 2 >= want.len() && score(i) == best).collect();
+    match top.as_slice() {
+        [one] => Ok(one),
+        [] => Err("No open WhatsApp suggestion with that id (see whatsapp_review for the ids).".into()),
+        many => Err(format!("Several WhatsApp suggestions match: {}. Use one's id.", many.iter().map(|i| format!("id={} {} ({})", s(i, "id"), s(i, "title"), [s(i, "date"), s(i, "time")].join(" ").trim())).collect::<Vec<_>>().join("; "))),
+    }
+}
+
+/// For the Secretary: open promises and suggestions, one line each.
+pub async fn text(app: &App) -> anyhow::Result<String> {
+    let v = open_items(app, None).await?;
+    if v.is_empty() {
+        return Ok("Nothing from WhatsApp to review.".into());
+    }
+    Ok(v.iter()
+        .take(30)
+        .map(|i| {
+            let when = [s(i, "date"), s(i, "time")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+            let what = match s(i, "kind").as_str() {
+                "promise" => format!("you promised {}", s(i, "name")),
+                "todo" => format!("{} asks you", s(i, "name")),
+                _ => format!("event with {}", s(i, "name")),
+            };
+            let place = if s(i, "place").is_empty() { String::new() } else { format!(" at {}", s(i, "place")) };
+            format!("- id={} | {what}: {}{}{place}", s(i, "id"), s(i, "title"), if when.is_empty() { String::new() } else { format!(" ({when})") })
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n\nTo add one of these to the calendar or the to-dos, mark it handled or dismiss it, call whatsapp_review_act with its id (not calendar_create or todo_add: it keeps the day, time and place shown here and clears it from this list).")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn the_secretary_finds_a_suggestion_by_id_or_its_words_never_a_guess() {
+        let items = vec![json!({"id": "7b1f", "title": "Reunión con Mateo", "name": "Mateo", "date": "2026-12-03"}),
+            json!({"id": "8ec0", "title": "Reserva en Rey de Copas", "name": "Rey De Copas", "date": "2026-12-04", "time": "21:30"}),
+            json!({"id": "f15e", "title": "Reserva", "name": "Rey De Copas", "date": "2026-12-05", "time": "21:30"})];
+        assert_eq!(find(&items, "8ec0").unwrap()["id"], "8ec0");
+        assert_eq!(find(&items, "id=f15e").unwrap()["id"], "f15e");
+        assert_eq!(find(&items, "reunion_con_mateo").unwrap()["id"], "7b1f");
+        assert_eq!(find(&items, "Reunión con Mateo").unwrap()["id"], "7b1f");
+        assert!(find(&items, "reserva_rey_de_copas").unwrap_err().contains("id=8ec0 Reserva en Rey de Copas (2026-12-04 21:30); id=f15e"));
+        assert!(find(&items, "3").is_err() && find(&items, "dentista").is_err());
+    }
+
+    #[test]
+    fn which_messages_are_worth_a_look() {
+        assert!(candidate(true, "text", "dale, mañana te lo mando"));
+        assert!(candidate(true, "text", "I'll call you later"));
+        assert!(candidate(false, "text", "¿me mandás la factura?"));
+        assert!(candidate(false, "text", "nos vemos el sábado a las 9"));
+        assert!(candidate(false, "audio", "che, no llego"));
+        assert!(!candidate(false, "text", "jajaja buenísimo"));
+        assert!(!candidate(true, "text", "ok gracias"));
+        assert!(!candidate(false, "audio", ""));
+    }
+
+    #[test]
+    fn a_promise_only_from_you_a_todo_only_from_them() {
+        let v = json!({"promises": [{"what": "Send the November invoice", "due": "2026-12-02"}],
+            "todos": [{"title": "Bring the electricity bill", "due": null}],
+            "events": [{"title": "Cena en lo de Ana", "date": "2026-12-05", "time": "21:00", "end": null, "place": ""}]});
+        let mine = validate(&v, true, d("2026-12-01"), d("2026-12-01"));
+        assert_eq!(mine.iter().map(|f| f.kind).collect::<Vec<_>>(), ["promise", "event"]);
+        assert_eq!(mine[0].date, Some(d("2026-12-02")));
+        assert_eq!(mine[1].time.as_deref(), Some("21:00"));
+        let theirs = validate(&v, false, d("2026-12-01"), d("2026-12-01"));
+        assert_eq!(theirs.iter().map(|f| f.kind).collect::<Vec<_>>(), ["todo", "event"]);
+    }
+
+    #[test]
+    fn your_edits_replace_the_models_before_adding() {
+        let item = json!({"kind": "event", "title": "Cena", "date": "2026-12-05", "time": "09:00", "end": null, "place": ""});
+        let e = edited(item.clone(), &json!({"action": "add", "title": " Cena en lo de Ana ", "time": "21:00", "place": "Palermo"})).unwrap();
+        assert_eq!((e["title"].as_str(), e["date"].as_str(), e["time"].as_str(), e["place"].as_str()), (Some("Cena en lo de Ana"), Some("2026-12-05"), Some("21:00"), Some("Palermo")));
+        assert!(edited(item.clone(), &json!({"time": ""})).unwrap()["time"].is_null());
+        assert!(edited(item.clone(), &json!({"time": "9pm"})).is_err());
+        assert!(edited(item.clone(), &json!({"date": ""})).is_err());
+        assert!(edited(json!({"kind": "todo", "date": "2026-12-05"}), &json!({"date": ""})).unwrap()["date"].is_null());
+        assert_eq!(edited(item.clone(), &json!({"title": "  "})).unwrap()["title"], "Cena");
+    }
+
+    #[test]
+    fn agreeing_to_a_plan_is_the_event_not_a_promise_besides() {
+        let v = json!({"promises": [{"what": "Estar en Av. Corrientes 1234", "due": "2026-12-04"}],
+            "events": [{"title": "Reunión", "date": "2026-12-04", "time": "19:00", "place": "Av. Corrientes 1234, 5°B"}]});
+        let f = validate(&v, true, d("2026-12-01"), d("2026-12-01"));
+        assert_eq!(f.iter().map(|x| x.kind).collect::<Vec<_>>(), ["event"]);
+    }
+
+    #[test]
+    fn an_old_message_read_late_brings_no_past_plans_or_long_late_promises() {
+        let v = json!({"events": [{"title": "Reunión", "date": "2026-11-19", "time": "14:00"}, {"title": "Asado", "date": "2026-12-06"}],
+            "promises": [{"what": "Mandar el PDF", "due": "2026-11-20"}, {"what": "Pasar la plata", "due": null}, {"what": "Llamar al dentista", "due": "2026-11-30"}]});
+        let f = validate(&v, true, d("2026-11-18"), d("2026-12-02"));
+        assert_eq!(f.iter().map(|x| x.title.as_str()).collect::<Vec<_>>(), ["Pasar la plata", "Llamar al dentista", "Asado"]);
+    }
+
+    #[test]
+    fn what_nobody_acted_on_in_time_is_put_away() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE wa_messages (chat TEXT, id TEXT, ts INTEGER);").unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        let now = 1_796_100_000; // 2026-12-01
+        let day = 86400;
+        c.execute_batch(&format!(
+            "INSERT INTO wa_messages VALUES ('a','m1',{old}),('a','m2',{new});
+             INSERT INTO wa_items(id,chat,msg_id,kind,title,date,created) VALUES
+               ('past','a','m2','event','Reunión','2026-11-30',{now}), ('today','a','m2','event','Cena','2026-12-01',{now}),
+               ('late','a','m2','promise','Mandar','2026-11-29',{now}), ('weeklate','a','m2','promise','Pagar','2026-11-20',{now}),
+               ('oldmsg','a','m1','todo','Traer','',{now}), ('newmsg','a','m2','todo','Llevar',NULL,{now});
+             UPDATE wa_items SET date=NULL WHERE date='';",
+            old = now - 4 * day, new = now - day
+        ))
+        .unwrap();
+        assert_eq!(expire_in(&c, d("2026-12-01"), now).unwrap(), 3);
+        let open: Vec<String> = c.prepare("SELECT id FROM wa_items WHERE status='open' ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(open, ["late", "newmsg", "today"]);
+    }
+
+    #[test]
+    fn dates_far_from_the_message_and_bad_times_are_dropped() {
+        let v = json!({"events": [{"title": "Turno", "date": "2027-09-01", "time": "9"}, {"title": "Dentista", "date": "2026-12-03", "time": "25:00"}, {"title": "", "date": "2026-12-03"}],
+            "promises": [{"what": "Pagar", "due": "2020-01-01"}]});
+        let f = validate(&v, true, d("2026-12-01"), d("2026-12-01"));
+        assert_eq!(f.len(), 2);
+        assert_eq!((f[0].kind, f[0].date), ("promise", None));
+        assert_eq!((f[1].title.as_str(), f[1].time.clone()), ("Dentista", None));
+    }
+}

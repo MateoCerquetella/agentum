@@ -117,6 +117,7 @@ fn source_icon(s: &str) -> &'static str {
         "mail" => "mail",
         "todo" => "check",
         "note" => "notes",
+        "whatsapp" => "chat",
         _ => "link",
     }
 }

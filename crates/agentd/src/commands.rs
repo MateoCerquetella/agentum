@@ -99,7 +99,17 @@ pub fn list(agent: AgentKind, cwd: &Path, home: &Path) -> Vec<Found> {
             skills(&mut out, home.join(".cursor/skills"), "user", "");
         }
     }
+    // Every agent: agentd runs it (threads.rs), not the agent.
+    push(&mut out, Found {
+        info: CommandInfo { name: "clear".into(), kind: CommandKind::Builtin, origin: "builtin".into(), description: Some("Clear the context: the next message starts a fresh session".into()), hint: None },
+        path: PathBuf::new(),
+    });
     out
+}
+
+/// `/clear`: agentd ends the agent's session; the next message starts a fresh one.
+pub fn is_clear(text: &str) -> bool {
+    text.trim() == "/clear"
 }
 
 fn push(out: &mut Vec<Found>, f: Found) {
@@ -286,6 +296,17 @@ mod tests {
     }
 
     #[test]
+    fn clear_for_every_agent() {
+        let (cwd, home) = (tmp(), tmp());
+        for a in [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Opencode, AgentKind::Cursor] {
+            assert!(list(a, &cwd, &home).iter().any(|f| f.info.name == "clear" && f.info.kind == CommandKind::Builtin), "{a:?}");
+        }
+        assert!(is_clear(" /clear \n"));
+        assert!(!is_clear("/clear the cache"));
+        assert!(!is_clear("/goal clear"));
+    }
+
+    #[test]
     fn reads_front_matter() {
         let fm = "name: ponytail\ndescription: >\n  Lazy senior\n  dev mode.\nargument-hint: \"[file]\"";
         assert_eq!(fm_get(fm, "description").as_deref(), Some("Lazy senior dev mode."));
@@ -305,7 +326,7 @@ mod tests {
         write(home.join(".claude/skills/tidy/SKILL.md"), "---\nname: tidy\ndescription: Tidy up\n---\nSteps");
         let l = list(AgentKind::Opencode, &cwd, &home);
         let names: Vec<_> = l.iter().map(|f| (f.info.name.as_str(), f.info.origin.as_str())).collect();
-        assert_eq!(names, [("fix", "project"), ("git:sync", "user"), ("tidy", "user")]);
+        assert_eq!(names, [("fix", "project"), ("git:sync", "user"), ("tidy", "user"), ("clear", "builtin")]);
         assert_eq!(l[0].info.hint.as_deref(), Some("[issue]"));
         assert_eq!(l[1].info.description.as_deref(), Some("Sync the branch"));
         assert_eq!(expand(AgentKind::Opencode, &cwd, &home, "/fix 42 fast").as_deref(), Some("Fix issue 42 now. All: 42 fast"));

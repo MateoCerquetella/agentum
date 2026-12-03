@@ -1,6 +1,6 @@
 //! The Code section's tables (in the hub's one SQLite file).
 use agentum_proto::api::ThreadSummary;
-use agentum_proto::{AgentKind, Attention, Event, Permission, ThreadState, Usage};
+use agentum_proto::{AgentKind, Attention, Event, Job, Permission, ThreadState, Usage};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 pub fn migrate(c: &Connection) -> rusqlite::Result<()> {
@@ -35,12 +35,12 @@ fn parse_enum<T: serde::de::DeserializeOwned>(s: &str) -> Option<T> {
     serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
 }
 
-pub const THREAD_COLS: &str = "id, machine, agent, model, effort, permission, project, cwd, branch, title, state, unread, pinned, archived, ord, section, parent, created_at, updated_at, preview, asking, queued, usage, cost, last_seq, snoozed_until, archived_at, title_set, goal";
+pub const THREAD_COLS: &str = "id, machine, agent, model, effort, permission, project, cwd, branch, title, state, unread, pinned, archived, ord, section, parent, created_at, updated_at, preview, asking, queued, usage, cost, last_seq, snoozed_until, archived_at, title_set, goal, jobs";
 
 /// Columns added after the first beta.
 pub fn migrate_more(c: &Connection) -> rusqlite::Result<()> {
     let cols: Vec<String> = c.prepare("PRAGMA table_info(code_threads)")?.query_map([], |r| r.get::<_, String>(1))?.filter_map(Result::ok).collect();
-    for (name, ty) in [("snoozed_until", "INTEGER"), ("archived_at", "INTEGER"), ("title_set", "INTEGER NOT NULL DEFAULT 0"), ("goal", "TEXT")] {
+    for (name, ty) in [("snoozed_until", "INTEGER"), ("archived_at", "INTEGER"), ("title_set", "INTEGER NOT NULL DEFAULT 0"), ("goal", "TEXT"), ("jobs", "TEXT")] {
         if !cols.iter().any(|c| c == name) {
             c.execute_batch(&format!("ALTER TABLE code_threads ADD COLUMN {name} {ty}"))?;
         }
@@ -53,10 +53,12 @@ pub fn thread_of(r: &Row) -> rusqlite::Result<ThreadSummary> {
     let unread: bool = r.get::<_, i64>(11)? != 0;
     let asking: Option<String> = r.get(20)?;
     let usage: Option<Usage> = r.get::<_, Option<String>>(22)?.and_then(|s| serde_json::from_str(&s).ok());
+    let jobs: Vec<Job> = r.get::<_, Option<String>>(29)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let agent = AgentKind::parse(&r.get::<_, String>(2)?).unwrap_or(AgentKind::ClaudeCode);
     Ok(ThreadSummary {
         id: r.get(0)?,
         machine: r.get(1)?,
-        agent: AgentKind::parse(&r.get::<_, String>(2)?).unwrap_or(AgentKind::ClaudeCode),
+        agent,
         model: r.get(3)?,
         effort: r.get(4)?,
         permission: parse_enum::<Permission>(&r.get::<_, String>(5)?).unwrap_or_default(),
@@ -65,7 +67,7 @@ pub fn thread_of(r: &Row) -> rusqlite::Result<ThreadSummary> {
         branch: r.get(8)?,
         title: r.get(9)?,
         state,
-        attention: agentum_proto::api::attention(state, unread, asking.is_some()),
+        attention: agentum_proto::api::attention(state, unread, asking.is_some(), !jobs.is_empty()),
         unread,
         pinned: r.get::<_, i64>(12)? != 0,
         archived: r.get::<_, i64>(13)? != 0,
@@ -77,13 +79,15 @@ pub fn thread_of(r: &Row) -> rusqlite::Result<ThreadSummary> {
         preview: r.get(19)?,
         asking,
         queued: r.get::<_, i64>(21)? as u32,
+        jobs,
         usage,
         cost_usd: r.get(23)?,
         last_seq: r.get::<_, i64>(24)? as u64,
         snoozed_until: r.get(25)?,
         archived_at: r.get(26)?,
         title_set: r.get::<_, i64>(27)? != 0,
-        goal: r.get::<_, Option<String>>(28)?.and_then(|s| serde_json::from_str(&s).ok()),
+        // Goals are Codex's own: one left from before a switch to another agent can't be managed.
+        goal: (agent == AgentKind::Codex).then(|| r.get::<_, Option<String>>(28)).transpose()?.flatten().and_then(|s| serde_json::from_str(&s).ok()),
     })
 }
 
@@ -100,25 +104,27 @@ pub fn get_thread(c: &Connection, id: &str) -> rusqlite::Result<Option<ThreadSum
 /// Insert or update a thread's summary columns.
 pub fn save_thread(c: &Connection, t: &ThreadSummary) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO code_threads(id, machine, agent, model, effort, permission, project, cwd, branch, title, state, unread, pinned, archived, ord, section, parent, created_at, updated_at, preview, asking, queued, usage, cost, last_seq, snoozed_until, archived_at, title_set, goal)
-         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29)
+        "INSERT INTO code_threads(id, machine, agent, model, effort, permission, project, cwd, branch, title, state, unread, pinned, archived, ord, section, parent, created_at, updated_at, preview, asking, queued, usage, cost, last_seq, snoozed_until, archived_at, title_set, goal, jobs)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30)
          ON CONFLICT(id) DO UPDATE SET machine=excluded.machine, agent=excluded.agent, model=excluded.model, effort=excluded.effort, permission=excluded.permission,
            project=excluded.project, cwd=excluded.cwd, branch=excluded.branch, title=excluded.title, state=excluded.state, unread=excluded.unread, pinned=excluded.pinned,
            archived=excluded.archived, ord=excluded.ord, section=excluded.section, parent=excluded.parent, updated_at=excluded.updated_at, preview=excluded.preview,
            asking=excluded.asking, queued=excluded.queued, usage=excluded.usage, cost=excluded.cost, last_seq=excluded.last_seq,
-           snoozed_until=excluded.snoozed_until, archived_at=excluded.archived_at, title_set=excluded.title_set, goal=excluded.goal",
+           snoozed_until=excluded.snoozed_until, archived_at=excluded.archived_at, title_set=excluded.title_set, goal=excluded.goal, jobs=excluded.jobs",
         params![
             t.id, t.machine, t.agent.id(), t.model, t.effort, enum_str(&t.permission), t.project, t.cwd, t.branch, t.title, enum_str(&t.state),
             t.unread as i64, t.pinned as i64, t.archived as i64, t.order, t.section, t.parent, t.created_at, t.updated_at, t.preview, t.asking,
             t.queued as i64, t.usage.as_ref().map(|u| serde_json::to_string(u).unwrap_or_default()), t.cost_usd, t.last_seq as i64,
-            t.snoozed_until, t.archived_at, t.title_set as i64, t.goal.as_ref().and_then(|g| serde_json::to_string(g).ok())
+            t.snoozed_until, t.archived_at, t.title_set as i64, t.goal.as_ref().and_then(|g| serde_json::to_string(g).ok()),
+            serde_json::to_string(&t.jobs).ok()
         ],
     )?;
     Ok(())
 }
 
 pub fn session_of(c: &Connection, id: &str) -> rusqlite::Result<Option<String>> {
-    c.query_row("SELECT session_id FROM code_threads WHERE id=?1", [id], |r| r.get::<_, Option<String>>(0)).optional().map(Option::flatten)
+    // Empty: the context was cleared (/clear), the next turn starts a fresh session.
+    c.query_row("SELECT session_id FROM code_threads WHERE id=?1", [id], |r| r.get::<_, Option<String>>(0)).optional().map(|s| s.flatten().filter(|s| !s.is_empty()))
 }
 pub fn set_session(c: &Connection, id: &str, session: &str) -> rusqlite::Result<()> {
     c.execute("UPDATE code_threads SET session_id=?2 WHERE id=?1", params![id, session]).map(|_| ())
@@ -196,5 +202,5 @@ pub fn delete_thread(c: &Connection, id: &str) -> rusqlite::Result<()> {
 }
 
 pub fn attention_of(t: &ThreadSummary) -> Attention {
-    agentum_proto::api::attention(t.state, t.unread, t.asking.is_some())
+    agentum_proto::api::attention(t.state, t.unread, t.asking.is_some(), !t.jobs.is_empty())
 }

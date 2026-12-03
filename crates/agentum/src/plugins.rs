@@ -53,6 +53,51 @@ fn find(id: &str) -> Option<&'static dyn HubPlugin> {
     all().iter().copied().find(|p| p.manifest().id == id)
 }
 
+/// A plugin's or one of Agentum's own apps' manifest.
+fn manifest(id: &str) -> Option<&'static Manifest> {
+    find(id).map(|p| p.manifest()).or_else(|| agentum_plugin::APPS.iter().find(|m| m.id == id))
+}
+
+/// Is this app of Agentum's own ([`agentum_plugin::APPS`]) on?
+pub async fn app_on(app: &App, id: &str) -> bool {
+    match agentum_plugin::APPS.iter().find(|m| m.id == id) {
+        Some(m) => enabled(app, m).await,
+        None => true,
+    }
+}
+
+/// What was on by default before new installs started with the Dashboard only: Agentum's own apps
+/// and Floatnote.
+const ON_BEFORE: &[&str] = &["dashboard", "today", "mail", "calendar", "notes", "finance", "journal", "home", "whatsapp", "meetings", "floatnote"];
+
+/// Once: on a hub that was already in use (it has an account), keep what was on by default on, so
+/// the new defaults only change new installs.
+pub async fn keep_existing_on(app: &App) {
+    if kv_get(app, "_host", "defaults_v2").await.is_some() {
+        return;
+    }
+    let used = app.db.call(|c| c.query_row("SELECT count(*) FROM users", [], |r| r.get::<_, i64>(0))).await.unwrap_or(0) > 0;
+    if used {
+        for id in ON_BEFORE {
+            if kv_get(app, id, "_enabled").await.is_none() {
+                kv_set(app, id, "_enabled", &json!(true)).await;
+            }
+        }
+    }
+    kv_set(app, "_host", "defaults_v2", &json!({"kept_on": used})).await;
+}
+
+/// The apps of Agentum's own that are off.
+pub async fn apps_off(app: &App) -> Vec<&'static str> {
+    let mut off = vec![];
+    for m in agentum_plugin::APPS {
+        if !enabled(app, m).await {
+            off.push(m.id);
+        }
+    }
+    off
+}
+
 struct PluginCtx {
     app: App,
     m: &'static Manifest,
@@ -138,6 +183,14 @@ pub(crate) async fn kv_get(app: &App, plugin: &str, key: &str) -> Option<Value> 
         .and_then(|s| serde_json::from_str(&s).ok())
 }
 
+/// Is this plugin on?
+pub async fn plugin_on(app: &App, id: &str) -> bool {
+    match find(id) {
+        Some(p) => enabled(app, p.manifest()).await,
+        None => false,
+    }
+}
+
 async fn enabled(app: &App, m: &Manifest) -> bool {
     kv_get(app, m.id, "_enabled").await.and_then(|v| v.as_bool()).unwrap_or(m.default_on)
 }
@@ -204,8 +257,7 @@ pub fn routes() -> Router<App> {
 
 async fn list(State(app): State<App>) -> Json<Value> {
     let mut out = vec![];
-    for p in all() {
-        let m = p.manifest();
+    for m in agentum_plugin::APPS.iter().chain(all().iter().map(|p| p.manifest())) {
         let mut settings = json!({});
         for s in m.settings {
             settings[s.key] = setting(&app, m, s.key).await;
@@ -216,14 +268,14 @@ async fn list(State(app): State<App>) -> Json<Value> {
 }
 
 async fn update(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Value>) -> R<Json<Value>> {
-    let p = find(&id).ok_or_else(not_found)?;
-    let cx = ctx(&app, p.manifest());
+    let m = manifest(&id).ok_or_else(not_found)?;
+    let cx = ctx(&app, m);
     if let Some(on) = b["enabled"].as_bool() {
         cx.kv_set("_enabled", json!(on)).await;
     }
     if let Some(s) = b["settings"].as_object() {
         for (k, v) in s {
-            if !p.manifest().settings.iter().any(|d| d.key == k) {
+            if !m.settings.iter().any(|d| d.key == k) {
                 return Err(bad(format!("{id} has no setting {k}")));
             }
             cx.kv_set(&format!("_set.{k}"), v.clone()).await;

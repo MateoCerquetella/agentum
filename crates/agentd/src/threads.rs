@@ -5,8 +5,9 @@ use crate::db::{Db, ThreadRow};
 use crate::drivers::{Agents, DriverOut, Session, StartOpts};
 use crate::machine::agent_bin;
 use crate::outbox::Outbox;
+use crate::util::now_ms;
 use agentum_proto::machine::{LiveThread, ModelInfo, QueuedAction};
-use agentum_proto::{AgentKind, EventKind, GoalCommand, Input, SendMode, StopReason, ThreadSpec, ThreadState};
+use agentum_proto::{AgentKind, EventKind, GoalCommand, Input, Job, Ms, RateLimit, SendMode, StopReason, ThreadSpec, ThreadState};
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -40,6 +41,8 @@ struct Snapshot {
     state: ThreadState,
     live: bool,
     cwd: String,
+    /// The inner agents and background jobs running now.
+    jobs: Vec<Job>,
 }
 
 struct Handle {
@@ -81,11 +84,10 @@ impl Threads {
     pub async fn restore(self: &Arc<Self>) -> anyhow::Result<()> {
         for (row, events) in self.db.load_threads().await? {
             self.outbox.restore(&row.id, row.last_seq, row.acked, events);
-            let was_busy = row.state.busy();
+            let needs_actor = row.state.busy() || row.retry_at.is_some();
             let id = row.id.clone();
             self.rows.lock().unwrap().insert(id.clone(), row);
-            if was_busy {
-                // agentd restarted under a running turn: it is cut short; the next send resumes.
+            if needs_actor {
                 let h = self.handle(&id).expect("row just inserted");
                 drop(h);
             }
@@ -105,7 +107,7 @@ impl Threads {
 
     fn spawn_actor(self: &Arc<Self>, handles: &mut HashMap<String, Handle>, row: ThreadRow) -> mpsc::UnboundedSender<Cmd> {
         let (tx, rx) = mpsc::unbounded_channel();
-        let snap = Arc::new(Mutex::new(Snapshot { state: row.state, live: false, cwd: row.spec.cwd.clone() }));
+        let snap = Arc::new(Mutex::new(Snapshot { state: row.state, live: false, cwd: row.spec.cwd.clone(), jobs: vec![] }));
         handles.insert(row.id.clone(), Handle { tx: tx.clone(), snap: snap.clone() });
         let actor = Actor::new(self.clone(), row, snap);
         tokio::spawn(actor.run(rx));
@@ -140,6 +142,7 @@ impl Threads {
                     last_seq: self.outbox.last_seq(&id),
                     acked: self.outbox.acked(&id),
                     turn: 0,
+                    retry_at: None,
                 };
                 self.db.save_thread(row.clone());
                 let mut handles = self.handles.lock().unwrap();
@@ -216,9 +219,9 @@ impl Threads {
         let mut seen = HashSet::new();
         for (id, h) in self.handles.lock().unwrap().iter() {
             let s = h.snap.lock().unwrap().clone();
-            if s.live || self.outbox.unacked(id) > 0 || s.state.busy() {
+            if s.live || self.outbox.unacked(id) > 0 || s.state.busy() || !s.jobs.is_empty() {
                 seen.insert(id.clone());
-                out.push(LiveThread { thread: id.clone(), state: s.state, last_seq: self.outbox.last_seq(id) });
+                out.push(LiveThread { thread: id.clone(), state: s.state, last_seq: self.outbox.last_seq(id), jobs: s.jobs.clone() });
             }
         }
         let rows = self.rows.lock().unwrap();
@@ -227,7 +230,7 @@ impl Threads {
                 continue;
             }
             let state = rows.get(&id).map(|r| r.state).unwrap_or_default();
-            out.push(LiveThread { last_seq: self.outbox.last_seq(&id), thread: id, state });
+            out.push(LiveThread { last_seq: self.outbox.last_seq(&id), thread: id, state, jobs: vec![] });
         }
         out.sort_by(|a, b| a.thread.cmp(&b.thread));
         out
@@ -251,6 +254,10 @@ struct Actor {
     drv: Option<mpsc::UnboundedReceiver<DriverOut>>,
     queue: VecDeque<(Input, u64)>,
     asks: HashSet<String>,
+    /// The inner agents and background jobs of this session that are running now.
+    jobs: Vec<Job>,
+    limits: Vec<RateLimit>,
+    quota_blocked: bool,
     last_active: Instant,
     /// A Stop is waiting for the turn to end (with a deadline to force it).
     stopping: Option<Instant>,
@@ -273,6 +280,9 @@ impl Actor {
             drv: None,
             queue: VecDeque::new(),
             asks: HashSet::new(),
+            jobs: vec![],
+            limits: Vec::new(),
+            quota_blocked: false,
             last_active: Instant::now(),
             stopping: None,
             sleep_after: false,
@@ -302,6 +312,21 @@ impl Actor {
 
     fn set_live(&self, live: bool) {
         self.snap.lock().unwrap().live = live;
+    }
+
+    fn set_jobs(&mut self, jobs: Vec<Job>) {
+        self.jobs = jobs;
+        self.snap.lock().unwrap().jobs = self.jobs.clone();
+    }
+
+    /// The session is going away: its running jobs go with it.
+    fn cancel_jobs(&mut self) {
+        let jobs = std::mem::take(&mut self.jobs);
+        self.snap.lock().unwrap().jobs.clear();
+        for mut job in jobs {
+            job.state = "cancelled".into();
+            self.emit(EventKind::Job { job });
+        }
     }
 
     async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
@@ -336,6 +361,15 @@ impl Actor {
     }
 
     async fn tick(&mut self) {
+        if self.row.retry_at.is_some_and(|at| at <= now_ms()) {
+            self.row.retry_at = None;
+            self.save();
+            self.threads.db.flush().await;
+            self.emit(EventKind::Notice { text: "Resuming after the usage limit reset.".into() });
+            let input = Input::text("Continue the task interrupted by the usage limit. Pick up where you left off.");
+            self.emit(EventKind::User { text: input.text.clone(), images: vec![], queued: false });
+            self.deliver(input).await;
+        }
         if let Some(t) = self.stopping
             && t.elapsed() > STOP_GRACE
         {
@@ -344,19 +378,21 @@ impl Actor {
             self.close().await;
             self.force_end(StopReason::Interrupted).await;
         }
-        if self.session.is_some() && !self.row.state.busy() && self.last_active.elapsed() >= self.threads.idle {
+        if self.session.is_some() && self.jobs.is_empty() && !self.row.state.busy() && self.last_active.elapsed() >= self.threads.idle {
             tracing::info!("thread {}: idle, ending its agent process", self.row.id);
             self.close().await;
         }
     }
 
     async fn close(&mut self) {
+        self.cancel_jobs();
         if let Some(mut s) = self.session.take() {
             self.closing = true;
             s.close().await;
         }
         self.drv = None;
         self.asks.clear();
+        self.limits.clear();
         self.set_live(false);
     }
 
@@ -365,11 +401,20 @@ impl Actor {
             Cmd::Start { spec, resume, input, reply } => {
                 // (New instructions: the plugins have something new to say, like the project's browser.)
                 let changed = spec.agent != self.row.spec.agent || spec.cwd != self.row.spec.cwd || spec.permission != self.row.spec.permission || spec.instructions != self.row.spec.instructions;
+                if spec.agent != self.row.spec.agent || spec.cwd != self.row.spec.cwd || spec.model != self.row.spec.model {
+                    self.cancel_retry();
+                }
                 if changed && self.session.is_some() && !self.row.state.busy() {
                     self.close().await;
                 }
+                // Another agent continues the thread: its own session, not the last agent's.
+                let switched = spec.agent.filter(|a| *a != self.row.agent);
                 if let Some(a) = spec.agent {
                     self.row.agent = a;
+                }
+                if let Some(a) = switched {
+                    self.row.session_id = None;
+                    self.emit(EventKind::Notice { text: format!("Continued with {}", a.label()) });
                 }
                 self.snap.lock().unwrap().cwd = spec.cwd.clone();
                 self.row.spec = spec;
@@ -379,6 +424,7 @@ impl Actor {
                     if self.session.is_some() && !self.row.state.busy() {
                         self.close().await;
                     }
+                    self.cancel_retry();
                     self.row.session_id = Some(r);
                 }
                 self.save();
@@ -392,6 +438,7 @@ impl Actor {
             }
             Cmd::Send { input, mode, reply } => self.send(input, mode, reply).await,
             Cmd::Stop { reply } => {
+                self.cancel_retry();
                 self.sleep_after = false;
                 let dropped = self.drop_queue();
                 if self.row.state.busy() {
@@ -418,6 +465,8 @@ impl Actor {
                 let _ = reply.send(r);
             }
             Cmd::SetModel { model, effort, reply } => {
+                self.cancel_retry();
+                self.limits.clear();
                 self.row.spec.model = Some(model.clone());
                 if effort.is_some() {
                     self.row.spec.effort = effort.clone();
@@ -449,6 +498,7 @@ impl Actor {
                 let _ = reply.send(r);
             }
             Cmd::Sleep { reply } => {
+                self.cancel_retry();
                 if self.row.state.busy() {
                     self.sleep_after = true;
                     if let Some(s) = self.session.as_mut() {
@@ -498,6 +548,13 @@ impl Actor {
         q.len()
     }
 
+    fn cancel_retry(&mut self) {
+        if self.row.retry_at.take().is_some() {
+            self.save();
+            self.emit(EventKind::Notice { text: "Automatic resume canceled.".into() });
+        }
+    }
+
     async fn send(&mut self, input: Input, mode: SendMode, reply: Reply) {
         self.last_active = Instant::now();
         if self.row.agent == AgentKind::Codex && let Some(command) = GoalCommand::parse(&input.text) {
@@ -514,7 +571,9 @@ impl Actor {
         }
         if self.row.state.busy() {
             let prepared = self.prepared(&input);
+            // (/clear waits for the turn to end: it isn't for the agent to read.)
             if mode == SendMode::Steer
+                && !crate::commands::is_clear(&input.text)
                 && let Some(s) = self.session.as_mut()
                 && matches!(s.steer(&prepared).await, Ok(true))
             {
@@ -536,6 +595,7 @@ impl Actor {
             let _ = reply.send(Ok(json!({"queued": true})));
             return;
         }
+        self.cancel_retry();
         self.emit(EventKind::User { text: input.text.clone(), images: input.images.clone(), queued: false });
         let _ = reply.send(Ok(json!({"queued": false})));
         self.deliver(input).await;
@@ -550,11 +610,12 @@ impl Actor {
         if self.session.is_some() {
             return Ok(());
         }
+        self.limits.clear();
         let agent = self.row.agent;
         let bin = agent_bin(&self.threads.cfg, agent).with_context(|| format!("{} is not installed on this machine", agent.label()))?;
         let (tx, rx) = mpsc::unbounded_channel();
         let cwd = PathBuf::from(&self.row.spec.cwd);
-        // The project's browser, if it has one on (woken if it slept).
+        // The project's browser endpoint (the browser starts on the first connection).
         let env = self.threads.surf.env_for(&cwd).await;
         let opts = StartOpts {
             thread: self.row.id.clone(),
@@ -577,9 +638,26 @@ impl Actor {
         Ok(())
     }
 
+    /// `/clear`, for every agent: its session ends and the next message starts a new one, with
+    /// none of this thread's context (the timeline stays). The hub forgets the session too.
+    async fn clear_context(&mut self) {
+        self.close().await;
+        self.row.session_id = None;
+        self.save();
+        self.emit(EventKind::Session { session_id: String::new(), model: None });
+        self.emit(EventKind::Notice { text: "Context cleared: the next message starts a fresh session".into() });
+    }
+
     /// Start a turn with `input` now.
     async fn deliver(&mut self, input: Input) {
+        self.quota_blocked = false;
         self.last_active = Instant::now();
+        if crate::commands::is_clear(&input.text) {
+            self.clear_context().await;
+            // Then the next queued message, if any (it starts the fresh session).
+            self.end_turn(StopReason::End).await;
+            return;
+        }
         if self.session.is_none() {
             self.set_state(ThreadState::Starting);
         }
@@ -641,7 +719,10 @@ impl Actor {
             self.sleep_after = false;
             self.close().await;
         }
-        if !stopped && let Some((input, seq)) = self.queue.pop_front() {
+        if !stopped && stop == StopReason::Error && self.quota_blocked && self.row.session_id.is_some() {
+            self.row.retry_at = retry_at(&self.limits, now_ms());
+        }
+        if !stopped && self.row.retry_at.is_none() && let Some((input, seq)) = self.queue.pop_front() {
             self.emit(EventKind::Dequeued { seq_of_user: seq, dropped: false });
             self.deliver(input).await;
             return;
@@ -652,6 +733,9 @@ impl Actor {
             StopReason::Error => ThreadState::Error,
         };
         self.set_state(if stopped { ThreadState::Interrupted } else { state });
+        if self.row.retry_at.is_some() {
+            self.emit(EventKind::Notice { text: "This thread will automatically resume when the usage limit resets.".into() });
+        }
         if self.restart {
             self.restart = false;
             self.close().await;
@@ -694,6 +778,10 @@ impl Actor {
                             self.set_state(ThreadState::Running);
                         }
                     }
+                    EventKind::RateLimits { ref limits, .. } => {
+                        self.limits.clone_from(limits);
+                        self.emit(kind);
+                    }
                     EventKind::TurnDone { stop, usage, cost_usd, duration_ms, .. } => {
                         if !self.row.state.busy() {
                             // A stray end (e.g. of a turn we already closed): keep it out of the log.
@@ -703,9 +791,23 @@ impl Actor {
                         self.emit(EventKind::TurnDone { turn: self.row.turn, stop, usage, cost_usd, duration_ms });
                         self.end_turn(stop).await;
                     }
+                    EventKind::Job { job } => {
+                        let mut jobs = std::mem::take(&mut self.jobs);
+                        jobs.retain(|j| j.id != job.id);
+                        if job.running() {
+                            jobs.push(job.clone());
+                        }
+                        self.set_jobs(jobs);
+                        self.emit(EventKind::Job { job });
+                    }
                     other => {
                         self.emit(other);
                     }
+                }
+            }
+            DriverOut::QuotaBlocked => {
+                if self.row.state.busy() {
+                    self.quota_blocked = true;
                 }
             }
             DriverOut::Exited(err) => {
@@ -714,6 +816,7 @@ impl Actor {
                 self.drv = None;
                 self.closing = false;
                 self.set_live(false);
+                self.cancel_jobs();
                 if ours {
                     return;
                 }
@@ -728,5 +831,31 @@ impl Actor {
                 }
             }
         }
+    }
+}
+
+/// When to try again after a refused turn: when the used-up window resets; when no window says
+/// it is used up, the soonest reset we know of, else in half an hour (a refused turn costs nothing).
+fn retry_at(limits: &[RateLimit], now: Ms) -> Option<Ms> {
+    let future = || limits.iter().filter_map(|w| w.resets_at.filter(|at| *at > now).map(|at| (w.used_percent, at)));
+    future().filter(|(u, _)| *u >= 99.5).map(|(_, at)| at).max()
+        .or_else(|| future().map(|(_, at)| at).min())
+        .or(Some(now + 30 * 60 * 1000))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(used: f64, at: Option<Ms>) -> RateLimit {
+        RateLimit { window: "5h".into(), used_percent: used, resets_at: at }
+    }
+
+    #[test]
+    fn retry_when_the_used_up_window_resets() {
+        assert_eq!(retry_at(&[w(40.0, Some(500)), w(100.0, Some(900))], 100), Some(900));
+        // Nothing says used up: the soonest reset; nothing known: half an hour.
+        assert_eq!(retry_at(&[w(97.0, Some(700)), w(10.0, Some(5000))], 100), Some(700));
+        assert_eq!(retry_at(&[w(100.0, Some(50))], 100), Some(100 + 30 * 60 * 1000));
     }
 }

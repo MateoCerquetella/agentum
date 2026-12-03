@@ -243,6 +243,7 @@ pub fn matters_of(cfg: &Cfg, b: &Value, t_now: i64) -> Vec<Value> {
     }
     out.extend(code_matters(l, &b["code"]));
     out.extend(wa_matters(l, &b["whatsapp"]));
+    out.extend(promise_matters(l, &b["promises"]));
     for u in &up {
         let k = s(u, "kind");
         if k == "weekend" || ((k == "birthday" || k == "holiday") && inn(u) <= 7) {
@@ -292,6 +293,18 @@ fn wa_matters(l: Lang, w: &Value) -> Vec<Value> {
     let detail = if v.len() == 1 { s(&v[0], "text").chars().take(80).collect() } else { L::t(l, "oldest", &[("n", &oldest.to_string())]) };
     let who: Vec<Value> = v.iter().take(6).map(|x| json!({"wa": x["phone"], "from": x["name"], "subject": x["text"]})).collect();
     vec![json!({"k": "wa", "text": text, "detail": detail, "who": who})]
+}
+
+/// Promises you made on WhatsApp that are due today or overdue.
+fn promise_matters(l: Lang, p: &Value) -> Vec<Value> {
+    let s = super::s;
+    let v = p.as_array().cloned().unwrap_or_default();
+    match v.len() {
+        0 => vec![],
+        1 => vec![json!({"k": "promise", "text": L::t(l, "promise_one", &[("name", &s(&v[0], "name")), ("what", &s(&v[0], "title"))]), "detail": s(&v[0], "date")})],
+        n => vec![json!({"k": "promise", "text": L::t(l, "promise_n", &[("n", &n.to_string())]),
+            "detail": v.iter().take(3).map(|x| format!("{}: {}", s(x, "name"), s(x, "title"))).collect::<Vec<_>>().join(" · ")})],
+    }
 }
 
 /// What the headline is about, by part of the day.
@@ -372,6 +385,7 @@ async fn build_inner(app: &App, notify: bool) -> Value {
     b["mail"] = mail_facts(app).await;
     b["code"] = crate::code::bridge::today_facts(app);
     b["whatsapp"] = json!(crate::whatsapp::waiting(app).await.unwrap_or_default());
+    b["promises"] = json!(crate::whatsapp::review::promises_due(app).await);
     let t_now = (t.hour() * 60 + t.minute()) as i64;
     b["matters"] = json!(matters(app, &b, t_now));
     b["matters_sig"] = json!(b["matters"].as_array().unwrap().iter().map(|x| x["text"].clone()).collect::<Vec<_>>());
@@ -419,6 +433,7 @@ pub async fn get(app: &App) -> Value {
     b["mail"] = mail_facts(app).await;
     b["code"] = crate::code::bridge::today_facts(app);
     b["whatsapp"] = json!(crate::whatsapp::waiting(app).await.unwrap_or_default());
+    b["promises"] = json!(crate::whatsapp::review::promises_due(app).await);
     b["matters"] = json!(matters(app, &b, (t.hour() * 60 + t.minute()) as i64));
     let changed = b["matters"].as_array().map(|a| a.iter().map(|x| x["text"].clone()).collect::<Vec<_>>()) != prev["matters_sig"].as_array().cloned();
     b["greeting"] = json!(L::t0(l, p));
@@ -491,6 +506,15 @@ mod tests {
         assert_eq!(wa_matters(Lang::En, &two)[0]["text"], "2 people are waiting on WhatsApp");
         assert_eq!(wa_matters(Lang::En, &two)[0]["detail"], "oldest 5 days");
         assert!(wa_matters(Lang::En, &json!([])).is_empty());
+    }
+
+    #[test]
+    fn promises_in_what_matters() {
+        let one = json!([{"name": "Carla", "title": "Mandar la factura", "date": "2026-12-01"}]);
+        assert_eq!(promise_matters(Lang::En, &one)[0]["text"], "You promised Carla: Mandar la factura");
+        let two = json!([{"name": "Carla", "title": "Factura"}, {"name": "Ana", "title": "Taladro"}]);
+        assert_eq!(promise_matters(Lang::En, &two)[0]["text"], "2 promises are due");
+        assert_eq!(promise_matters(Lang::En, &two)[0]["detail"], "Carla: Factura · Ana: Taladro");
     }
 
     #[test]

@@ -339,6 +339,13 @@ async fn agentd_against_a_fake_hub() {
     assert!(c.req(Req::Fs(FsReq::Read { path: "/etc/hostname".into() })).await.unwrap_err().contains("outside"));
     let found = c.ok(Req::Fs(FsReq::Find { root: r.clone(), query: "rdme".into(), limit: None })).await;
     assert_eq!(found["paths"], json!(["README.md"]));
+    // A screenshot in the temp dir, shown in the thread.
+    let shot = std::env::temp_dir().join(format!("agentd-hub-shot-{}.png", std::process::id()));
+    std::fs::write(&shot, b"png").unwrap();
+    let img = c.ok(Req::Fs(FsReq::Image { path: shot.to_string_lossy().into(), cwd: r.clone() })).await;
+    assert_eq!((img["type"].as_str(), img["data"].as_str()), (Some("image/png"), Some("cG5n")));
+    std::fs::remove_file(&shot).ok();
+    assert!(c.req(Req::Fs(FsReq::Image { path: "README.md".into(), cwd: r.clone() })).await.unwrap_err().contains("not an image"));
 
     // Git.
     let st = c.ok(Req::Git(GitReq::Status { cwd: r.clone() })).await;
@@ -416,6 +423,22 @@ async fn agentd_against_a_fake_hub() {
     assert!(evs.iter().any(|e| matches!(&e.kind, EventKind::Session { session_id, .. } if session_id == "fake-session-1")));
     let log = std::fs::read_to_string(home.join("claude.log")).unwrap();
     assert!(log.lines().filter(|l| l.starts_with("start")).last().unwrap().contains("resume=fake-session-1"), "resumed with --resume: {log}");
+    last = evs.last().unwrap().seq;
+    c.ack(last);
+
+    // /clear: the session ends and is forgotten; the next message starts a fresh one.
+    c.ok(Req::Send { thread: THREAD.into(), input: input("/clear"), mode: SendMode::Queue }).await;
+    let evs = c.events_until(|e| matches!(e.kind, EventKind::Notice { .. })).await;
+    assert_contiguous(&evs, last + 1);
+    assert!(evs.iter().any(|e| matches!(&e.kind, EventKind::Session { session_id, .. } if session_id.is_empty())), "{:?}", kinds(&evs));
+    assert!(!evs.iter().any(|e| matches!(e.kind, EventKind::TurnStarted { .. })), "/clear is no turn: {:?}", kinds(&evs));
+    last = evs.last().unwrap().seq;
+    c.ack(last);
+    c.ok(Req::Send { thread: THREAD.into(), input: input("fresh start"), mode: SendMode::Queue }).await;
+    let evs = c.events_until(|e| matches!(e.kind, EventKind::State { state: ThreadState::Idle })).await;
+    assert_contiguous(&evs, last + 1);
+    let log = std::fs::read_to_string(home.join("claude.log")).unwrap();
+    assert!(log.lines().filter(|l| l.starts_with("start")).last().unwrap().contains("resume=none"), "started fresh: {log}");
     c.ack(evs.last().unwrap().seq);
 
     // Sleep ends the process; the next send resumes it.
@@ -426,4 +449,50 @@ async fn agentd_against_a_fake_hub() {
     } else {
         eprintln!("kept {}", home.display());
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resumes_rate_limited_thread_after_reset_and_restart() {
+    let mut hub = Hub::start().await;
+    let (home, repo) = setup(hub.port);
+    let mut agentd = Agentd::spawn(&home);
+    let mut c = hub.conn().await;
+    hello(&mut c).await;
+    let spec = ThreadSpec { agent: Some(AgentKind::ClaudeCode), cwd: repo.to_string_lossy().into(), ..Default::default() };
+    c.ok(Req::Start { thread: THREAD.into(), spec, resume: None, input: Some(input("quota")), last_seq: 0 }).await;
+    let evs = c.events_until(|e| matches!(&e.kind, EventKind::Notice { text } if text.contains("automatically resume"))).await;
+    assert!(evs.iter().any(|e| matches!(e.kind, EventKind::State { state: ThreadState::Error })));
+    let reset = evs.iter().find_map(|e| match &e.kind {
+        EventKind::RateLimits { limits, .. } => limits.iter().find_map(|w| w.resets_at),
+        _ => None,
+    }).unwrap();
+    assert_eq!(std::fs::read_to_string(home.join("claude.log")).unwrap().matches("user ").count(), 1);
+
+    agentd.kill();
+    let _agentd = Agentd::spawn(&home);
+    let mut c = hub.conn().await;
+    hello(&mut c).await;
+    let evs = c.events_until(|e| matches!(e.kind, EventKind::State { state: ThreadState::Idle })).await;
+    assert!(evs.iter().any(|e| e.ts >= reset && matches!(&e.kind, EventKind::User { text, .. } if text.starts_with("Continue"))));
+    assert!(evs.iter().any(|e| matches!(e.kind, EventKind::TurnDone { turn: 2, stop: StopReason::End, .. })));
+    let log = std::fs::read_to_string(home.join("claude.log")).unwrap();
+    assert!(log.contains("start resume=fake-session-1"));
+    assert_eq!(log.matches("user ").count(), 2);
+    assert!(log.contains("user Continue"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_cancels_a_pending_quota_retry() {
+    let mut hub = Hub::start().await;
+    let (home, repo) = setup(hub.port);
+    let _agentd = Agentd::spawn(&home);
+    let mut c = hub.conn().await;
+    hello(&mut c).await;
+    let spec = ThreadSpec { agent: Some(AgentKind::ClaudeCode), cwd: repo.to_string_lossy().into(), ..Default::default() };
+    c.ok(Req::Start { thread: THREAD.into(), spec, resume: None, input: Some(input("quota")), last_seq: 0 }).await;
+    c.events_until(|e| matches!(e.kind, EventKind::State { state: ThreadState::Error })).await;
+    c.ok(Req::Stop { thread: THREAD.into() }).await;
+    c.events_until(|e| matches!(&e.kind, EventKind::Notice { text } if text == "Automatic resume canceled.")).await;
+    let retry = tokio::time::timeout(Duration::from_secs(6), c.events_until(|e| matches!(e.kind, EventKind::TurnStarted { turn: 2 }))).await;
+    assert!(retry.is_err());
 }

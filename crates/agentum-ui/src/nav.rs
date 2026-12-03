@@ -1,7 +1,8 @@
-//! Navigation. The URL is `/<left page>?<its params>&side=<right page>&r_<its params>`: two panes
-//! side by side, any page on either side (two threads, mail beside a thread, a thread beside its
-//! terminal). A page reads and writes its own params through [`use_param`] / [`set_param`]; in the
-//! right pane they are the `r_` ones without it knowing. The shell does the opening; pages and
+//! Navigation. Up to four panes (slots 0–3, a 2×2 grid from three on), any page in any of them
+//! (two threads, mail beside a thread, a thread beside its terminal). The URL is
+//! `/<slot 0's page>?<its params>&side=<slot 1's page>&r_<its params>&side2=<slot 2's>&s2_<…>
+//! &side3=<slot 3's>&s3_<…>`. A page reads and writes its own params through [`use_param`] /
+//! [`set_param`]; in another slot they are the prefixed ones without it knowing. The shell does the opening; pages and
 //! plugins call [`navigate`] ([`here`] = the pane they are in) and set their pane's title and
 //! actions through [`pane`].
 use leptos::prelude::*;
@@ -12,8 +13,42 @@ use std::collections::BTreeMap;
 pub enum Where {
     /// Where it is, if on screen; else replace the left pane.
     Replace,
+    /// Slot 0.
     Left,
+    /// Slot 1.
     Right,
+    /// A slot (0–3); one past the panes open adds a pane.
+    At(u8),
+}
+
+impl Where {
+    /// The slot it names (Replace: none).
+    pub fn slot(self) -> Option<u8> {
+        match self {
+            Where::Replace => None,
+            Where::Left => Some(0),
+            Where::Right => Some(1),
+            Where::At(i) => Some(i.min(MAX_PANES - 1)),
+        }
+    }
+}
+
+/// Panes on screen at most.
+pub const MAX_PANES: u8 = 4;
+
+/// The prefix of a slot's params in the URL.
+pub fn prefix(slot: u8) -> &'static str {
+    ["", "r_", "s2_", "s3_"][slot.min(3) as usize]
+}
+
+/// The id of a slot's header strip, where a page puts its tools.
+pub fn tools_id(slot: u8) -> &'static str {
+    ["pane-tools-left", "pane-tools-right", "pane-tools-2", "pane-tools-3"][slot.min(3) as usize]
+}
+
+/// The URL param naming a slot's page (slot 0's is the path).
+pub fn page_key(slot: u8) -> &'static str {
+    ["", "side", "side2", "side3"][slot.min(3) as usize]
 }
 
 /// An action a page puts in its pane's header (an icon button, or an entry of its ⋯ menu).
@@ -43,6 +78,9 @@ impl PaneAction {
 /// The pane a page is drawn in, given by the shell as context.
 #[derive(Clone, Copy)]
 pub struct PaneCtx {
+    /// Its slot (0–3).
+    pub slot: u8,
+    /// In the right column (slots 1 and 3): "beside" is the left one.
     pub right: bool,
     /// Replaces the page's name in the pane header (a thread's title).
     pub title: RwSignal<Option<String>>,
@@ -68,8 +106,8 @@ pub struct PaneTool {
     pub open: Option<Callback<()>>,
 }
 impl PaneCtx {
-    pub fn new(right: bool) -> Self {
-        PaneCtx { right, title: RwSignal::new(None), sub: RwSignal::new(None), actions: RwSignal::new(vec![]), menu: RwSignal::new(vec![]), tools: RwSignal::new(vec![]) }
+    pub fn new(slot: u8) -> Self {
+        PaneCtx { slot, right: slot % 2 == 1, title: RwSignal::new(None), sub: RwSignal::new(None), actions: RwSignal::new(vec![]), menu: RwSignal::new(vec![]), tools: RwSignal::new(vec![]) }
     }
     /// Safe after the pane is gone (a page's cleanup can run after its pane's).
     pub fn clear(&self) {
@@ -85,21 +123,26 @@ impl PaneCtx {
 pub fn pane() -> Option<PaneCtx> {
     use_context::<PaneCtx>()
 }
-fn right_pane() -> bool {
+/// The slot of the calling component's pane (else the one last touched).
+pub fn slot() -> u8 {
     match pane() {
-        Some(p) => p.right,
-        None => ACTIVE_RIGHT.with(|a| a.get()),
+        Some(p) => p.slot,
+        None => ACTIVE.with(|a| a.get()),
     }
 }
 
 /// The shell says which pane was last touched.
-pub fn set_active_pane(right: bool) {
-    ACTIVE_RIGHT.with(|a| a.set(right));
+pub fn set_active_pane(slot: u8) {
+    ACTIVE.with(|a| a.set(slot));
 }
 
 /// Where "this pane" is, for [`navigate`] (call while building a view).
 pub fn here() -> Where {
-    if right_pane() { Where::Right } else { Where::Left }
+    match slot() {
+        0 => Where::Left,
+        1 => Where::Right,
+        i => Where::At(i),
+    }
 }
 
 type Opener = Box<dyn Fn(&str, Where, BTreeMap<String, String>)>;
@@ -108,7 +151,7 @@ thread_local! {
     static OPEN: RefCell<Option<Opener>> = const { RefCell::new(None) };
     /// The pane last touched (pointer, keys, focus): what "this pane" means in an event handler,
     /// where there is no component context. Kept by the shell.
-    static ACTIVE_RIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ACTIVE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     static PARAMS: RwSignal<BTreeMap<String, String>> = crate::global(read());
 }
 
@@ -150,35 +193,52 @@ pub fn navigate(page: &str, at: Where, params: &[(&str, &str)]) {
 /// This pane's URL params, live.
 pub fn use_params() -> Signal<BTreeMap<String, String>> {
     let p = PARAMS.with(|p| *p);
-    let right = right_pane();
-    Signal::derive(move || p.with(|m| pane_params(m, right)))
+    let slot = slot();
+    Signal::derive(move || p.with(|m| slot_params(m, slot)))
 }
 
-/// A pane's params out of the whole query: the `r_` ones (stripped) for the right pane.
+/// A pane's params out of the whole query: slot 0 or 1 (`right`).
 pub fn pane_params(m: &BTreeMap<String, String>, right: bool) -> BTreeMap<String, String> {
-    if right {
-        m.iter().filter_map(|(k, v)| k.strip_prefix("r_").map(|k| (k.to_string(), v.clone()))).collect()
+    slot_params(m, right as u8)
+}
+
+/// A slot's params out of the whole query, unprefixed.
+pub fn slot_params(m: &BTreeMap<String, String>, slot: u8) -> BTreeMap<String, String> {
+    if slot == 0 {
+        let others = |k: &str| (1..MAX_PANES).any(|i| k.starts_with(prefix(i)) || k == page_key(i));
+        m.iter().filter(|(k, _)| !others(k)).map(|(k, v)| (k.clone(), v.clone())).collect()
     } else {
-        m.iter().filter(|(k, _)| !k.starts_with("r_") && k.as_str() != "side").map(|(k, v)| (k.clone(), v.clone())).collect()
+        m.iter().filter_map(|(k, v)| k.strip_prefix(prefix(slot)).map(|k| (k.to_string(), v.clone()))).collect()
     }
+}
+
+/// A URL param as it is, whatever the pane (for the shell and the sidebar), live.
+pub fn use_query(key: String) -> Signal<Option<String>> {
+    let p = PARAMS.with(|p| *p);
+    Signal::derive(move || p.with(|m| m.get(&key).cloned()))
 }
 
 /// One of this pane's URL params, live (call while building a view).
 pub fn use_param(key: &'static str) -> Signal<Option<String>> {
     let p = PARAMS.with(|p| *p);
-    let key = if right_pane() { format!("r_{key}") } else { key.to_string() };
+    let key = format!("{}{key}", prefix(slot()));
     Signal::derive(move || p.with(|m| m.get(&key).cloned()))
 }
 
 /// Change one of this pane's params without a new history entry (None removes it). Call while
-/// building a view, or pass `right` yourself with [`set_param_in`].
+/// building a view, or name the pane yourself with [`set_param_at`].
 pub fn set_param(key: &str, value: Option<&str>) {
-    set_param_in(right_pane(), key, value)
+    set_param_at(slot(), key, value)
 }
 
-/// [`set_param`] for a given pane.
+/// [`set_param`] for slot 0 or 1 (`right`).
 pub fn set_param_in(right: bool, key: &str, value: Option<&str>) {
-    let key = if right { format!("r_{key}") } else { key.to_string() };
+    set_param_at(right as u8, key, value)
+}
+
+/// [`set_param`] for a given slot.
+pub fn set_param_at(slot: u8, key: &str, value: Option<&str>) {
+    let key = format!("{}{key}", prefix(slot));
     let key = key.as_str();
     let mut m = read();
     match value {
@@ -206,3 +266,8 @@ pub fn query(m: &BTreeMap<String, String>) -> String {
     let s: String = p.to_string().into();
     if s.is_empty() { s } else { format!("?{s}") }
 }
+
+/// Where a ```ui block's Send goes, for a page that isn't a coding thread: the Secretary's chat
+/// provides it (as context) so its blocks' buttons and forms post into that chat.
+#[derive(Clone, Copy)]
+pub struct SendHere(pub leptos::prelude::Callback<String>);

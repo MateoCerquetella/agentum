@@ -14,6 +14,7 @@ pub mod notes;
 pub mod settings;
 pub mod theme;
 pub mod today;
+pub mod whatsapp;
 
 /// Which pane a page is in (pages keep their own URL params; both panes share the URL).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,11 +23,26 @@ pub enum Pane {
     Right,
 }
 
-/// Personal (your pages and private chats) or Coding (threads on your machines).
+/// The sidebar's tabs: Personal (your pages, Chat among them) or Agents (threads on your machines).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Side {
     Life,
     Work,
+}
+impl Side {
+    /// Remembered as "life" or "work" (`agentum.side`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Side::Life => "life",
+            Side::Work => "work",
+        }
+    }
+    pub fn from_key(k: &str) -> Side {
+        match k {
+            "work" => Side::Work,
+            _ => Side::Life,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -41,10 +57,24 @@ pub struct PageDef {
 }
 impl PageDef {
     pub fn render(&self, pane: Pane) -> AnyView {
-        match self.plugin {
-            Some(f) => f(),
-            None => (self.view)(pane),
-        }
+        let d = *self;
+        let id = d.id;
+        // Rebuilt only when the app is turned on or off.
+        let off = Memo::new(move |_| crate::plugins::app_off(id));
+        (move || {
+            if off.get() {
+                return view! {
+                    <div class="empty col" style="gap:10px;align-items:center">
+                        <span>{format!("{} is off.", d.title)}</span>
+                        <button class="btn primary" on:click=move |_| navigate("plugins", Where::Replace, &[])>"Open Plugins"</button>
+                    </div>
+                }.into_any();
+            }
+            match d.plugin {
+                Some(f) => f(),
+                None => (d.view)(pane),
+            }
+        }).into_any()
     }
 }
 fn none(_: Pane) -> AnyView {
@@ -63,19 +93,34 @@ pub const PAGES: &[PageDef] = &[
     PageDef { id: "notes", title: "Notes", icon: "notes", side: Some(Side::Life), view: notes::page, plugin: None },
     PageDef { id: "finance", title: "Finance", icon: "money", side: Some(Side::Life), view: finance::page, plugin: None },
     PageDef { id: "journal", title: "Journal", icon: "book", side: Some(Side::Life), view: journal::page, plugin: None },
-    PageDef { id: "chat", title: "Secretary", icon: "lock", side: Some(Side::Life), view: chat::page, plugin: None },
+    PageDef { id: "whatsapp", title: "WhatsApp", icon: "send", side: Some(Side::Life), view: whatsapp::page, plugin: None },
+    PageDef { id: "chat", title: "Chat", icon: "chat", side: Some(Side::Life), view: chat::page, plugin: None },
     PageDef { id: "home", title: "Home", icon: "house", side: Some(Side::Life), view: home::page, plugin: None },
     PageDef { id: "code", title: "Code", icon: "bot", side: Some(Side::Work), view: crate::code::page, plugin: None },
     PageDef { id: "panel", title: "Panel", icon: "panel-right", side: Some(Side::Work), view: crate::code::panel_page, plugin: None },
+    PageDef { id: "plugins", title: "Plugins", icon: "puzzle", side: None, view: plugins_page, plugin: None },
     PageDef { id: "settings", title: "Settings", icon: "settings", side: None, view: settings::page, plugin: None },
 ];
 
 /// The sidebar's default order of personal pages (Today opens from the Dashboard's brief; the
 /// Secretary has its own card).
-pub const NAV: &[&str] = &["dashboard", "mail", "calendar", "notes", "finance", "journal"];
+pub const NAV: &[&str] = &["dashboard", "chat", "mail", "calendar", "notes", "finance", "journal", "whatsapp"];
 
 pub fn def(id: &str) -> Option<PageDef> {
     PAGES.iter().copied().find(|p| p.id == id).or_else(|| crate::plugins::page(id))
+}
+
+/// Choose which of Agentum's apps and plugins you use.
+fn plugins_page(_: Pane) -> AnyView {
+    view! {
+        <div style="height:100%;overflow-y:auto">
+            <div class="pl-wrap">
+                <h2 class="pl-title">"Plugins"</h2>
+                <div class="muted small pl-sub">"Turn on what you use. Agents and the Dashboard come on; everything else waits until you want it. Off only hides it: nothing is deleted."</div>
+                <settings::plugins::Plugins/>
+            </div>
+        </div>
+    }.into_any()
 }
 
 /// A page that isn't built yet.

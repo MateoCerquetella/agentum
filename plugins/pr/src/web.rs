@@ -39,6 +39,25 @@ impl WebPlugin for Plugin {
             .into_any(),
         )
     }
+    fn thread_hover(&self, t: &ThreadSummary) -> Option<AnyView> {
+        listen();
+        let id = t.id.clone();
+        Some(
+            view! {
+                {move || badges().with(|b| b.get(&id).cloned()).filter(|b| !b.is_null()).map(|b| {
+                    let (cls, text) = match b["checks"].as_str().unwrap_or("none") {
+                        "pending" => ("working", "Waiting for CI"),
+                        "fail" => ("error", "CI failed"),
+                        "pass" => ("idle", "CI passed"),
+                        _ => ("idle", "No checks"),
+                    };
+                    view! { <div class="hc-state"><i class=format!("code-dot {cls}")/><span>{format!("#{} · {text}", b["number"])}</span></div> }
+                })}
+            }
+            .into_any(),
+        )
+    }
+
     fn css(&self) -> Option<&'static str> {
         Some(include_str!("../style.css"))
     }

@@ -86,6 +86,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
 
     settings::load(&app).await?;
     code::start(&app).await?;
+    plugins::keep_existing_on(&app).await;
     plugins::start(&app);
 
     // The background jobs start one after another, not all at once: a small hub (a Raspberry Pi) has reset
@@ -98,17 +99,22 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
             wait(30).await; calendar::start(a.clone());
             wait(30).await; today::start(a.clone());
             journal::start(a.clone());
+            finance::start(a.clone());
+            whatsapp::start(a.clone());
             wait(30).await; chat::start_prune(a);
         });
     }
 
     let api = Router::new()
-        .route("/api/health", get(|| async { Json(json!({"ok": true})) }))
+        // `commit`: the git commit this hub was built from (deploy/install-hub.sh sets it; "" otherwise).
+        .route("/api/health", get(|| async { Json(json!({"ok": true, "commit": option_env!("AGENTUM_COMMIT").unwrap_or("")})) }))
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/me", get(auth::me))
         .route("/api/auth/check", get(|| async { "ok" }))
         .route("/api/auth/password", post(auth::change_password))
+        .route("/api/auth/sessions", get(auth::sessions))
+        .route("/api/auth/sessions/{id}", axum::routing::delete(auth::end_session).post(auth::end_session))
         .route("/api/events", get(sse))
         .route("/api/model/status", get(|State(a): State<App>| async move { Json(llm::status(&a)) }))
         .route("/api/settings", get(settings::get).post(settings::post))

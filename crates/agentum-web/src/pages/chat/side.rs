@@ -118,15 +118,26 @@ pub fn meta(s: &Session) -> String {
     if s.count == 1 { "1 message".into() } else { format!("{} messages", s.count) }
 }
 
-/// The Personal side's list of chats with the Secretary (under its card in the sidebar).
+thread_local! {
+    /// Your chats are folded under the sidebar's Chat row (remembered on this device).
+    static FOLDED: RwSignal<bool> = agentum_ui::global(agentum_ui::store::flag("agentum.chats.folded"));
+}
+pub fn folded() -> RwSignal<bool> {
+    FOLDED.with(|f| *f)
+}
+pub fn toggle_folded() {
+    let f = folded();
+    f.update(|v| *v = !*v);
+    agentum_ui::store::set("agentum.chats.folded", if f.get_untracked() { "1" } else { "" });
+}
+
+/// Your chats with the Secretary, under the sidebar's Chat row while Chat is open.
 #[component]
 pub fn PersonalChats() -> impl IntoView {
     let all = sessions();
     follow_changes();
     let on = use_param("chat");
-    let find = RwSignal::new(None::<String>);
-    // Folded unless you open it (remembered on this device).
-    let open = RwSignal::new(agentum_ui::store::flag("agentum.chats.open"));
+    let find = RwSignal::new(String::new());
     let delete_all = move || spawn_local(async move {
         let n = all.with_untracked(|v| v.as_ref().map(|v| v.len()).unwrap_or(0));
         if n == 0 || !confirm(format!("Delete all {n} chats?"), "Every chat with the Secretary and its messages. This can't be undone.", "Delete all", true).await {
@@ -144,33 +155,20 @@ pub fn PersonalChats() -> impl IntoView {
         }
     });
     let shown = move || {
-        let q = find.get().unwrap_or_default().trim().to_lowercase();
+        let q = find.get().trim().to_lowercase();
         all.get().unwrap_or_default().into_iter().filter(|s| !s.archived && (q.is_empty() || s.title().to_lowercase().contains(&q))).take(40).collect::<Vec<_>>()
     };
     view! {
-        <div class="dock-chats-head">
-            <button class="chats-fold" aria-expanded=move || open.get().to_string() title=move || if open.get() { "Hide the chats" } else { "Show the chats" }
-                on:click=move |_| { open.update(|o| *o = !*o); agentum_ui::store::set("agentum.chats.open", if open.get_untracked() { "1" } else { "" }) }>
-                <span>"Chats"</span><span class="dock-count">{move || all.with(|v| v.as_ref().map(|v| v.iter().filter(|s| !s.archived).count()).unwrap_or(0))}</span>
-                <Icon name="chevron" size=12 class=Signal::derive(move || if open.get() { "dk-chev open".to_string() } else { "dk-chev".to_string() })/>
-            </button>
-            <span class="grow"/>
-            <Show when=move || open.get()>
-                <button class=move || if find.get().is_some() { "icon-btn dock-btn on" } else { "icon-btn dock-btn" } title="Find a chat" aria-pressed=move || find.get().is_some().to_string()
-                    on:click=move |_| find.update(|f| *f = if f.is_some() { None } else { Some(String::new()) })><Icon name="search" size=13/></button>
-                <agentum_ui::picker::Menu items=Signal::derive(move || vec![PaneAction::new("trash", "Delete all chats", move || delete_all()).danger()]) title="More"/>
-            </Show>
+        <div class="side-bot-tools">
+            <input class="dock-find" placeholder="Find a chat" aria-label="Find a chat" prop:value=find
+                on:input=move |e| find.set(event_target_value(&e)) on:keydown=move |e| if e.key() == "Escape" { find.set(String::new()) }/>
+            <agentum_ui::picker::Menu items=Signal::derive(move || vec![PaneAction::new("trash", "Delete all chats", move || delete_all()).danger()]) title="More"/>
         </div>
-        <Show when=move || open.get()>
-        <Show when=move || find.get().is_some()>
-            <input class="dock-find" autofocus placeholder="Find a chat" aria-label="Find a chat" prop:value=move || find.get().unwrap_or_default()
-                on:input=move |e| find.set(Some(event_target_value(&e))) on:keydown=move |e| if e.key() == "Escape" { find.set(None) }/>
-        </Show>
         <div class="ag-side-chats">
             {move || {
                 let v = shown();
                 if v.is_empty() {
-                    let msg = if all.with(|a| a.is_none()) { "Loading chats…" } else if find.get().is_some() { "Nothing matches." } else { "No chats yet. Start one with +." };
+                    let msg = if all.with(|a| a.is_none()) { "Loading chats…" } else if !find.get().trim().is_empty() { "Nothing matches." } else { "No chats yet. Start one with +." };
                     return view! { <p class="dock-empty">{msg}</p> }.into_any();
                 }
                 v.into_iter().map(|s| {
@@ -194,6 +192,5 @@ pub fn PersonalChats() -> impl IntoView {
                 }).collect_view().into_any()
             }}
         </div>
-        </Show>
     }
 }

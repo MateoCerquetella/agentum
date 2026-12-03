@@ -296,6 +296,7 @@ mod tests {
             preview: String::new(),
             asking: None,
             queued: 0,
+            jobs: vec![],
             usage: None,
             cost_usd: 0.0,
             last_seq: 0,

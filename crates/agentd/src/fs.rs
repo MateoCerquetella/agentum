@@ -7,6 +7,54 @@ use sha2::{Digest, Sha256};
 use std::path::{Component, Path, PathBuf};
 
 pub const MAX_READ: u64 = 2 * 1024 * 1024;
+/// One image a thread shows. Bigger than this is a mistake, not a screenshot.
+pub const MAX_IMAGE: u64 = 10 * 1024 * 1024;
+
+/// The content type of an image file, by its extension.
+pub fn image_type(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
+/// Where agents put screenshots besides the project: the temp dirs.
+fn temp_roots() -> Vec<PathBuf> {
+    let mut v = vec![PathBuf::from("/tmp"), std::env::temp_dir()];
+    if let Some(t) = std::env::var_os("TMPDIR") {
+        v.push(PathBuf::from(t));
+    }
+    v.into_iter().filter_map(|r| r.canonicalize().ok()).collect()
+}
+
+/// The real path of an image a thread may show and its type: `raw` relative to `cwd` or absolute,
+/// under an allowed root or a temp dir (symlinks resolved first), a file of an image type.
+pub fn resolve_image(cwd: &str, raw: &str, allowed: &Allowed) -> anyhow::Result<(PathBuf, &'static str)> {
+    let raw = raw.trim();
+    let raw = raw.strip_prefix("file://").unwrap_or(raw);
+    if raw.is_empty() {
+        bail!("no path");
+    }
+    let p = Path::new(raw);
+    let abs = if p.is_absolute() { p.to_path_buf() } else { allowed.check(cwd)?.join(p) };
+    let real = abs.canonicalize().with_context(|| format!("{raw}: not found"))?;
+    if !allowed.roots.iter().chain(temp_roots().iter()).any(|r| real.starts_with(r)) {
+        bail!("{raw}: outside your home, projects and temp dir");
+    }
+    let ctype = image_type(&real).with_context(|| format!("{raw}: not an image (png, jpg, webp, gif, avif)"))?;
+    let md = std::fs::metadata(&real)?;
+    if !md.is_file() {
+        bail!("{raw}: not a file");
+    }
+    if md.len() > MAX_IMAGE {
+        bail!("{raw}: too big ({} bytes; the limit is 10 MB)", md.len());
+    }
+    Ok((real, ctype))
+}
 
 /// Where file requests may go.
 #[derive(Clone, Debug)]
@@ -107,6 +155,12 @@ pub fn handle(req: FsReq, allowed: &Allowed) -> anyhow::Result<Value> {
         FsReq::Find { root, query, limit } => {
             let r = allowed.check(&root)?;
             Ok(json!({"root": r, "paths": find(&r, &query, limit.unwrap_or(50) as usize)}))
+        }
+        FsReq::Image { path, cwd } => {
+            use base64::Engine;
+            let (p, ctype) = resolve_image(&cwd, &path, allowed)?;
+            let b = std::fs::read(&p)?;
+            Ok(json!({"path": p, "type": ctype, "data": base64::engine::general_purpose::STANDARD.encode(b)}))
         }
     }
 }
@@ -218,6 +272,28 @@ mod tests {
         assert!(a.check("/etc/passwd").is_err());
         assert!(a.check(&format!("{}/../x", d.display())).is_err());
         assert!(a.check(&format!("{}/not-yet.txt", d.display())).is_ok());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn images_resolve_in_the_workspace_and_temp_dir() {
+        let d = tmp();
+        let a = Allowed { roots: vec![d.clone()] };
+        std::fs::create_dir_all(d.join("work")).unwrap();
+        std::fs::write(d.join("work/shot.png"), b"png").unwrap();
+        std::fs::write(d.join("work/notes.txt"), b"text").unwrap();
+        let cwd = d.join("work").to_string_lossy().into_owned();
+        let r = handle(FsReq::Image { path: "shot.png".into(), cwd: cwd.clone() }, &a).unwrap();
+        assert_eq!(r["type"], "image/png");
+        assert_eq!(r["data"], "cG5n");
+        assert!(resolve_image(&cwd, "notes.txt", &a).is_err());
+        assert!(resolve_image(&cwd, "missing.png", &a).is_err());
+        assert!(resolve_image(&cwd, "/etc/hostname.png", &a).is_err());
+        // Screenshots in the temp dir, outside the workspace.
+        let shot = std::env::temp_dir().join(format!("agentd-shot-{}.png", crate::util::random_hex(4)));
+        std::fs::write(&shot, b"png").unwrap();
+        assert!(resolve_image(&cwd, &shot.to_string_lossy(), &a).is_ok());
+        let _ = std::fs::remove_file(shot);
         let _ = std::fs::remove_dir_all(d);
     }
 

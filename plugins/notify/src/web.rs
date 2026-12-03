@@ -1,6 +1,6 @@
 //! Notifications' web part: a sound in open pages when a thread needs you, finishes or fails (the
 //! built-in sounds of Agentum's desktop app), chosen per device; the other settings are the
-//! manifest's (drawn by Settings → Plugins); this adds the sounds and "Send a test".
+//! manifest's (drawn by Plugins); this adds the sounds and "Send a test".
 use agentum_plugin::web::WebPlugin;
 use agentum_plugin::Manifest;
 use agentum_proto::api::WsOut;
