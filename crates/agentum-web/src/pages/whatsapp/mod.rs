@@ -49,7 +49,8 @@ pub(crate) fn toast_new(new: &Value) {
 }
 
 pub fn page(_pane: Pane) -> AnyView {
-    view! { <WhatsAppPage/> }.into_any()
+    // The WhatsApp layout follows this box's width (a narrow pane is laid out like a phone).
+    view! { <div class="wa-cq"><WhatsAppPage/></div> }.into_any()
 }
 
 pub(super) fn date_of(ts: i64) -> js_sys::Date {
@@ -188,9 +189,18 @@ fn WhatsAppPage() -> impl IntoView {
     let filter = RwSignal::new("all");
     // What your model found, for the whole page: the To review card, and a count on each chat.
     let review = RwSignal::new(Vec::<Value>::new());
-    // The person beside the chat (recap, to review); open by default on a wide screen.
+    // The person beside the chat (recap, to review); open by default when the pane is wide (not
+    // the window: WhatsApp in a narrow pane on a big screen would cover the chat with it).
     let wide = web_sys::window().and_then(|w| w.inner_width().ok()).and_then(|v| v.as_f64()).unwrap_or(1400.0) >= 1280.0;
     let panel = RwSignal::new(wide);
+    let root = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(el) = root.get() {
+            if el.offset_width() > 0 && el.offset_width() < 1100 {
+                panel.set(false);
+            }
+        }
+    });
     Effect::new(move |_| {
         tick_n.track();
         spawn_local(async move {
@@ -382,7 +392,7 @@ fn WhatsAppPage() -> impl IntoView {
     };
     let has_chat = move || p_chat.get().is_some_and(|c| !c.is_empty());
     view! {
-        <div class=move || format!("wa{}{}", if has_chat() { " has-chat" } else { "" }, if has_chat() && panel.get() { " with-panel" } else { "" })>
+        <div node_ref=root class=move || format!("wa{}{}", if has_chat() { " has-chat" } else { "" }, if has_chat() && panel.get() { " with-panel" } else { "" })>
             <aside class="wa-list">
                 <div class="wa-list-head">
                     <span class="row" style="gap:8px;align-items:center;width:100%">
