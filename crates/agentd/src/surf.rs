@@ -198,7 +198,12 @@ impl Surfs {
             let _g = self.lock.lock().await;
             match self.find(&id).await? {
                 Some(s) if s.state == "running" => s,
-                Some(s) => match docker(&["start", &format!("{PREFIX}{id}")], Duration::from_secs(60)).await {
+                Some(s) => match async {
+                    trust_cas(&format!("{PREFIX}{id}")).await;
+                    docker(&["start", &format!("{PREFIX}{id}")], Duration::from_secs(60)).await
+                }
+                .await
+                {
                     Ok(_) => s,
                     Err(e) => {
                         // Its ports may have been taken meanwhile: a new container, same profile.
@@ -241,7 +246,7 @@ impl Surfs {
                 continue;
             }
             let args: Vec<String> = vec![
-                "run".into(), "-d".into(), "--init".into(), "--restart".into(), "unless-stopped".into(), "--shm-size".into(), "1g".into(),
+                "create".into(), "--init".into(), "--restart".into(), "unless-stopped".into(), "--shm-size".into(), "1g".into(),
                 "--hostname".into(), "agentum-surf".into(), "--name".into(), name.clone(),
                 "--label".into(), format!("{LABEL}=1"),
                 "--label".into(), format!("{LABEL}.project={}", project.to_string_lossy()),
@@ -258,7 +263,13 @@ impl Surfs {
                 self.image.clone(),
             ];
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
-            match docker(&a, Duration::from_secs(180)).await {
+            // Created, given this machine's CAs, then started: Chromium reads them only at launch.
+            let run = async {
+                docker(&a, Duration::from_secs(180)).await?;
+                trust_cas(&name).await;
+                docker(&["start", &name], Duration::from_secs(60)).await
+            };
+            match run.await {
                 Ok(_) => {
                     tracing::info!("surf {id}: started for {} on 127.0.0.1:{api} (CDP {cdp})", project.display());
                     return Ok(SurfInfo { id: id.into(), project: project.to_string_lossy().into(), state: "starting".into(), status: String::new(), api_port: api, cdp_port: cdp, cdp_url: format!("ws://127.0.0.1:{api}/"), last_used: None });
@@ -529,6 +540,85 @@ impl Surfs {
 }
 
 /// Steel's API and Chromium's DevTools both answer.
+/// The CAs this machine trusts beyond the public ones, as base64 DER: the person's browser store
+/// (`~/.pki/nssdb`, read with NSS's `certutil` when installed) and the system's locally added
+/// anchors. A home lab's private CA (`*.lan` sites) lives there; without it Surf's Chromium
+/// refuses those sites and their pages' requests fail ("TypeError: Failed to fetch").
+async fn local_cas() -> Vec<String> {
+    let mut out = vec![];
+    for dir in ["/usr/local/share/ca-certificates", "/etc/ca-certificates/trust-source/anchors", "/etc/pki/ca-trust/source/anchors"] {
+        let mut files = vec![PathBuf::from(dir)];
+        while let Some(f) = files.pop() {
+            if f.is_dir() {
+                files.extend(std::fs::read_dir(&f).into_iter().flatten().flatten().map(|e| e.path()));
+            } else if let Ok(b) = std::fs::read(&f) {
+                out.extend(pem_or_der(&b));
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let db = format!("sql:{}", Path::new(&home).join(".pki/nssdb").display());
+        let certutil = |args: Vec<String>| async move { tokio::process::Command::new("certutil").args(args).stdin(std::process::Stdio::null()).output().await.ok().filter(|o| o.status.success()).map(|o| o.stdout) };
+        if let Some(list) = certutil(vec!["-L".into(), "-d".into(), db.clone()]).await {
+            for nick in nss_trusted_cas(&String::from_utf8_lossy(&list)) {
+                if let Some(pem) = certutil(vec!["-L".into(), "-d".into(), db.clone(), "-n".into(), nick, "-a".into()]).await {
+                    out.extend(pem_or_der(&pem));
+                }
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|c| seen.insert(c.clone()));
+    out
+}
+
+/// The nicknames `certutil -L` lists as trusted CAs for TLS ("C" in the first trust field).
+fn nss_trusted_cas(list: &str) -> Vec<String> {
+    list.lines()
+        .filter_map(|l| l.trim_end().rsplit_once(char::is_whitespace))
+        .filter(|(nick, flags)| !nick.trim().is_empty() && flags.contains(',') && flags.split(',').next().is_some_and(|ssl| ssl.contains('C')))
+        .map(|(nick, _)| nick.trim().to_string())
+        .collect()
+}
+
+/// A certificate file's certificates as base64 DER: each PEM block, or the whole file as DER.
+fn pem_or_der(b: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(b);
+    if !text.contains("-----BEGIN") {
+        use base64::Engine;
+        return if b.first() == Some(&0x30) { vec![base64::engine::general_purpose::STANDARD.encode(b)] } else { vec![] };
+    }
+    text.split("-----BEGIN CERTIFICATE-----")
+        .skip(1)
+        .filter_map(|blk| blk.split_once("-----END CERTIFICATE-----"))
+        .map(|(body, _)| body.split_whitespace().collect::<String>())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Give a container (created or stopped) this machine's CAs: a Chromium policy, `CACertificates`.
+/// Best effort: a browser without them still works on public sites.
+async fn trust_cas(name: &str) {
+    let cas = local_cas().await;
+    if cas.is_empty() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("agentum-surf-cas-{}-{name}", std::process::id()));
+    let r = async {
+        std::fs::create_dir_all(dir.join("managed"))?;
+        std::fs::write(dir.join("managed/agentum-cas.json"), json!({ "CACertificates": cas }).to_string())?;
+        let src = format!("{}/.", dir.display());
+        docker(&["cp", &src, &format!("{name}:/etc/chromium/policies")], Duration::from_secs(30)).await?;
+        anyhow::Ok(())
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&dir);
+    match r {
+        Ok(()) => tracing::info!("surf {name}: trusts this machine's {} local CA(s)", cas.len()),
+        Err(e) => tracing::warn!("surf {name}: couldn't give it this machine's CAs: {e:#}"),
+    }
+}
+
 async fn ready(api: u16, cdp: u16, wait: Duration) -> anyhow::Result<()> {
     let t0 = Instant::now();
     let mut last = anyhow::anyhow!("not yet");
@@ -548,6 +638,16 @@ async fn ready(api: u16, cdp: u16, wait: Duration) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_cas_parse() {
+        let list = "\nCertificate Nickname                                         Trust Attributes\n                                                             SSL,S/MIME,JAR/XPI\n\nCerq HomeLab Root CA                                         C,,  \nmy client                                                    u,u,u\nsome intermediate                                            c,,\n";
+        assert_eq!(nss_trusted_cas(list), vec!["Cerq HomeLab Root CA".to_string()]);
+        let pem = b"junk\n-----BEGIN CERTIFICATE-----\nMIIB\nAAAA\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nMIIC\n-----END CERTIFICATE-----\n";
+        assert_eq!(pem_or_der(pem), vec!["MIIBAAAA".to_string(), "MIIC".to_string()]);
+        assert_eq!(pem_or_der(&[0x30, 0x82, 0x01]), vec!["MIIB".to_string()]);
+        assert!(pem_or_der(b"not a cert").is_empty());
+    }
 
     #[test]
     fn ids_and_paths() {
