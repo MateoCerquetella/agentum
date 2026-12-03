@@ -534,6 +534,11 @@ const sendable = (chat) => typeof chat === 'string' && chatKind(chat) !== null &
 const avatars = new Map();
 
 const actions = {
+	/** What counts, from the hub right when you change it (otherwise it comes with the hub's next answer). */
+	async config(b) {
+		if (b && typeof b === 'object') config = { ...config, ...b };
+		return { ok: true };
+	},
 	/** {chat, text, quoted?: {id, from_me, sender, text}, read?: [{id, sender}]} → {id, ts} */
 	async send(b) {
 		if (config.left_out?.includes(b.chat)) throw new Error('You left this chat out of Agentum, so nothing is sent there. Let it back in first (WhatsApp settings).');
@@ -677,7 +682,7 @@ createServer(async (req, res) => {
 	const name = req.url?.slice(1) ?? '';
 	const act = req.method === 'POST' && Object.hasOwn(actions, name) && actions[name];
 	if (act) {
-		if (state !== 'open' || !sock) return reply(503, { error: `WhatsApp isn't connected (${state})` });
+		if (name !== 'config' && (state !== 'open' || !sock)) return reply(503, { error: `WhatsApp isn't connected (${state})` });
 		try {
 			return reply(200, await act(await bodyOf(req)));
 		} catch (e) {

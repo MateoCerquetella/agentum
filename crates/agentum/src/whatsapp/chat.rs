@@ -56,7 +56,7 @@ pub fn routes() -> Router<App> {
 }
 
 /// One of agentum-wa's actions (send, react, edit, delete, read, avatar), with its answer or why not.
-async fn ask(app: &App, action: &str, body: Value, secs: u64) -> Result<Value, String> {
+pub(super) async fn ask(app: &App, action: &str, body: Value, secs: u64) -> Result<Value, String> {
     let tok = token().ok_or("WhatsApp isn't installed on the hub (AGENTUM_WA_TOKEN isn't set).")?;
     let base = std::env::var("AGENTUM_WA_URL").unwrap_or_else(|_| "http://127.0.0.1:7011".into());
     let r = app
