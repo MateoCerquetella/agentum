@@ -26,7 +26,8 @@ thread_local! {
     static SWALLOW_CLICK: Cell<bool> = const { Cell::new(false) };
 }
 
-type Dropped = Rc<dyn Fn(Open, f64, f64)>;
+/// Opens what was dropped at (x, y); true if a pane took it.
+type Dropped = Rc<dyn Fn(Open, f64, f64) -> bool>;
 
 struct Press {
     open: Open,
@@ -35,6 +36,8 @@ struct Press {
     y: f64,
     /// Drawn at the pointer once it moved far enough to be a drag.
     ghost: Option<web_sys::HtmlElement>,
+    /// Runs once a pane took the drop (a notification closes itself).
+    landed: Option<Box<dyn FnOnce()>>,
 }
 
 /// Something is being dragged that the panes can take.
@@ -85,21 +88,26 @@ pub fn end() {
     dragging().set(false);
 }
 
-/// Where a pointer drag lands: the shell calls this once, then gets (what, x, y) on each drop.
-pub fn on_drop(f: impl Fn(Open, f64, f64) + 'static) {
+/// Where a pointer drag lands: the shell calls this once, then gets (what, x, y) on each drop and
+/// answers whether a pane took it.
+pub fn on_drop(f: impl Fn(Open, f64, f64) -> bool + 'static) {
     ON_DROP.with(|d| *d.borrow_mut() = Some(Rc::new(f)));
 }
 
 /// Call from `on:pointerdown` on a drag source: a move of a few pixels with the button down
 /// starts the drag. `label` names it on the chip that follows the pointer.
 pub fn press(e: &web_sys::PointerEvent, label: &str, page: &str, params: &[(&str, &str)]) {
+    press_then(e, label, Open { page: page.to_string(), params: params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }, || {});
+}
+
+/// [`press`], and `landed` runs if the drag ends on a pane that opens it.
+pub fn press_then(e: &web_sys::PointerEvent, label: &str, open: Open, landed: impl FnOnce() + 'static) {
     if e.button() != 0 || e.pointer_type() == "touch" || e.ctrl_key() || e.meta_key() || e.shift_key() {
         return;
     }
     listen();
-    let open = Open { page: page.to_string(), params: params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
     let label = if label.trim().is_empty() { "New thread".to_string() } else { label.trim().to_string() };
-    PRESS.with(|p| *p.borrow_mut() = Some(Press { open, label, x: e.client_x() as f64, y: e.client_y() as f64, ghost: None }));
+    PRESS.with(|p| *p.borrow_mut() = Some(Press { open, label, x: e.client_x() as f64, y: e.client_y() as f64, ghost: None, landed: Some(Box::new(landed)) }));
 }
 
 /// A pointer drag is pressed or under way: a native drag starting around it should stand back.
@@ -155,11 +163,15 @@ fn released(e: web_sys::PointerEvent) {
     match dragged {
         Some(true) => {
             let o = take();
+            let landed = PRESS.with(|p| p.borrow_mut().as_mut().and_then(|p| p.landed.take()));
             end();
             SWALLOW_CLICK.with(|s| s.set(true));
             gloo_timers::callback::Timeout::new(0, || SWALLOW_CLICK.with(|s| s.set(false))).forget();
-            if let (Some(o), Some(f)) = (o, ON_DROP.with(|d| d.borrow().clone())) {
-                f(o, e.client_x() as f64, e.client_y() as f64)
+            if let (Some(o), Some(f)) = (o, ON_DROP.with(|d| d.borrow().clone()))
+                && f(o, e.client_x() as f64, e.client_y() as f64)
+                && let Some(l) = landed
+            {
+                l()
             }
         }
         Some(false) => PRESS.with(|p| *p.borrow_mut() = None),

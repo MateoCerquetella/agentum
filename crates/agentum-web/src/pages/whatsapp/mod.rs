@@ -37,16 +37,12 @@ pub(crate) fn toast_new(new: &Value) {
         let m = &v[v.len() - 1];
         let chat = m["chat"].as_str().unwrap_or("").to_string();
         let body = if v.len() > 1 { format!("{} (+{} more)", m["text"].as_str().unwrap_or(""), v.len() - 1) } else { m["text"].as_str().unwrap_or("").to_string() };
-        notice(
-            Notice { status: "WhatsApp".into(), title: m["name"].as_str().unwrap_or("").to_string(), body, icon: "send", tone: "good" },
-            Some(Box::new(move || navigate("whatsapp", Where::Replace, &[("chat", &chat)]))),
-        );
+        let open = agentum_ui::dnd::Open { page: "whatsapp".into(), params: [("chat".to_string(), chat)].into() };
+        notice(Notice { status: "WhatsApp".into(), title: m["name"].as_str().unwrap_or("").to_string(), body, icon: "chat", tone: "chat", person: true, open: Some(open) }, None);
     } else {
         let names: Vec<&str> = v.iter().filter_map(|m| m["name"].as_str()).collect::<std::collections::BTreeSet<_>>().into_iter().take(3).collect();
-        notice(
-            Notice { status: "WhatsApp".into(), title: format!("{} new messages", v.len()), body: format!("From {}", names.join(", ")), icon: "send", tone: "good" },
-            Some(Box::new(|| navigate("whatsapp", Where::Replace, &[]))),
-        );
+        let open = agentum_ui::dnd::Open { page: "whatsapp".into(), params: Default::default() };
+        notice(Notice { status: "WhatsApp".into(), title: format!("{} new messages", v.len()), body: format!("From {}", names.join(", ")), icon: "chat", tone: "chat", person: false, open: Some(open) }, None);
     }
 }
 
