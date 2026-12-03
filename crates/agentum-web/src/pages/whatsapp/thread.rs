@@ -781,6 +781,7 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
     };
     // Replies to tap: when the last message is theirs (and from the last 3 days), once per message.
     let suggestions = RwSignal::new(Vec::<String>::new());
+    let suggesting = RwSignal::new(false);
     let asked_for = StoredValue::new(String::new());
     Effect::new(move |_| {
         let last = msgs.with(|v| {
@@ -795,13 +796,25 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
         if asked_for.get_value() == last {
             return;
         }
-        asked_for.set_value(last);
+        asked_for.set_value(last.clone());
         suggestions.set(vec![]);
+        suggesting.set(true);
         let c = chat.get_value();
         spawn_local(async move {
-            if let Ok(v) = api_post::<Value>("/whatsapp/replies", &json!({"chat": c})).await {
-                let _ = suggestions.try_set(strs(&v["replies"]));
+            // The model is often busy (this chat's recap, mail, the journal): once more after a pause.
+            for attempt in 0..2 {
+                if attempt > 0 {
+                    gloo_timers::future::TimeoutFuture::new(8_000).await;
+                }
+                if asked_for.try_with_value(|a| a != &last).unwrap_or(true) {
+                    return;
+                }
+                if let Ok(v) = api_post::<Value>("/whatsapp/replies", &json!({"chat": c})).await {
+                    let _ = suggestions.try_set(strs(&v["replies"]));
+                    break;
+                }
             }
+            let _ = suggesting.try_set(false);
         });
     });
     // What you missed: 0 offered, 1 reading, 2 shown, 3 hidden.
@@ -1217,6 +1230,9 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                 {move || {
                     let v = suggestions.get();
                     let free = cx.text.with(|t| t.trim().is_empty()) && cx.editing.with(Option::is_none) && cx.attach.with(Option::is_none) && recording.get().is_none();
+                    if v.is_empty() && free && suggesting.get() {
+                        return Some(view! { <div class="wa-chips"><span class="wa-chip wa-chip-wait"><Icon name="loading" size=12/>"Suggesting replies…"</span></div> }.into_any());
+                    }
                     (!v.is_empty() && free).then(|| view! {
                         <div class="wa-chips">
                             {v.into_iter().map(|t| {
@@ -1224,7 +1240,7 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                                 view! { <button type="button" class="wa-chip" title="Into the box: edit it, then send" on:click=move |_| put(&t2)><Icon name="sparkle" size=12/>{t}</button> }
                             }).collect_view()}
                         </div>
-                    })
+                    }.into_any())
                 }}
                 {move || recording.get().is_some().then(|| view! {
                     <div class="wa-compose-row wa-recording">

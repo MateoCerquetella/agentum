@@ -153,7 +153,8 @@ the user's own lines (\"You\") in this chat (Rioplatense Spanish if they write i
 three different from each other (for example: yes, not now or no, and a question back). Answer what the last messages ask. Never invent facts, \
 plans, dates, times or amounts, and never commit the user to a time. Output exactly three lines, one reply per line, nothing else."
     );
-    let out = crate::llm::complete(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": talk(&app, &v)})], 160, crate::llm::Prio::Fg)
+    // Opening a chat also asks the model for its recap: wait for it (complete gives up after 15 s).
+    let out = crate::llm::complete_long(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": talk(&app, &v)})], 160, crate::llm::Prio::Fg)
         .await
         .ok_or_else(|| bad("Your model didn't answer; try again."))?;
     let mut list: Vec<String> = vec![];
@@ -254,7 +255,7 @@ async fn rewrite(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>>
         "You rewrite a WhatsApp message the user is about to send. {how} Keep its meaning, its language (unless asked to translate), and every name, \
 number, date and link exactly. Don't add anything new. Output only the rewritten message: no quotes, no notes."
     );
-    let out = crate::llm::complete(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": text})], 600, crate::llm::Prio::Fg)
+    let out = crate::llm::complete_long(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": text})], 600, crate::llm::Prio::Fg)
         .await
         .ok_or_else(|| bad("Your model didn't answer; try again."))?;
     let t = out.trim().trim_matches('"').trim().to_string();
@@ -293,7 +294,7 @@ async fn translate(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value
     let (es, en) = lean(&text);
     let to = if es > en { "natural English" } else { "natural Rioplatense Spanish (vos, never tú)" };
     let sys = format!("Translate this WhatsApp message into {to}. Keep names, numbers, emoji and links as they are. Output only the translation.");
-    let out = crate::llm::complete(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": text.chars().take(4000).collect::<String>()})], 900, crate::llm::Prio::Fg)
+    let out = crate::llm::complete_long(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": text.chars().take(4000).collect::<String>()})], 900, crate::llm::Prio::Fg)
         .await
         .ok_or_else(|| bad("Your model didn't answer; try again."))?;
     let t = out.trim().trim_matches('"').trim().to_string();
