@@ -20,6 +20,13 @@ pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
         let has: bool = c.prepare("SELECT 1 FROM pragma_table_info('auth_sessions') WHERE name=?1")?.exists([name])?;
         if !has { c.execute_batch(&format!("ALTER TABLE auth_sessions ADD COLUMN {col}"))?; }
     }
+    // Sign-ins from before: hashed now (not only when next used), so no usable token sits in the
+    // database or its backups, and held to the same 30 days since last use.
+    let plain: Vec<String> = c.prepare("SELECT token FROM auth_sessions WHERE token NOT LIKE 'sha256:%'")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let cap = now_ts() + IDLE_DAYS * 86400;
+    for t in plain {
+        c.execute("UPDATE auth_sessions SET token=?1, expiry=MIN(expiry, ?2) WHERE token=?3", rusqlite::params![hashed(&t), cap, t])?;
+    }
     Ok(())
 }
 
@@ -256,7 +263,11 @@ mod tests {
         c.execute_batch("CREATE TABLE auth_sessions (token TEXT PRIMARY KEY, user TEXT NOT NULL, expiry INTEGER NOT NULL);").unwrap();
         migrate(&c).unwrap();
         migrate(&c).unwrap(); // twice is fine
-        c.execute("INSERT INTO auth_sessions(token,user,expiry,ua) VALUES('t','admin',1,'x')", []).unwrap();
+        c.execute("INSERT INTO auth_sessions(token,user,expiry) VALUES('legacy','admin',?1)", [now_ts() + 3650 * 86400]).unwrap();
+        migrate(&c).unwrap();
+        let (t, exp): (String, i64) = c.query_row("SELECT token, expiry FROM auth_sessions", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(t, hashed("legacy"));
+        assert!(exp <= now_ts() + IDLE_DAYS * 86400);
     }
 
     #[test]
