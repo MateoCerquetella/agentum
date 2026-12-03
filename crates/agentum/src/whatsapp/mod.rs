@@ -105,6 +105,15 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
+/// Tell agentum-wa what counts now (a chat let in or left out, groups picked), instead of with the
+/// hub's next answer to it: a chat let back in can be written to at once. Best effort.
+async fn push_config(app: &App) {
+    let cfg = config(app).await;
+    if let Err(e) = chat::ask(app, "config", cfg, 5).await {
+        tracing::debug!("whatsapp: config not pushed: {e}");
+    }
+}
+
 /// What counts: {groups: "dms" | "pick" | "all", picked: [group id], voice: bool, keep_days: 30 | 90 |
 /// 365 | 0 (forever), left_out: [chat id] (never kept)}.
 pub async fn config(app: &App) -> Value {
@@ -504,6 +513,7 @@ async fn set_config(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Valu
         c["keep_days"] = json!(d);
     }
     app.db.kv_set("whatsapp.config", &c).await?;
+    push_config(&app).await;
     Ok(Json(c))
 }
 
@@ -1064,6 +1074,7 @@ async fn leave_out(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value
     stored["left_out"] = c["left_out"].clone();
     stored["left_out_names"] = json!(names);
     app.db.kv_set("whatsapp.config", &stored).await?;
+    push_config(&app).await;
     let ch = chat.clone();
     app.db
         .call(move |c| {
@@ -1087,6 +1098,7 @@ async fn let_in(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> 
         n.remove(&chat);
     }
     app.db.kv_set("whatsapp.config", &stored).await?;
+    push_config(&app).await;
     Ok(Json(json!({"ok": true})))
 }
 
