@@ -409,10 +409,19 @@ async fn new_chat_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Va
     Ok(Json(json!({"chat": chat_for_number(&app, &s(&b, "phone")).await?})))
 }
 
+/// A chat you left out of Agentum is never written to (nor kept): say so instead.
+pub async fn left_out_check(app: &App, chat: &str) -> R<()> {
+    if super::config(app).await["left_out"].as_array().is_some_and(|l| l.iter().any(|x| x.as_str() == Some(chat))) {
+        return Err(bad("You left this chat out of Agentum, so it doesn't read or write there. Let it back in first (Settings → Integrations → WhatsApp)."));
+    }
+    Ok(())
+}
+
 /// The chat for a phone number as typed: the one kept, or a new one when WhatsApp says the number
 /// is on it (in the list from now, at the top, with no messages yet).
 pub async fn chat_for_number(app: &App, phone: &str) -> R<String> {
     let digits = phone_digits(phone).ok_or_else(|| bad("Write the number with its country code, like +54 9 11 2233 4455."))?;
+    left_out_check(app, &format!("{digits}@s.whatsapp.net")).await?;
     let d2 = digits.clone();
     let known: Option<String> = app.db.call(move |c| c.query_row("SELECT id FROM wa_chats WHERE phone=?1 AND is_group=0 LIMIT 1", [d2], |r| r.get(0)).optional()).await?;
     if let Some(chat) = known {
@@ -420,6 +429,7 @@ pub async fn chat_for_number(app: &App, phone: &str) -> R<String> {
     }
     let v = ask(app, "check", json!({"phone": digits}), 20).await.map_err(bad)?;
     let jid = v["jid"].as_str().filter(|j| !j.is_empty()).ok_or_else(|| bad(format!("+{digits} isn't on WhatsApp.")))?.to_string();
+    left_out_check(app, &jid).await?;
     let (j2, p2) = (jid.clone(), super::phone_of(&jid).unwrap_or(digits));
     app.db
         .call(move |c| {

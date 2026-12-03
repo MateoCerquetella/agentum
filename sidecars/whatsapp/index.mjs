@@ -536,6 +536,7 @@ const avatars = new Map();
 const actions = {
 	/** {chat, text, quoted?: {id, from_me, sender, text}, read?: [{id, sender}]} → {id, ts} */
 	async send(b) {
+		if (config.left_out?.includes(b.chat)) throw new Error('You left this chat out of Agentum, so nothing is sent there. Let it back in first (WhatsApp settings).');
 		if (!sendable(b.chat) || typeof b.text !== 'string' || !b.text.trim()) throw new Error('chat and text, please');
 		const opts = {};
 		if (b.quoted?.id) opts.quoted = { key: keyOf(b.chat, b.quoted.id, b.quoted.from_me, b.quoted.sender), message: { conversation: String(b.quoted.text ?? '') } };
