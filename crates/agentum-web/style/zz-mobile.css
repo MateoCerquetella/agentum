@@ -9,7 +9,7 @@
 }
 /* A tap doesn't flash grey, and the shell doesn't rubber-band as a whole (its panes scroll). */
 html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
-html, body { overscroll-behavior-y: none; }
+html, body { overscroll-behavior: none; }
 .shell { padding-left: var(--sal); padding-right: var(--sar); }
 
 /* Touch screens have no hover: show what hover would reveal. */
@@ -34,6 +34,8 @@ html, body { overscroll-behavior-y: none; }
   .toast { max-width: none; }
   .save-bar { bottom: calc(12px + var(--sab)); }
 
+  /* A hint is one line, never a paragraph that pushes the composer up. */
+  textarea::placeholder, input::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   /* iOS zooms into any field under 16px when it gets focus: keep them at 16px. */
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), textarea, select, .cbox-text { font-size: 16px !important; }
 
@@ -49,6 +51,20 @@ html, body { overscroll-behavior-y: none; }
 
   /* Pop-ups fit the screen. */
   .pick-pop, .ucard-pop { max-width: calc(100vw - 16px); }
+}
+
+/* The Agents side's row of pages: a phone's only (the desktop has the Personal side a click away). */
+.phone-pages { display: none; }
+@media (max-width: 760px) {
+  .phone-pages { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; padding: 4px 2px 10px; margin: 0 -2px 6px; border-bottom: 1px solid var(--border); scroll-snap-type: x proximity; }
+  .phone-pages::-webkit-scrollbar { display: none; }
+  .phone-page { flex: none; width: 64px; display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 6px 2px; border: 0; background: transparent; color: var(--text); font: inherit; border-radius: 10px; scroll-snap-align: start; }
+  .phone-page:active { background: var(--hl); }
+  .phone-page-ico { position: relative; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--hl); color: var(--hi); }
+  .phone-page-dot { position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 2px var(--bg); }
+  .phone-page-name { font-size: 11px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* One page at a time on a phone: no new pane, no closing the only one. */
+  .pane-head .pane-launch, .pane-head .pane-close { display: none; }
 }
 
 /* The drawer is the screen on a phone: the scrim takes its colour too, so no grey band peeks

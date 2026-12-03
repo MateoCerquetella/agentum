@@ -52,6 +52,25 @@ pub fn pages_in_order(ui: &Value) -> Vec<&'static str> {
     out
 }
 
+/// On a phone, the Agents side keeps your pages in reach: one row of them over the threads (the
+/// menu is the only way between pages there, and Personal was a tap away and easy to miss).
+#[component]
+pub fn PhonePages(prefs: RwSignal<Value>, counts: RwSignal<BTreeMap<String, u64>>) -> impl IntoView {
+    let order = Memo::new(move |_| prefs.with(|p| pages_in_order(p)));
+    view! {
+        <div class="phone-pages" aria-label="Pages">
+            {move || order.get().into_iter().filter_map(|id| pages::def(id).map(|d| (id, d))).map(|(id, d)| view! {
+                <button class="phone-page" on:click=move |_| navigate(id, Where::Replace, &[])>
+                    <span class="phone-page-ico"><Icon name=d.icon size=18/>
+                        <Show when=move || { counts.with(|c| c.get(id).copied().unwrap_or(0)) > 0 }><i class="phone-page-dot"/></Show>
+                    </span>
+                    <span class="phone-page-name">{d.title}</span>
+                </button>
+            }).collect_view()}
+        </div>
+    }
+}
+
 /// Personal: your pages, Chat among them (drag one onto another to reorder).
 #[component]
 pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collapsed: RwSignal<bool>, hidden: RwSignal<bool>, counts: RwSignal<BTreeMap<String, u64>>, prefs: RwSignal<Value>) -> impl IntoView {

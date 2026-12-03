@@ -112,6 +112,7 @@ pub fn MobileThreadNav(id: String, summary: Signal<Option<ThreadSummary>>, at: W
     let next = move_dir.clone();
     let key = move_dir.clone();
     let up = move_dir.clone();
+    let touch_up = move_dir.clone();
     let can = Signal::derive(move || threads.get().len() >= 2 && !navigating.get());
 
     view! {
@@ -136,9 +137,11 @@ pub fn MobileThreadNav(id: String, summary: Signal<Option<ThreadSummary>>, at: W
                         key.run(if e.key() == "ArrowLeft" { -1 } else { 1 });
                     }
                 }
+                // A finger: touch events (below). iOS cancels a touch's pointer events once it
+                // scrolls, so the swipe never ended.
                 on:pointerdown=move |e: web_sys::PointerEvent| {
                     e.stop_propagation();
-                    if !e.is_primary() || e.button() != 0 || navigating.get_untracked() {
+                    if e.pointer_type() == "touch" || !e.is_primary() || e.button() != 0 || navigating.get_untracked() {
                         start.set(None);
                         return;
                     }
@@ -181,6 +184,47 @@ pub fn MobileThreadNav(id: String, summary: Signal<Option<ThreadSummary>>, at: W
                     }
                 }
                 on:pointercancel=move |_| { start.set(None); dragging.set(false); dx.set(0.0); }
+                on:touchstart=move |e: web_sys::TouchEvent| {
+                    e.stop_propagation();
+                    let one = e.touches().length() == 1;
+                    match e.touches().get(0).filter(|_| one && !navigating.get_untracked()) {
+                        Some(t) => {
+                            start.set(Some(Gesture { id: t.identifier(), x: t.client_x(), y: t.client_y(), cancelled: false }));
+                            dragging.set(true);
+                            leaving.set(None);
+                            dx.set(0.0);
+                        }
+                        None => start.set(None),
+                    }
+                }
+                on:touchmove=move |e: web_sys::TouchEvent| {
+                    let Some(g) = start.get_untracked() else { return };
+                    let Some(t) = e.touches().get(0) else { return };
+                    let (x, y) = (t.client_x() - g.x, t.client_y() - g.y);
+                    // Sideways: the strip's, not the page's scroll.
+                    if !g.cancelled && x.abs() > y.abs() && e.cancelable() {
+                        e.prevent_default();
+                    }
+                    let cancelled = g.cancelled || y.abs() > 20;
+                    if cancelled != g.cancelled {
+                        start.set(Some(Gesture { cancelled, ..g }));
+                    }
+                    dx.set(if cancelled { 0.0 } else { x.clamp(-150, 150) as f64 });
+                }
+                on:touchend=move |e: web_sys::TouchEvent| {
+                    let Some(g) = start.get_untracked() else { return };
+                    start.set(None);
+                    dragging.set(false);
+                    let Some(t) = e.changed_touches().get(0) else { dx.set(0.0); return };
+                    let (x, y) = (t.client_x() - g.x, t.client_y() - g.y);
+                    if !g.cancelled && !navigating.get_untracked() && x.abs() >= 56 && x.abs() > y.abs() * 2 {
+                        agentum_ui::ui::haptic("selection");
+                        touch_up.run(if x < 0 { 1 } else { -1 });
+                    } else {
+                        dx.set(0.0);
+                    }
+                }
+                on:touchcancel=move |_| { start.set(None); dragging.set(false); dx.set(0.0); }
                 on:lostpointercapture=move |_| {
                     start.set(None);
                     if leaving.get_untracked().is_none() {
