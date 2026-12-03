@@ -68,6 +68,9 @@ html[data-scheme="light"] .wa-av, html[data-theme="studio"]:not([data-scheme="da
 .wa-person:hover b { color: var(--primary); }
 .wa-person .chip.warm { color: var(--warm); border-color: color-mix(in srgb, var(--warm) 40%, var(--border)); }
 .wa-line { color: var(--text); font-size: 13.5px; }
+.wa-waiting { display: inline-flex; align-items: center; gap: 4px; padding-right: 3px; }
+.wa-clear { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--warm) 45%, var(--border)); background: transparent; color: var(--warm); cursor: pointer; padding: 0; }
+.wa-clear:hover { background: var(--positive); border-color: var(--positive); color: #fff; }
 .wa-h { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--subdue); margin: 6px 0 4px; }
 .wa-ul { margin: 0; padding-left: 18px; font-size: 13px; color: var(--text); display: flex; flex-direction: column; gap: 3px; }
 .wa-quote { font-size: 12px; color: var(--subdue); border-left: 2px solid var(--border-strong); padding-left: 6px; margin-bottom: 2px; overflow-wrap: anywhere; }

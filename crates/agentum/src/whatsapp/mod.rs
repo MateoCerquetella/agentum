@@ -1291,7 +1291,10 @@ async fn recap_api(State(app): State<App>, axum::extract::Query(q): axum::extrac
         .map(|c| {
             let name = s(c, "name");
             let line = by_line.get(&name).cloned().unwrap_or_else(|| c["lines"].as_array().and_then(|a| a.last()).and_then(|l| l.as_str()).unwrap_or("").to_string());
-            json!({"chat": c["chat"], "name": name, "line": line, "messages": c["messages"], "waiting": waiting.contains(&s(c, "chat"))})
+            // Marked done (or answered) since the model wrote the line: not "still waiting on you" any more.
+            let is_waiting = waiting.contains(&s(c, "chat"));
+            let line = if is_waiting { line } else { not_waiting_line(&line) };
+            json!({"chat": c["chat"], "name": name, "line": line, "messages": c["messages"], "waiting": is_waiting})
         })
         .collect();
     let writing = kept.is_none() && !chats.is_empty() && crate::llm::configured(&app);
