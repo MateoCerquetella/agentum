@@ -101,31 +101,77 @@ html[data-theme="studio"] .main.quad > .pane { border-top: 0; }
 /* ---- Toast & confirm dialog ---- */
 .toasts { position: fixed; bottom: 16px; right: 16px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; z-index: 300; pointer-events: none; }
 /* A toast: an icon in its tone, the text, a close button, and a bar that runs down its time
-   (paused under the pointer). A notice (a status line or a body) is a wider card. */
+   (paused under the pointer). A notice (a status line or a body) is a card drawn as a chat app
+   shows a message: who it's from (their initial, the app as a badge; or the app's icon), "now"
+   (the × takes its place under the pointer), the message in a bubble, then the app's line.
+   One that opens something can be dragged onto a pane (.lifted while it's away; .leaving on its
+   way out). From three at once they fold into a .deck (below). */
 .toast { --tone: var(--primary); position: relative; overflow: hidden; pointer-events: auto; display: flex; align-items: center; gap: 10px;
   width: max-content; max-width: min(380px, calc(100vw - 32px)); padding: 8px 8px 8px 10px; border-radius: 12px;
-  background: var(--hl); border: 1px solid var(--border-strong); color: var(--hi); font-size: 13px; line-height: 1.4;
-  box-shadow: 0 1px 2px rgb(0 0 0 / .12), 0 16px 36px -14px rgb(0 0 0 / .45); animation: toast-in .26s cubic-bezier(.2, .9, .3, 1.15); }
+  background: var(--widget); border: 1px solid var(--border-strong); color: var(--hi); font-size: 13px; line-height: 1.4;
+  box-shadow: 0 16px 40px -14px rgb(0 0 0 / .55);
+  animation: toast-in .32s cubic-bezier(.2, .9, .3, 1.12);
+  transition: transform .2s cubic-bezier(.2, .9, .3, 1), opacity .2s, box-shadow .2s, border-color .2s; }
 .toast.t-good { --tone: var(--positive); }
 .toast.t-bad { --tone: var(--negative); }
-.toast.t-warn { --tone: var(--warning, var(--money)); }
-.toast.card { width: 360px; align-items: flex-start; padding: 12px 10px 12px 12px; gap: 12px; }
+.toast.t-warn { --tone: var(--money); }
+/* A chat app's green (WhatsApp). */
+.toast.t-chat { --tone: oklch(0.74 0.15 150); }
+.toast.card { width: 360px; align-items: flex-start; gap: 11px; padding: 11px 12px; border-radius: 14px;
+  background: color-mix(in srgb, var(--widget) 92%, transparent); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
 .toast.link { cursor: pointer; }
-.toast.link:hover { border-color: color-mix(in srgb, var(--tone) 55%, var(--border-strong)); }
+.toast.drag { cursor: grab; }
+.toast.link:hover { border-color: color-mix(in srgb, var(--tone) 45%, var(--border-strong)); }
+.toast.lifted { opacity: .45; transform: scale(.97); border-style: dashed; border-color: var(--tone); box-shadow: none; }
+.toast.lifted .toast-bar { animation-play-state: paused; }
+.toast.leaving { opacity: 0; transform: translateX(24px) scale(.98); pointer-events: none; }
 .toast-ic { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; color: var(--tone); background: color-mix(in srgb, var(--tone) 16%, transparent); }
-.toast.card .toast-ic { width: 32px; height: 32px; border-radius: 9px; }
-.toast-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.toast-st { font-size: 11px; font-weight: 600; letter-spacing: .01em; color: var(--tone); }
+/* Who it's from: a person's initial in their own colour, with the app's badge; else the app's icon. */
+.toast-av { position: relative; flex: none; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px;
+  color: var(--tone); background: color-mix(in srgb, var(--tone) 18%, var(--widget)); }
+.toast-av.person { border-radius: 50%; font-size: 15px; font-weight: 500; color: hsl(var(--h) 70% 86%); background: hsl(var(--h) 34% 33%); }
+html[data-scheme="light"] .toast-av.person { color: hsl(var(--h) 45% 26%); background: hsl(var(--h) 55% 85%); }
+.toast-badge { position: absolute; right: -4px; bottom: -4px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
+  color: var(--sidebar); background: var(--tone); border: 2px solid var(--widget); }
+.toast-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.toast-hd { display: flex; align-items: baseline; gap: 8px; padding-right: 18px; min-height: 18px; }
 .toast-t { font-weight: 500; overflow-wrap: anywhere; }
-.toast.card .toast-t { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.toast-b { color: var(--base); font-size: 12.5px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.toast.card .toast-t { flex: 1; min-width: 0; color: var(--hi); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toast-when { flex: none; font-size: 11px; color: var(--subdue); transition: opacity .15s; }
+/* The message, in a bubble. */
+.toast-b { align-self: flex-start; max-width: 100%; padding: 5px 9px; border-radius: 4px 10px 10px 10px; background: var(--hl); color: var(--text);
+  font-size: 12px; line-height: 1.45; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.toast-st { font-size: 10.5px; color: var(--subdue); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .toast-x { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 6px; background: none; color: var(--base); opacity: .6; cursor: pointer; }
 .toast-x:hover { opacity: 1; background: color-mix(in srgb, currentColor 12%, transparent); }
+/* A card's × sits where "now" is, and shows under the pointer (always on a touch screen). */
+.toast.card .toast-x { position: absolute; top: 8px; right: 8px; opacity: 0; transition: opacity .15s; }
+.toast.card:hover .toast-x, .toast.card:focus-within .toast-x { opacity: .7; }
+.toast.card:hover .toast-x:hover { opacity: 1; }
+.toast.card:hover .toast-when { opacity: 0; }
+@media (pointer: coarse) { .toast.card .toast-x { opacity: .7; } .toast.card .toast-when { display: none; } }
 .toast-bar { position: absolute; left: 0; bottom: 0; height: 2px; width: 100%; background: var(--tone); opacity: .55; transform-origin: left; animation: toast-time var(--toast-ms, 4s) linear forwards; }
+.toast.card .toast-bar { height: 1.5px; opacity: .45; }
 .toast:hover .toast-bar { animation-play-state: paused; }
-@keyframes toast-in { from { opacity: 0; transform: translateY(10px) scale(.97); } }
+/* The deck: the newest in front (in the flow, so the stack is its size), the others laid behind
+   it, each a step up and smaller, their content hidden. Under the pointer it's a list again.
+   Not on a touch screen (no pointer to spread it): there they stay a list. */
+@media not (pointer: coarse) {
+  .toasts.deck:not(:hover) { display: block; }
+  .toasts.deck:not(:hover) .toast { position: absolute; inset: 0; width: auto; max-width: none; z-index: calc(10 - var(--d));
+    transform: translateY(calc(var(--d) * -14px)) scale(calc(1 - var(--d) * .05)); transform-origin: top center;
+    background: color-mix(in srgb, var(--hi) calc(12% - var(--d) * 3%), var(--widget)); opacity: calc(1 - var(--d) * .12); }
+  .toasts.deck:not(:hover) .toast:last-child { position: relative; inset: auto; width: 360px; transform: none; opacity: 1; background: var(--widget); }
+  .toasts.deck:not(:hover) .toast:not(:last-child) > * { visibility: hidden; }
+  .toasts.deck:not(:hover) .toast:nth-last-child(n+4) { opacity: 0; }
+  /* Between the cards of a spread deck the pointer stays on the stack (it doesn't fold back). */
+  .toasts.deck:hover { pointer-events: auto; }
+  .toasts.deck:hover .toast { animation: toast-fan .22s cubic-bezier(.2, .9, .3, 1); }
+}
+@keyframes toast-in { from { opacity: 0; transform: translateX(28px) scale(.96); } }
+@keyframes toast-fan { from { opacity: .4; transform: translateY(12px) scale(.97); } }
 @keyframes toast-time { to { transform: scaleX(0); } }
-@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .toast, .toasts.deck:hover .toast { animation: none; transition: none; } }
 .dialog-bg { position: fixed; inset: 0; background: #0008; display: grid; place-items: center; z-index: 200; }
 .dialog { width: min(520px, 94vw); max-height: 90vh; overflow: auto; background: var(--widget); border: 1px solid var(--border-strong); border-radius: 10px; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
 .dialog h3 { margin: 0; color: var(--hi); font-size: 14px; font-weight: 400; }
@@ -285,8 +331,13 @@ html[data-theme="studio"] .chip.on { background: var(--accent); color: var(--for
 html[data-theme="studio"] button.chip:hover { color: var(--foreground); background: var(--accent); }
 html[data-theme="studio"] .kbd { border: 0; border-radius: calc(var(--radius) * 0.8); padding: 0 6px; background: var(--background); box-shadow: var(--elevation-raised); font: 11px/1.6 var(--font); color: var(--muted-foreground); }
 html[data-theme="studio"] .upper { text-transform: none; letter-spacing: 0; font-weight: 500; }
-html[data-theme="studio"] .toast { border: 0; border-radius: calc(var(--radius) * 1.6); background: var(--popover); color: var(--popover-foreground); box-shadow: var(--elevation-float); }
-html[data-theme="studio"] .toast-b { color: var(--muted-foreground); }
+html[data-theme="studio"] .toast { border: 0; border-radius: calc(var(--radius) * 1.6); background-color: var(--popover); color: var(--popover-foreground); box-shadow: var(--elevation-float); }
+html[data-theme="studio"] .toast.card { border-radius: calc(var(--radius) * 2); }
+html[data-theme="studio"] .toast.link:hover { box-shadow: 0 0 0 1px color-mix(in oklch, var(--tone) 40%, transparent), var(--elevation-float); }
+html[data-theme="studio"] .toast.lifted { box-shadow: 0 0 0 1px var(--tone); }
+html[data-theme="studio"] .toast-b { background: var(--muted); color: var(--popover-foreground); }
+html[data-theme="studio"] .toast-badge { border-color: var(--popover); }
+html[data-theme="studio"] :is(.toast-when, .toast-st, .toast-x) { color: var(--muted-foreground); }
 html[data-theme="studio"] .dialog { border: 0; border-radius: calc(var(--radius) * 2.2); background: var(--popover); box-shadow: var(--elevation-float); }
 html[data-theme="studio"] .mode-switch { border-radius: var(--radius); background: color-mix(in oklch, var(--foreground) 5%, transparent); }
 html[data-theme="studio"] .mode-switch button { border-radius: calc(var(--radius) * 0.8); }

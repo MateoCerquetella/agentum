@@ -260,15 +260,13 @@ fn Shell() -> impl IntoView {
                         "failed" => ("alert", "bad"),
                         _ => ("bell", "info"),
                     };
-                    let n = agentum_ui::ui::Notice { title: s("title"), status: s("status"), body: s("body"), icon, tone };
-                    let open = payload["url"].as_str().filter(|u| u.starts_with('/')).map(str::to_string).map(|url| {
-                        Box::new(move || {
-                            let (page, q) = url.trim_start_matches('/').split_once('?').unwrap_or((url.trim_start_matches('/'), ""));
-                            let params: Vec<(&str, &str)> = q.split('&').filter_map(|kv| kv.split_once('=')).collect();
-                            navigate(page, Where::Replace, &params);
-                        }) as Box<dyn Fn() + Send + Sync>
+                    // Its link: a click opens it, a drag onto a pane opens it there.
+                    let open = payload["url"].as_str().filter(|u| u.starts_with('/')).map(|url| {
+                        let (page, q) = url.trim_start_matches('/').split_once('?').unwrap_or((url.trim_start_matches('/'), ""));
+                        agentum_ui::dnd::Open { page: page.to_string(), params: q.split('&').filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect() }
                     });
-                    agentum_ui::ui::notice(n, open);
+                    let n = agentum_ui::ui::Notice { title: s("title"), status: s("status"), body: s("body"), icon, tone, open, person: false };
+                    agentum_ui::ui::notice(n, None);
                 }
                 _ => {}
             }
@@ -422,9 +420,7 @@ fn Shell() -> impl IntoView {
     // sidebar) it opens nothing.
     agentum_ui::dnd::on_drop(move |o, x, y| {
         drop_over.set(None);
-        if let Some(i) = slot_at(x, y) {
-            finish(o, Where::At(i))
-        }
+        slot_at(x, y).map(|i| finish(o, Where::At(i))).is_some()
     });
     // A narrow window shows one pane and the sidebar as a drawer over it: the drawer gets out of
     // the way of the drop zone.

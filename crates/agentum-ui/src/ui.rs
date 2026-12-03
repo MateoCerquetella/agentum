@@ -12,6 +12,8 @@ struct Toast {
     ms: u32,
     hover: RwSignal<bool>,
     expired: RwSignal<bool>,
+    /// On its way out (a short fade before it's removed).
+    leaving: RwSignal<bool>,
 }
 
 #[derive(Clone)]
@@ -78,12 +80,30 @@ pub struct Notice {
     pub body: String,
     /// An [`Icon`] name; empty: the tone's.
     pub icon: &'static str,
-    /// good, bad, warn or info (the default).
+    /// good, bad, warn, chat (a chat app's green) or info (the default).
     pub tone: &'static str,
+    /// What it opens: a click opens it, and it can be dragged onto a pane to open it there.
+    pub open: Option<crate::dnd::Open>,
+    /// The title is a person (who wrote): the card shows their initial, with the icon as a badge.
+    pub person: bool,
 }
 
+/// A name's colour (a hue), the same for the same name.
+fn hue(name: &str) -> u32 {
+    name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360
+}
+
+/// From three at once, the toasts fold into a deck: the newest in front, the others behind it
+/// (spread out again under the pointer).
+const DECK_FROM: usize = 3;
+
 fn dismiss(id: u64) {
-    TOASTS.with(|t| t.update(|v| v.retain(|x| x.id != id)));
+    let Some(t) = TOASTS.with(|t| t.with_untracked(|v| v.iter().find(|x| x.id == id).cloned())) else { return };
+    if t.leaving.get_untracked() {
+        return;
+    }
+    t.leaving.set(true);
+    gloo_timers::callback::Timeout::new(180, move || TOASTS.with(|t| t.update(|v| v.retain(|x| x.id != id)))).forget();
 }
 
 fn push(text: String, bad: bool, on_click: Option<Callback<()>>) {
@@ -96,23 +116,32 @@ fn show(n: Notice, on_click: Option<Callback<()>>, ms: u32) {
         n.set(n.get() + 1);
         n.get()
     });
-    let (hover, expired) = (RwSignal::new(false), RwSignal::new(false));
+    let (hover, expired, leaving) = (RwSignal::new(false), RwSignal::new(false), RwSignal::new(false));
     TOASTS.with(|t| t.update(|v| {
-        v.push(Toast { id, n, on_click, ms, hover, expired });
+        v.push(Toast { id, n, on_click, ms, hover, expired, leaving });
         // Four at most: the oldest goes.
         if v.len() > 4 {
             v.remove(0);
         }
     }));
     // A toast under the pointer waits until the pointer leaves.
-    gloo_timers::callback::Timeout::new(ms, move || if hover.get_untracked() { expired.set(true) } else { dismiss(id) }).forget();
+    // A toast under the pointer, or dragged away onto a pane, waits until that's over.
+    gloo_timers::callback::Timeout::new(ms, move || if hover.get_untracked() || crate::dnd::pressed() { expired.set(true) } else { dismiss(id) }).forget();
 }
 
-/// A notification card; `f` runs on a click (and closes it).
+/// A notification card; `f` runs on a click (and closes it). Without `f`, a click opens
+/// `n.open` where it is (else in the left pane).
 pub fn notice(n: Notice, f: Option<Box<dyn Fn() + Send + Sync>>) {
     haptic(if n.tone == "bad" { "error" } else { "success" });
     let ms = if n.body.is_empty() { 6000 } else { 9000 };
-    show(n, f.map(|f| Callback::new(move |_| f())), ms);
+    let f = f.map(|f| Callback::new(move |_| f())).or_else(|| {
+        let o = n.open.clone()?;
+        Some(Callback::new(move |_| {
+            let p: Vec<(&str, &str)> = o.params.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            crate::nav::navigate(&o.page, crate::nav::Where::Replace, &p)
+        }))
+    });
+    show(n, f, ms);
 }
 
 /// A short message at the bottom of the screen.
@@ -204,12 +233,13 @@ pub fn UiLayer() -> impl IntoView {
             answer(false);
         }
     });
+    let deck_class = move || if toasts.with(|v| v.iter().filter(|t| !t.leaving.get()).count()) >= DECK_FROM { "toasts deck" } else { "toasts" };
     view! {
         {ctx_menu}
-        <div class="toasts">
+        <div class=deck_class>
             <For each=move || toasts.get() key=|t| t.id let:t>
                 {
-                    let Toast { id, n, on_click, ms, hover, expired } = t;
+                    let Toast { id, n, on_click, ms, hover, expired, leaving } = t;
                     let tone = if n.tone.is_empty() { "info" } else { n.tone };
                     let icon = match (n.icon, tone) {
                         ("", "good") => "check-circle",
@@ -219,17 +249,67 @@ pub fn UiLayer() -> impl IntoView {
                         (i, _) => i,
                     };
                     let card = !n.body.is_empty() || !n.status.is_empty();
-                    let class = format!("toast t-{tone}{}{}", if card { " card" } else { "" }, if on_click.is_some() { " link" } else { "" });
+                    let open = n.open.clone();
+                    // Dragged away onto a pane right now (it waits, dimmed, until the drop).
+                    let lifted = RwSignal::new(false);
+                    Effect::new(move |_| if !crate::dnd::dragging().get() {
+                        lifted.set(false);
+                        if expired.get_untracked() && !hover.get_untracked() { dismiss(id) }
+                    });
+                    let class = move || format!("toast t-{tone}{}{}{}{}{}",
+                        if card { " card" } else { "" },
+                        if on_click.is_some() { " link" } else { "" },
+                        if open.is_some() { " drag" } else { "" },
+                        if lifted.get() && crate::dnd::dragging().get() { " lifted" } else { "" },
+                        if leaving.get() { " leaving" } else { "" });
+                    let label = if n.title.is_empty() { n.status.clone() } else { n.title.clone() };
+                    let drag = n.open.clone();
+                    let title = drag.is_some().then_some("Click to open · drag onto a pane to open it there");
+                    // How far back in the deck (0: the newest, in front).
+                    let style = move || {
+                        let depth = toasts.with(|v| {
+                            let live: Vec<u64> = v.iter().filter(|t| !t.leaving.get()).map(|t| t.id).collect();
+                            live.iter().rev().position(|x| *x == id).unwrap_or(0)
+                        });
+                        format!("--toast-ms:{ms}ms;--d:{depth}")
+                    };
+                    // A card's avatar: the person's initial and the app's badge, or the icon alone.
+                    let avatar = if !card {
+                        view! { <span class="toast-ic"><Icon name=icon size=14/></span> }.into_any()
+                    } else if n.person {
+                        let initial = n.title.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+                        view! {
+                            <span class="toast-av person" style=format!("--h:{}", hue(&n.title))>
+                                {initial}<span class="toast-badge"><Icon name=icon size=10/></span>
+                            </span>
+                        }.into_any()
+                    } else {
+                        view! { <span class="toast-av"><Icon name=icon size=17/></span> }.into_any()
+                    };
                     view! {
-                        <div class=class role="status" style=format!("--toast-ms:{ms}ms")
+                        <div class=class role="status" title=title style=style
                             on:mouseenter=move |_| hover.set(true)
-                            on:mouseleave=move |_| { hover.set(false); if expired.get_untracked() { dismiss(id) } }
+                            on:mouseleave=move |_| { hover.set(false); if expired.get_untracked() && !crate::dnd::pressed() { dismiss(id) } }
+                            on:pointerdown=move |e| if let Some(o) = drag.clone() {
+                                // Not from the close button.
+                                let on_x = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()).is_some_and(|el| el.closest(".toast-x").ok().flatten().is_some());
+                                if !on_x {
+                                    lifted.set(true);
+                                    crate::dnd::press_then(&e, &label, o, move || dismiss(id));
+                                }
+                            }
                             on:click=move |_| if let Some(cb) = on_click { cb.run(()); dismiss(id) }>
-                            <span class="toast-ic"><Icon name=icon size=if card { 16 } else { 14 }/></span>
+                            {avatar}
                             <div class="toast-tx">
-                                {(!n.status.is_empty()).then(|| view! { <div class="toast-st">{n.status.clone()}</div> })}
-                                <div class="toast-t">{n.title.clone()}</div>
-                                {(!n.body.is_empty()).then(|| view! { <div class="toast-b">{n.body.clone()}</div> })}
+                                {if card {
+                                    view! {
+                                        <div class="toast-hd"><span class="toast-t">{n.title.clone()}</span><span class="toast-when">"now"</span></div>
+                                        {(!n.body.is_empty()).then(|| view! { <div class="toast-b">{n.body.clone()}</div> })}
+                                        {(!n.status.is_empty()).then(|| view! { <div class="toast-st">{n.status.clone()}</div> })}
+                                    }.into_any()
+                                } else {
+                                    view! { <div class="toast-t">{n.title.clone()}</div> }.into_any()
+                                }}
                             </div>
                             <button type="button" class="toast-x" aria-label="Dismiss" on:click=move |e| { e.stop_propagation(); dismiss(id) }><Icon name="x" size=12/></button>
                             <i class="toast-bar"/>
