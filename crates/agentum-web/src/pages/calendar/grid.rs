@@ -1,6 +1,7 @@
 //! Week and day views: the hours as a grid, an all-day row on top, the now line, overlapping
-//! events side by side. Drag an event to move it, its bottom edge to resize it, or drag on empty
-//! time to make a new one; every change goes through the page, which asks before writing.
+//! events side by side. Drag an event to move it (to another day too), its top or bottom edge to
+//! resize it, or drag on empty time to make a new one. As in the Mac's Calendar a drop moves it
+//! at once (Undo on the toast), and dragging near an edge scrolls.
 //! Today's column also shows the assistant's plan (to-dos for free time, "leave by" lines).
 //! To-dos sit on the grid too: a timed one as a dashed 30-minute block, a dated one in the
 //! all-day row; drag one (from here or the to-do panel) to a time or a day.
@@ -11,6 +12,9 @@ use agentum_ui::prelude::*;
 use wasm_bindgen::JsCast;
 
 const HOUR: f64 = 48.0;
+/// The narrowest a lane gets: a day with overlapping events grows (and the week scrolls sideways)
+/// rather than cutting every title down to a letter.
+const LANE_W: usize = 84;
 fn px(m: i32) -> f64 {
     m as f64 * HOUR / 60.0
 }
@@ -18,17 +22,58 @@ fn snap(m: f64) -> i32 {
     ((m / 15.0).round() * 15.0) as i32
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Grip {
+    Move,
+    Top,
+    Bottom,
+}
 #[derive(Clone, Debug, PartialEq)]
 struct Drag {
     id: String,
     read_only: bool,
-    resize: bool,
+    grip: Grip,
     x0: i32,
     y0: i32,
-    col_w: f64,
+    /// The scroller's scrollTop at the press: auto-scroll moves the grid under a still pointer.
+    top0: i32,
+    /// The column it started in, and the pointer now.
+    col0: usize,
+    x: i32,
+    y: i32,
     d_min: i32,
     d_day: i32,
+    /// From the start column to the one under the pointer (columns differ in width); over
+    /// another day the block takes that column's full width (`w`), not its lane.
+    dx: f64,
+    w: Option<f64>,
+    /// The block's left inside its column at the press.
+    off: f64,
     moved: bool,
+}
+
+/// Where a drag is now: minutes from the pointer (plus what the grid scrolled), the day from the
+/// column under it.
+fn follow(d: &mut Drag, el: &web_sys::Element, week: bool) {
+    let dy = (d.y - d.y0 + el.scroll_top() - d.top0) as f64;
+    d.moved = d.moved || (d.x - d.x0).abs() > 4 || (d.y - d.y0).abs() > 4;
+    d.d_min = snap(dy / HOUR * 60.0);
+    if d.grip != Grip::Move || !week {
+        return;
+    }
+    let Ok(cols) = el.query_selector_all(".tg-col") else { return };
+    let rects: Vec<(f64, f64)> = (0..cols.length())
+        .filter_map(|i| cols.item(i)?.dyn_into::<web_sys::Element>().ok())
+        .map(|c| {
+            let r = c.get_bounding_client_rect();
+            (r.left(), r.right())
+        })
+        .collect();
+    let Some(&(l0, _)) = rects.get(d.col0) else { return };
+    let x = d.x as f64;
+    let i = rects.iter().position(|(_, r)| x < *r).unwrap_or(rects.len() - 1);
+    d.d_day = i as i32 - d.col0 as i32;
+    (d.dx, d.w) = if d.d_day == 0 { (0.0, None) } else { (rects[i].0 - l0 - d.off + 1.0, Some(rects[i].1 - rects[i].0 - 3.0)) };
 }
 #[derive(Clone, Debug, PartialEq)]
 struct Mk {
@@ -70,7 +115,6 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
     }
     let today = today_str();
     let week = days.len() > 1;
-    let n = days.len();
 
     // Open at the hour that matters: just before now on this week, else 07:00; narrow panes
     // scroll sideways to today.
@@ -128,17 +172,57 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
         cx.drop_todo(&id, day, if timed { Some(drop_min(e)) } else { None });
     };
 
-    let ev_down = move |e: &web_sys::PointerEvent, o: &Occ, resize: bool| {
+    let day_list = StoredValue::new(days.clone());
+    let scroller = StoredValue::new(None::<IntervalHandle>);
+    let stop_scroll = move || {
+        if let Some(h) = scroller.get_value() {
+            h.clear();
+            scroller.set_value(None);
+        }
+    };
+    // Near the grid's edges a drag scrolls it, the pointer still or not.
+    let edge_scroll = move || {
+        let (Some(mut d), Some(el)) = (drag.get_untracked(), boxr.get_untracked()) else { return };
+        if !d.moved {
+            return;
+        }
+        let r = el.get_bounding_client_rect();
+        let head = el.query_selector(".tg-top").ok().flatten().map(|h| h.get_bounding_client_rect().bottom()).unwrap_or(r.top());
+        let (x, y) = (d.x as f64, d.y as f64);
+        let dy = if y < head + 28.0 { -12 } else if y > r.bottom() - 28.0 { 12 } else { 0 };
+        let dx = if !week || d.grip != Grip::Move { 0 } else if x < r.left() + 80.0 { -14 } else if x > r.right() - 28.0 { 14 } else { 0 };
+        if dy == 0 && dx == 0 {
+            return;
+        }
+        el.set_scroll_top(el.scroll_top() + dy);
+        el.set_scroll_left(el.scroll_left() + dx);
+        follow(&mut d, &el, week);
+        if drag.get_untracked().as_ref() != Some(&d) {
+            drag.set(Some(d));
+        }
+    };
+    on_cleanup(move || stop_scroll());
+
+    let ev_down = move |e: &web_sys::PointerEvent, o: &Occ, grip: Grip| {
         if e.button() != 0 {
             return;
         }
         e.stop_propagation();
-        let mut d = Drag { id: o.id.clone(), read_only: o.read_only, resize, x0: e.client_x(), y0: e.client_y(), col_w: 1.0, d_min: 0, d_day: 0, moved: false };
+        let top0 = boxr.get_untracked().map(|b| b.scroll_top()).unwrap_or(0);
+        let mut d = Drag { id: o.id.clone(), read_only: o.read_only, grip, x0: e.client_x(), y0: e.client_y(), top0, col0: 0, x: e.client_x(), y: e.client_y(), d_min: 0, d_day: 0, dx: 0.0, w: None, off: 0.0, moved: false };
         if e.pointer_type() == "mouse" && !o.read_only {
             let el = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok());
             if let Some(el) = el {
-                d.col_w = el.closest(".tg-col").ok().flatten().map(|c| c.get_bounding_client_rect().width()).unwrap_or(1.0);
+                let col = el.closest(".tg-col").ok().flatten();
+                let day = col.as_ref().and_then(|c| c.get_attribute("data-date")).unwrap_or_default();
+                d.col0 = day_list.with_value(|l| l.iter().position(|x| *x == day)).unwrap_or(0);
+                let block = el.closest(".tg-ev").ok().flatten();
+                d.off = block.zip(col).map(|(b, c)| b.get_bounding_client_rect().left() - c.get_bounding_client_rect().left()).unwrap_or(0.0);
                 let _ = el.set_pointer_capture(e.pointer_id());
+            }
+            stop_scroll();
+            if let Ok(h) = set_interval_with_handle(edge_scroll, std::time::Duration::from_millis(30)) {
+                scroller.set_value(Some(h));
             }
         }
         drag.set(Some(d));
@@ -148,18 +232,19 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
         if d.read_only || e.pointer_type() != "mouse" {
             return;
         }
-        let (dx, dy) = (e.client_x() - d.x0, e.client_y() - d.y0);
-        let moved = d.moved || dx.abs() > 4 || dy.abs() > 4;
-        let d_min = snap(dy as f64 / HOUR * 60.0);
-        let d_day = if !d.resize && week { (dx as f64 / d.col_w).round() as i32 } else { 0 };
-        if moved != d.moved || d_min != d.d_min || d_day != d.d_day {
-            d.moved = moved;
-            d.d_min = d_min;
-            d.d_day = d_day;
+        let Some(el) = boxr.get_untracked() else { return };
+        d.x = e.client_x();
+        d.y = e.client_y();
+        let before = d.clone();
+        follow(&mut d, &el, week);
+        if (d.moved, d.d_min, d.d_day) != (before.moved, before.d_min, before.d_day) || d.dx != before.dx || d.w != before.w {
             drag.set(Some(d));
+        } else {
+            drag.update_untracked(|x| *x = Some(d));
         }
     };
     let ev_up = move |o: &Occ| {
+        stop_scroll();
         let d = drag.get_untracked();
         drag.set(None);
         let Some(d) = d.filter(|d| d.id == o.id) else { return };
@@ -170,13 +255,18 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
         if d.d_min == 0 && d.d_day == 0 {
             return;
         }
-        if !d.resize {
-            cx.move_to(o.clone(), shift(&o.start, d.d_day, d.d_min), shift(&o.end, d.d_day, d.d_min));
-        } else {
-            let end = shift(&o.end, 0, d.d_min);
-            let min_end = shift(&o.start, 0, 15);
-            cx.move_to(o.clone(), o.start.clone(), if end > min_end { end } else { min_end });
-        }
+        let (start, end) = match d.grip {
+            Grip::Move => (shift(&o.start, d.d_day, d.d_min), shift(&o.end, d.d_day, d.d_min)),
+            Grip::Bottom => {
+                let (end, min_end) = (shift(&o.end, 0, d.d_min), shift(&o.start, 0, 15));
+                (o.start.clone(), if end > min_end { end } else { min_end })
+            }
+            Grip::Top => {
+                let (start, max_start) = (shift(&o.start, 0, d.d_min), shift(&o.end, 0, -15));
+                (if start < max_start { start } else { max_start }, o.end.clone())
+            }
+        };
+        cx.drag_to(o.clone(), start, end);
     };
 
     // Empty time: a click makes a 1-hour event, a drag picks the length.
@@ -255,7 +345,16 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
             let id = id.clone();
             move |_| drag.with(|d| d.as_ref().filter(|d| d.id == id && d.moved).cloned())
         });
-        let h = Memo::new(move |_| (px(e - s) + mine.get().filter(|d| d.resize).map(|d| px(d.d_min)).unwrap_or(0.0)).max(18.0));
+        // Where the drag has it now: (start, end) in minutes of the day it started on.
+        let at = Memo::new(move |_| match mine.get() {
+            Some(d) => match d.grip {
+                Grip::Move => (s + d.d_min, e + d.d_min),
+                Grip::Top => ((s + d.d_min).min(e - 15), e),
+                Grip::Bottom => (s, (e + d.d_min).max(s + 15)),
+            },
+            None => (s, e),
+        });
+        let h = Memo::new(move |_| at.with(|(a, b)| px(b - a)).max(18.0));
         let done = Memo::new(move |_| cx.is_done(&o4));
         let sel_id = id.clone();
         let tip = format!("{}–{} {}{}\n{}", hm(s), hm(e), o.title, if o.location.is_empty() { String::new() } else { format!(" · {}", o.location) }, o.calendar);
@@ -264,26 +363,34 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
         view! {
             <div class=move || format!("tg-ev{}{}{}{}", if cx.sel_id.get().as_deref() == Some(sel_id.as_str()) { " sel" } else { "" }, if done.get() { " done" } else { "" }, if mine.with(|m| m.is_some()) { " dragging" } else { "" }, if h.get() < 34.0 { " short" } else { "" })
                 style=move || {
-                    let dr = mine.get();
-                    let tr = dr.filter(|d| !d.resize).map(|d| format!(";transform:translate({}px, {}px)", d.d_day as f64 * d.col_w, px(d.d_min))).unwrap_or_default();
-                    format!("{pos};height:{}px;--kc:{kc}{tr}", h.get())
+                    let (dx, w) = mine.get().map(|d| (d.dx, d.w)).unwrap_or((0.0, None));
+                    let dy = px(at.get().0 - s);
+                    let tr = if dx != 0.0 || dy != 0.0 { format!(";transform:translate({dx}px, {dy}px)") } else { String::new() };
+                    let w = w.map(|w| format!(";width:{w}px")).unwrap_or_default();
+                    format!("{pos};height:{}px;--kc:{kc}{tr}{w}", h.get())
                 }
                 title=tip
-                on:pointerdown=move |ev| ev_down(&ev, &o1, false) on:pointermove=move |ev| ev_move(&ev) on:pointerup=move |_| ev_up(&o2) on:pointercancel=move |_| drag.set(None)
+                on:pointerdown=move |ev| ev_down(&ev, &o1, Grip::Move) on:pointermove=move |ev| ev_move(&ev) on:pointerup=move |_| ev_up(&o2) on:pointercancel=move |_| drag.set(None)
                 on:dblclick=move |_| cx.open(&o3) on:contextmenu=move |ev| { ev.prevent_default(); cx.on_menu(ev.client_x(), ev.client_y(), &o5) }>
-                <div class="tg-evt"><i class="cal-dot" style=format!("background:{}", safe_color(&o.color))/>{move || done.get().then_some("✓ ")}{o.title.clone()}</div>
+                <div class="tg-evt"><i class="cal-dot" style=format!("background:{}", safe_color(&o.color))/>{move || done.get().then_some("✓ ")}
+                    // A short block has no time line: while dragged, it leads with where it would land.
+                    {move || (h.get() < 34.0 && mine.with(|m| m.is_some())).then(|| view! { <b>{hm(at.get().0.rem_euclid(1440))}" "</b> })}
+                    {o.title.clone()}</div>
                 {
                     let loc = loc.clone();
                     move || (h.get() >= 34.0).then(|| {
-                        let dr = mine.get();
-                        let t = match dr {
-                            Some(d) => format!("{}–{}", hm(s + if d.resize { 0 } else { d.d_min }), hm(e + d.d_min)),
-                            None => format!("{}–{}", hm(s), hm(e)),
-                        };
+                        let (a, b) = at.get();
+                        let t = format!("{}–{}", hm(a.rem_euclid(1440)), hm(if b == 1440 { 1440 } else { b.rem_euclid(1440) }));
                         view! { <div class="tg-evs">{t}{if loc.is_empty() { String::new() } else { format!(" · {loc}") }}</div> }
                     })
                 }
-                {(!o.read_only).then(|| view! { <span class="tg-rs" on:pointerdown=move |ev| ev_down(&ev, &o6, true)/> })}
+                {(!o.read_only).then(|| {
+                    let o7 = o6.clone();
+                    view! {
+                        {(px(e - s) >= 34.0).then(|| view! { <span class="tg-rs top" on:pointerdown=move |ev| ev_down(&ev, &o7, Grip::Top)/> })}
+                        <span class="tg-rs" on:pointerdown=move |ev| ev_down(&ev, &o6, Grip::Bottom)/>
+                    }
+                })}
             </div>
         }
     };
@@ -337,11 +444,24 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
             .collect_view()
     };
 
+    // Each day's timed items, laid out once; their lane count sets how wide the column must be.
+    let cols: Vec<_> = days.iter().map(|d| {
+        let d = d.clone();
+        Memo::new(move |_| timed(&d))
+    }).collect();
+    let cols2 = cols.clone();
+    let tracks = move || {
+        let base = if week { 100 } else { 0 };
+        let mins: Vec<usize> = cols2.iter().map(|c| c.with(|v| v.iter().map(|x| x.3).max().unwrap_or(1)) * LANE_W).map(|w| if w > LANE_W { w.max(base) } else { base }).collect();
+        let tpl: Vec<String> = mins.iter().map(|w| format!("minmax({w}px, 1fr)")).collect();
+        format!("--cols:52px {};--minw:{}px", tpl.join(" "), 52 + mins.iter().sum::<usize>())
+    };
+
     let today2 = today.clone();
     let heads = days.clone();
     let ads = days.clone();
     view! {
-        <div class=if week { "tg week" } else { "tg one" } node_ref=boxr style=format!("--n:{n}")>
+        <div class=if week { "tg week" } else { "tg one" } node_ref=boxr style=tracks>
             <div class="tg-top">
                 <div class="tg-gut"/>
                 {heads.into_iter().map(|d| {
@@ -369,10 +489,9 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
             </div>
             <div class="tg-grid" style=format!("height:{}px", px(1440))>
                 <div class="tg-gut tg-hours">{(1..24).map(|i| view! { <span style=format!("top:{}px", px(i * 60))>{hm(i * 60)}</span> }).collect_view()}</div>
-                {days.into_iter().map(|d| {
+                {days.into_iter().zip(cols).map(|(d, items)| {
                     let is_today = d == today;
-                    let (d1, d2, d3, d4, d5, d6) = (d.clone(), d.clone(), d.clone(), d.clone(), d.clone(), d.clone());
-                    let items = Memo::new(move |_| timed(&d1));
+                    let (d2, d3, d4, d5, d6) = (d.clone(), d.clone(), d.clone(), d.clone(), d.clone());
                     view! {
                         <div class=if is_today { "tg-col today" } else { "tg-col" } data-date=d.clone()
                             on:pointerdown=move |e| col_down(e, d2.clone()) on:pointermove=col_move on:pointerup=col_up on:pointercancel=move |_| mk.set(None)
@@ -385,13 +504,13 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
                             }
                             on:dragleave=move |e| { if left_for_good(&e) { ghost.set(None) } }
                             on:drop=move |e| td_drop(&e, &d4, true)>
-                            <For each=move || items.get() key=|(s, e, lane, lanes, it)| match it {
-                                Item::Ev(o) => format!("e|{}|{s}|{e}|{lane}|{lanes}", okey(o)),
-                                Item::Td(t) => format!("t|{}|{s}|{e}|{lane}|{lanes}", tkey(t)),
+                            <For each=move || items.get() key=|(s, e, lane, lanes, span, it)| match it {
+                                Item::Ev(o) => format!("e|{}|{s}|{e}|{lane}|{lanes}|{span}", okey(o)),
+                                Item::Td(t) => format!("t|{}|{s}|{e}|{lane}|{lanes}|{span}", tkey(t)),
                             } let:item>
                                 {
-                                    let (s, e, lane, lanes, it) = item;
-                                    let pos = format!("top:{}px;left:calc({}% + 1px);width:calc({}% - 3px)", px(s), lane as f64 / lanes as f64 * 100.0, 100.0 / lanes as f64);
+                                    let (s, e, lane, lanes, span, it) = item;
+                                    let pos = format!("top:{}px;left:calc({}% + 1px);width:calc({}% - 3px)", px(s), lane as f64 / lanes as f64 * 100.0, span as f64 * 100.0 / lanes as f64);
                                     match it {
                                         Item::Ev(o) => event_block(o, s, e, pos).into_any(),
                                         Item::Td(t) => todo_block(t, s, e, pos).into_any(),
