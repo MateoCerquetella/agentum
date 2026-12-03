@@ -28,6 +28,15 @@ thread_local! {
 pub fn on_locked<F: std::future::Future<Output = bool> + 'static>(f: impl Fn(Value) -> F + 'static) {
     ON_LOCKED.with(|c| *c.borrow_mut() = Some(std::rc::Rc::new(move |v| Box::pin(f(v)))));
 }
+/// Ask for Touch ID for a request made outside [`api`] (a stream) that the hub answered with
+/// `locked`: true once unlocked, so it can be sent again.
+pub async fn ask_unlock(why: Value) -> bool {
+    let unlock = ON_LOCKED.with(|c| c.borrow().clone());
+    match unlock {
+        Some(f) => f(why).await,
+        None => false,
+    }
+}
 /// What to do when the hub says we're signed out (the app shows the login screen).
 pub fn on_logout(f: impl Fn() + 'static) {
     ON_LOGOUT.with(|c| *c.borrow_mut() = Some(Box::new(f)));

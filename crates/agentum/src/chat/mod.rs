@@ -212,17 +212,32 @@ struct ChatReq {
 }
 
 type Tx = mpsc::Sender<Value>;
-struct TurnOptions { think: bool, access: Access, sources: Vec<ChatSource> }
+struct TurnOptions { think: bool, access: Access, sources: Vec<ChatSource>, locked: Vec<String> }
+
+/// The page a tool or a retrieved source reads from (as Settings → Security names them).
+fn page_of(tool_or_kind: &str) -> Option<&'static str> {
+    match tool_or_kind {
+        "note" => Some("notes"),
+        "mail" => Some("mail"),
+        "calendar" => Some("calendar"),
+        "whatsapp" => Some("whatsapp"),
+        t => agentum_plugin::tool_app(t),
+    }
+}
+fn is_locked(locked: &[String], tool_or_kind: &str) -> bool { page_of(tool_or_kind).is_some_and(|p| locked.iter().any(|l| l == p)) }
+const LOCKED_TOOL: &str = "That page is locked with Touch ID right now. Tell the user to open it in Agentum (it asks for Touch ID) and then ask again.";
 
 fn sse_of(rx: mpsc::Receiver<Value>) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     Sse::new(tokio_stream::wrappers::ReceiverStream::new(rx).map(|v| Ok(Event::default().data(v.to_string())))).keep_alive(KeepAlive::default())
 }
 
-async fn chat(State(app): State<App>, Json(req): Json<ChatReq>) -> R<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+async fn chat(State(app): State<App>, headers: axum::http::HeaderMap, Json(req): Json<ChatReq>) -> R<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     let msg = req.message.trim().to_string();
     if msg.is_empty() || msg.len() > 20_000 { return Err(bad("empty or too long")); }
     let access = if req.incognito { Access::Private } else if req.rag == Some(false) { Access::Workspace } else { Access::Web };
     if access == Access::Private && !req.files.is_empty() { return Err(bad("Files can't be attached in Nobody chat.")); }
+    // Pages kept behind Touch ID that this session hasn't unlocked: the Secretary can't read them either.
+    let locked = crate::passkey::locked_pages(&app, &headers).await;
     let (tx, rx) = mpsc::channel(128);
     tokio::spawn(async move {
         let attached = files::load(&app, &req.files).await;
@@ -255,18 +270,24 @@ async fn chat(State(app): State<App>, Json(req): Json<ChatReq>) -> R<Sse<impl St
             _ = stopped(&session, &tx) => return,
             result = async {
                 tokio::join!(async {
-                    match req.context.as_deref().filter(|_| access != Access::Private) {
+                    match req.context.as_deref().filter(|c| access != Access::Private && !is_locked(&locked, c.split(':').next().unwrap_or(""))) {
                         Some(ctx) => context_text(&app, ctx).await,
                         None => None,
                     }
                 }, async {
                     if access != Access::Web { return vec![]; }
                     let _ = tx.send(json!({"type": "status", "label": "Searching your workspace…"})).await;
-                    workspace::chat_sources(&app, &msg).await
+                    let mut found = workspace::chat_sources(&app, &msg).await;
+                    found.retain(|src| !is_locked(&locked, &src.kind));
+                    found
                 })
             } => result,
         };
         if let Some(text) = context { msgs.push(json!({"role": "system", "content": text})); }
+        if !locked.is_empty() && access != Access::Private {
+            let names: Vec<String> = locked.iter().map(|p| { let mut c = p.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default() }).collect();
+            msgs.push(json!({"role": "system", "content": format!("Locked with Touch ID right now: {}. You can't see or use them. If the user asks about them, say they're locked and that opening the page in Agentum (Touch ID) unlocks them for you too.", names.join(", "))}));
+        }
         if !sources.is_empty() {
             let evidence: Vec<_> = sources.iter().enumerate().map(|(i, source)| json!({
                 "source": i + 1, "kind": source.kind, "title": source.title, "text": source.text,
@@ -284,7 +305,7 @@ async fn chat(State(app): State<App>, Json(req): Json<ChatReq>) -> R<Sse<impl St
         // Asked to do something (send, add, dismiss…): the model thinks first. Without it a small model
         // tends to draw the result as ui instead of calling the tool; with it, it calls the tool.
         let think = req.think || (access != Access::Private && asks_to_act(&msg_for_intent));
-        run_turn(&app, session, msgs, None, TurnOptions { think, access, sources }, tx).await;
+        run_turn(&app, session, msgs, None, TurnOptions { think, access, sources, locked }, tx).await;
     });
     Ok(sse_of(rx))
 }
@@ -302,7 +323,9 @@ async fn save(app: &App, sid: &str, role: &str, content: &str, meta: Value) -> O
 /// Model ↔ tools loop. Streams deltas; stops at the first write that needs
 /// approval (the rest of that round's calls wait with it).
 async fn run_turn(app: &App, session: Option<String>, mut msgs: Vec<Value>, mut pending_calls: Option<Vec<Value>>, options: TurnOptions, tx: Tx) {
-    let defs = tools::defs(options.access, tools::finance_configured(), &crate::plugins::apps_off(app).await);
+    let off = crate::plugins::apps_off(app).await;
+    let off: Vec<&str> = off.iter().copied().chain(options.locked.iter().map(String::as_str)).collect();
+    let defs = tools::defs(options.access, tools::finance_configured(), &off);
     let mut events = vec![];
     let mut text = String::new();
     let mut failed: Option<String> = None;
@@ -389,6 +412,14 @@ async fn run_turn(app: &App, session: Option<String>, mut msgs: Vec<Value>, mut 
             let c = &calls[i];
             let name = c["function"]["name"].as_str().unwrap_or("").to_string();
             let args = match &c["function"]["arguments"] { Value::String(s) => serde_json::from_str(s).unwrap_or(json!({})), v => v.clone() };
+            // Left out of the tools while locked; a model that calls one anyway hears why.
+            if is_locked(&options.locked, &name) {
+                let _ = tx.send(json!({"type": "tool", "name": name, "args": args, "status": "failed", "result": LOCKED_TOOL})).await;
+                events.push(json!({"name": name, "args": args, "status": "failed", "result": LOCKED_TOOL}));
+                msgs.push(json!({"role": "tool", "content": LOCKED_TOOL, "tool_name": name}));
+                i += 1;
+                continue;
+            }
             if tools::needs_approval(&name) {
                 let args = tools::preview(app, &name, &args).await;
                 // Nothing to approve when it can't be done as asked (an unknown or ambiguous person):
@@ -486,20 +517,28 @@ fn looping(t: &str) -> Option<String> {
 #[derive(Deserialize)]
 struct ApproveReq { approval_id: String, approve: bool }
 
-async fn approve(State(app): State<App>, Json(req): Json<ApproveReq>) -> R<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
+async fn approve(State(app): State<App>, headers: axum::http::HeaderMap, Json(req): Json<ApproveReq>) -> R<axum::response::Response> {
+    use axum::response::IntoResponse;
+    // Settings → Security can keep the Secretary's actions behind Touch ID (a "no" never asks).
+    if req.approve && crate::passkey::action_on(&app, "secretary").await && crate::passkey::needs_unlock(&app, &headers).await {
+        return Ok(crate::passkey::locked_response(json!({"minutes": crate::passkey::protect(&app).await["minutes"]})));
+    }
     let p = {
         let mut g = PENDING.lock().unwrap();
         let m = g.get_or_insert_with(HashMap::new);
         m.retain(|_, p| now_ts() - p.at < 3600 * 6);
         m.remove(&req.approval_id)
     }.ok_or_else(|| bad("This approval expired. Ask again."))?;
+    let locked = crate::passkey::locked_pages(&app, &headers).await;
     let (tx, rx) = mpsc::channel(128);
     tokio::spawn(async move {
         let Pending { session, mut msgs, calls, mut events, message_id, think, access, .. } = p;
         let c = &calls[0];
         let name = c["function"]["name"].as_str().unwrap_or("").to_string();
         let args = c["function"]["arguments"].clone();
-        let (status, result) = if req.approve {
+        let (status, result) = if req.approve && is_locked(&locked, &name) {
+            ("failed", LOCKED_TOOL.to_string())
+        } else if req.approve {
             let _ = tx.send(json!({"type": "tool", "name": name, "args": args, "status": "running", "approval": req.approval_id})).await;
             match tools::run(&app, &name, &args).await { Ok(r) => ("completed", r), Err(e) => ("failed", e) }
         } else { ("declined", "The user declined this action. Don't retry it unless asked.".to_string()) };
@@ -512,14 +551,15 @@ async fn approve(State(app): State<App>, Json(req): Json<ApproveReq>) -> R<Sse<i
         }
         msgs.push(json!({"role": "tool", "content": result, "tool_name": name}));
         let rest = calls[1..].to_vec();
-        run_turn(&app, session, msgs, if rest.is_empty() { None } else { Some(rest) }, TurnOptions { think, access, sources: vec![] }, tx).await;
+        run_turn(&app, session, msgs, if rest.is_empty() { None } else { Some(rest) }, TurnOptions { think, access, sources: vec![], locked }, tx).await;
     });
-    Ok(sse_of(rx))
+    Ok(sse_of(rx).into_response())
 }
 
 #[derive(Deserialize)] struct SQ { q: String }
 /// ⌘K search: chats, mail, events, notes.
-async fn search(State(app): State<App>, Query(q): Query<SQ>) -> R<Json<Value>> {
+async fn search(State(app): State<App>, headers: axum::http::HeaderMap, Query(q): Query<SQ>) -> R<Json<Value>> {
+    let locked = crate::passkey::locked_pages(&app, &headers).await;
     let term = q.q.trim().to_string();
     if term.len() < 2 { return Ok(Json(json!({"chats": [], "mail": [], "events": [], "notes": []}))); }
     let like = format!("%{}%", term.replace('%', "").replace('_', ""));
@@ -540,7 +580,9 @@ async fn search(State(app): State<App>, Query(q): Query<SQ>) -> R<Json<Value>> {
         .into_iter().map(|h| json!({"id": h.id, "title": h.title, "note_type": "note", "file": true})).collect();
     notes.extend(crate::notes::all(&app, false).await.unwrap_or_default().into_iter()
         .filter(|n| s(n, "title").to_lowercase().contains(&lt) || s(n, "content").to_lowercase().contains(&lt)).take(6 - notes.len().min(5)));
-    Ok(Json(json!({"chats": chats, "mail": mail, "events": events, "notes": notes})))
+    // What's locked with Touch ID (and not unlocked) isn't found either.
+    let keep = |page: &str, v: Value| if locked.iter().any(|l| l == page) { json!([]) } else { v };
+    Ok(Json(json!({"chats": keep("chat", json!(chats)), "mail": keep("mail", json!(mail)), "events": keep("calendar", json!(events)), "notes": keep("notes", json!(notes))})))
 }
 
 #[cfg(test)]
@@ -588,5 +630,21 @@ mod prune_tests {
         let left: Vec<String> = c.prepare("SELECT id FROM chat_sessions ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect();
         assert_eq!(left, ["new", "none", "pin"]);
         assert_eq!(c.query_row("SELECT count(*) FROM chat_messages", [], |r| r.get::<_, i64>(0)).unwrap(), 2);
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::is_locked;
+
+    #[test]
+    fn locked_pages_hide_tools_and_sources() {
+        let l = vec!["finance".to_string(), "notes".to_string()];
+        assert!(is_locked(&l, "finance"));
+        assert!(is_locked(&l, "note_read"));
+        assert!(is_locked(&l, "note")); // a retrieved note
+        assert!(!is_locked(&l, "mail_search"));
+        assert!(!is_locked(&l, "todo_add"));
+        assert!(!is_locked(&[], "finance"));
     }
 }
