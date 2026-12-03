@@ -546,7 +546,8 @@ pub async fn waiting_text(app: &App) -> anyhow::Result<String> {
     if w.is_empty() {
         return Ok("Nobody is waiting on a WhatsApp reply.".into());
     }
-    Ok(w.iter().map(|x| format!("- {} ({} days): \"{}\"", s(x, "name"), x["days"], s(x, "text"))).collect::<Vec<_>>().join("\n"))
+    let lines = w.iter().map(|x| format!("- {} ({} days): \"{}\"", s(x, "name"), x["days"], s(x, "text"))).collect::<Vec<_>>().join("\n");
+    Ok(format!("These people wrote to the user last and are waiting for the USER to answer them (the user owes the reply), with their last message:\n{lines}"))
 }
 
 /// whatsapp_search: messages (text or voice-note transcript) with every word, newest first.
@@ -956,8 +957,9 @@ pub async fn transcribe_pending(app: &App) {
 }
 
 /// Voice notes that never came with their audio (yours, and theirs from before the link caught up):
-/// a few each round, newest first, fetched from WhatsApp and written out, then read for the review
-/// like any new message. One that can't be fetched or written out is tried 3 times at most.
+/// up to 20 each round, newest first, fetched from WhatsApp and written out, then read for the
+/// review like any new message. One agentum-wa never kept the keys for (before its Dec 2 update)
+/// can't be fetched at all and is put away at once; another failure is tried 3 times at most.
 async fn backfill_voice(app: &App) {
     if config(app).await["voice"] == false {
         return;
@@ -968,7 +970,7 @@ async fn backfill_voice(app: &App) {
         .call(move |c| {
             let mut st = c.prepare(
                 "SELECT m.chat, m.id FROM wa_messages m WHERE m.kind='audio' AND coalesce(m.transcript,'')='' AND m.stt_tries<3 AND m.ts>=?1
-                   AND coalesce(m.status,'')<>'failed' AND NOT EXISTS (SELECT 1 FROM wa_audio a WHERE a.chat=m.chat AND a.id=m.id) ORDER BY m.ts DESC LIMIT 5",
+                   AND coalesce(m.status,'')<>'failed' AND NOT EXISTS (SELECT 1 FROM wa_audio a WHERE a.chat=m.chat AND a.id=m.id) ORDER BY m.ts DESC LIMIT 20",
             )?;
             let v = st.query_map([since], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(Result::ok).collect();
             Ok(v)
@@ -983,6 +985,10 @@ async fn backfill_voice(app: &App) {
             Ok(_) => continue,
             Err(e) => {
                 tracing::debug!("voice note {id}: {e}");
+                if e.contains("not kept") {
+                    let (c2, i2) = (chat.clone(), id.clone());
+                    let _ = app.db.call(move |c| c.execute("UPDATE wa_messages SET stt_tries=3 WHERE chat=?1 AND id=?2", params![c2, i2])).await;
+                }
                 continue;
             }
         };

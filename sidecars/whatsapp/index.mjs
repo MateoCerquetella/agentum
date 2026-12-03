@@ -308,10 +308,13 @@ async function connect() {
 			state = 'open';
 			retry = 0;
 			// Half-alive (WhatsApp's init queries timed out, Bandely saw it): open but nothing arrives.
-			// Two minutes without a single event: rebuild the link, at most 3 times an hour.
+			// Two minutes without a single event: ask WhatsApp something small. A link that answers is
+			// only quiet (a night with no messages); one that doesn't is rebuilt, at most 3 times an hour.
 			sawEvent = false;
-			setTimeout(() => {
+			setTimeout(async () => {
 				if (!live() || sawEvent) return;
+				if (await answers(s)) return;
+				if (!live()) return;
 				silentRestarts = silentRestarts.filter((t) => Date.now() - t < 3_600_000);
 				if (silentRestarts.length >= 3) return console.error('agentum-wa: still silent after 3 rebuilds this hour; leaving it');
 				silentRestarts.push(Date.now());
@@ -482,6 +485,18 @@ function workarounds(s, live) {
 	s.ev.on('connection.update', (u) => {
 		if (u.connection === 'close') stop();
 	});
+}
+
+/** Whether WhatsApp answers a small query on this link within 20 s (your own number's lookup). */
+async function answers(s) {
+	const phone = (s.user?.id ?? me?.id ?? '').split(':')[0].split('@')[0];
+	if (!phone) return false;
+	try {
+		await Promise.race([s.onWhatsApp(phone), new Promise((_, no) => setTimeout(() => no(new Error('no answer in 20 s')), 20_000))]);
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 // The watchdog: a link can look open while WhatsApp stopped sending to it (Bandely saw this, and so
