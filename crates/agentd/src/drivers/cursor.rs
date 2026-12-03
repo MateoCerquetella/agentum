@@ -203,7 +203,7 @@ impl Translator {
             _ => tool_kind(&name),
         };
         let title = self.title_of(tc, &name, &input);
-        out.push(Act::Ev(EventKind::Tool { item: id.to_string(), name, kind, title, input }));
+        out.push(Act::Ev(EventKind::Tool { item: id.to_string(), name, kind, title, input, job: None }));
     }
 
     fn title_of(&self, tc: &Value, name: &str, input: &Value) -> String {
@@ -291,7 +291,7 @@ impl Translator {
         self.flush(out);
         self.tools.insert(id.clone(), ToolSeen::default());
         let what = Some(s(p, "description")).filter(|d| !d.is_empty()).unwrap_or_else(|| s(p, "prompt"));
-        out.push(Act::Ev(EventKind::Tool { item: id, name: "task".into(), kind: ToolKind::Task, title: crate::util::truncate(what.lines().next().unwrap_or("Subagent"), 200), input: p.clone() }));
+        out.push(Act::Ev(EventKind::Tool { item: id, name: "task".into(), kind: ToolKind::Task, title: crate::util::truncate(what.lines().next().unwrap_or("Subagent"), 200), input: p.clone(), job: None }));
     }
 
     pub fn server_request(&mut self, rpc_id: Value, method: &str, p: &Value) -> Vec<Act> {

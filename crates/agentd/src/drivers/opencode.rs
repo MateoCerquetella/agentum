@@ -113,7 +113,7 @@ impl Translator {
                     out.push(EventKind::Plan { entries: todos(&input) });
                 }
                 let title = tool_title(&name, &input, &self.cwd);
-                out.push(EventKind::Tool { item: id, kind: tool_kind(&name), name, title, input });
+                out.push(EventKind::Tool { item: id, kind: tool_kind(&name), name, title, input, job: None });
             }
             "session.tool.success" | "session.tool.failed" => {
                 let id = s(d, "id");
@@ -289,6 +289,8 @@ pub fn job_of(info: &Value) -> Job {
         title: crate::util::truncate(&title, 200),
         agent: Some(s(info, "agent")).filter(|a| !a.is_empty()),
         state: s(info, "status"),
+        now: None,
+        call: None,
     }
 }
 

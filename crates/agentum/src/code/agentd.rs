@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn running_jobs_keep_a_thread_working() {
-        let job = Job { id: "j1".into(), kind: "subagent".into(), title: "Explore the repo".into(), agent: Some("explore".into()), state: "running".into() };
+        let job = Job { id: "j1".into(), kind: "subagent".into(), title: "Explore the repo".into(), agent: Some("explore".into()), state: "running".into(), now: None, call: None };
         let mut t = thread(ThreadState::Idle);
         assert!(adopt_reported(&mut t, Some((ThreadState::Idle, vec![job.clone()]))));
         assert_eq!((t.jobs.clone(), t.attention), (vec![job], Attention::Working));
