@@ -663,7 +663,7 @@ fn CalendarPage(pane: Pane) -> impl IntoView {
                 </button>
                 <button class="btn primary" on:click=new_btn><Icon name="plus" size=14/>" New"</button>
                 <form class="cal-quick" on:submit=move |e| { e.prevent_default(); quick_add() }>
-                    <input placeholder=move || if parsing.get() { "Reading it…" } else { "Quick add: lunch with Ana tomorrow 1pm" } prop:value=move || quick.get()
+                    <input placeholder=move || if parsing.get() { "Reading it…" } else if narrow { "Add: lunch Friday 1pm" } else { "Quick add: lunch with Ana tomorrow 1pm" } prop:value=move || quick.get()
                         disabled=move || parsing.get() on:input=move |e| quick.set(event_target_value(&e)) aria-label="Quick add"/>
                 </form>
             </div>

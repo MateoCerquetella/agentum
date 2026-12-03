@@ -16,11 +16,20 @@ fn rank(t: &ThreadSummary) -> u8 {
     }
 }
 
-/// The current thread plus every visible thread that is active or unread, newest attention first.
+/// Idle threads from the last week are still in the strip: the agent is done and it's your turn.
+const IDLE_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// The current thread plus every visible thread that is active, unread, or idle and waiting on
+/// you (top-level, from the last week), most urgent first.
 fn nav_threads(all: &[ThreadSummary], current: &str, now: i64) -> Vec<ThreadSummary> {
     let mut list: Vec<ThreadSummary> = all
         .iter()
-        .filter(|t| !t.archived && (t.id == current || (t.attention != Attention::Settled && !snoozed(t, now))))
+        .filter(|t| {
+            !t.archived
+                && (t.id == current
+                    || (!snoozed(t, now)
+                        && (t.attention != Attention::Settled || (t.parent.is_none() && now - t.updated_at <= IDLE_WINDOW_MS))))
+        })
         .cloned()
         .collect();
     list.sort_by(|a, b| {
@@ -56,7 +65,7 @@ fn status(t: &ThreadSummary) -> &'static str {
         Attention::NeedsYou => "Needs you",
         Attention::Ready => "Unread",
         Attention::Working => "Working",
-        Attention::Settled => "Idle",
+        Attention::Settled => "Your turn",
     }
 }
 

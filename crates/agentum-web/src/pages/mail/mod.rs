@@ -819,7 +819,7 @@ fn Mail(side: Pane) -> impl IntoView {
                             <Icon name="refresh" class=Signal::derive(move || if syncing.get() { "spin".to_string() } else { String::new() })/>
                         </button>
                         <button type="button" class=move || if push_on.get() { "icon-btn on" } else { "icon-btn" } title=bell_title aria-label="Notifications" on:click=toggle_bell><Icon name="bell"/></button>
-                        <button type="button" class="icon-btn" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" on:click=move |_| keys.set(true)><Icon name="keyboard"/></button>
+                        <button type="button" class="icon-btn kbd-only" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" on:click=move |_| keys.set(true)><Icon name="keyboard"/></button>
                     </span>
                 </leptos::portal::Portal>
             }

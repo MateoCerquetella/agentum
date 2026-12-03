@@ -76,9 +76,11 @@ html, body { overscroll-behavior: none; }
 
   /* Taps: no double-tap-zoom wait, no text selection or iOS callout when a press lingers, and
      header buttons big enough for a thumb. */
-  button, a, [role="button"], .nav, .tg-swipe { touch-action: manipulation; -webkit-touch-callout: none; }
+  button, a, [role="button"], .nav { touch-action: manipulation; -webkit-touch-callout: none; }
   button, [role="button"], .nav, .sidebar, .pane-head { -webkit-user-select: none; user-select: none; }
   .pane-head .icon-btn { width: 38px; height: 38px; }
+  /* Keyboard-only controls (shortcut sheets) have nothing to do on a phone. */
+  .kbd-only { display: none !important; }
 
   /* One page at a time on a phone: no new pane, no closing the only one. */
   .pane-head .pane-launch, .pane-head .pane-close { display: none; }
