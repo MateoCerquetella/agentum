@@ -182,6 +182,7 @@ pub fn Security() -> impl IntoView {
                 </div>
             </div>
             <Passkeys/>
+            <Devices/>
             <div class="set-row">
                 <div class="set-label">"This device"</div>
                 <div class="set-ctl">
@@ -190,6 +191,69 @@ pub fn Security() -> impl IntoView {
                         let _ = web_sys::window().unwrap().location().reload();
                     })>"Sign out"</button>
                 </div>
+            </div>
+        </div>
+    }
+}
+
+/// Where you're signed in: each device, when it was last used, from where; sign any out.
+#[component]
+fn Devices() -> impl IntoView {
+    let list = RwSignal::new(Vec::<Value>::new());
+    let load = move || {
+        spawn_local(async move {
+            if let Ok(v) = api_get::<Vec<Value>>("/auth/sessions").await {
+                list.set(v);
+            }
+        })
+    };
+    load();
+    let end = move |id: String, what: String| {
+        spawn_local(async move {
+            let others = id == "others";
+            let (title, body) = if others {
+                ("Sign out every other device?".to_string(), "They'll need Touch ID / Face ID or the password again. This one stays signed in.".to_string())
+            } else {
+                (format!("Sign out {what}?"), "It'll need Touch ID / Face ID or the password again.".to_string())
+            };
+            if !confirm(title, body, "Sign out", true).await {
+                return;
+            }
+            match api_delete::<Value>(&format!("/auth/sessions/{id}")).await {
+                Ok(v) => {
+                    toast(format!("Signed out {} device{}.", v["signed_out"], if v["signed_out"] == 1 { "" } else { "s" }));
+                    load();
+                }
+                Err(e) => toast_bad(e.message),
+            }
+        })
+    };
+    view! {
+        <div class="set-row">
+            <div class="set-label">"Signed in"</div>
+            <div class="set-ctl col" style="gap:6px">
+                {move || list.get().into_iter().map(|d| {
+                    let id = d["id"].to_string();
+                    let device = d["device"].as_str().unwrap_or("").to_string();
+                    let current = d["current"].as_bool().unwrap_or(false);
+                    let seen = d["last_seen"].as_i64().filter(|t| *t > 0).map(|t| if current { "now".to_string() } else { let a = ago(t); if a == "now" { "active now".to_string() } else { format!("{a} ago") } }).unwrap_or_else(|| "a while ago".into());
+                    let how = match d["how"].as_str().unwrap_or("") { "passkey" => " · Touch ID / Face ID", "password" => " · password", _ => "" };
+                    let ip = d["ip"].as_str().filter(|s| !s.is_empty()).map(|s| format!(" · {s}")).unwrap_or_default();
+                    let dv = device.clone();
+                    view! {
+                        <div class="row small">
+                            <Icon name="user" size=14 class="muted"/>
+                            <span class="hi">{device.clone()}</span>
+                            {current.then(|| view! { <span class="badge">"this device"</span> })}
+                            <span class="subdue grow">{format!("{seen}{ip}{how}")}</span>
+                            {(!current).then(|| view! { <button class="btn ghost small" on:click=move |_| end(id.clone(), dv.clone())>"Sign out"</button> })}
+                        </div>
+                    }
+                }).collect_view()}
+                <Show when=move || list.with(|l| l.iter().filter(|d| d["current"] != true).count() > 1)>
+                    <button class="btn" style="align-self:flex-start" on:click=move |_| end("others".into(), String::new())><Icon name="logout" size=13/>"Sign out all other devices"</button>
+                </Show>
+                <span class="small subdue">"A sign-in ends after 30 days without use. Every new one sends a notification; changing the password signs out every other device."</span>
             </div>
         </div>
     }
@@ -255,7 +319,7 @@ fn Passkeys() -> impl IntoView {
                 } else {
                     view! { <span class="small err">"Passkeys need a secure page: open Agentum over https."</span> }.into_any()
                 }}
-                <span class="small subdue">"Sign in without the password; Settings asks for it before you change anything (or your password, if the device isn’t at hand). Passkeys sync to your other Apple devices through iCloud Keychain."</span>
+                <span class="small subdue">"Sign in without the password. Only a few changes ask for it again: adding a machine, accounts and tokens, the password and passkeys, and a server address in Settings (your password works too, if the device isn’t at hand). Passkeys sync to your other Apple devices through iCloud Keychain."</span>
             </div>
         </div>
     }

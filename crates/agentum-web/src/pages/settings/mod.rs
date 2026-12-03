@@ -9,6 +9,7 @@ mod machines;
 mod passkey;
 pub mod plugins;
 mod prefs;
+pub mod unlock;
 mod whatsapp;
 
 use super::Pane;
@@ -36,7 +37,8 @@ const TABS: &[(&str, &str, &str)] = &[
 ];
 
 pub fn page(_pane: Pane) -> AnyView {
-    view! { <Gate/> }.into_any()
+    // Open to read and change; the few changes behind Touch ID ask when they're made (unlock.rs).
+    view! { <Body/> }.into_any()
 }
 
 /// Can this browser use passkeys (a secure page and WebAuthn)?
@@ -67,66 +69,6 @@ pub fn device_name() -> &'static str {
 /// Sign in with a passkey. Err("") when the person cancelled.
 pub async fn passkey_sign_in() -> Result<Value, String> {
     passkey::sign_in().await
-}
-
-/// Locked while a passkey exists and this session hasn't unlocked in the last 10 minutes.
-#[component]
-fn Gate() -> impl IntoView {
-    let state = RwSignal::new(None::<(u64, i64)>);
-    let load = move || {
-        spawn_local(async move {
-            let s = api_get::<Value>("/auth/passkey/state").await.unwrap_or(json!({}));
-            state.set(Some((s["count"].as_u64().unwrap_or(0), s["unlocked_until"].as_i64().unwrap_or(0))));
-        })
-    };
-    load();
-    // Lock again when the unlock runs out.
-    let relock = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
-    Effect::new(move |_| {
-        if let Some((_, until)) = state.get().filter(|(_, u)| *u > 0) {
-            let ms = (until * 1000 - now_ms()).max(0) + 500;
-            relock.set_value(Some(gloo_timers::callback::Timeout::new(ms.min(i32::MAX as i64) as u32, load)));
-        }
-    });
-    let locked = Memo::new(move |_| state.get().map(|(c, u)| c > 0 && u * 1000 <= now_ms()));
-    let pw = RwSignal::new(String::new());
-    let unlock_pw = move |e: leptos::ev::SubmitEvent| {
-        e.prevent_default();
-        let body = json!({"password": pw.get_untracked()});
-        spawn_local(async move {
-            match api_post::<Value>("/auth/passkey/unlock/password", &body).await {
-                Ok(_) => {
-                    pw.set(String::new());
-                    load();
-                }
-                Err(e) => toast_bad(e.message),
-            }
-        });
-    };
-    move || match locked.get() {
-        None => view! { <div class="empty">"Loading…"</div> }.into_any(),
-        Some(false) => view! { <Body/> }.into_any(),
-        Some(true) => view! {
-            <div class="set-lock">
-                <Icon name="lock" size=30/>
-                <div class="hi">"Settings are locked"</div>
-                <div class="muted small">"Unlock with Touch ID or Face ID; it stays open for 10 minutes."</div>
-                <Show when=passkey::works>
-                    <button class="btn primary" on:click=move |_| spawn_local(async move {
-                        match passkey::unlock().await {
-                            Ok(_) => load(),
-                            Err(e) if e.is_empty() => {}
-                            Err(e) => toast_bad(e),
-                        }
-                    })><Icon name="fingerprint" size=15/>"Unlock"</button>
-                </Show>
-                <form class="row" on:submit=unlock_pw>
-                    <input type="password" placeholder="or your password" autocomplete="current-password" prop:value=pw on:input=move |e| pw.set(event_target_value(&e))/>
-                    <button class="btn" disabled=move || pw.get().is_empty()>"Unlock"</button>
-                </form>
-            </div>
-        }.into_any(),
-    }
 }
 
 /// What the hub's settings say (`GET /api/settings`) and the edits not saved yet.

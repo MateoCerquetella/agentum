@@ -38,3 +38,8 @@
 .login-msg .small { font-size: 13px; line-height: 1.5; }
 .login-foot { display: inline-flex; align-items: center; gap: 5px; }
 @media (max-width: 480px) { .login-card { padding: 24px 20px 20px; } .login .field input { font-size: 16px; } }
+/* "Confirm it's you" (pages/settings/unlock.rs) */
+.dialog.unlock { width: min(380px, 94vw); align-items: stretch; text-align: center; gap: 12px; padding: 22px; }
+.dialog.unlock h3 { font-size: 17px; font-weight: 500; }
+.dialog.unlock p { margin: 0; line-height: 1.5; }
+.dialog.unlock .row input { height: 38px; padding: 0 10px; }

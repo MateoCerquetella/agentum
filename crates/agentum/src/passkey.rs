@@ -59,13 +59,32 @@ fn take(c: &str, purpose: &str) -> Option<String> {
 }
 fn unlocked_until(token: &str) -> i64 { UNLOCKED.lock().unwrap().as_ref().and_then(|m| m.get(token).copied()).filter(|t| *t > now_ts()).unwrap_or(0) }
 
-/// A change that needs the Touch ID unlock (only once a passkey exists).
+/// A change that needs the Touch ID unlock (only once a passkey exists): the few that hand out
+/// lasting access or secrets, never everyday use. Adding (or replacing) a machine, connected
+/// accounts, GitHub and Eardrop tokens, the password and the passkeys, WhatsApp's link, the
+/// journal's config. (Settings that point your data at a server: settings::post asks itself.)
 pub async fn locked(app: &App, method: &Method, path: &str, h: &HeaderMap) -> bool {
     let write = method != Method::GET;
-    let guarded = write && (path == "/api/settings" || path.starts_with("/api/accounts") || path.starts_with("/api/github") || path == "/api/auth/password"
+    let guarded = write && ((method == Method::POST && path == "/api/code/machines") || path.starts_with("/api/accounts") || path.starts_with("/api/github") || path == "/api/auth/password"
         || path == "/api/journal/config" || path == "/api/meetings/eardrop/token" || path == "/api/whatsapp/logout" || path == "/api/whatsapp/delete" || path.starts_with("/api/auth/passkey/register") || (method == Method::DELETE && path.starts_with("/api/auth/passkey/")));
-    if !guarded || creds(app).await.is_empty() { return false; }
+    guarded && needs_unlock(app, h).await
+}
+
+/// A passkey exists and this session hasn't unlocked in the last 10 minutes.
+pub async fn needs_unlock(app: &App, h: &HeaderMap) -> bool {
+    if creds(app).await.is_empty() { return false; }
     auth::token_from(h).map(|t| unlocked_until(&t) == 0).unwrap_or(true)
+}
+
+/// The answer a locked change gets (the page asks for Touch ID and sends it again).
+pub fn locked_response() -> Response {
+    use axum::response::IntoResponse;
+    (StatusCode::FORBIDDEN, Json(json!({"error": "Confirm with Touch ID or Face ID first.", "locked": true}))).into_response()
+}
+
+/// Signed out: its unlock goes too.
+pub fn forget_unlock(token: &str) {
+    if let Some(m) = UNLOCKED.lock().unwrap().as_mut() { m.remove(token); }
 }
 
 fn b64(v: &Value, k: &str) -> anyhow::Result<Vec<u8>> { Ok(B64.decode(v[k].as_str().unwrap_or("").trim_end_matches('='))?) }
@@ -179,7 +198,7 @@ async fn login_start(State(app): State<App>, h: HeaderMap) -> R<Json<Value>> {
 }
 async fn login_finish(State(app): State<App>, h: HeaderMap, Json(b): Json<Value>) -> R<Response> {
     let user = assert(&app, &h, &b, "login").await?;
-    auth::new_session(&app, &user, &h).await
+    auth::new_session(&app, &user, &h, "passkey").await
 }
 
 async fn unlock_start(State(app): State<App>, h: HeaderMap) -> R<Json<Value>> {

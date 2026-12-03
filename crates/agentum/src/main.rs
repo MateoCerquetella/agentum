@@ -113,6 +113,8 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         .route("/api/auth/me", get(auth::me))
         .route("/api/auth/check", get(|| async { "ok" }))
         .route("/api/auth/password", post(auth::change_password))
+        .route("/api/auth/sessions", get(auth::sessions))
+        .route("/api/auth/sessions/{id}", axum::routing::delete(auth::end_session).post(auth::end_session))
         .route("/api/events", get(sse))
         .route("/api/model/status", get(|State(a): State<App>| async move { Json(llm::status(&a)) }))
         .route("/api/settings", get(settings::get).post(settings::post))
