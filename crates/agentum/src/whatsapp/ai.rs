@@ -139,6 +139,14 @@ fn echoes(r: &str, v: &[Line]) -> bool {
     })
 }
 
+/// Whether a suggestion is one of the user's example replies (the model copying them, not answering).
+fn copies(r: &str, pairs: &[(String, String)]) -> bool {
+    let fold = |c: char| match c { 'á' | 'Á' => 'a', 'é' | 'É' => 'e', 'í' | 'Í' => 'i', 'ó' | 'Ó' => 'o', 'ú' | 'Ú' | 'ü' => 'u', c => c };
+    let norm = |t: &str| t.chars().map(fold).filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let nr = norm(r);
+    pairs.iter().any(|(them, me)| [them, me].iter().any(|x| { let nx = norm(x); !nx.is_empty() && (nx == nr || (nr.len() >= 10 && nx.contains(&nr)) || (nx.len() >= 10 && nr.contains(&nx))) }))
+}
+
 /// A reply without the "You:" (or the person's name) small models put in front.
 fn unlabel(t: &str, who: &str) -> String {
     for p in ["You:", "Vos:", "Yo:", "Tú:", "Me:"].iter().map(|p| p.to_string()).chain([format!("{who}:")]) {
@@ -233,8 +241,8 @@ async fn voice(app: &App, chat: &str) -> Voice {
         .unwrap_or_default();
     let ok = |them: &str, me: &str| plain(them) && plain(me) && them.chars().count() <= 160 && me.chars().count() <= 100;
     let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut pairs: Vec<(String, String)> = rows.iter().filter(|(c, t, m)| c == &chat && ok(t, m)).take(10).map(|(_, t, m)| (flat(t), flat(m))).collect();
-    let more = 30usize.saturating_sub(pairs.len());
+    let mut pairs: Vec<(String, String)> = rows.iter().filter(|(c, t, m)| c == &chat && ok(t, m)).take(8).map(|(_, t, m)| (flat(t), flat(m))).collect();
+    let more = 16usize.saturating_sub(pairs.len());
     pairs.extend(rows.iter().filter(|(c, t, m)| c != &chat && ok(t, m)).take(more).map(|(_, t, m)| (flat(t), flat(m))));
     let n = mine.len().max(1);
     let share = |f: &dyn Fn(&str) -> bool| mine.iter().filter(|t| f(t)).count() * 100 / n;
@@ -268,20 +276,23 @@ async fn replies(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>>
     let voice = voice(&app, &chat).await;
     let shots = voice.pairs.iter().map(|(them, me)| format!("- \"{them}\" → \"{me}\"")).collect::<Vec<_>>().join("\n");
     let sys = format!(
-        "You write three WhatsApp replies the user could send next to {to}, in the user's own voice. This is how the user really answers people \
-(their message → the user's reply), from the user's own chats:\n{shots}\n\nWrite exactly like that: as short (about {} characters), the same slang \
+        "You write three WhatsApp replies the user could send next to {to}, in the user's own voice. Examples of how the user writes \
+(someone's message → the user's reply, from other conversations; they show only the STYLE, never reuse their words or topics):\n{shots}\n\nWrite in that style: as short (about {} characters), the same slang \
 and words, the same capitals, laughs (jaja…) and punctuation, the same spelling (accents or not). Never polite, formal or assistant-like, never \
 ¿ or ¡ unless the user uses them, no final period. The three must differ: a quick reaction, a real answer, and a question back or a joke. \
-Answer what {who}'s last messages are about. Never invent facts, plans, dates, times or amounts, and never commit the user to a time. Output \
+Every reply must answer what {who} just wrote, about that topic. Never invent facts, plans, dates, times or amounts, and never commit the user to a time. Output \
 exactly three lines, one reply per line, nothing else.",
         voice.avg.clamp(12, 60)
     );
     // A small model tends to carry on the chat as them (their last lines, word for word): the
     // chat as turns, then a plain ask for the user's answer; copies are dropped, and once more if
     // fewer than two are left.
+    // What they just wrote (their messages since the user's last), quoted, so the replies are about it.
+    let theirs: Vec<&str> = v.iter().rev().take_while(|l| !l.me).map(|l| l.text.as_str()).collect::<Vec<_>>().into_iter().rev().collect();
     let ask = format!(
-        "{}\n\n---\nThat was the chat. {who} wrote last. Write three replies the user (\"You\") could send {who} now: in the user's voice from the examples, new words, never a copy of any line above.",
-        turns(&app, &v)
+        "{}\n\n---\nThat was the chat. {who} just wrote: \"{}\". Write three replies the user (\"You\") could send {who} now, each one answering that, in the user's style from the examples, with new words: never a copy of any line above or of the examples.",
+        turns(&app, &v),
+        theirs.join(" / ")
     );
     let mut list: Vec<String> = vec![];
     for attempt in 0..2 {
@@ -291,7 +302,7 @@ exactly three lines, one reply per line, nothing else.",
             .await
             .ok_or_else(|| bad("Your model didn't answer; try again."))?;
         for l in out.lines().map(clean).map(|l| unlabel(&l, &who)).map(|l| voice.fit(&l)).filter(|l| !l.is_empty() && l.chars().count() <= voice.max_len()) {
-            if !list.iter().any(|x| x.eq_ignore_ascii_case(&l)) && !echoes(&l, &v) {
+            if !list.iter().any(|x| x.eq_ignore_ascii_case(&l)) && !echoes(&l, &v) && !copies(&l, &voice.pairs) {
                 list.push(l);
             }
         }
@@ -442,7 +453,7 @@ async fn translate(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value
 
 #[cfg(test)]
 mod tests {
-    use super::{clean, echoes, language, plain, unlabel, Line, Voice};
+    use super::{clean, copies, echoes, language, plain, unlabel, Line, Voice};
     fn line(t: &str) -> Line {
         Line { id: String::new(), ts: 0, me: false, who: String::new(), text: t.into() }
     }
@@ -489,6 +500,13 @@ mod tests {
         assert_eq!(v.fit("Sí, también"), "Si, tambien");
         let low = Voice { lower: 80, ..v };
         assert_eq!(low.fit("Dale bro"), "dale bro");
+    }
+
+    #[test]
+    fn example_replies_are_not_suggestions() {
+        let p = vec![("Que haces?".to_string(), "tano que haces".to_string()), ("Ta dificil".to_string(), "hay".to_string())];
+        assert!(copies("Tano que haces", &p) && copies("hay", &p) && copies("tá difícil", &p));
+        assert!(!copies("jaja tal cual, coordinar es un quilombo", &p) && !copies("haya paz", &p));
     }
 
     #[test]
