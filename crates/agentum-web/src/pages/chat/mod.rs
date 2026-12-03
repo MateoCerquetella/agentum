@@ -96,6 +96,12 @@ fn label(name: &str) -> &str {
         "standup" => "Wrote your standup",
         "meetings_search" => "Searched your meetings",
         "meeting_read" => "Read a meeting",
+        "whatsapp_waiting" => "Checked who is waiting on WhatsApp",
+        "whatsapp_search" => "Searched WhatsApp",
+        "whatsapp_read" => "Read a WhatsApp chat",
+        "whatsapp_review" => "Checked WhatsApp suggestions",
+        "whatsapp_review_act" => "Act on a WhatsApp suggestion",
+        "whatsapp_send" => "Send a WhatsApp message",
         n => n,
     }
 }
@@ -111,7 +117,7 @@ fn status_text(s: &str) -> &str {
     }
 }
 fn is_write(n: &str) -> bool {
-    matches!(n, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer")
+    matches!(n, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer" | "whatsapp_send" | "whatsapp_review_act")
 }
 
 fn tool_of(v: &Value) -> Tool {
@@ -712,7 +718,7 @@ fn Secretary(pane: Pane) -> impl IntoView {
                         <div class="chat-empty">
                             <span class="chat-empty-bot"><Icon name=Signal::derive(move || if st.nobody.get() { "eye".to_string() } else { "lock".to_string() }) size=40 class="muted"/></span>
                             <div class="hi" style="font-size:16px">{move || if st.nobody.get() { "Nobody chat" } else { "Start a chat" }}</div>
-                            <div class="muted small">{move || if st.nobody.get() { "This chat is temporary and uses only your model. Web search and workspace tools are off." } else { "Ask your own model about your mail, calendar, to-dos, notes and code, or look something up online." }}</div>
+                            <div class="muted small">{move || if st.nobody.get() { "This chat is temporary and uses only your model. Web search and workspace tools are off." } else { "Ask your own model about your mail, calendar, to-dos, notes, WhatsApp and code, or look something up online." }}</div>
                             <Show when=move || model_ok.with(|m| m.as_ref().is_some_and(|m| m["configured"] == false))>
                                 <div class="small err">"No model is set up yet: pick one in Settings → Your model."</div>
                             </Show>
@@ -827,7 +833,7 @@ fn Secretary(pane: Pane) -> impl IntoView {
                             {move || match memories.get() { None => "…".to_string(), Some(0) => "Nothing yet. Tell it “remember …”.".into(), Some(1) => "1 thing about you.".into(), Some(n) => format!("{n} things about you.") }}
                             " "<button class="link-btn" on:click=move |_| navigate("settings", Where::Right, &[("tab", "memory")])>"See them"</button>
                         </p></section>
-                        <section><h3>"What it can use"</h3><p class="muted">{move || format!("Your mail, calendar, to-dos, notes and coding threads, files you attach{}. It asks before it sends or changes anything.", if rag_on() { ", and the web" } else { "" })}</p></section>
+                        <section><h3>"What it can use"</h3><p class="muted">{move || format!("Your mail, calendar, to-dos, notes{} and coding threads, files you attach{}. It asks before it sends or changes anything.", if crate::plugins::app_off("whatsapp") { "" } else { ", WhatsApp" }, if rag_on() { ", and the web" } else { "" })}</p></section>
                         <section><h3>"Its model"</h3><p class="muted">{move || match model_ok.get() {
                             Some(m) if m["configured"] == true => format!("Your own model{} (Settings → Your model). Nothing leaves your machines unless you search the web.", m["model"].as_str().filter(|x| !x.is_empty()).map(|x| format!(", {x}")).unwrap_or_default()),
                             Some(_) => "None set up yet: Settings → Your model.".into(),
@@ -993,6 +999,7 @@ fn Approval(t: Tool, st: St) -> impl IntoView {
     let icon = match t.name.as_str() {
         "mail_send" => "mail",
         "code_task" | "code_reply" | "code_answer" => "bot",
+        "whatsapp_send" | "whatsapp_review_act" => "chat",
         _ => "calendar",
     };
     let (ap1, ap2) = (t.approval.clone().unwrap_or_default(), t.approval.clone().unwrap_or_default());
@@ -1015,6 +1022,15 @@ fn Approval(t: Tool, st: St) -> impl IntoView {
                         <pre>{s("body")}</pre>
                     </div>
                 }.into_any()
+            } else if t.name == "whatsapp_send" {
+                let phone = s("phone");
+                let to = if phone.is_empty() || s("name").contains(&phone) { s("name") } else { format!("{} · +{phone}", s("name")) };
+                view! {
+                    <div class="mail-preview wa-preview">
+                        <div><span class="subdue">"To "</span>{to}{s("chat").is_empty().then(|| view! { <span class="subdue">" (a new chat)"</span> })}</div>
+                        <pre>{s("text")}</pre>
+                    </div>
+                }.into_any()
             } else {
                 view! { <div class="muted">{t.summary.clone().unwrap_or_default()}</div> }.into_any()
             }}
@@ -1022,7 +1038,7 @@ fn Approval(t: Tool, st: St) -> impl IntoView {
             {proposed.then(|| view! {
                 <div class="row" style="justify-content:flex-end">
                     <button class="btn" disabled=move || st.busy.get() on:click=move |_| st.decide(ap1.clone(), false)>"Decline"</button>
-                    <button class="btn primary" disabled=move || st.busy.get() on:click=move |_| st.decide(ap2.clone(), true)>{if t.name == "mail_send" { "Send" } else { "Approve" }}</button>
+                    <button class="btn primary" disabled=move || st.busy.get() on:click=move |_| st.decide(ap2.clone(), true)>{if matches!(t.name.as_str(), "mail_send" | "whatsapp_send") { "Send" } else { "Approve" }}</button>
                 </div>
             })}
         </div>

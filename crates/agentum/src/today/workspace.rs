@@ -109,6 +109,48 @@ async fn saved(app: &App) -> anyhow::Result<Vec<Value>> {
     Ok(out)
 }
 
+/// WhatsApp (when it's on): the open suggestions to review, and the chats whose messages of the
+/// last 90 days have these words (up to 4 lines each, newest chats first).
+async fn whatsapp(app: &App, q: &str) -> anyhow::Result<Vec<Value>> {
+    let toks: Vec<String> = tokens(q).into_iter().filter(|t| t.chars().count() >= 3).collect();
+    if toks.is_empty() || !crate::plugins::app_on(app, "whatsapp").await { return Ok(vec![]); }
+    let tz = app.tz();
+    let mut out: Vec<Value> = crate::whatsapp::review::open_items(app, None).await.unwrap_or_default().iter().map(|i| {
+        let when = [s(i, "date"), s(i, "time")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+        let what = match s(i, "kind").as_str() { "promise" => "a promise you made to", "todo" => "something asked of you by", _ => "an event with" };
+        let text = format!("WhatsApp suggestion (id={}, act on it with whatsapp_review_act): {what} {}: {}{}{}\nFrom the message: {}", s(i, "id"), s(i, "name"), s(i, "title"),
+            if when.is_empty() { String::new() } else { format!(" on {when}") }, if s(i, "place").is_empty() { String::new() } else { format!(" at {}", s(i, "place")) }, s(i, "source"));
+        source("whatsapp", &s(i, "id"), &format!("WhatsApp: {}{}", s(i, "title"), if when.is_empty() { String::new() } else { format!(" ({when})") }), &text,
+            json!({"date": s(i, "date"), "chat": s(i, "chat")}))
+    }).collect();
+    let since = crate::util::now_ts() - 90 * 86400;
+    let likes: Vec<String> = toks.iter().take(8).map(|t| format!("%{}%", t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))).collect();
+    let rows: Vec<(String, String, i64, bool, String)> = app.db.call(move |c| {
+        let cond = (2..likes.len() + 2).map(|i| format!("lower(coalesce(nullif(m.text,''), m.transcript, '')) LIKE ?{i} ESCAPE '\\'")).collect::<Vec<_>>().join(" OR ");
+        let mut st = c.prepare(&format!("SELECT m.chat, coalesce(ch.name, ch.phone, m.chat), m.ts, m.from_me, coalesce(nullif(m.text,''), m.transcript, '') FROM wa_messages m
+            LEFT JOIN wa_chats ch ON ch.id=m.chat WHERE m.ts>=?1 AND ({cond}) ORDER BY m.ts DESC LIMIT 60"))?;
+        let mut args: Vec<rusqlite::types::Value> = vec![since.into()];
+        args.extend(likes.into_iter().map(rusqlite::types::Value::from));
+        st.query_map(rusqlite::params_from_iter(args), |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0, r.get(4)?)))?.collect()
+    }).await?;
+    let mut chats: Vec<(String, String, Vec<String>, i64)> = vec![];
+    for (chat, name, ts, me, text) in rows {
+        let line = format!("{} {}: {}", chrono::DateTime::from_timestamp(ts, 0).map(|d| d.with_timezone(&tz).format("%a %Y-%m-%d %H:%M").to_string()).unwrap_or_default(),
+            if me { "You" } else { "Them" }, text.chars().take(300).collect::<String>());
+        match chats.iter_mut().find(|c| c.0 == chat) {
+            Some(c) => { if c.2.len() < 4 { c.2.push(line); } }
+            None => chats.push((chat, name, vec![line], ts)),
+        }
+    }
+    out.extend(chats.into_iter().take(8).map(|(chat, name, mut lines, ts)| {
+        lines.reverse();
+        let name = crate::whatsapp::pretty_name(&name);
+        let date = chrono::DateTime::from_timestamp(ts, 0).map(|d| d.with_timezone(&tz).date_naive().to_string()).unwrap_or_default();
+        source("whatsapp", &chat, &format!("WhatsApp with {name}"), &format!("WhatsApp chat with {name} (read more with whatsapp_read):\n{}", lines.join("\n")), json!({"date": date, "chat": chat}))
+    }));
+    Ok(out)
+}
+
 fn score(src: &Value, toks: &[String]) -> usize {
     let hay = format!("{} {}", s(src, "title"), s(src, "text")).to_lowercase();
     toks.iter().filter(|t| hay.contains(t.as_str())).count()
@@ -120,6 +162,7 @@ async fn find(app: &App, q: &str) -> anyhow::Result<Vec<Value>> {
     let mut all = mail(app, None, q).await?;
     all.extend(calendar_rows(app).await?);
     all.extend(saved(app).await?);
+    all.extend(whatsapp(app, q).await.unwrap_or_default());
     let mut scored: Vec<(usize, Value)> = all.into_iter().map(|x| (score(&x, &toks), x)).filter(|(n, _)| *n > 0).collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0));
     Ok(scored.into_iter().take(12).map(|(_, x)| x).collect())
@@ -164,6 +207,7 @@ pub(crate) async fn chat_sources(app: &App, q: &str) -> Vec<ChatSource> {
         let href = match src["kind"].as_str() {
             Some("mail") => src["url"].as_str().map(str::to_owned),
             Some("calendar") => src["date"].as_str().map(|date| format!("/calendar?date={date}")),
+            Some("whatsapp") => src["chat"].as_str().filter(|c| !c.is_empty()).map(|c| format!("/whatsapp?chat={}", url::form_urlencoded::byte_serialize(c.as_bytes()).collect::<String>())),
             Some("note") if s(&src, "url").starts_with("/notes?") => Some(s(&src, "url")),
             _ => None,
         };
@@ -172,7 +216,7 @@ pub(crate) async fn chat_sources(app: &App, q: &str) -> Vec<ChatSource> {
 }
 
 pub async fn search(app: &App, q: &str) -> anyhow::Result<Value> {
-    Ok(json!({"sources": find(app, q).await?, "limited": true, "scope": "Keyword search over cached mail, calendar and saved information; not a full mailbox search.", "status": llm::status(app)}))
+    Ok(json!({"sources": find(app, q).await?, "limited": true, "scope": "Keyword search over cached mail, calendar, saved information and WhatsApp; not a full mailbox search.", "status": llm::status(app)}))
 }
 
 /// One selected item, as a source (mail gets its body read live).

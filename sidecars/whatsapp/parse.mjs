@@ -79,7 +79,25 @@ function mediaOf(x) {
 /** The kinds whose file can be fetched later (see media.mjs). */
 export const MEDIA_KINDS = ['image', 'video', 'document', 'sticker', 'audio'];
 
-const SKIP = ['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'pollUpdateMessage', 'keepInChatMessage', 'pinInChatMessage', 'encReactionMessage'];
+// albumMessage only announces the photos and videos that follow as their own messages; a call log
+// is a call (the `call` event); an RSVP or a poll vote changes another message.
+const SKIP = ['protocolMessage', 'reactionMessage', 'senderKeyDistributionMessage', 'pollUpdateMessage', 'keepInChatMessage', 'pinInChatMessage', 'encReactionMessage',
+	'albumMessage', 'callLogMesssage', 'eventResponseMessage', 'encEventResponseMessage', 'messageHistoryBundle', 'placeholderMessage'];
+
+/** Words worth showing from a message type Agentum doesn't know: its text, caption, title or name. */
+function anyText(x, depth = 0) {
+	if (!x || typeof x !== 'object' || depth > 3) return '';
+	for (const k of ['text', 'caption', 'contentText', 'hydratedContentText', 'title', 'name', 'description', 'selectedDisplayText', 'displayName']) {
+		if (typeof x[k] === 'string' && x[k].trim()) return x[k];
+	}
+	for (const v of Object.values(x)) {
+		if (v && typeof v === 'object' && !Buffer.isBuffer(v) && !(v instanceof Uint8Array)) {
+			const t = anyText(v, depth + 1);
+			if (t) return t;
+		}
+	}
+	return '';
+}
 
 /**
  * A Baileys message as Agentum keeps it:
@@ -123,9 +141,30 @@ export function parseMessage(msg, lidToPn) {
 		case 'contactMessage':
 			return { ...base, kind: 'contact', text: cap(m.contactMessage?.displayName) };
 		case 'pollCreationMessage':
+		case 'pollCreationMessageV2':
 		case 'pollCreationMessageV3':
 			return { ...base, kind: 'poll', text: cap(m[type]?.name) };
-		default:
-			return { ...base, kind: 'other', text: '' };
+		case 'ptvMessage': // a round video note
+			return { ...base, kind: 'video', text: '', ...mediaOf(m.ptvMessage) };
+		case 'lottieStickerMessage':
+			return { ...base, kind: 'sticker', text: '' };
+		case 'contactsArrayMessage':
+			return { ...base, kind: 'contact', text: cap((m.contactsArrayMessage?.contacts ?? []).map((c) => c.displayName).filter(Boolean).join(', ') || m.contactsArrayMessage?.displayName) };
+		case 'eventMessage': {
+			const e = m.eventMessage;
+			// The hub writes its start in your time zone (`event_at`, seconds) after the name.
+			const start = num(e?.startTime);
+			return { ...base, kind: 'event', text: cap(['📅 ' + (e?.name ?? 'Event'), e?.location?.name, e?.description].filter(Boolean).join(' · ')), ...(start ? { event_at: start } : {}) };
+		}
+		case 'groupInviteMessage':
+			return { ...base, kind: 'text', text: cap(`Invitation to the group ${m.groupInviteMessage?.groupName ?? ''}`.trim()) };
+		case 'requestPaymentMessage':
+		case 'sendPaymentMessage':
+			return { ...base, kind: 'text', text: cap(`💸 payment ${anyText(m[type])}`.trim()) };
+		default: {
+			// Business buttons, lists and templates, replies to them, products, orders…: their words.
+			const text = anyText(m[type]);
+			return { ...base, kind: text ? 'text' : 'other', text: cap(text), ...(text ? {} : { type }) };
+		}
 	}
 }

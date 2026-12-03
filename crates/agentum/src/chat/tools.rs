@@ -62,7 +62,11 @@ pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
       f("whatsapp_waiting", "Who is waiting on a WhatsApp reply from the user (people whose last message they haven't answered, last 14 days).", json!({}), &[]),
       f("whatsapp_search", "Search the user's WhatsApp messages (text and voice-note transcripts) by words, newest first: who said it, when, and the message. Use for 'what did X send me', 'the address/time/price someone told me'.",
         json!({"query": {"type": "string"}}), &["query"]),
-      f("whatsapp_review", "What WhatsApp left for the user to review: promises they made (\"te lo mando mañana\"), things people asked them for, and events mentioned, each with the person and the day.", json!({}), &[]),
+      f("whatsapp_review", "What WhatsApp left for the user to review: promises they made (\"te lo mando mañana\"), things people asked them for, and events mentioned, each with its id, the person and the day. Act on one with whatsapp_review_act.", json!({}), &[]),
+      f("whatsapp_review_act", "Act on one WhatsApp suggestion (its id from whatsapp_review): add puts an event in the calendar, or a request or promise in the to-dos, with the day, time and place it shows; done marks it handled; dismiss drops it. The user must approve.",
+        json!({"id": {"type": "string", "description": "the id from whatsapp_review, like 8ec0c600b22a"}, "action": {"type": "string", "description": "add | done | dismiss"}}), &["id", "action"]),
+      f("whatsapp_send", "Send a WhatsApp message from the user's own WhatsApp to one person or group. Call it straight away with the name the user gave; never ask for a number first. Write it as the user would: their language and tone (see whatsapp_read first), short, no invented facts, dates or amounts. The user reviews and approves it before it's sent.",
+        json!({"to": {"type": "string", "description": "the person or group as the user named them (a first name is fine: the chat is found for you, and if several people match you're told who), or a phone number with country code"}, "text": {"type": "string", "description": "the message, exactly as it will be sent"}}), &["to", "text"]),
       f("whatsapp_read", "Read the latest messages of one WhatsApp chat, by the person's name or number.", json!({"chat": {"type": "string", "description": "name or phone number"}}), &["chat"]),
       f("code_read", "Read one coding thread: its project, agent, state and the latest of the conversation, including an open permission prompt or question. Use for 'what did the agent say', 'what is it asking', 'is it done'. The id comes from code_status (a title works too).",
         json!({"thread": {"type": "string", "description": "thread id like t_ab12cd34ef, or words of its title"}}), &["thread"]),
@@ -83,7 +87,7 @@ pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
     defs
 }
 
-pub fn needs_approval(name: &str) -> bool { matches!(name, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer") }
+pub fn needs_approval(name: &str) -> bool { matches!(name, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer" | "whatsapp_send" | "whatsapp_review_act") }
 
 fn local_iso(v: &str) -> String { v.trim().to_string() }
 
@@ -101,6 +105,17 @@ pub async fn summary(app: &App, name: &str, a: &Value) -> String {
         "code_task" => format!("Start a coding task on {} (Claude, Opus 5.5): {}", s(a, "project"), s(a, "task")),
         "code_reply" => format!("Send to {}: {}", thread_title(app, &s(a, "thread")), s(a, "text")),
         "code_answer" => format!("Answer {}: {}{}", thread_title(app, &s(a, "thread")), s(a, "choice"), if s(a, "text").is_empty() { String::new() } else { format!(" ({})", s(a, "text")) }),
+        "whatsapp_send" => format!("Send on WhatsApp to {}{}: {}", s(a, "name"), a["phone"].as_str().filter(|p| !p.is_empty() && !s(a, "name").contains(p)).map(|p| format!(" (+{p})")).unwrap_or_default(), s(a, "text")),
+        "whatsapp_review_act" => {
+            let when = [s(a, "date"), s(a, "time")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+            let what = format!("“{}”{}{}", s(a, "title"), if when.is_empty() { String::new() } else { format!(" · {when}") }, if s(a, "place").is_empty() { String::new() } else { format!(" · {}", s(a, "place")) });
+            match (s(a, "action").as_str(), s(a, "kind").as_str()) {
+                ("add", "event") => format!("Add to your calendar: {what} (from {} on WhatsApp)", s(a, "name")),
+                ("add", _) => format!("Add a to-do: {what} (from {} on WhatsApp)", s(a, "name")),
+                ("done", _) => format!("Mark as handled: {what} ({})", s(a, "name")),
+                _ => format!("Dismiss: {what} ({})", s(a, "name")),
+            }
+        }
         _ => name.to_string(),
     }
 }
@@ -136,6 +151,22 @@ pub async fn preview(app: &App, name: &str, a: &Value) -> Value {
         if let Some(p) = pick { a["account_id"] = p["id"].clone(); a["from"] = p["from"].clone(); }
     }
     if name == "calendar_create" { a["calendar"] = json!(calendar_name(app, &s(&a, "calendar_id")).await); }
+    // WhatsApp: who it really goes to, and the suggestion as it will be added.
+    if name == "whatsapp_send" {
+        match crate::whatsapp::resolve(app, &s(&a, "to")).await {
+            Ok(t) => { for k in ["chat", "name", "phone", "group"] { a[k] = t[k].clone(); } }
+            Err(e) => a["_error"] = json!(e),
+        }
+    }
+    if name == "whatsapp_review_act" {
+        // As it is (edits are the WhatsApp page's): what the card shows is what gets added.
+        let action = s(&a, "action").trim().to_lowercase();
+        match crate::whatsapp::review::item(app, &s(&a, "id")).await {
+            Ok(i) => a = json!({"id": i["id"], "action": action, "kind": i["kind"], "name": i["name"], "source": i["source"], "title": i["title"], "date": i["date"], "time": i["time"], "place": i["place"]}),
+            Err(e) => a["_error"] = json!(e),
+        }
+        if !matches!(s(&a, "action").as_str(), "add" | "done" | "dismiss") { a["_error"] = json!("action: add, done or dismiss"); }
+    }
     a
 }
 
@@ -182,6 +213,21 @@ pub async fn run(app: &App, name: &str, a: &Value) -> Result<String, String> {
             "whatsapp_search" => crate::whatsapp::search_text(app, &s(a, "query")).await,
             "whatsapp_read" => crate::whatsapp::read_text(app, &s(a, "chat")).await,
             "whatsapp_review" => crate::whatsapp::review::text(app).await,
+            "whatsapp_send" => {
+                let mut chat = s(a, "chat");
+                if chat.is_empty() {
+                    let t = crate::whatsapp::resolve(app, &s(a, "to")).await.map_err(anyhow::Error::msg)?;
+                    chat = s(&t, "chat");
+                    if chat.is_empty() { chat = crate::whatsapp::chat::chat_for_number(app, &s(&t, "phone")).await.map_err(|e| anyhow::anyhow!(e.1))?; }
+                }
+                let v = crate::whatsapp::chat::send_text(app, &chat, &s(a, "text"), None).await.map_err(|e| anyhow::anyhow!(e.1))?;
+                if v["status"] == "sent" { Ok(format!("Sent on WhatsApp to {}.", if s(a, "name").is_empty() { s(a, "to") } else { s(a, "name") })) } else { anyhow::bail!("Not sent: {}", s(&v, "error")) }
+            }
+            "whatsapp_review_act" => {
+                let b = json!({"action": s(a, "action")});
+                let st = crate::whatsapp::review::act(app, &s(a, "id"), &b).await.map_err(|e| anyhow::anyhow!(if e.1 == "not found" { "That suggestion isn't open anymore.".to_string() } else { e.1 }))?;
+                Ok(match st { "added" => "Added.", "done" => "Marked as handled.", _ => "Dismissed." }.to_string())
+            }
             "journal" => {
                 let day = chrono::NaiveDate::parse_from_str(s(a, "day").trim(), "%Y-%m-%d").unwrap_or_else(|_| chrono::Utc::now().with_timezone(&app.tz()).date_naive());
                 Ok(crate::journal::text(app, day).await)
