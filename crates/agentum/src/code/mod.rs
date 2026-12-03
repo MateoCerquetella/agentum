@@ -1176,7 +1176,7 @@ mod tests {
     #[test]
     fn self_woken_activity_is_work() {
         assert!(starts_work(&EventKind::Delta { item: "m".into(), text: "hi".into() }));
-        assert!(starts_work(&EventKind::Tool { item: "t".into(), name: "shell".into(), kind: agentum_proto::ToolKind::Exec, title: "ls".into(), input: json!({}) }));
+        assert!(starts_work(&EventKind::Tool { item: "t".into(), name: "shell".into(), kind: agentum_proto::ToolKind::Exec, title: "ls".into(), input: json!({}), job: None }));
         assert!(starts_work(&EventKind::Message { item: "m".into(), text: "done".into() }));
         assert!(!starts_work(&EventKind::State { state: ThreadState::Running }));
         assert!(!starts_work(&EventKind::Notice { text: "resumed".into() }));

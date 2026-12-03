@@ -247,7 +247,7 @@ impl Translator {
             "imageView" => ("view_image".to_string(), ToolKind::Read, s(it, "path"), json!({"path": s(it, "path")})),
             _ => return None,
         };
-        Some(EventKind::Tool { item: id, name, kind, title, input })
+        Some(EventKind::Tool { item: id, name, kind, title, input, job: None })
     }
 
     fn item_completed(&mut self, it: &Value) -> Option<EventKind> {

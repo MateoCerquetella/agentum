@@ -413,7 +413,6 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>) -> 
     let mark = mark_of(&std::iter::once(&t).chain(kids.iter()).collect::<Vec<_>>(), agentum_ui::fmt::now_ms());
     let agent = t.agent;
     let jobs = t.jobs.clone();
-    let jobs_title = jobs.iter().map(|j| format!("{}: {}", if j.kind == "subagent" { "agent" } else { "job" }, j.title)).collect::<Vec<_>>().join("\n");
     view! {
         <li class="dk-li">
             <div class=move || format!("dk-card{}{}{}", if is_on.get() { " on" } else { "" }, if t.unread { " unread" } else { "" }, if mark.receded() { " receded" } else { "" })
@@ -428,13 +427,7 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>) -> 
                         <span class="dk-title">{title.clone()}</span>
                         {t.pinned.then(|| view! { <Icon name="pin" size=11 class="dk-pin"/> })}
                     </div>
-                    <div class="dk-l2">{meta}{badges}
-                        {(!jobs.is_empty()).then(|| {
-                            let n = jobs.iter().filter(|j| j.kind == "subagent").count();
-                            let what = if n > 0 { if n == 1 { "agent" } else { "agents" } } else if jobs.len() == 1 { "job" } else { "jobs" };
-                            view! { <span class="dk-jobs" title=jobs_title.clone()>{format!("{} {what}", jobs.len())}</span> }
-                        })}
-                    </div>
+                    <div class="dk-l2">{meta}{badges}</div>
                 </div>
                 <div class="dk-right">
                     <div class="dk-r1">
@@ -458,6 +451,8 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>) -> 
                         <StatusMark mark=mark id=id.clone()/>
                     </div>
                 </div>
+                // Full width, under both columns: the lines need the room.
+                {(!jobs.is_empty()).then(|| view! { <Jobs jobs=jobs.clone()/> })}
                 // Not while dragging: it would sit over the left pane's drop zone.
                 {move || (hover.get() && !agentum_ui::dnd::dragging().get()).then(|| {
                     let views = crate::plugins::thread_hover(&t_hover);
@@ -470,6 +465,35 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>) -> 
                 </Show>
             })}
         </li>
+    }
+}
+
+/// The thread's running sub-agents and background commands, one line each: who, and what it is
+/// doing now (its title until the agent says).
+#[component]
+fn Jobs(jobs: Vec<agentum_proto::Job>) -> impl IntoView {
+    const SHOWN: usize = 3;
+    let more = jobs.len().saturating_sub(SHOWN);
+    view! {
+        <div class="dk-jobs">
+            {jobs.into_iter().take(SHOWN).map(|j| {
+                let icon = match j.kind.as_str() { "subagent" => "bot", "shell" => "terminal", _ => "layers" };
+                let who = match j.kind.as_str() {
+                    "subagent" => j.agent.clone().unwrap_or_else(|| "agent".into()),
+                    "shell" => "command".into(),
+                    k => k.to_string(),
+                };
+                let what = j.now.clone().unwrap_or_else(|| j.title.clone());
+                view! {
+                    <div class="dk-job">
+                        <Icon name=icon size=11/>
+                        <span class="dk-job-who">{who}</span>
+                        <span class="dk-job-now">{what}</span>
+                    </div>
+                }
+            }).collect_view()}
+            {(more > 0).then(|| view! { <div class="dk-job dk-job-more">{format!("+{more} more")}</div> })}
+        </div>
     }
 }
 
