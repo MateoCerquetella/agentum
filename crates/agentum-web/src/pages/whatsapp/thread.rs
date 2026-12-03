@@ -821,12 +821,15 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
     let missed_st = RwSignal::new(0u8);
     let missed_text = RwSignal::new(Vec::<String>::new());
     let missed_err = RwSignal::new(None::<String>);
+    // Offered by itself from MISSED_MIN unread; the ✨ in the header asks any time (the latest 30).
+    let missed_open = RwSignal::new(unread_n >= MISSED_MIN);
+    let missed_n = RwSignal::new(unread_n);
     let catch_up = move || {
         missed_st.set(1);
         missed_err.set(None);
         let c = chat.get_value();
         spawn_local(async move {
-            match api_post::<Value>("/whatsapp/missed", &json!({"chat": c, "n": unread_n})).await {
+            match api_post::<Value>("/whatsapp/missed", &json!({"chat": c, "n": missed_n.get_untracked()})).await {
                 Ok(v) => {
                     let _ = missed_text.try_set(strs(&v["summary"]));
                     let _ = missed_st.try_set(2);
@@ -1137,6 +1140,10 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                 </button>
                 <span class="grow"></span>
                 {move || phone().map(|p| view! { <a class="icon-btn" href=format!("https://wa.me/{p}") target="_blank" rel="noopener" title="Open in WhatsApp"><Icon name="link" size=16/></a> })}
+                <button class="icon-btn" title="Sum up the latest messages (your model)" disabled=move || missed_st.get() == 1
+                    on:click=move |_| { missed_n.set(unread_n.max(30)); missed_open.set(true); catch_up(); }>
+                    <Icon name=move || if missed_st.get() == 1 { "loading" } else { "sparkle" } size=17/>
+                </button>
                 <button class="icon-btn" title="Search in this chat" aria-pressed=move || searching.get().to_string()
                     on:click=move |_| { searching.update(|s| *s = !*s); if searching.get_untracked() { request_animation_frame(|| { if let Some(i) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("wa-chat-q")) { let _ = i.dyn_into::<web_sys::HtmlElement>().map(|e| e.focus()); } }); } }>
                     <Icon name="search" size=16/>
@@ -1176,16 +1183,16 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                     })}
                 </div>
             })}
-            {move || (unread_n >= MISSED_MIN && missed_st.get() != 3).then(|| view! {
+            {move || (missed_open.get() && missed_st.get() != 3).then(|| view! {
                 <div class="wa-missed">
                     {move || match missed_st.get() {
                         2 => view! {
                             <div class="wa-missed-body grow">
-                                <b>"What you missed"</b>
+                                <b>{move || if missed_n.get() > unread_n { "Lately in this chat" } else { "What you missed" }}</b>
                                 <ul>{missed_text.get().into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}</ul>
                             </div>
                         }.into_any(),
-                        1 => view! { <span class="grow small muted"><Icon name="loading" size=13/>{format!(" Your model is reading {unread_n} unread messages…")}</span> }.into_any(),
+                        1 => view! { <span class="grow small muted"><Icon name="loading" size=13/>{move || format!(" Your model is reading the last {} messages…", missed_n.get())}</span> }.into_any(),
                         _ => view! {
                             <button type="button" class="wa-missed-ask grow" on:click=move |_| catch_up()>
                                 <Icon name="sparkle" size=14/>
