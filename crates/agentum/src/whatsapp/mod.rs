@@ -1241,7 +1241,10 @@ async fn chat_api(State(app): State<App>, axum::extract::Query(q): axum::extract
     let mut msgs = msgs;
     msgs.reverse();
     let key = format!("whatsapp.person.{}", q.id);
-    let kept = app.db.kv_get(&key).await.ok().flatten().filter(|k| k["last_ts"].as_i64() == Some(last_ts));
+    // The chat's own language, as "what you missed": a Spanish chat gets a Spanish recap.
+    let chat_lang = ai::language_of(msgs.iter().filter_map(|m| m["text"].as_str()));
+    // Kept until a new message comes, or until it's in another language (old ones were all in Settings' language).
+    let kept = app.db.kv_get(&key).await.ok().flatten().filter(|k| k["last_ts"].as_i64() == Some(last_ts) && k["lang"] == chat_lang);
     let writing = kept.is_none() && crate::llm::configured(&app) && !msgs.is_empty();
     if writing {
         let (app2, name2, msgs2) = (app.clone(), pretty_name(&name), msgs.clone());
@@ -1250,14 +1253,14 @@ async fn chat_api(State(app): State<App>, axum::extract::Query(q): axum::extract
             if msgs2.last().is_some_and(|m| m["from_me"] != true) {
                 talk.push(format!("(The last message is {name2}'s and the user hasn't answered it yet.)"));
             }
-            let sys = format!("You help the user keep track of their WhatsApp conversation with {name2}. From the messages (oldest first), write in {}, speaking to the user as \"you\", a JSON object and nothing else: \
+            let sys = format!("You help the user keep track of their WhatsApp conversation with {name2}. From the messages (oldest first), write in {chat_lang}, speaking to the user as \"you\", a JSON object and nothing else: \
 {{\"week\": one or two sentences on what you two are talking about lately, \"agreed\": [plans, dates, places and promises settled, one short line each], \"open\": [what is still pending or unanswered, and by whom]}}. \
-Use only the messages; never invent anything; empty lists are fine. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Something the other person asked for, with no \"You:\" answer after it, is still waiting on the user: say so (\"X asked for …, still waiting on you\"), never that it was done. Requests without an answer from you belong in \"open\", not \"agreed\".", lang(&app2));
+Use only the messages; never invent anything; empty lists are fine. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Something the other person asked for, with no \"You:\" answer after it, is still waiting on the user: say so (\"X asked for …, still waiting on you\"), never that it was done. Requests without an answer from you belong in \"open\", not \"agreed\". Every text in the JSON is in {chat_lang}, even though these instructions are in English.");
             let out = crate::llm::complete_long(&app2, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": talk.join("\n")})], 500, crate::llm::Prio::Bg).await;
             if let Some(v) = out.as_deref().and_then(json_of) {
                 let open = lines(&v, "open", 8);
                 let agreed: Vec<String> = lines(&v, "agreed", 8).into_iter().filter(|a| !open.iter().any(|o| overlap(a, o))).collect();
-                let r = json!({"last_ts": last_ts, "week": v["week"].as_str().unwrap_or("").chars().take(400).collect::<String>(), "agreed": agreed, "open": open});
+                let r = json!({"last_ts": last_ts, "lang": chat_lang, "week": v["week"].as_str().unwrap_or("").chars().take(400).collect::<String>(), "agreed": agreed, "open": open});
                 let _ = app2.db.kv_set(&key, &r).await;
                 app2.emit(json!({"kind": "whatsapp"}));
             }
@@ -1304,9 +1307,9 @@ async fn recap_api(State(app): State<App>, axum::extract::Query(q): axum::extrac
         let sig2 = sig.clone();
         let not_waiting: Vec<String> = chats.iter().filter(|c| !waiting.contains(&s(c, "chat"))).map(|c| s(c, "name")).collect();
         write_soon(key.clone(), async move {
-            let sys = format!("You write the user's WhatsApp recap of one day. From each chat's lines (\"You:\" is the user), write in {}, speaking to the user as \"you\", a JSON object and nothing else: \
+            let sys = format!("You write the user's WhatsApp recap of one day. From each chat's lines (\"You:\" is the user), write in {0}, speaking to the user as \"you\", a JSON object and nothing else: \
 {{\"people\": [{{\"name\": exactly as given, \"line\": one short line on what was said, decided or asked}}]}}. \
-Use only the lines; never invent anything. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Only a chat with waiting_on_the_user true is waiting on the user: say so there (\"X asked for …, still waiting on you\"), never that it was done; never say it of the others.", lang(&app2));
+Use only the lines; never invent anything. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Only a chat with waiting_on_the_user true is waiting on the user: say so there (\"X asked for …, still waiting on you\"), never that it was done; never say it of the others. Every line is in {0}, even though these instructions are in English.", lang(&app2));
             let out = crate::llm::complete_long(&app2, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": facts})], 900, crate::llm::Prio::Bg).await;
             if let Some(v) = out.as_deref().and_then(json_of) {
                 let people: Vec<Value> = v["people"].as_array().cloned().unwrap_or_default().iter().map(|p| {

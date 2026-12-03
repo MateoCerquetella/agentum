@@ -115,7 +115,11 @@ fn lean(t: &str) -> (usize, usize) {
 
 /// Spanish or English, from the words most used in these messages (what the summary is written in).
 fn language(v: &[Line]) -> &'static str {
-    let (es, en) = v.iter().map(|l| lean(&l.text)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+    language_of(v.iter().map(|l| l.text.as_str()))
+}
+/// The same guess from plain texts (the chat recap's language).
+pub fn language_of<'a>(texts: impl Iterator<Item = &'a str>) -> &'static str {
+    let (es, en) = texts.map(lean).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
     if en > es { "English" } else { "Spanish (Rioplatense, with vos)" }
 }
 
@@ -333,20 +337,13 @@ exactly three lines, one reply per line, nothing else.",
 async fn missed(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     model(&app)?;
     let chat = s(&b, "chat");
-    // {n}: since the n-th last message from them (the unread ones); {latest}: the last messages from anyone.
-    let latest = b["latest"].as_i64().map(|k| k.clamp(2, 200));
-    let n = latest.unwrap_or_else(|| b["n"].as_i64().unwrap_or(20).clamp(1, 400));
+    let n = b["n"].as_i64().unwrap_or(20).clamp(1, 400);
     let c2 = chat.clone();
     let since: i64 = app
         .db
         .call(move |c| {
             use rusqlite::OptionalExtension;
-            let q = if latest.is_some() {
-                "SELECT ts FROM wa_messages WHERE chat=?1 ORDER BY ts DESC LIMIT 1 OFFSET ?2"
-            } else {
-                "SELECT ts FROM wa_messages WHERE chat=?1 AND from_me=0 ORDER BY ts DESC LIMIT 1 OFFSET ?2"
-            };
-            Ok(c.query_row(q, rusqlite::params![c2, n - 1], |r| r.get(0)).optional()?)
+            Ok(c.query_row("SELECT ts FROM wa_messages WHERE chat=?1 AND from_me=0 ORDER BY ts DESC LIMIT 1 OFFSET ?2", rusqlite::params![c2, n - 1], |r| r.get(0)).optional()?)
         })
         .await?
         .unwrap_or(0);
