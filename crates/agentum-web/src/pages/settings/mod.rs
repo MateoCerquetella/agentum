@@ -44,6 +44,26 @@ pub fn passkeys_work() -> bool {
     passkey::works()
 }
 
+/// Touch ID / Face ID on this device itself.
+pub async fn passkey_platform() -> bool {
+    passkey::platform().await
+}
+
+/// Add a passkey for this device, unlocking with `password` first when passkeys exist already.
+/// Err("") when the person cancelled.
+pub async fn passkey_add_here(password: &str) -> Result<(), String> {
+    let n = api_get::<Value>("/auth/passkey/state").await.map(|s| s["count"].as_u64().unwrap_or(0)).unwrap_or(0);
+    if n > 0 {
+        passkey::unlock_with_password(password).await?;
+    }
+    passkey::add(passkey::device_name()).await.map(|_| ())
+}
+
+/// What this device is called in the passkey list (Mac, iPhone…).
+pub fn device_name() -> &'static str {
+    passkey::device_name()
+}
+
 /// Sign in with a passkey. Err("") when the person cancelled.
 pub async fn passkey_sign_in() -> Result<Value, String> {
     passkey::sign_in().await

@@ -37,7 +37,7 @@ fn key_ok(h: &HeaderMap, want: Option<&str>) -> bool {
 /// Every /api route except sign-in needs a session (or, for the dashboard's widgets, the widget key).
 pub async fn guard(State(app): State<App>, req: Request, next: Next) -> Response {
     let p = req.uri().path();
-    let open = !p.starts_with("/api/") || matches!(p, "/api/auth/login" | "/api/health" | "/api/auth/passkey/login/start" | "/api/auth/passkey/login/finish" | "/api/code/syntax.css");
+    let open = !p.starts_with("/api/") || matches!(p, "/api/auth/login" | "/api/health" | "/api/auth/passkey/available" | "/api/auth/passkey/login/start" | "/api/auth/passkey/login/finish" | "/api/code/syntax.css");
     let wk = std::env::var("AGENTUM_WIDGET_KEY").ok();
     if open || widget_key_ok(req.method(), p, req.headers(), wk.as_deref()) { return next.run(req).await; }
     if user_of(&app, req.headers()).await.is_some() {
@@ -52,8 +52,16 @@ pub async fn guard(State(app): State<App>, req: Request, next: Next) -> Response
 
 static TRIES: Mutex<Option<HashMap<String, (u32, Instant)>>> = Mutex::new(None);
 
+/// Who is trying to sign in, for the tries limit: the address the proxy in front of the hub saw.
+/// That proxy appends it to X-Forwarded-For, so it's the last entry; earlier ones are whatever the
+/// client sent, and taking the first let anyone dodge the limit with a made-up header.
+fn client_ip(h: &HeaderMap) -> String {
+    let last = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    last("x-forwarded-for").or_else(|| last("x-real-ip")).unwrap_or_else(|| "local".into())
+}
+
 pub async fn login(State(app): State<App>, headers: HeaderMap, Json(b): Json<Value>) -> R<Response> {
-    let ip = headers.get("x-forwarded-for").or(headers.get("x-real-ip")).and_then(|v| v.to_str().ok()).unwrap_or("local").split(',').next().unwrap_or("").trim().to_string();
+    let ip = client_ip(&headers);
     {
         let mut g = TRIES.lock().unwrap();
         let m = g.get_or_insert_with(HashMap::new);
@@ -120,6 +128,19 @@ pub async fn change_password(State(app): State<App>, headers: HeaderMap, Json(b)
 mod tests {
     use super::*;
     use axum::http::{HeaderValue, Method};
+    #[test]
+    fn tries_count_the_proxys_address() {
+        let mut h = HeaderMap::new();
+        assert_eq!(client_ip(&h), "local");
+        h.insert("x-real-ip", HeaderValue::from_static("10.8.0.3"));
+        assert_eq!(client_ip(&h), "10.8.0.3");
+        // A client's own X-Forwarded-For comes first; the proxy appends the real address.
+        h.insert("x-forwarded-for", HeaderValue::from_static("1.2.3.4, 10.8.0.3"));
+        assert_eq!(client_ip(&h), "10.8.0.3");
+        h.insert("x-forwarded-for", HeaderValue::from_static("192.168.88.44"));
+        assert_eq!(client_ip(&h), "192.168.88.44");
+    }
+
     #[test]
     fn widget_key() {
         let mut h = HeaderMap::new();

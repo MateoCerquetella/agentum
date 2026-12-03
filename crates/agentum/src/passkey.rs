@@ -22,6 +22,7 @@ static UNLOCKED: Mutex<Option<HashMap<String, i64>>> = Mutex::new(None);
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/auth/passkey/state", get(state))
+        .route("/api/auth/passkey/available", get(available))
         .route("/api/auth/passkey/register/start", post(reg_start))
         .route("/api/auth/passkey/register/finish", post(reg_finish))
         .route("/api/auth/passkey/login/start", post(login_start))
@@ -111,6 +112,11 @@ async fn state(State(app): State<App>, h: HeaderMap) -> Json<Value> {
     let cs = creds(&app).await;
     let until = auth::token_from(&h).map(|t| unlocked_until(&t)).unwrap_or(0);
     Json(json!({"count": cs.len(), "unlocked_until": until, "passkeys": cs.iter().map(|c| json!({"id": c["id"], "name": c["name"], "created": c["created"], "last_used": c["last_used"]})).collect::<Vec<_>>()}))
+}
+
+/// Signed out: is there a passkey to sign in with? (The sign-in page leads with Touch ID then.)
+async fn available(State(app): State<App>) -> Json<Value> {
+    Json(json!({"passkeys": !creds(&app).await.is_empty()}))
 }
 
 async fn reg_start(State(app): State<App>, h: HeaderMap) -> R<Json<Value>> {

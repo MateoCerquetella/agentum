@@ -13,17 +13,22 @@ use std::collections::BTreeMap;
 pub fn App() -> impl IntoView {
     // None: asking; Some(None): signed out; Some(Some(me)): signed in.
     let me = RwSignal::new(None::<Option<Value>>);
+    // The hub didn't answer at all (no network, VPN off): the sign-in page says that, not "TypeError".
+    let unreachable = RwSignal::new(false);
     agentum_ui::api::on_logout(move || me.set(Some(None)));
     spawn_local(async move {
         match api_get::<Value>("/auth/me").await {
             Ok(m) => me.set(Some(Some(m))),
-            Err(_) => me.set(Some(None)),
+            Err(e) => {
+                unreachable.set(e.status == 0);
+                me.set(Some(None));
+            }
         }
     });
     view! {
         {move || match me.get() {
             None => ().into_any(),
-            Some(None) => view! { <Login on_done=Callback::new(move |u| me.set(Some(Some(u))))/> }.into_any(),
+            Some(None) => view! { <Login on_done=Callback::new(move |u| me.set(Some(Some(u)))) unreachable=unreachable.get_untracked()/> }.into_any(),
             Some(Some(_)) => view! { <Shell/> }.into_any(),
         }}
         <UiLayer/>
