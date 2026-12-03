@@ -80,10 +80,6 @@ async fn lines(app: &App, chat: &str, n: i64, since: i64) -> R<(String, Vec<Line
     Ok((chat_name, out))
 }
 
-fn talk(app: &App, v: &[Line]) -> String {
-    v.iter().map(|l| format!("{} {}: {}", when(app, l.ts), l.who, l.text)).collect::<Vec<_>>().join("\n")
-}
-
 /// The messages as turns: one line per person speaking (their messages in a row within 10 minutes
 /// joined with " / "), the time only when the turn starts. A small model follows who said what far
 /// better this way than one line per message.
@@ -131,6 +127,28 @@ fn same_point(a: &str, b: &str) -> bool {
     small > 0 && wa.intersection(&wb).count() * 10 >= small * 7
 }
 
+/// Whether a suggested reply only repeats a message already in the chat (theirs or the user's).
+fn echoes(r: &str, v: &[Line]) -> bool {
+    let fold = |c: char| match c { 'á' | 'Á' => 'a', 'é' | 'É' => 'e', 'í' | 'Í' => 'i', 'ó' | 'Ó' => 'o', 'ú' | 'Ú' | 'ü' => 'u', c => c };
+    let norm = |t: &str| t.chars().map(fold).filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let big = |t: &str| t.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3).count();
+    let nr = norm(r);
+    v.iter().any(|l| {
+        let nl = norm(&l.text);
+        !nl.is_empty() && (nl == nr || (nr.len() >= 12 && nl.contains(&nr)) || (big(r) >= 3 && big(&l.text) >= 3 && same_point(r, &l.text)))
+    })
+}
+
+/// A reply without the "You:" (or the person's name) small models put in front.
+fn unlabel(t: &str, who: &str) -> String {
+    for p in ["You:", "Vos:", "Yo:", "Tú:", "Me:"].iter().map(|p| p.to_string()).chain([format!("{who}:")]) {
+        if t.len() > p.len() && t[..p.len()].eq_ignore_ascii_case(&p) {
+            return clean(&t[p.len()..]);
+        }
+    }
+    t.to_string()
+}
+
 /// What the model wrote, without the quotes, list marks or labels small models add.
 fn clean(t: &str) -> String {
     let t = t.trim();
@@ -161,14 +179,27 @@ the user's own lines (\"You\") in this chat (Rioplatense Spanish if they write i
 three different from each other (for example: yes, not now or no, and a question back). Answer what the last messages ask. Never invent facts, \
 plans, dates, times or amounts, and never commit the user to a time. Output exactly three lines, one reply per line, nothing else."
     );
-    // Opening a chat also asks the model for its recap: wait for it (complete gives up after 15 s).
-    let out = crate::llm::complete_long(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": talk(&app, &v)})], 160, crate::llm::Prio::Fg)
-        .await
-        .ok_or_else(|| bad("Your model didn't answer; try again."))?;
+    // A small model tends to carry on the chat as them (their last lines, word for word): the
+    // chat as turns, then a plain ask for the user's answer; copies are dropped, and once more if
+    // fewer than two are left.
+    let ask = format!(
+        "{}\n\n---\nThat was the chat. {who} wrote last. Write three replies the user (\"You\") could send {who} now: new words in the user's voice, never a copy of any line above.",
+        turns(&app, &v)
+    );
     let mut list: Vec<String> = vec![];
-    for l in out.lines().map(clean).filter(|l| !l.is_empty() && l.chars().count() <= 160) {
-        if !list.iter().any(|x| x.eq_ignore_ascii_case(&l)) {
-            list.push(l);
+    for attempt in 0..2 {
+        let note = if attempt == 0 { String::new() } else { "\nYour last answer copied lines from the chat. Write the user's own reply this time.".to_string() };
+        // Opening a chat also asks the model for its recap: wait for it (complete gives up after 15 s).
+        let out = crate::llm::complete_long(&app, vec![json!({"role": "system", "content": sys.clone()}), json!({"role": "user", "content": format!("{ask}{note}")})], 160, crate::llm::Prio::Fg)
+            .await
+            .ok_or_else(|| bad("Your model didn't answer; try again."))?;
+        for l in out.lines().map(clean).map(|l| unlabel(&l, &who)).filter(|l| !l.is_empty() && l.chars().count() <= 160) {
+            if !list.iter().any(|x| x.eq_ignore_ascii_case(&l)) && !echoes(&l, &v) {
+                list.push(l);
+            }
+        }
+        if list.len() >= 2 {
+            break;
         }
     }
     list.truncate(3);
@@ -323,7 +354,7 @@ async fn translate(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value
 
 #[cfg(test)]
 mod tests {
-    use super::{clean, language, Line};
+    use super::{clean, echoes, language, unlabel, Line};
     fn line(t: &str) -> Line {
         Line { id: String::new(), ts: 0, me: false, who: String::new(), text: t.into() }
     }
@@ -348,5 +379,17 @@ mod tests {
         assert_eq!(clean("- ¿A qué hora?"), "¿A qué hora?");
         assert_eq!(clean("• «Ahora no puedo»"), "Ahora no puedo");
         assert_eq!(clean("Ok"), "Ok");
+    }
+
+    #[test]
+    fn copies_are_not_replies() {
+        let l = |me: bool, text: &str| Line { id: String::new(), ts: 0, me, who: if me { "You".into() } else { "Ana".into() }, text: text.into() };
+        let v = vec![l(false, "Voy a comprar yo amigo"), l(false, "Alquilar no porque tengo como 2-3 casamientos mas el año que viene"), l(false, "Y asi ya me queda")];
+        assert!(echoes("Voy a comprar yo amigo", &v) && echoes("y así ya me queda", &v));
+        assert!(echoes("Alquilar no, tengo 2-3 casamientos el año que viene", &v));
+        assert!(!echoes("Buenísimo, ¿cuál vas a comprar?", &v) && !echoes("Dale, me parece bien", &v));
+        assert_eq!(unlabel("You: dale, avisame", "Ana"), "dale, avisame");
+        assert_eq!(unlabel("Ana: hola", "Ana"), "hola");
+        assert_eq!(unlabel("Yoga mañana?", "Ana"), "Yoga mañana?");
     }
 }
