@@ -385,18 +385,26 @@ fn edited(mut item: Value, b: &Value) -> Result<Value, String> {
 /// add (an event to the calendar, a to-do or a promise to your to-dos), done, dismiss; reopen
 /// undoes a done or a dismiss.
 async fn act_api(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Value>) -> R<Json<Value>> {
-    let action = s(&b, "action");
+    let status = act(&app, &id, &b).await?;
+    Ok(Json(json!({"ok": true, "status": status})))
+}
+
+/// One suggestion acted on (the page, and the Secretary once you approve): `b` has the action and,
+/// for add, your edits. → the new status.
+pub async fn act(app: &App, id: &str, b: &Value) -> R<&'static str> {
+    let (app, id) = (app.clone(), id.to_string());
+    let action = s(b, "action");
     if action == "reopen" {
         let n = app.db.call(move |c| c.execute("UPDATE wa_items SET status='open' WHERE id=?1 AND status IN ('done','dismissed')", params![id])).await?;
         if n == 0 {
             return Err(not_found());
         }
         app.emit(json!({"kind": "whatsapp"}));
-        return Ok(Json(json!({"ok": true, "status": "open"})));
+        return Ok("open");
     }
     let id2 = id.clone();
     let item = open_items(&app, None).await?.into_iter().find(|i| s(i, "id") == id2).ok_or_else(not_found)?;
-    let item = if action == "add" { edited(item, &b).map_err(bad)? } else { item };
+    let item = if action == "add" { edited(item, b).map_err(bad)? } else { item };
     let status = match action.as_str() {
         "add" => {
             match s(&item, "kind").as_str() {
@@ -430,7 +438,31 @@ async fn act_api(State(app): State<App>, Path(id): Path<String>, Json(b): Json<V
     };
     app.db.call(move |c| c.execute("UPDATE wa_items SET status=?2 WHERE id=?1", params![id, status])).await?;
     app.emit(json!({"kind": "whatsapp"}));
-    Ok(Json(json!({"ok": true, "status": status})))
+    Ok(status)
+}
+
+/// One open suggestion for the Secretary: by its id, or by its words when a small model names it
+/// ("reserva_rey_de_copas") — only when one suggestion matches best; else why not.
+pub async fn item(app: &App, key: &str) -> Result<Value, String> {
+    let items = open_items(app, None).await.map_err(|e| format!("{e:#}"))?;
+    find(&items, key).cloned()
+}
+
+fn find<'a>(items: &'a [Value], key: &str) -> Result<&'a Value, String> {
+    let key = key.trim().trim_start_matches("id=");
+    if let Some(i) = items.iter().find(|i| s(i, "id") == key) {
+        return Ok(i);
+    }
+    let words = |t: &str| t.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).map(String::from).collect::<std::collections::HashSet<_>>();
+    let want = words(key);
+    let score = |i: &Value| words(&format!("{} {}", s(i, "title"), s(i, "name"))).intersection(&want).count();
+    let best = items.iter().map(score).max().unwrap_or(0);
+    let top: Vec<&Value> = items.iter().filter(|i| best > 0 && best * 2 >= want.len() && score(i) == best).collect();
+    match top.as_slice() {
+        [one] => Ok(one),
+        [] => Err("No open WhatsApp suggestion with that id (see whatsapp_review for the ids).".into()),
+        many => Err(format!("Several WhatsApp suggestions match: {}. Use one's id.", many.iter().map(|i| format!("id={} {} ({})", s(i, "id"), s(i, "title"), [s(i, "date"), s(i, "time")].join(" ").trim())).collect::<Vec<_>>().join("; "))),
+    }
 }
 
 /// For the Secretary: open promises and suggestions, one line each.
@@ -448,10 +480,12 @@ pub async fn text(app: &App) -> anyhow::Result<String> {
                 "todo" => format!("{} asks you", s(i, "name")),
                 _ => format!("event with {}", s(i, "name")),
             };
-            format!("- {what}: {}{}", s(i, "title"), if when.is_empty() { String::new() } else { format!(" ({when})") })
+            let place = if s(i, "place").is_empty() { String::new() } else { format!(" at {}", s(i, "place")) };
+            format!("- id={} | {what}: {}{}{place}", s(i, "id"), s(i, "title"), if when.is_empty() { String::new() } else { format!(" ({when})") })
         })
         .collect::<Vec<_>>()
-        .join("\n"))
+        .join("\n")
+        + "\n\nTo add one of these to the calendar or the to-dos, mark it handled or dismiss it, call whatsapp_review_act with its id (not calendar_create or todo_add: it keeps the day, time and place shown here and clears it from this list).")
 }
 
 #[cfg(test)]
@@ -460,6 +494,19 @@ mod tests {
 
     fn d(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn the_secretary_finds_a_suggestion_by_id_or_its_words_never_a_guess() {
+        let items = vec![json!({"id": "7b1f", "title": "Reunión con Mateo", "name": "Mateo", "date": "2026-12-03"}),
+            json!({"id": "8ec0", "title": "Reserva en Rey de Copas", "name": "Rey De Copas", "date": "2026-12-04", "time": "21:30"}),
+            json!({"id": "f15e", "title": "Reserva", "name": "Rey De Copas", "date": "2026-12-05", "time": "21:30"})];
+        assert_eq!(find(&items, "8ec0").unwrap()["id"], "8ec0");
+        assert_eq!(find(&items, "id=f15e").unwrap()["id"], "f15e");
+        assert_eq!(find(&items, "reunion_con_mateo").unwrap()["id"], "7b1f");
+        assert_eq!(find(&items, "Reunión con Mateo").unwrap()["id"], "7b1f");
+        assert!(find(&items, "reserva_rey_de_copas").unwrap_err().contains("id=8ec0 Reserva en Rey de Copas (2026-12-04 21:30); id=f15e"));
+        assert!(find(&items, "3").is_err() && find(&items, "dentista").is_err());
     }
 
     #[test]

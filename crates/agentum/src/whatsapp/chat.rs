@@ -183,51 +183,60 @@ pub fn settle(c: &rusqlite::Connection, chat: &str, local: &str, real: &str) -> 
 /// pending, then sent or failed: {id, status, error?}.
 async fn send_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     let chat = s(&b, "chat");
-    kept(&app, &chat).await?;
-    let (c1, retry) = (chat.clone(), s(&b, "retry"));
-    // The message: a failed one again, or a new one kept now.
-    let (local, text, quoted_id): (String, String, Option<String>) = if !retry.is_empty() {
-        let r2 = retry.clone();
-        let row: Option<(String, Option<String>)> = app
-            .db
-            .call(move |c| c.query_row("SELECT coalesce(text,''), quoted_id FROM wa_messages WHERE chat=?1 AND id=?2 AND from_me=1 AND status='failed'", params![c1, r2], |r| Ok((r.get(0)?, r.get(1)?))).optional())
-            .await?;
-        let (text, q) = row.ok_or_else(not_found)?;
-        let (c2, r3) = (chat.clone(), retry.clone());
-        app.db.call(move |c| c.execute("UPDATE wa_messages SET status='pending', error=NULL, ts=?3 WHERE chat=?1 AND id=?2", params![c2, r3, now_ts()])).await?;
-        (retry, text, q)
-    } else {
-        let text = s(&b, "text").trim_end().to_string();
-        if text.trim().is_empty() {
-            return Err(bad("Write something first."));
-        }
-        if text.chars().count() > 4000 {
-            return Err(bad("That's too long for one message (4000 characters at most)."));
-        }
-        let local = format!("agentum-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
+    let retry = s(&b, "retry");
+    if retry.is_empty() {
         let q = b["quoted_id"].as_str().filter(|q| !q.is_empty()).map(String::from);
-        let (c2, l2, t2, q2) = (chat.clone(), local.clone(), text.clone(), q.clone());
-        app.db
-            .call(move |c| {
-                let quoted: Option<String> = match &q2 {
-                    Some(q) => c.query_row("SELECT coalesce(nullif(text,''), transcript, '') FROM wa_messages WHERE chat=?1 AND id=?2", params![c2, q], |r| r.get(0)).optional()?,
-                    None => None,
-                };
-                let now = now_ts();
-                c.execute(
-                    "INSERT INTO wa_messages(chat, id, ts, from_me, kind, text, quoted, quoted_id, status, analyzed) VALUES(?1,?2,?3,1,'text',?4,?5,?6,'pending',1)",
-                    params![c2, l2, now, mask_cards(&t2), quoted.map(|x| x.chars().take(300).collect::<String>()), q2],
-                )?;
-                // You answered: not waiting on you, and read.
-                c.execute("UPDATE wa_chats SET last_ts=?2, last_from_me=1, last_text=?3, read_ts=?2, unread_mark=0 WHERE id=?1", params![c2, now, shown("text", &t2, "")])?;
-                Ok(())
-            })
-            .await?;
-        (local, text, q)
-    };
+        return Ok(Json(send_text(&app, &chat, &s(&b, "text"), q).await?));
+    }
+    kept(&app, &chat).await?;
+    let (c1, r2) = (chat.clone(), retry.clone());
+    let row: Option<(String, Option<String>)> = app
+        .db
+        .call(move |c| c.query_row("SELECT coalesce(text,''), quoted_id FROM wa_messages WHERE chat=?1 AND id=?2 AND from_me=1 AND status='failed'", params![c1, r2], |r| Ok((r.get(0)?, r.get(1)?))).optional())
+        .await?;
+    let (text, q) = row.ok_or_else(not_found)?;
+    let (c2, r3) = (chat.clone(), retry.clone());
+    app.db.call(move |c| c.execute("UPDATE wa_messages SET status='pending', error=NULL, ts=?3 WHERE chat=?1 AND id=?2", params![c2, r3, now_ts()])).await?;
+    Ok(Json(deliver(&app, &chat, &retry, &text, q).await?))
+}
+
+/// Send `text` to a chat Agentum keeps (the WhatsApp page, and the Secretary once you approve):
+/// kept at once as pending, then sent or failed → {id, status, error?}.
+pub async fn send_text(app: &App, chat: &str, text: &str, quoted_id: Option<String>) -> R<Value> {
+    kept(app, chat).await?;
+    let text = text.trim_end().to_string();
+    if text.trim().is_empty() {
+        return Err(bad("Write something first."));
+    }
+    if text.chars().count() > 4000 {
+        return Err(bad("That's too long for one message (4000 characters at most)."));
+    }
+    let local = format!("agentum-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
+    let (c2, l2, t2, q2) = (chat.to_string(), local.clone(), text.clone(), quoted_id.clone());
+    app.db
+        .call(move |c| {
+            let quoted: Option<String> = match &q2 {
+                Some(q) => c.query_row("SELECT coalesce(nullif(text,''), transcript, '') FROM wa_messages WHERE chat=?1 AND id=?2", params![c2, q], |r| r.get(0)).optional()?,
+                None => None,
+            };
+            let now = now_ts();
+            c.execute(
+                "INSERT INTO wa_messages(chat, id, ts, from_me, kind, text, quoted, quoted_id, status, analyzed) VALUES(?1,?2,?3,1,'text',?4,?5,?6,'pending',1)",
+                params![c2, l2, now, mask_cards(&t2), quoted.map(|x| x.chars().take(300).collect::<String>()), q2],
+            )?;
+            // You answered: not waiting on you, and read.
+            c.execute("UPDATE wa_chats SET last_ts=?2, last_from_me=1, last_text=?3, read_ts=?2, unread_mark=0 WHERE id=?1", params![c2, now, shown("text", &t2, "")])?;
+            Ok(())
+        })
+        .await?;
+    deliver(app, chat, &local, &text, quoted_id).await
+}
+
+/// Hand a kept (pending) message to agentum-wa and settle it as sent or failed.
+async fn deliver(app: &App, chat: &str, local: &str, text: &str, quoted_id: Option<String>) -> R<Value> {
     app.emit(json!({"kind": "whatsapp"}));
     // What it quotes, as WhatsApp needs it; and their messages this reply has read.
-    let (c3, q3) = (chat.clone(), quoted_id.clone());
+    let (c3, q3) = (chat.to_string(), quoted_id);
     let (quoted, read): (Option<Value>, Vec<Value>) = app
         .db
         .call(move |c| {
@@ -242,8 +251,8 @@ async fn send_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>
             Ok((q, unanswered(c, &c3)?))
         })
         .await?;
-    let res = ask(&app, "send", json!({"chat": chat, "text": text, "quoted": quoted, "read": read}), 25).await;
-    let (c4, l4) = (chat.clone(), local.clone());
+    let res = ask(app, "send", json!({"chat": chat, "text": text, "quoted": quoted, "read": read}), 25).await;
+    let (c4, l4) = (chat.to_string(), local.to_string());
     let out = match res {
         Ok(v) if v["id"].as_str().is_some_and(|i| !i.is_empty()) => {
             let real = s(&v, "id");
@@ -259,7 +268,7 @@ async fn send_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>
         }
     };
     app.emit(json!({"kind": "whatsapp"}));
-    Ok(Json(out))
+    Ok(out)
 }
 
 /// A message's reactions after `who` reacted `emoji` (empty: took theirs back). One per person.
@@ -397,18 +406,23 @@ pub fn phone_digits(s: &str) -> Option<String> {
 /// `{phone}`: a chat with someone not in your list yet (WhatsApp says whether the number is on it).
 /// An existing chat with that number opens as it is. → {chat}
 async fn new_chat_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
-    let digits = phone_digits(&s(&b, "phone")).ok_or_else(|| bad("Write the number with its country code, like +54 9 11 2233 4455."))?;
+    Ok(Json(json!({"chat": chat_for_number(&app, &s(&b, "phone")).await?})))
+}
+
+/// The chat for a phone number as typed: the one kept, or a new one when WhatsApp says the number
+/// is on it (in the list from now, at the top, with no messages yet).
+pub async fn chat_for_number(app: &App, phone: &str) -> R<String> {
+    let digits = phone_digits(phone).ok_or_else(|| bad("Write the number with its country code, like +54 9 11 2233 4455."))?;
     let d2 = digits.clone();
     let known: Option<String> = app.db.call(move |c| c.query_row("SELECT id FROM wa_chats WHERE phone=?1 AND is_group=0 LIMIT 1", [d2], |r| r.get(0)).optional()).await?;
     if let Some(chat) = known {
-        return Ok(Json(json!({"chat": chat})));
+        return Ok(chat);
     }
-    let v = ask(&app, "check", json!({"phone": digits}), 20).await.map_err(bad)?;
+    let v = ask(app, "check", json!({"phone": digits}), 20).await.map_err(bad)?;
     let jid = v["jid"].as_str().filter(|j| !j.is_empty()).ok_or_else(|| bad(format!("+{digits} isn't on WhatsApp.")))?.to_string();
     let (j2, p2) = (jid.clone(), super::phone_of(&jid).unwrap_or(digits));
     app.db
         .call(move |c| {
-            // In the list from now (at the top), with no messages yet.
             c.execute(
                 "INSERT INTO wa_chats(id, phone, is_group, last_ts, last_from_me, last_text, read_ts) VALUES(?1,?2,0,?3,1,'',?3) ON CONFLICT(id) DO UPDATE SET last_ts=max(last_ts, excluded.last_ts)",
                 params![j2, p2, now_ts()],
@@ -416,7 +430,7 @@ async fn new_chat_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Va
         })
         .await?;
     app.emit(json!({"kind": "whatsapp"}));
-    Ok(Json(json!({"chat": jid})))
+    Ok(jid)
 }
 
 #[derive(serde::Deserialize)]
@@ -563,18 +577,7 @@ struct MediaQ {
 /// through agentum-wa (WhatsApp keeps the file). Shown inline only when it can't run scripts.
 async fn media_api(State(app): State<App>, Query(q): Query<MediaQ>) -> R<axum::response::Response> {
     kept(&app, &q.chat).await?;
-    let (bytes, mime, name) = match cache_get(&app, &q.chat, &q.id) {
-        Some(x) => x,
-        None => {
-            let v = ask(&app, "media", json!({"chat": q.chat, "id": q.id}), 120).await.map_err(bad)?;
-            use base64::Engine;
-            let bytes = base64::engine::general_purpose::STANDARD.decode(v["b64"].as_str().unwrap_or("")).map_err(|_| bad("WhatsApp sent something unreadable."))?;
-            let mime = v["mime"].as_str().unwrap_or("application/octet-stream").to_string();
-            let name = v["name"].as_str().map(String::from);
-            cache_put(&app, &q.chat, &q.id, &mime, name.as_deref(), &bytes);
-            (bytes, mime, name)
-        }
-    };
+    let (bytes, mime, name) = media_bytes(&app, &q.chat, &q.id).await.map_err(bad)?;
     let inline = inline_ok(&mime) && q.download.is_none();
     let fname = name.unwrap_or_else(|| format!("whatsapp-{}", q.id)).chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect::<String>();
     let ctype = if inline { mime.split(';').next().unwrap_or("application/octet-stream").to_string() } else { "application/octet-stream".into() };
@@ -589,6 +592,21 @@ async fn media_api(State(app): State<App>, Query(q): Query<MediaQ>) -> R<axum::r
         bytes,
     )
         .into_response())
+}
+
+/// A message's file (photo, video, voice note, document): from the hub's cache, else fetched from
+/// WhatsApp through agentum-wa and cached → (bytes, mime, name).
+pub async fn media_bytes(app: &App, chat: &str, id: &str) -> Result<(Vec<u8>, String, Option<String>), String> {
+    if let Some(x) = cache_get(app, chat, id) {
+        return Ok(x);
+    }
+    let v = ask(app, "media", json!({"chat": chat, "id": id}), 120).await?;
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(v["b64"].as_str().unwrap_or("")).map_err(|_| "WhatsApp sent something unreadable.".to_string())?;
+    let mime = v["mime"].as_str().unwrap_or("application/octet-stream").to_string();
+    let name = v["name"].as_str().map(String::from);
+    cache_put(app, chat, id, &mime, name.as_deref(), &bytes);
+    Ok((bytes, mime, name))
 }
 
 /// `{chat, name, mime, b64, caption?, quoted_id?}`: a photo, video, voice or any file (30 MB at

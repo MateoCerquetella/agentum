@@ -92,3 +92,18 @@ test('one chat per person: a LID or a device suffix becomes the number', () => {
 	const m = parseMessage({ key: { remoteJid: '274379841757307@lid', id: 'X', fromMe: false }, messageTimestamp: 1, message: { conversation: 'hola' } }, map);
 	assert.equal(m.chat, '5491132879882@s.whatsapp.net');
 });
+
+test('albums, round videos, events, contact lists, business buttons; the rest keeps its words or its type', () => {
+	const at = (message) => parseMessage({ key: key('5491122334455@s.whatsapp.net'), messageTimestamp: 1, message });
+	assert.equal(at({ albumMessage: { expectedImageCount: 3 } }), null); // its photos come on their own
+	assert.equal(at({ ptvMessage: { seconds: 12, mimetype: 'video/mp4' } }).kind, 'video');
+	const ev = at({ eventMessage: { name: 'Asado', startTime: 1796500800, location: { name: 'Casa de Ana' } } });
+	assert.equal(ev.kind, 'event');
+	assert.deepEqual([ev.text, ev.event_at], ['📅 Asado · Casa de Ana', 1796500800]);
+	assert.equal(at({ contactsArrayMessage: { contacts: [{ displayName: 'Ana' }, { displayName: 'Juan' }] } }).text, 'Ana, Juan');
+	assert.equal(at({ buttonsResponseMessage: { selectedDisplayText: 'Confirmar turno' } }).text, 'Confirmar turno');
+	assert.deepEqual([at({ interactiveMessage: { body: { text: 'Tu pedido está en camino' } } }).kind, at({ interactiveMessage: { body: { text: 'Tu pedido está en camino' } } }).text], ['text', 'Tu pedido está en camino']);
+	assert.equal(at({ pollCreationMessageV2: { name: '¿Pizza o empanadas?' } }).kind, 'poll');
+	const odd = at({ somethingNewMessage: { thumbnail: Buffer.from('x') } });
+	assert.deepEqual([odd.kind, odd.text, odd.type], ['other', '', 'somethingNewMessage']);
+});

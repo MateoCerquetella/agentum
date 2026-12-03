@@ -118,7 +118,8 @@ fn kind_label(kind: &str) -> Option<(&'static str, &'static str)> {
         "poll" => ("📊", "Poll"),
         "audio" => ("🎤", "Voice note"),
         "code" => ("🔒", "Code (not kept)"),
-        "other" => ("💬", "Message"),
+        "event" => ("📅", "Event"),
+        "other" => ("💬", "Open WhatsApp on your phone to see this message"),
         _ => return None,
     })
 }

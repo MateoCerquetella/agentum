@@ -631,9 +631,11 @@ fn leaf(g: G, n: &Node) -> AnyView {
         }
         "Button" => {
             let label = n.str(0, "label");
+            // No action, or one that isn't an action (a model's `action: "add"`): it sends its label,
+            // so the click still asks for what the button says.
             let action = match n.get(1, "action") {
-                Val::Null => Val::Node(Arc::new(Node { name: "Send".into(), args: vec![Val::Str(label.clone())], named: vec![], binds: vec![] })),
-                a => a.clone(),
+                a if lang::flatten(a).iter().any(|x| matches!(x, Val::Node(_))) => a.clone(),
+                _ => Val::Node(Arc::new(Node { name: "Send".into(), args: vec![Val::Str(label.clone())], named: vec![], binds: vec![] })),
             };
             let cls = match n.str(2, "variant").as_str() {
                 "primary" => "btn primary",
