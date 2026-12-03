@@ -63,6 +63,23 @@ html, body { overscroll-behavior: none; }
   .phone-page-ico { position: relative; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--hl); color: var(--hi); }
   .phone-page-dot { position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 2px var(--bg); }
   .phone-page-name { font-size: 11px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Code's start screen reads like a chat: recent threads up top, then where it works, the
+     composer at the bottom under the thumb (its pickers open upwards). */
+  .compose-home { padding: 8px 12px calc(10px + var(--sab)); align-items: stretch; overflow: hidden; }
+  .compose-col { height: 100%; min-height: 0; }
+  .compose-col > .home-recent { order: 0; flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0 -4px; padding-bottom: 8px; }
+  .compose-col > .cbox-foot { order: 1; padding: 0 2px 8px; }
+  .compose-col > .cbox { order: 2; flex: none; }
+  .compose-col::before { content: ""; order: 0; flex: 1 1 auto; }
+  .compose-col:has(> .home-recent)::before { display: none; }
+  .home-recent-row { padding: 11px 10px; font-size: 14px; }
+
+  /* Taps: no double-tap-zoom wait, no text selection or iOS callout when a press lingers, and
+     header buttons big enough for a thumb. */
+  button, a, [role="button"], .nav, .tg-swipe { touch-action: manipulation; -webkit-touch-callout: none; }
+  button, [role="button"], .nav, .sidebar, .pane-head { -webkit-user-select: none; user-select: none; }
+  .pane-head .icon-btn { width: 38px; height: 38px; }
+
   /* One page at a time on a phone: no new pane, no closing the only one. */
   .pane-head .pane-launch, .pane-head .pane-close { display: none; }
 }
