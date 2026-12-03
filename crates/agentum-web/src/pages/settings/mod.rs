@@ -18,7 +18,7 @@ use agentum_ui::prelude::*;
 /// (id, title, what it is).
 const TABS: &[(&str, &str, &str)] = &[
     ("accounts", "Accounts", "Your mail and calendar accounts, and whether they sync."),
-    ("you", "You", "Your name signs emails the Secretary writes; the language is used for Today and the brief."),
+    ("you", "You", "Your name signs emails the Secretary writes; your model writes to you in this language: WhatsApp recaps and summaries, Today, the brief and the journal."),
     ("today", "Today & brief", "When the morning brief, the evening wrap-up and the week ahead arrive."),
     ("calendar", "Calendar", "Where new events go, and which accounts count as work."),
     ("place", "Place & weather", "Weather for the brief, and your time zone."),

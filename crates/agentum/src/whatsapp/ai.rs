@@ -1,5 +1,5 @@
 //! Your model in a WhatsApp chat, only when the page asks: replies to tap, what you missed in a busy
-//! chat, what you typed rewritten, a message translated. Answers are kept a while (by the chat's
+//! chat, what you typed rewritten. Answers are kept a while (by the chat's
 //! last message) so opening a chat again doesn't ask the model again.
 use super::{pretty_name, shown, when};
 use crate::{state::App, util::*};
@@ -12,7 +12,6 @@ pub fn routes() -> Router<App> {
         .route("/api/whatsapp/replies", post(replies))
         .route("/api/whatsapp/missed", post(missed))
         .route("/api/whatsapp/rewrite", post(rewrite))
-        .route("/api/whatsapp/translate", post(translate))
 }
 
 static CACHE: Mutex<Option<HashMap<String, Value>>> = Mutex::new(None);
@@ -99,28 +98,6 @@ fn turns(app: &App, v: &[Line]) -> String {
         prev = Some((&l.who, l.ts));
     }
     out.join("\n")
-}
-
-/// How many common Spanish and English words a text has.
-fn lean(t: &str) -> (usize, usize) {
-    const ES: [&str; 18] = ["que", "q", "de", "no", "la", "el", "es", "en", "y", "lo", "me", "para", "con", "dale", "hay", "del", "por", "si"];
-    const EN: [&str; 16] = ["the", "you", "to", "and", "is", "it", "of", "for", "that", "in", "on", "with", "this", "are", "i", "do"];
-    let (mut es, mut en) = (0, 0);
-    for w in t.split(|c: char| !c.is_alphabetic()).map(str::to_lowercase) {
-        es += ES.contains(&w.as_str()) as usize;
-        en += EN.contains(&w.as_str()) as usize;
-    }
-    (es, en)
-}
-
-/// Spanish or English, from the words most used in these messages (what the summary is written in).
-fn language(v: &[Line]) -> &'static str {
-    language_of(v.iter().map(|l| l.text.as_str()))
-}
-/// The same guess from plain texts (the chat recap's language).
-pub fn language_of<'a>(texts: impl Iterator<Item = &'a str>) -> &'static str {
-    let (es, en) = texts.map(lean).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
-    if en > es { "English" } else { "Spanish (Rioplatense, with vos)" }
 }
 
 /// Two bullets making the same point: most of the shorter one's words are in the other.
@@ -366,7 +343,7 @@ in the message's [time] (never \"today\" or \"tomorrow\"). Each bullet says some
 list what didn't happen. Output only the bullets.",
         v.len(),
         if me.is_empty() { String::new() } else { format!(", named {me}") },
-        lang = language(&v),
+        lang = super::lang(&app),
     );
     let out = crate::llm::complete_long(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": turns(&app, &v)})], 400, crate::llm::Prio::Fg)
         .await
@@ -387,7 +364,7 @@ list what didn't happen. Output only the bullets.",
     Ok(Json(r))
 }
 
-/// {text, how} → {text}: what the user typed, rewritten (shorter, warmer, formal, fixed) or translated.
+/// {text, how} → {text}: what the user typed, rewritten (shorter, warmer, formal, fixed).
 async fn rewrite(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     model(&app)?;
     let text: String = s(&b, "text").chars().take(2000).collect();
@@ -399,12 +376,10 @@ async fn rewrite(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>>
         "warmer" => "Make it warmer and friendlier, still natural and in the same voice.",
         "formal" => "Make it more formal and polite.",
         "fix" => "Only fix spelling, accents and punctuation; change nothing else.",
-        "english" => "Translate it into natural English.",
-        "spanish" => "Translate it into natural Rioplatense Spanish (voseo).",
         _ => return Err(bad("How should it change?")),
     };
     let sys = format!(
-        "You rewrite a WhatsApp message the user is about to send. {how} Keep its meaning, its language (unless asked to translate), and every name, \
+        "You rewrite a WhatsApp message the user is about to send. {how} Keep its meaning, its language, and every name, \
 number, date and link exactly. Don't add anything new. Output only the rewritten message: no quotes, no notes."
     );
     let out = crate::llm::complete_long(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": text})], 600, crate::llm::Prio::Fg)
@@ -417,53 +392,9 @@ number, date and link exactly. Don't add anything new. Output only the rewritten
     Ok(Json(json!({"text": t})))
 }
 
-/// {chat, id} → {text}: a message (or a voice note's words) in Spanish, or in English when it's
-/// already Spanish.
-async fn translate(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
-    model(&app)?;
-    let (chat, id) = (s(&b, "chat"), s(&b, "id"));
-    let key = format!("translate {chat} {id}");
-    if let Some(c) = cached(&key) {
-        return Ok(Json(c));
-    }
-    let text: Option<String> = app
-        .db
-        .call(move |c| {
-            use rusqlite::OptionalExtension;
-            Ok(c.query_row(
-                "SELECT CASE WHEN coalesce(transcript,'')<>'' THEN transcript ELSE coalesce(text,'') END FROM wa_messages WHERE chat=?1 AND id=?2",
-                rusqlite::params![chat, id],
-                |r| r.get(0),
-            )
-            .optional()?)
-        })
-        .await?;
-    let text = text.ok_or_else(not_found)?;
-    if text.trim().is_empty() {
-        return Err(bad("This message has no words to translate."));
-    }
-    // Which way is decided here: a small model often "translates" Spanish into Spanish.
-    let (es, en) = lean(&text);
-    let to = if es > en { "natural English" } else { "natural Rioplatense Spanish (vos, never tú)" };
-    let sys = format!("Translate this WhatsApp message into {to}. Keep names, numbers, emoji and links as they are. Output only the translation.");
-    let out = crate::llm::complete_long(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": text.chars().take(4000).collect::<String>()})], 900, crate::llm::Prio::Fg)
-        .await
-        .ok_or_else(|| bad("Your model didn't answer; try again."))?;
-    let t = out.trim().trim_matches('"').trim().to_string();
-    if t.is_empty() {
-        return Err(bad("Your model didn't answer; try again."));
-    }
-    let r = json!({"text": t});
-    keep(key, &r);
-    Ok(Json(r))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{clean, copies, echoes, language, plain, unlabel, unreadable, Line, Voice};
-    fn line(t: &str) -> Line {
-        Line { id: String::new(), ts: 0, me: false, who: String::new(), text: t.into() }
-    }
+    use super::{clean, copies, echoes, plain, unlabel, unreadable, Line, Voice};
     #[test]
     fn reworded_bullets_are_one() {
         assert!(super::same_point(
@@ -471,13 +402,6 @@ mod tests {
             "Mateo te dijo que el auto de tu hermano era un \"pedazo de troll\" y que subió sol, a lo cual vos preguntaste si te lo dijo Solci."
         ));
         assert!(!super::same_point("Pedro ofreció 3.300.000 para transferencias", "A las 19 del martes pasan a revisar el motor del portón"));
-    }
-    #[test]
-    fn language_by_words() {
-        assert!(language(&[line("dale, no hay plata para eso"), line("que lo traiga el viernes")]).starts_with("Spanish"));
-        assert_eq!(language(&[line("you don't need sudo to use the factory"), line("it runs as the factory user")]), "English");
-        let (es, en) = super::lean("No lo q labure del lunes a hoy no tiene sentido");
-        assert!(es > en);
     }
     #[test]
     fn clean_strips_marks() {

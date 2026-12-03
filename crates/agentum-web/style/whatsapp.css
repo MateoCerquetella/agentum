@@ -318,8 +318,6 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-missed-ask:hover { color: var(--positive); }
 .wa-missed-body ul { margin: 4px 0 0; padding-left: 18px; }
 .wa-missed-body li { margin: 2px 0; line-height: 1.4; }
-.wa-b-tr { display: block; margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border); white-space: pre-wrap; }
-.wa-b-tr i { display: block; font-size: 11px; opacity: .65; }
 .wa-draft { color: var(--positive); font-weight: 600; }
 /* The chat list paints only the rows on screen. */
 .wa-row { content-visibility: auto; contain-intrinsic-size: auto 64px; }
