@@ -175,8 +175,24 @@ fn Shell() -> impl IntoView {
     // native control (the haptic switch over every button) takes the drag, so the swipe never
     // ended. Right from the left edge, or along a page's header, opens the drawer; left across the
     // open drawer closes it.
+    // A tap anywhere in a message box (not on its buttons) is a tap on its text: the text area is
+    // a line or two tall in a box drawn bigger, so a thumb on the box's edge or its button row's
+    // empty middle landed on nothing and the box seemed dead.
+    let tap_start = StoredValue::new_local(None::<(i32, i32)>);
+    let into_box = |target: Option<web_sys::EventTarget>| {
+        let Some(el) = target.and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()) else { return };
+        if el.closest("button,a,input,select,textarea,label,[role=button],[contenteditable]").ok().flatten().is_some() {
+            return;
+        }
+        let area = el.closest(".cbox, form.composer, .wa-compose-row").ok().flatten().and_then(|b| b.query_selector("textarea:not([hidden])").ok().flatten());
+        if let Some(a) = area.and_then(|a| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(a).ok()) {
+            let _ = a.focus();
+        }
+    };
+    agentum_ui::on_window(leptos::ev::click, move |e| into_box(e.target()));
     agentum_ui::on_window(leptos::ev::touchstart, move |e: web_sys::TouchEvent| {
         drawer_gesture.set_value(None);
+        tap_start.set_value(e.touches().get(0).filter(|_| e.touches().length() == 1).map(|t| (t.client_x(), t.client_y())));
         if e.touches().length() != 1 || !agentum_ui::narrow() {
             return;
         }
@@ -218,7 +234,16 @@ fn Shell() -> impl IntoView {
             mobile_open.set(!open);
         }
     };
-    agentum_ui::on_window(leptos::ev::touchend, move |e| swipe_end(e, false));
+    agentum_ui::on_window(leptos::ev::touchend, move |e: web_sys::TouchEvent| {
+        // iOS only opens the keyboard for a focus made inside the touch itself.
+        if let (Some((x0, y0)), Some(t)) = (tap_start.get_value(), e.changed_touches().get(0))
+            && (t.client_x() - x0).abs() + (t.client_y() - y0).abs() < 10
+        {
+            into_box(e.target());
+        }
+        tap_start.set_value(None);
+        swipe_end(e, false)
+    });
     agentum_ui::on_window(leptos::ev::touchcancel, move |e| swipe_end(e, true));
     let load_settings = move || {
         spawn_local(async move {
