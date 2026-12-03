@@ -278,9 +278,13 @@ async fn chat(State(app): State<App>, Json(req): Json<ChatReq>) -> R<Sse<impl St
         if access != Access::Private {
             msgs.push(json!({"role": "system", "content": "If this message asks you to do something (send a WhatsApp or an email, add to the calendar or to-dos, act on a suggestion), call that tool in this reply; a ui block can't do it."}));
         }
+        let msg_for_intent = msg.clone();
         let content = if attached.is_empty() { msg } else { format!("{msg}\n\n{}", files::inline(&attached)) };
         msgs.push(json!({"role": "user", "content": content}));
-        run_turn(&app, session, msgs, None, TurnOptions { think: req.think, access, sources }, tx).await;
+        // Asked to do something (send, add, dismiss…): the model thinks first. Without it a small model
+        // tends to draw the result as ui instead of calling the tool; with it, it calls the tool.
+        let think = req.think || (access != Access::Private && asks_to_act(&msg_for_intent));
+        run_turn(&app, session, msgs, None, TurnOptions { think, access, sources }, tx).await;
     });
     Ok(sse_of(rx))
 }
@@ -433,6 +437,15 @@ async fn run_turn(app: &App, session: Option<String>, mut msgs: Vec<Value>, mut 
     let _ = tx.send(json!({"type": "done", "message_id": mid})).await;
 }
 
+/// Whether the user asks for a change the tools make (send a message or mail, add or move an event or
+/// a to-do, act on a suggestion), in Spanish or English.
+fn asks_to_act(msg: &str) -> bool {
+    static ACT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(mand[aá](le|les|me)?|envi[aá](le|les|me)?|escrib[ií](le|les)|respond[eé](le|les)?|contest[aá](le|les)?|avis[aá](le|les)|decile|decil[eé]s|agend[aá](me|lo|la)?|agreg[aá](me|lo|la|las|los)?|a[ñn]ad[ií](lo|la)?|anot[aá](me|lo|la)?|descart[aá](lo|la)?|borr[aá](lo|la)?|cancel[aá](lo|la)?|movel[oa]|pas[aá](lo|la) (al|a)|record[aá]me|cre[aá](me)? (un|una|el|la)|marc[aá](lo|la)|send (\w+ )?(a|an) (whatsapp|message|mail|email|text|note)|send (it|this|that|the \w+) to|text (him|her|them)|message (him|her|them)|reply to|write to|tell \w+ (that|to)|add (it|this|that|the|a|an)\b|schedule|remind me|dismiss|delete|book|move (it|the)|mark (it|as))").unwrap()
+    });
+    ACT.is_match(msg)
+}
+
 /// When a reply ends in the same block of 1–4 lines said 4 times in a row: the reply up to the
 /// first time it was said (a ``` fence it left open is closed).
 fn looping(t: &str) -> Option<String> {
@@ -528,6 +541,19 @@ async fn search(State(app): State<App>, Query(q): Query<SQ>) -> R<Json<Value>> {
     notes.extend(crate::notes::all(&app, false).await.unwrap_or_default().into_iter()
         .filter(|n| s(n, "title").to_lowercase().contains(&lt) || s(n, "content").to_lowercase().contains(&lt)).take(6 - notes.len().min(5)));
     Ok(Json(json!({"chats": chats, "mail": mail, "events": events, "notes": notes})))
+}
+
+#[cfg(test)]
+mod intent_tests {
+    #[test]
+    fn asking_for_a_change_and_asking_a_question() {
+        for m in ["Mandale un WhatsApp a Juan", "¿Qué tengo para revisar? Agregá la reserva a mi calendario", "escribile a Robert que llego tarde", "Send Franco a WhatsApp", "send the invoice to Ana", "Descartá la sugerencia de Mateo", "agendame una cena el viernes", "remind me to call the bank"] {
+            assert!(super::asks_to_act(m), "{m}");
+        }
+        for m in ["¿Quién me está esperando en WhatsApp?", "¿Qué tengo mañana?", "what did Ana send me?", "resumime el día", "¿cuánto gasté en octubre?"] {
+            assert!(!super::asks_to_act(m), "{m}");
+        }
+    }
 }
 
 #[cfg(test)]
