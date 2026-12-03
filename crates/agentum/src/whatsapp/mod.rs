@@ -395,9 +395,9 @@ const WAIT_DAYS: i64 = 7;
 pub fn is_waiting(group: bool, quiet: bool, from_me: bool, last_ts: i64, done_ts: i64, text: &str) -> bool {
     !group && !quiet && !from_me && last_ts > now_ts() - WAIT_DAYS * 86400 && done_ts < last_ts && !is_ack(text)
 }
-/// They asked you something (a question mark), so it goes first.
+/// They asked you something (a question mark, not one inside a link), so it goes first.
 pub fn asks(texts: &[String]) -> bool {
-    texts.iter().any(|t| t.contains('?'))
+    texts.iter().any(|t| t.split_whitespace().any(|w| w.contains('?') && !w.contains("://")))
 }
 
 /// People waiting on you ([`is_waiting`]): those who asked you something first, then newest. Each with their
@@ -1457,5 +1457,7 @@ mod tests {
         for t in ["¿venís el sábado?", "ok, mandame la factura", "can you call me?"] {
             assert!(!is_ack(t), "{t}");
         }
+        assert!(asks(&["¿venís?".into()]) && asks(&["por tu cumple ?".into()]));
+        assert!(!asks(&["https://facebook.com/share/r/1S/?mibextid=wwX".into()]) && !asks(&["dale".into()]));
     }
 }
