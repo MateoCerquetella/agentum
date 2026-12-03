@@ -378,50 +378,83 @@ async fn names(app: &App, v: Vec<Value>) -> anyhow::Result<()> {
 
 /// A reply that only closes a conversation ("ok", "gracias", "👍") isn't someone waiting on you.
 pub fn is_ack(text: &str) -> bool {
-    const ACKS: [&str; 30] = [
-        "ok", "oki", "okey", "okay", "okk", "dale", "gracias", "graciass", "thanks", "thx", "ty", "genial", "perfecto", "perfect", "great", "buenisimo", "buenísimo",
-        "joya", "listo", "jaja", "jajaja", "jajajaja", "jeje", "haha", "lol", "de", "nada", "bueno", "va", "sii",
+    const ACKS: &[&str] = &[
+        "ok", "oki", "okey", "okay", "okk", "oka", "okas", "dale", "gracias", "graciass", "thanks", "thx", "ty", "genial", "perfecto", "perfect", "great", "buenisimo",
+        "buenísimo", "joya", "listo", "jaja", "jajaja", "jajajaja", "jeje", "haha", "lol", "de", "nada", "bueno", "va", "sii", "beso", "besos", "besito", "abrazo",
+        "abrazos", "chau", "genio", "crack", "igualmente", "sticker",
     ];
     let words: Vec<String> = text.split_whitespace().map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()).filter(|w| !w.is_empty()).collect();
     words.is_empty() || (words.len() <= 3 && words.iter().all(|w| ACKS.contains(&w.as_str()) || w.starts_with("jaja")))
 }
 
-/// People whose last message (in the last 14 days) you haven't answered, newest first.
+/// How long someone can wait on you before it's history: a week.
+const WAIT_DAYS: i64 = 7;
+/// One rule for "waiting on you" everywhere (the chat list, its Waiting board, Today, the
+/// Secretary): a person (not a group, business, archived or muted chat) wrote last, in the last
+/// week, you haven't marked it done, and it isn't an ok, a thanks, a laugh, an emoji or a sticker.
+pub fn is_waiting(group: bool, quiet: bool, from_me: bool, last_ts: i64, done_ts: i64, text: &str) -> bool {
+    !group && !quiet && !from_me && last_ts > now_ts() - WAIT_DAYS * 86400 && done_ts < last_ts && !is_ack(text)
+}
+/// They asked you something (a question mark), so it goes first.
+pub fn asks(texts: &[String]) -> bool {
+    texts.iter().any(|t| t.contains('?'))
+}
+
+/// People waiting on you ([`is_waiting`]): those who asked you something first, then newest. Each with their
+/// messages since your last one (up to 3, newest last), `asks`, `days` and `ts`.
 /// With WhatsApp turned off on the Plugins page, its data feeds nothing (the brief, the
 /// journal, Needs me, the planner): these return nothing.
 pub async fn waiting(app: &App) -> anyhow::Result<Vec<Value>> {
     if !crate::plugins::app_on(app, "whatsapp").await {
         return Ok(vec![]);
     }
-    let since = now_ts() - 14 * 86400;
+    let since = now_ts() - WAIT_DAYS * 86400;
     let rows: Vec<Value> = app
         .db
         .call(move |c| {
             let mut st = c.prepare(
-                "SELECT id, coalesce(name, phone, id), phone, last_ts, coalesce(last_text,'') FROM wa_chats
+                "SELECT id, coalesce(name, phone, id), phone, last_ts, coalesce(last_text,''), done_ts FROM wa_chats
                  WHERE is_group=0 AND last_from_me=0 AND last_ts>?1 AND done_ts<last_ts AND is_business=0 AND archived=0
-                   AND NOT (mute_end=-1 OR mute_end>?2) ORDER BY last_ts DESC LIMIT 40",
+                   AND NOT (mute_end=-1 OR mute_end>?2) ORDER BY last_ts DESC LIMIT 60",
+            )?;
+            let mut last = c.prepare(
+                "SELECT kind, coalesce(text,''), coalesce(transcript,'') FROM wa_messages WHERE chat=?1 AND from_me=0
+                   AND ts>coalesce((SELECT max(ts) FROM wa_messages y WHERE y.chat=?1 AND y.from_me=1), 0) ORDER BY ts DESC LIMIT 3",
             )?;
             let v = st
                 .query_map([since, now_ts()], |r| {
-                    Ok(json!({"chat": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "phone": r.get::<_, Option<String>>(2)?, "ts": r.get::<_, i64>(3)?, "text": r.get::<_, String>(4)?}))
+                    Ok(json!({"chat": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "phone": r.get::<_, Option<String>>(2)?, "ts": r.get::<_, i64>(3)?, "text": r.get::<_, String>(4)?, "done": r.get::<_, i64>(5)?}))
                 })?
                 .filter_map(Result::ok)
+                .filter(|w: &Value| is_waiting(false, false, false, w["ts"].as_i64().unwrap_or(0), w["done"].as_i64().unwrap_or(0), &s(w, "text")))
+                .map(|mut w| {
+                    let mut lines: Vec<String> = last
+                        .query_map([s(&w, "chat")], |r| Ok(shown(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?, &r.get::<_, String>(2)?)))
+                        .map(|it| it.filter_map(Result::ok).collect())
+                        .unwrap_or_default();
+                    lines.reverse();
+                    if lines.is_empty() {
+                        lines.push(s(&w, "text"));
+                    }
+                    w["asks"] = json!(asks(&lines));
+                    w["last"] = json!(lines);
+                    w
+                })
                 .collect();
             Ok(v)
         })
         .await?;
     let now = now_ts();
-    Ok(rows
+    let mut rows: Vec<Value> = rows
         .into_iter()
-        .filter(|w| !is_ack(&s(w, "text")))
         .map(|mut w| {
             w["days"] = json!((now - w["ts"].as_i64().unwrap_or(now)) / 86400);
             w["name"] = json!(pretty_name(&s(&w, "name")));
             w
         })
-        .take(20)
-        .collect())
+        .collect();
+    rows.sort_by_key(|w| (w["asks"] != true, -w["ts"].as_i64().unwrap_or(0)));
+    Ok(rows)
 }
 
 /// "5491122334455@s.whatsapp.net" or a bare number as "+5491122334455"; names as they are.
@@ -1115,7 +1148,6 @@ struct ChatsQ {
 /// Chats with something kept, newest first; `q` filters by name, number or message words.
 async fn chats_api(State(app): State<App>, axum::extract::Query(q): axum::extract::Query<ChatsQ>) -> R<Json<Value>> {
     let like = format!("%{}%", q.q.unwrap_or_default().trim().trim_start_matches('+').replace(['%', '_'], ""));
-    let since = now_ts() - 14 * 86400;
     let rows: Vec<Value> = app
         .db
         .call(move |c| {
@@ -1139,7 +1171,7 @@ async fn chats_api(State(app): State<App>, axum::extract::Query(q): axum::extrac
                     let (unread, mark, pinned): (i64, i64, i64) = (r.get(12)?, r.get(13)?, r.get(14)?);
                     Ok(json!({"id": r.get::<_, String>(0)?, "name": pretty_name(&r.get::<_, String>(1)?), "phone": r.get::<_, Option<String>>(2)?,
                         "group": r.get::<_, i64>(3)? != 0, "ts": last_ts, "from_me": from_me != 0, "text": r.get::<_, String>(6)?, "messages": r.get::<_, i64>(8)?,
-                        "waiting": from_me == 0 && last_ts > since && done < last_ts && !quiet, "archived": archived != 0, "business": business != 0,
+                        "waiting": is_waiting(r.get::<_, i64>(3)? != 0, quiet, from_me != 0, last_ts, done, &r.get::<_, String>(6)?), "archived": archived != 0, "business": business != 0,
                         "muted": muted, "unread": if mark != 0 { unread.max(1) } else { unread }, "pinned": pinned > 0, "tick": r.get::<_, Option<String>>(15)?}))
                 })?
                 .filter_map(Result::ok)
@@ -1147,7 +1179,7 @@ async fn chats_api(State(app): State<App>, axum::extract::Query(q): axum::extrac
             Ok(v)
         })
         .await?;
-    Ok(Json(json!(rows.into_iter().map(|mut x| { if x["waiting"] == true && is_ack(&s(&x, "text")) { x["waiting"] = json!(false); } x }).collect::<Vec<_>>())))
+    Ok(Json(json!(rows)))
 }
 
 /// Recaps being written right now (one at a time per key).
@@ -1419,7 +1451,7 @@ mod tests {
 
     #[test]
     fn a_closing_reply_is_not_waiting() {
-        for t in ["ok", "Dale!", "gracias 🙏", "👍", "jajajaja", "ok gracias", "listo, gracias"] {
+        for t in ["ok", "Dale!", "gracias 🙏", "👍", "jajajaja", "ok gracias", "listo, gracias", "Beso!", "oka", "sticker", "🚀🚀🚀"] {
             assert!(is_ack(t), "{t}");
         }
         for t in ["¿venís el sábado?", "ok, mandame la factura", "can you call me?"] {
