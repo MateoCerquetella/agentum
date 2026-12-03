@@ -123,6 +123,14 @@ fn language(v: &[Line]) -> &'static str {
     if en > es { "English" } else { "Spanish (Rioplatense, with vos)" }
 }
 
+/// Two bullets making the same point: most of the shorter one's words are in the other.
+fn same_point(a: &str, b: &str) -> bool {
+    let words = |t: &str| t.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3).map(str::to_lowercase).collect::<std::collections::HashSet<_>>();
+    let (wa, wb) = (words(a), words(b));
+    let small = wa.len().min(wb.len());
+    small > 0 && wa.intersection(&wb).count() * 10 >= small * 7
+}
+
 /// What the model wrote, without the quotes, list marks or labels small models add.
 fn clean(t: &str) -> String {
     let t = t.trim();
@@ -185,13 +193,20 @@ plans, dates, times or amounts, and never commit the user to a time. Output exac
 async fn missed(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     model(&app)?;
     let chat = s(&b, "chat");
-    let n = b["n"].as_i64().unwrap_or(20).clamp(1, 400);
+    // {n}: since the n-th last message from them (the unread ones); {latest}: the last messages from anyone.
+    let latest = b["latest"].as_i64().map(|k| k.clamp(2, 200));
+    let n = latest.unwrap_or_else(|| b["n"].as_i64().unwrap_or(20).clamp(1, 400));
     let c2 = chat.clone();
     let since: i64 = app
         .db
         .call(move |c| {
             use rusqlite::OptionalExtension;
-            Ok(c.query_row("SELECT ts FROM wa_messages WHERE chat=?1 AND from_me=0 ORDER BY ts DESC LIMIT 1 OFFSET ?2", rusqlite::params![c2, n - 1], |r| r.get(0)).optional()?)
+            let q = if latest.is_some() {
+                "SELECT ts FROM wa_messages WHERE chat=?1 ORDER BY ts DESC LIMIT 1 OFFSET ?2"
+            } else {
+                "SELECT ts FROM wa_messages WHERE chat=?1 AND from_me=0 ORDER BY ts DESC LIMIT 1 OFFSET ?2"
+            };
+            Ok(c.query_row(q, rusqlite::params![c2, n - 1], |r| r.get(0)).optional()?)
         })
         .await?
         .unwrap_or(0);
@@ -207,7 +222,7 @@ async fn missed(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> 
     let what = if chat.ends_with("@g.us") { format!("the WhatsApp group {who}") } else { format!("their WhatsApp chat with {who}") };
     let sys = format!(
         "The user hasn't read these {} messages in {what}. Tell them what they missed in 2 to 6 short bullets (each starting with \"- \"), the most \
-important first: what was decided, plans with their day, time and place, anything asked of the user or mentioning them (the user is \"You\"{}), \
+important first, and cover the most recent messages above all: what was decided, plans with their day, time and place, anything asked of the user or mentioning them (the user is \"You\"{}), \
 and links or files worth opening. Say who said what. Skip greetings, jokes and small talk unless that's all there is (then one bullet). Write in \
 {lang}. Only what the messages say: never add, guess or explain in brackets; read carefully who asked and who answered. Give days as the date \
 in the message's [time] (never \"today\" or \"tomorrow\"). Each bullet says something different. When there's little, one or two bullets: never \
@@ -221,8 +236,8 @@ list what didn't happen. Output only the bullets.",
         .ok_or_else(|| bad("Your model didn't answer; try again."))?;
     let mut bullets: Vec<String> = vec![];
     for b in out.lines().map(|l| l.trim().trim_start_matches(['-', '*', '•']).trim().to_string()).filter(|l| !l.is_empty()) {
-        // Small models repeat a line; once is enough.
-        if !bullets.iter().any(|x| x.to_lowercase() == b.to_lowercase()) {
+        // Small models repeat a line, often reworded; once is enough.
+        if !bullets.iter().any(|x| same_point(x, &b)) {
             bullets.push(b);
         }
     }
@@ -311,6 +326,14 @@ mod tests {
     use super::{clean, language, Line};
     fn line(t: &str) -> Line {
         Line { id: String::new(), ts: 0, me: false, who: String::new(), text: t.into() }
+    }
+    #[test]
+    fn reworded_bullets_are_one() {
+        assert!(super::same_point(
+            "Mateo te contó que el auto de tu hermano era un \"pedazo de troll\" y que subió sol, a lo cual vos preguntaste si te lo dijo Solci.",
+            "Mateo te dijo que el auto de tu hermano era un \"pedazo de troll\" y que subió sol, a lo cual vos preguntaste si te lo dijo Solci."
+        ));
+        assert!(!super::same_point("Pedro ofreció 3.300.000 para transferencias", "A las 19 del martes pasan a revisar el motor del portón"));
     }
     #[test]
     fn language_by_words() {

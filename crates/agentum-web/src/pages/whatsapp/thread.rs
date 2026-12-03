@@ -829,7 +829,10 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
         missed_err.set(None);
         let c = chat.get_value();
         spawn_local(async move {
-            match api_post::<Value>("/whatsapp/missed", &json!({"chat": c, "n": missed_n.get_untracked()})).await {
+            let n = missed_n.get_untracked();
+            // From the header: the latest messages from anyone; offered: the unread ones.
+            let body = if n > unread_n { json!({"chat": c, "latest": n}) } else { json!({"chat": c, "n": n}) };
+            match api_post::<Value>("/whatsapp/missed", &body).await {
                 Ok(v) => {
                     let _ = missed_text.try_set(strs(&v["summary"]));
                     let _ = missed_st.try_set(2);
@@ -1141,7 +1144,7 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                 <span class="grow"></span>
                 {move || phone().map(|p| view! { <a class="icon-btn" href=format!("https://wa.me/{p}") target="_blank" rel="noopener" title="Open in WhatsApp"><Icon name="link" size=16/></a> })}
                 <button class="icon-btn" title="Sum up the latest messages (your model)" disabled=move || missed_st.get() == 1
-                    on:click=move |_| { missed_n.set(unread_n.max(30)); missed_open.set(true); catch_up(); }>
+                    on:click=move |_| { missed_n.set(unread_n.max(40)); missed_open.set(true); catch_up(); }>
                     <Icon name=move || if missed_st.get() == 1 { "loading" } else { "sparkle" } size=17/>
                 </button>
                 <button class="icon-btn" title="Search in this chat" aria-pressed=move || searching.get().to_string()
