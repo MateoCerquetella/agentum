@@ -834,7 +834,7 @@ fn ThreadPage(id: String, active: Signal<bool>) -> impl IntoView {
             <div class="code-main">
                 <div class="thread-strip">{crate::plugins::thread_header(cx.clone())}</div>
                 <timeline::Timeline events=events partial=partial more_before=more_before loaded=loaded summary=summary at=at_seq on_older=Callback::new(move |_| load_older())/>
-                <mobile_nav::MobileThreadNav id=id.clone() summary=summary at=at/>
+                <mobile_nav::MobileThreadNav id=id.clone() summary=summary at=at active=active/>
                 <Composer id=id.clone() summary=summary/>
             </div>
             {move || rail.get().map(|r| {

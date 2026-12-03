@@ -154,7 +154,7 @@ pub fn Inbox(msgs: List, f: RwSignal<Filter>, set_f: Callback<Filter>, with_nav:
                     </div>
                     <AccountSelect value=Signal::derive(move || f.with(|x| x.account.clone())) on_change=Callback::new(move |v| { let mut x = f.get_untracked(); x.account = v; set_f.run(x) })/>
                 </Show>
-                <input type="search" class="ml-search grow" placeholder="Search sender or subject (/)" prop:value=q on:input=move |e| search(event_target_value(&e))/>
+                <input type="search" class="ml-search grow" placeholder=if narrow() { "Search mail…" } else { "Search sender or subject (/)" } prop:value=q on:input=move |e| search(event_target_value(&e))/>
                 <div class="ml-seg" role="group" aria-label="Show" title="Mail opens on what you pick here">
                     {[(false, "All"), (true, "Unread")].into_iter().map(|(u, l)| view! {
                         <button type="button" aria-pressed=move || f.with(|x| x.unread == u).to_string() on:click=move |_| { store::set(UNREAD_KEY, if u { "1" } else { "0" }); let mut x = f.get_untracked(); x.unread = u; set_f.run(x) }>

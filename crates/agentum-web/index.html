@@ -117,8 +117,22 @@
         var OVERLAY = 'data-haptic-overlay';
         var TAPPABLE = 'button,[role=button],[role=tab],[role=radio],[role=switch],[role=menuitem],[role=option],a[href]';
         var SKIP = { INPUT: 1, TEXTAREA: 1, SELECT: 1, OPTION: 1, LABEL: 1, SUMMARY: 1 };
+        // A native switch takes a sideways drag as a flick of its own, so a row that scrolls
+        // sideways (the menu's pages, tabs, chips, cards) would never scroll: no overlay there.
+        function inSideways(host) {
+          for (var el = host.parentElement; el && el !== document.body; el = el.parentElement) {
+            var cs = getComputedStyle(el), x = cs.overflowX;
+            if (x !== 'auto' && x !== 'scroll') continue;
+            // overflow-x reads auto on a plain vertical scroller too: count a row (flex, no wrap)
+            // or a box that is already wider than itself.
+            var row = cs.display.indexOf('flex') >= 0 && cs.flexDirection.indexOf('row') === 0 && cs.flexWrap === 'nowrap';
+            if (row || el.scrollWidth > el.clientWidth + 1) return true;
+          }
+          return false;
+        }
         function attach(host) {
           if (!ON || SKIP[host.tagName] || host.disabled || host.isContentEditable) return;
+          if (inSideways(host)) return;
           if (host.querySelector(':scope > input[' + OVERLAY + ']')) return;
           if (host.closest('[data-haptic="none"],[data-no-haptic],[aria-disabled="true"],[inert]')) return;
           var cs = getComputedStyle(host);
