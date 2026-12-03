@@ -500,16 +500,32 @@ fn Recap(day: String, tick: RwSignal<u32>, review: RwSignal<Vec<Value>>) -> impl
                     let id = p["chat"].as_str().unwrap_or("").to_string();
                     let name = p["name"].as_str().unwrap_or("").to_string();
                     let id2 = id.clone();
+                    let id3 = id.clone();
+                    // ✓ on "waiting on you": no answer needed, off the list (as Done on the Waiting board).
+                    let clear = move |e: leptos::ev::MouseEvent| {
+                        e.stop_propagation();
+                        let chat = id3.clone();
+                        spawn_local(async move {
+                            match api_post::<Value>("/whatsapp/done", &json!({"chat": chat})).await {
+                                Ok(_) => tick.update(|t| *t += 1),
+                                Err(e) => toast_bad(e.message),
+                            }
+                        });
+                    };
                     view! {
-                        <button type="button" class="wa-person" on:click=move |_| set_param("chat", Some(id2.as_str()))>
+                        <div class="wa-person" role="button" tabindex="0" on:click=move |_| set_param("chat", Some(id2.as_str()))>
                             <Avatar chat=id name=name.clone() size=32/>
                             <span class="wa-person-body">
                                 <span class="wa-row-top"><b>{name}</b>
-                                    {(p["waiting"] == true).then(|| view! { <span class="chip warm">"waiting on you"</span> })}
+                                    {(p["waiting"] == true).then(|| view! {
+                                        <span class="chip warm wa-waiting">"waiting on you"
+                                            <button type="button" class="wa-clear" title="No answer needed: take them off the waiting list" on:click=clear><Icon name="check" size=13/></button>
+                                        </span>
+                                    })}
                                     <small>{match p["messages"].as_i64().unwrap_or(0) { 1 => "1 message".to_string(), n => format!("{n} messages") }}</small></span>
                                 <span class="wa-line">{p["line"].as_str().unwrap_or("").to_string()}</span>
                             </span>
-                        </button>
+                        </div>
                     }
                 }).collect_view()}
             </div>
