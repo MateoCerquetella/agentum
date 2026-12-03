@@ -632,10 +632,13 @@ pub async fn resolve(app: &App, who: &str) -> Result<Value, String> {
     let one = |(id, name, phone, group): &(String, String, Option<String>, bool)| {
         json!({"chat": id, "name": pretty_name(if name.is_empty() { phone.as_deref().unwrap_or(id) } else { name }), "phone": phone, "group": group})
     };
-    pick(&who, &rows).map(|r| r.map(one).unwrap_or_else(|| {
+    let t = pick(&who, &rows).map(|r| r.map(one).unwrap_or_else(|| {
         let d = chat::phone_digits(&who).unwrap_or_default();
         json!({"chat": "", "name": format!("+{d}"), "phone": d, "group": false})
-    }))
+    }))?;
+    let jid = if s(&t, "chat").is_empty() { format!("{}@s.whatsapp.net", s(&t, "phone")) } else { s(&t, "chat") };
+    chat::left_out_check(app, &jid).await.map_err(|e| e.1)?;
+    Ok(t)
 }
 
 /// `resolve`'s choice among the chats (newest first): Ok(None) is a number with no chat yet.
