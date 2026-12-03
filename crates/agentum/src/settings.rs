@@ -110,7 +110,7 @@ pub async fn post(State(app): State<App>, headers: axum::http::HeaderMap, Json(b
         let moves_data = env.iter().any(|(k, v)| {
             all.as_array().unwrap().iter().any(|f| f["key"] == *k && s(f, "type") == "url") && v.as_str().unwrap_or("").trim_end_matches('/') != app.setting(k).trim_end_matches('/')
         });
-        if moves_data && crate::passkey::needs_unlock(&app, &headers).await { return Ok(crate::passkey::locked_response()); }
+        if moves_data && crate::passkey::action_on(&app, "servers").await && crate::passkey::needs_unlock(&app, &headers).await { return Ok(crate::passkey::locked_response(json!({"minutes": crate::passkey::protect(&app).await["minutes"]}))); }
     }
     let mut st = app.db.kv_get("settings").await?.unwrap_or(json!({"env": {}, "ui": {}}));
     if !st["env"].is_object() { st["env"] = json!({}); }

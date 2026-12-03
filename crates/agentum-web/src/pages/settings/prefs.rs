@@ -182,6 +182,7 @@ pub fn Security() -> impl IntoView {
                 </div>
             </div>
             <Passkeys/>
+            <Protected/>
             <Devices/>
             <div class="set-row">
                 <div class="set-label">"This device"</div>
@@ -191,6 +192,81 @@ pub fn Security() -> impl IntoView {
                         let _ = web_sys::window().unwrap().location().reload();
                     })>"Sign out"</button>
                 </div>
+            </div>
+        </div>
+    }
+}
+
+/// What waits for Touch ID: pages that ask as they open, and changes. The password, the passkeys
+/// and this list always do; changing the list needs Touch ID itself.
+#[component]
+fn Protected() -> impl IntoView {
+    let cfg = RwSignal::new(None::<Value>);
+    let load = move || spawn_local(async move { cfg.set(api_get::<Value>("/auth/protect").await.ok()) });
+    load();
+    let save = move |next: Value| {
+        spawn_local(async move {
+            match api_post::<Value>("/auth/protect", &next).await {
+                Ok(v) => {
+                    let p = cfg.get_untracked().map(|c| c["passkeys"].clone()).unwrap_or_default();
+                    cfg.set(Some(json!({"passkeys": p, "pages": v["pages"], "actions": v["actions"], "minutes": v["minutes"]})));
+                    toast("Saved.");
+                }
+                Err(e) => {
+                    toast_bad(e.message);
+                    load();
+                }
+            }
+        })
+    };
+    let flip = move |list: &'static str, id: &'static str| {
+        let Some(mut c) = cfg.get_untracked() else { return };
+        let mut v: Vec<Value> = c[list].as_array().cloned().unwrap_or_default();
+        if v.iter().any(|x| x == id) { v.retain(|x| x != id) } else { v.push(json!(id)) }
+        c[list] = json!(v);
+        save(c)
+    };
+    const PAGES: &[(&str, &str)] = &[("finance", "Finance"), ("mail", "Mail"), ("whatsapp", "WhatsApp"), ("journal", "Journal"), ("notes", "Notes"), ("calendar", "Calendar"), ("chat", "Chat")];
+    const ACTIONS: &[(&str, &str)] = &[
+        ("machines", "Adding a machine"),
+        ("accounts", "Accounts and tokens (mail, GitHub, Eardrop, WhatsApp link)"),
+        ("servers", "Server addresses in Settings"),
+        ("send_mail", "Sending email"),
+        ("send_whatsapp", "Sending WhatsApp messages"),
+    ];
+    let check = move |list: &'static str, (id, label): (&'static str, &'static str)| {
+        let on = move || cfg.with(|c| c.as_ref().is_some_and(|c| c[list].as_array().is_some_and(|a| a.iter().any(|x| x == id))));
+        view! {
+            <label class="row small" style="gap:6px">
+                <input type="checkbox" prop:checked=on on:change=move |_| flip(list, id)/>{label}
+            </label>
+        }
+    };
+    view! {
+        <div class="set-row">
+            <div class="set-label">"Behind Touch ID"<div class="small subdue">"Pages ask as they open; changes ask before they happen."</div></div>
+            <div class="set-ctl col" style="gap:6px">
+                <Show when=move || cfg.with(|c| c.as_ref().is_some_and(|c| c["passkeys"] == false))>
+                    <div class="login-err small" style="color:var(--subdue);border-color:var(--border);background:transparent"><Icon name="info" size=14/>
+                        <span>"Nothing is locked until you add a passkey above."</span></div>
+                </Show>
+                <span class="small subdue">"Pages"</span>
+                <div class="row" style="gap:4px 14px;flex-wrap:wrap">{PAGES.iter().map(|p| check("pages", *p)).collect_view()}</div>
+                <span class="small subdue" style="margin-top:6px">"Changes"</span>
+                <div class="col" style="gap:4px">
+                    {ACTIONS.iter().map(|a| check("actions", *a)).collect_view()}
+                    <label class="row small subdue" style="gap:6px"><input type="checkbox" checked disabled/>"The password, passkeys and this list (always)"</label>
+                </div>
+                <span class="small subdue" style="margin-top:6px">"After Touch ID, stay unlocked for"</span>
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                    {[10i64, 60, 240, 480].into_iter().map(|m| {
+                        let on = move || cfg.with(|c| c.as_ref().is_some_and(|c| c["minutes"] == m));
+                        view! { <button class=move || if on() { "chip on" } else { "chip" } on:click=move |_| {
+                            if let Some(mut c) = cfg.get_untracked() { c["minutes"] = json!(m); save(c) }
+                        }>{super::unlock::span(m)}</button> }
+                    }).collect_view()}
+                </div>
+                <span class="small subdue">"A locked page's numbers can still show in Today, the brief and notifications; the Secretary can still read it for you."</span>
             </div>
         </div>
     }
@@ -319,7 +395,7 @@ fn Passkeys() -> impl IntoView {
                 } else {
                     view! { <span class="small err">"Passkeys need a secure page: open Agentum over https."</span> }.into_any()
                 }}
-                <span class="small subdue">"Sign in without the password. Only a few changes ask for it again: adding a machine, accounts and tokens, the password and passkeys, and a server address in Settings (your password works too, if the device isn’t at hand). Passkeys sync to your other Apple devices through iCloud Keychain."</span>
+                <span class="small subdue">"Sign in without the password. What asks for it again is below (your password works too, if the device isn’t at hand). Passkeys sync to your other Apple devices through iCloud Keychain."</span>
             </div>
         </div>
     }
