@@ -156,6 +156,98 @@ fn clean(t: &str) -> String {
     t.trim_matches(|c| c == '"' || c == '“' || c == '”' || c == '«' || c == '»').trim().to_string()
 }
 
+/// How the user writes on WhatsApp, from their own sent messages: real answers to show the model
+/// (their message → the user's reply; this chat's first), and habits the replies are made to keep.
+struct Voice {
+    pairs: Vec<(String, String)>,
+    /// Average length of the user's messages, in characters.
+    avg: usize,
+    /// Shares of the user's messages (0–100) with ¿ or ¡, with an accent, ending in a period,
+    /// starting with a lowercase letter.
+    inverted: usize,
+    accents: usize,
+    period: usize,
+    lower: usize,
+}
+
+impl Voice {
+    /// A reply with the user's habits: no ¿ ¡, accents or final period when they don't use them,
+    /// a lowercase start when they mostly write so.
+    fn fit(&self, r: &str) -> String {
+        let mut t: String = r.trim().to_string();
+        if self.inverted < 3 {
+            t = t.replace(['¿', '¡'], "");
+        }
+        if self.accents < 20 {
+            t = t.chars().map(|c| match c { 'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'Á' => 'A', 'É' => 'E', 'Í' => 'I', 'Ó' => 'O', 'Ú' => 'U', c => c }).collect();
+        }
+        if self.period < 25 && t.ends_with('.') && !t.ends_with("..") {
+            t.pop();
+        }
+        if self.lower > 50 {
+            let mut cs = t.chars();
+            if let Some(f) = cs.next() {
+                t = f.to_lowercase().chain(cs).collect();
+            }
+        }
+        t.trim().to_string()
+    }
+    /// Longer than the user ever writes is the model talking, not them.
+    fn max_len(&self) -> usize {
+        (self.avg * 3).clamp(60, 140)
+    }
+}
+
+/// Text that's fine to show the model as an example: no links, addresses, codes or anything that
+/// looks like a password (people paste those in chats).
+fn plain(t: &str) -> bool {
+    let t = t.trim();
+    !t.is_empty()
+        && !t.contains("http")
+        && !t.contains("www.")
+        && !t.contains('@')
+        && !t.split_whitespace().any(|w| {
+            let (a, d, o) = (w.chars().any(char::is_alphabetic), w.chars().any(|c| c.is_ascii_digit()), w.chars().any(|c| !c.is_alphanumeric() && !".,!?¿¡:;()'\"-…".contains(c)));
+            (w.chars().count() >= 6 && a && (d || o) && !w.chars().all(|c| c.is_alphabetic() || ".,!?".contains(c))) || w.chars().filter(|c| c.is_ascii_digit()).count() >= 6
+        })
+}
+
+async fn voice(app: &App, chat: &str) -> Voice {
+    let chat = chat.to_string();
+    let (rows, mine): (Vec<(String, String, String)>, Vec<String>) = app
+        .db
+        .call(move |c| {
+            // The user's text messages in chats with one person, each with the message right before it when that was theirs (within an hour).
+            let mut st = c.prepare(
+                "WITH mine AS (SELECT chat, ts, text FROM wa_messages WHERE from_me=1 AND kind='text' AND coalesce(text,'')<>'' AND chat NOT LIKE '%@g.us' ORDER BY ts DESC LIMIT 800)
+                 SELECT mine.chat, coalesce(p.text,''), mine.text FROM mine JOIN wa_messages p ON p.chat=mine.chat
+                   AND p.ts=(SELECT max(ts) FROM wa_messages x WHERE x.chat=mine.chat AND x.ts<mine.ts)
+                 WHERE p.from_me=0 AND coalesce(p.text,'')<>'' AND mine.ts-p.ts<3600",
+            )?;
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.filter_map(Result::ok).collect();
+            let mut st = c.prepare("SELECT text FROM wa_messages WHERE from_me=1 AND kind='text' AND coalesce(text,'')<>'' AND text NOT LIKE '%http%' ORDER BY ts DESC LIMIT 600")?;
+            let mine = st.query_map([], |r| r.get(0))?.filter_map(Result::ok).collect();
+            Ok((rows, mine))
+        })
+        .await
+        .unwrap_or_default();
+    let ok = |them: &str, me: &str| plain(them) && plain(me) && them.chars().count() <= 160 && me.chars().count() <= 100;
+    let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut pairs: Vec<(String, String)> = rows.iter().filter(|(c, t, m)| c == &chat && ok(t, m)).take(10).map(|(_, t, m)| (flat(t), flat(m))).collect();
+    let more = 30usize.saturating_sub(pairs.len());
+    pairs.extend(rows.iter().filter(|(c, t, m)| c != &chat && ok(t, m)).take(more).map(|(_, t, m)| (flat(t), flat(m))));
+    let n = mine.len().max(1);
+    let share = |f: &dyn Fn(&str) -> bool| mine.iter().filter(|t| f(t)).count() * 100 / n;
+    Voice {
+        avg: mine.iter().map(|t| t.chars().count()).sum::<usize>() / n,
+        inverted: share(&|t| t.contains(['¿', '¡'])),
+        accents: share(&|t| t.contains(['á', 'é', 'í', 'ó', 'ú'])),
+        period: share(&|t| t.trim_end().ends_with('.') && !t.trim_end().ends_with("..")),
+        lower: share(&|t| t.chars().next().is_some_and(char::is_lowercase)),
+        pairs,
+    }
+}
+
 /// The user's own name on WhatsApp (so the model sees when they're mentioned).
 async fn me_name(app: &App) -> String {
     app.db.kv_get("whatsapp.me").await.ok().flatten().map(|m| s(&m, "name")).unwrap_or_default()
@@ -168,22 +260,27 @@ async fn replies(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>>
     let chat = s(&b, "chat");
     let (who, v) = lines(&app, &chat, 20, 0).await?;
     let Some(last) = v.last().filter(|l| !l.me) else { return Ok(Json(json!({"replies": []}))) };
-    let key = format!("replies {chat} {}", last.id);
+    let key = format!("replies2 {chat} {}", last.id);
     if let Some(c) = cached(&key) {
         return Ok(Json(c));
     }
     let to = if chat.ends_with("@g.us") { format!("the group {who}") } else { who.clone() };
+    let voice = voice(&app, &chat).await;
+    let shots = voice.pairs.iter().map(|(them, me)| format!("- \"{them}\" → \"{me}\"")).collect::<Vec<_>>().join("\n");
     let sys = format!(
-        "You suggest three short replies the user could send next to {to} on WhatsApp. Write them as the user would: the same language and tone as \
-the user's own lines (\"You\") in this chat (Rioplatense Spanish if they write it), each under 12 words, no greeting unless they use one, with their capitals and punctuation (no final period if they don't use one). Make the \
-three different from each other (for example: yes, not now or no, and a question back). Answer what the last messages ask. Never invent facts, \
-plans, dates, times or amounts, and never commit the user to a time. Output exactly three lines, one reply per line, nothing else."
+        "You write three WhatsApp replies the user could send next to {to}, in the user's own voice. This is how the user really answers people \
+(their message → the user's reply), from the user's own chats:\n{shots}\n\nWrite exactly like that: as short (about {} characters), the same slang \
+and words, the same capitals, laughs (jaja…) and punctuation, the same spelling (accents or not). Never polite, formal or assistant-like, never \
+¿ or ¡ unless the user uses them, no final period. The three must differ: a quick reaction, a real answer, and a question back or a joke. \
+Answer what {who}'s last messages are about. Never invent facts, plans, dates, times or amounts, and never commit the user to a time. Output \
+exactly three lines, one reply per line, nothing else.",
+        voice.avg.clamp(12, 60)
     );
     // A small model tends to carry on the chat as them (their last lines, word for word): the
     // chat as turns, then a plain ask for the user's answer; copies are dropped, and once more if
     // fewer than two are left.
     let ask = format!(
-        "{}\n\n---\nThat was the chat. {who} wrote last. Write three replies the user (\"You\") could send {who} now: new words in the user's voice, never a copy of any line above.",
+        "{}\n\n---\nThat was the chat. {who} wrote last. Write three replies the user (\"You\") could send {who} now: in the user's voice from the examples, new words, never a copy of any line above.",
         turns(&app, &v)
     );
     let mut list: Vec<String> = vec![];
@@ -193,7 +290,7 @@ plans, dates, times or amounts, and never commit the user to a time. Output exac
         let out = crate::llm::complete_long(&app, vec![json!({"role": "system", "content": sys.clone()}), json!({"role": "user", "content": format!("{ask}{note}")})], 160, crate::llm::Prio::Fg)
             .await
             .ok_or_else(|| bad("Your model didn't answer; try again."))?;
-        for l in out.lines().map(clean).map(|l| unlabel(&l, &who)).filter(|l| !l.is_empty() && l.chars().count() <= 160) {
+        for l in out.lines().map(clean).map(|l| unlabel(&l, &who)).map(|l| voice.fit(&l)).filter(|l| !l.is_empty() && l.chars().count() <= voice.max_len()) {
             if !list.iter().any(|x| x.eq_ignore_ascii_case(&l)) && !echoes(&l, &v) {
                 list.push(l);
             }
@@ -203,15 +300,6 @@ plans, dates, times or amounts, and never commit the user to a time. Output exac
         }
     }
     list.truncate(3);
-    // The user doesn't end lines with a period: neither do the suggestions (small models add one).
-    let mine: Vec<&Line> = v.iter().filter(|l| l.me && !l.text.is_empty()).collect();
-    if !mine.is_empty() && mine.iter().filter(|l| l.text.trim_end().ends_with('.')).count() * 4 < mine.len() {
-        for r in &mut list {
-            if r.ends_with('.') && !r.ends_with("..") {
-                r.pop();
-            }
-        }
-    }
     let r = json!({"replies": list});
     if !list.is_empty() {
         keep(key, &r);
@@ -354,7 +442,7 @@ async fn translate(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value
 
 #[cfg(test)]
 mod tests {
-    use super::{clean, echoes, language, unlabel, Line};
+    use super::{clean, echoes, language, plain, unlabel, Line, Voice};
     fn line(t: &str) -> Line {
         Line { id: String::new(), ts: 0, me: false, who: String::new(), text: t.into() }
     }
@@ -391,5 +479,22 @@ mod tests {
         assert_eq!(unlabel("You: dale, avisame", "Ana"), "dale, avisame");
         assert_eq!(unlabel("Ana: hola", "Ana"), "hola");
         assert_eq!(unlabel("Yoga mañana?", "Ana"), "Yoga mañana?");
+    }
+
+    #[test]
+    fn replies_keep_the_users_habits() {
+        let v = Voice { pairs: vec![], avg: 29, inverted: 0, accents: 14, period: 1, lower: 30 };
+        assert_eq!(v.fit("¿Y la camisa? ¿Blanca o de otro color?"), "Y la camisa? Blanca o de otro color?");
+        assert_eq!(v.fit("Jajaja, no te preocupes, el moño es detalle."), "Jajaja, no te preocupes, el moño es detalle");
+        assert_eq!(v.fit("Sí, también"), "Si, tambien");
+        let low = Voice { lower: 80, ..v };
+        assert_eq!(low.fit("Dale bro"), "dale bro");
+    }
+
+    #[test]
+    fn examples_leave_out_links_and_secrets() {
+        assert!(plain("Dale yo tambien") && !plain("aca 4500usd") && plain("como sabes???") && plain("Buenas bro como andas??"));
+        assert!(!plain("https://finanzasargy.signin.aws.amazon.com/console mati sW'4_NxA"));
+        assert!(!plain("mati sW'4_NxA") && !plain("mi mail es ana@x.com") && !plain("el codigo es 483920"));
     }
 }
