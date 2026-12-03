@@ -135,13 +135,17 @@ fn Shell() -> impl IntoView {
     };
     nav::set_opener(open);
 
-    // The sidebar's side follows the left page.
-    Effect::new(move |_| {
+    // The sidebar's side follows the left page when another page comes there (not on every URL
+    // write: a thread dropped in another pane switched Agents to Personal, its list gone mid-work).
+    Effect::new(move |prev: Option<String>| {
         let l = left.get();
-        if let Some(s) = side_of(&l) {
+        if prev.is_some_and(|p| p != l)
+            && let Some(s) = side_of(&l)
+        {
             side.set(s);
             store::set("agentum.side", s.key());
         }
+        l
     });
 
     agentum_ui::on_window(leptos::ev::popstate, move |_| {
@@ -368,6 +372,9 @@ fn Shell() -> impl IntoView {
             vec![(0, "Open here")]
         } else if n < 2 {
             vec![(0, "Open on the left"), (1, "Open on the right")]
+        } else if n == 2 {
+            // Two panes side by side: each one, and a third across the bottom (how it opens).
+            vec![(0, "Open here"), (1, "Open here"), (2, "New pane here")]
         } else {
             (0..nav::MAX_PANES).map(|i| (i, if i < n { "Open here" } else { "New pane here" })).collect()
         }
@@ -389,6 +396,7 @@ fn Shell() -> impl IntoView {
         Some(match zones().len() {
             1 => 0,
             2 => col,
+            3 if row == 1 => 2,
             _ => row * 2 + col,
         })
     };
@@ -644,7 +652,7 @@ fn Shell() -> impl IntoView {
                     <Show when=move || (i as usize) < count() && maxed.get().is_none_or(|m| m == i)>{pane(i)}</Show>
                 }).collect_view()}
                 <Show when=move || agentum_ui::dnd::dragging().get()>
-                    <div class=move || if zones().len() == 4 { "drop-zones active quad" } else { "drop-zones active" }>
+                    <div class=move || match zones().len() { 4 => "drop-zones active quad", 3 => "drop-zones active quad three", _ => "drop-zones active" }>
                         {move || zones().into_iter().map(|(i, label)| view! {
                             <div class=move || if drop_over.get() == Some(i) { "over" } else { "" } data-zone=i
                                 on:pointerenter=move |_| drop_over.set(Some(i))

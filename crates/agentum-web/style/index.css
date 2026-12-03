@@ -77,6 +77,7 @@ button.chip:hover { color: var(--hi); border-color: var(--border-strong); }
 html[data-theme="studio"] .main.quad > .pane { border-top: 0; }
 .main.quad > .quad-split { position: absolute; top: 0; bottom: 0; width: 9px; margin: 0; transform: translateX(-50%); z-index: 6; }
 .drop-zones.active.quad { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+.drop-zones.active.quad.three > div:nth-child(3) { grid-column: 1 / -1; }
 .splitter { width: 5px; margin: 0 -2px; cursor: col-resize; z-index: 5; flex: none; }
 .splitter:hover { background: var(--primary); opacity: .4; }
 .mobile-bar { display: none; }
