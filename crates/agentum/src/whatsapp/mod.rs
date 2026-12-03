@@ -1197,6 +1197,7 @@ fn write_soon<F: std::future::Future<Output = ()> + Send + 'static>(key: String,
         WRITING.lock().unwrap().retain(|k| *k != key);
     });
 }
+/// What your model writes to you in (Settings → Language).
 fn lang(app: &App) -> &'static str {
     if app.lang_es() { "Spanish (Argentina)" } else { "English" }
 }
@@ -1241,9 +1242,9 @@ async fn chat_api(State(app): State<App>, axum::extract::Query(q): axum::extract
     let mut msgs = msgs;
     msgs.reverse();
     let key = format!("whatsapp.person.{}", q.id);
-    // The chat's own language, as "what you missed": a Spanish chat gets a Spanish recap.
-    let chat_lang = ai::language_of(msgs.iter().filter_map(|m| m["text"].as_str()));
-    // Kept until a new message comes, or until it's in another language (old ones were all in Settings' language).
+    // In the language you chose in Settings (what your model writes to you in).
+    let chat_lang = lang(&app);
+    // Kept until a new message comes, or until you switch the language.
     let kept = app.db.kv_get(&key).await.ok().flatten().filter(|k| k["last_ts"].as_i64() == Some(last_ts) && k["lang"] == chat_lang);
     let writing = kept.is_none() && crate::llm::configured(&app) && !msgs.is_empty();
     if writing {

@@ -13,7 +13,7 @@ pub fn fields() -> Value {
     let num = |key: &str, section: &str, label: &str, default: &str, min: f64, max: f64, unit: &str| json!({"key": key, "section": section, "label": label, "type": "number", "default": default, "min": min, "max": max, "unit": unit});
     json!([
       f("AGENTUM_MY_NAME", "you", "Your name", "text", ""),
-      sel("AGENTUM_BRIEF_LANG", "you", "Language", "English", &["English", "Spanish"]),
+      sel("AGENTUM_BRIEF_LANG", "you", "Your model writes in", "English", &["English", "Spanish"]),
       f("AGENTUM_BRIEF_AT", "today", "Morning brief at", "time", "07:00"),
       f("AGENTUM_WRAPUP_AT", "today", "Evening wrap-up at", "time", "21:00"),
       sel("AGENTUM_WEEK_DAY", "today", "Week ahead on", "Sunday", &["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"]),
