@@ -241,7 +241,8 @@ fn WhatsAppPage() -> impl IntoView {
             _ => ("warn", "Connecting…"),
         };
         let last = v["last"].as_i64().map(|t| format!("last message {}", agentum_ui::fmt::ago(t))).unwrap_or_default();
-        let title = [Some(label.to_string()), (!last.is_empty()).then_some(last), lag.map(|l| format!("messages arrive about {l}s after they're sent"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let late = v["late"]["messages"].as_i64().filter(|n| *n > 0).map(|n| format!("{n} came late in the last day (up to {} min)", v["late"]["worst_min"].as_i64().unwrap_or(0)));
+        let title = [Some(label.to_string()), (!last.is_empty()).then_some(last), lag.map(|l| format!("messages arrive about {l}s after they're sent")), late].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let linkable = class == "bad";
         Some(view! {
             <button type="button" class=format!("wa-link-dot {class}") title=title
@@ -439,7 +440,10 @@ fn chat_row(c: Value, on: bool, found: usize) -> AnyView {
                 </span>
                 <span class="wa-row-bottom">
                     {mine.then(|| tick(c["tick"].as_str().unwrap_or("sent")))}
-                    <span class="wa-row-text truncate">{s("text")}</span>
+                    {match (!on).then(|| agentum_ui::store::get(&format!("wa-draft:{id}"))).flatten().filter(|d| !d.trim().is_empty()) {
+                        Some(d) => view! { <span class="wa-row-text truncate"><b class="wa-draft">"Draft: "</b>{d}</span> }.into_any(),
+                        None => view! { <span class="wa-row-text truncate">{s("text")}</span> }.into_any(),
+                    }}
                     {waiting.then(|| view! { <span class="wa-dot" title="Waiting on you"></span> })}
                     {(c["muted"] == true).then(|| view! { <span class="wa-ico" title="Muted"><Icon name="volume" size=12/></span> })}
                     {(c["pinned"] == true).then(|| view! { <span class="wa-ico" title="Pinned"><Icon name="pin" size=12/></span> })}

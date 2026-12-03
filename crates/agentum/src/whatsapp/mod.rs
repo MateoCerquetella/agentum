@@ -13,6 +13,7 @@ use rusqlite::params;
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
+pub mod ai;
 pub mod chat;
 pub mod review;
 
@@ -95,6 +96,7 @@ pub fn routes() -> Router<App> {
         .route("/api/whatsapp/business", post(set_business))
         .route("/api/whatsapp/draft", post(draft))
         .merge(review::routes())
+        .merge(ai::routes())
         .merge(chat::routes())
 }
 
@@ -468,7 +470,7 @@ async fn link_api(State(app): State<App>) -> R<Json<Value>> {
     let state = svc.as_ref().and_then(|v| v["state"].as_str().map(String::from)).unwrap_or_else(|| if token().is_some() { "down".into() } else { "off".into() });
     let last: Option<i64> = app.db.call(|c| c.query_row("SELECT max(ts) FROM wa_messages", [], |r| r.get(0))).await?;
     Ok(Json(json!({"state": state, "last": last, "lag": svc.as_ref().map(|v| v["lag"].clone()), "last_event": svc.as_ref().map(|v| v["last_event"].clone()),
-        "watchdog": svc.as_ref().map(|v| v["watchdog"].clone())})))
+        "watchdog": svc.as_ref().map(|v| v["watchdog"].clone()), "late": svc.as_ref().map(|v| v["late"].clone())})))
 }
 
 async fn overview(State(app): State<App>) -> R<Json<Value>> {
@@ -494,8 +496,10 @@ async fn overview(State(app): State<App>) -> R<Json<Value>> {
             Ok((a, b, l, g))
         })
         .await?;
+    // How well it keeps up (agentum-wa's own numbers): delivery delay, late batches today.
+    let sync = service_status(&app).await.map(|v| json!({"lag": v["lag"], "late": v["late"], "last_event": v["last_event"], "watchdog": v["watchdog"]}));
     Ok(Json(json!({"token_set": token().is_some(), "state": link["state"], "qr_svg": qr_svg, "me": me, "chats": chats, "messages": msgs, "last": last,
-        "groups": groups, "config": config(&app).await})))
+        "groups": groups, "config": config(&app).await, "sync": sync})))
 }
 
 async fn set_config(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {

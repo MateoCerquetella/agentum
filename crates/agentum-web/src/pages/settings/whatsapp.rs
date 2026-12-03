@@ -102,6 +102,7 @@ pub fn WhatsApp() -> impl IntoView {
                 <b class="grow">{who}</b>
                 <span class="small subdue">{if state == "open" { stats } else { format!("{state} · {stats}") }}</span>
             </div>
+            {sync_line(&v["sync"])}
             <div class="col" style="gap:6px">
                 <div class="small subdue">"Which chats count"</div>
                 <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -178,4 +179,26 @@ pub fn WhatsApp() -> impl IntoView {
             {body}
         </div>
     }
+}
+
+/// How well WhatsApp keeps up: how soon messages arrive, and any that came late in the last day
+/// (agentum-wa notes each batch more than 2 minutes late).
+fn sync_line(v: &Value) -> Option<AnyView> {
+    if v.is_null() {
+        return None;
+    }
+    let lag = v["lag"]["median"].as_i64().map(|l| format!("Messages arrive about {l} s after they're sent")).unwrap_or_else(|| "No new messages since the link started".into());
+    let late = v["late"]["messages"].as_i64().unwrap_or(0);
+    let (dot, late_txt) = if late == 0 {
+        ("var(--positive)", "none late in the last day".to_string())
+    } else {
+        let when = v["late"]["last"].as_str().map(js_sys::Date::parse).filter(|ms| ms.is_finite()).map(|ms| format!(", last {} ago", agentum_ui::fmt::ago((ms / 1000.0) as i64))).unwrap_or_default();
+        ("var(--warm)", format!("{late} late in the last day (up to {} min{when})", v["late"]["worst_min"].as_i64().unwrap_or(0)))
+    };
+    Some(view! {
+        <div class="row small subdue" style="gap:8px;align-items:center">
+            <span class="ag-dot" style=format!("background:{dot}")/>
+            <span>{format!("Sync: {lag} · {late_txt}")}</span>
+        </div>
+    }.into_any())
 }

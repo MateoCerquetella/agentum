@@ -173,6 +173,8 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-compose-row > .icon-btn { width: 36px; height: 40px; font-size: 18px; flex: none; }
 .wa-compose-row > .icon-btn[aria-pressed="true"] { color: var(--primary); }
 .wa-input { flex: 1; min-width: 0; resize: none; max-height: 168px; padding: 10px 14px; border-radius: 20px; border: 1px solid var(--border); background: var(--widget); color: var(--text); font: inherit; font-size: 14px; line-height: 1.4; outline: none; }
+.wa-input { scrollbar-width: none; overflow-y: auto; }
+.wa-input::-webkit-scrollbar { display: none; }
 .wa-input:focus { border-color: color-mix(in srgb, var(--positive) 55%, var(--border)); }
 .wa-send { flex: none; width: 42px; height: 42px; border-radius: 50%; border: 0; background: var(--positive); color: var(--sidebar); display: grid; place-items: center; cursor: pointer; transition: transform .1s, opacity .15s; }
 .wa-send:active { transform: scale(.94); }
@@ -276,3 +278,18 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-recording { align-items: center; padding: 1px 0; }
 .wa-rec-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--negative); animation: wa-pulse 1s ease-in-out infinite; margin-left: 4px; }
 .wa-rec-time { font-variant-numeric: tabular-nums; color: var(--hi); font-size: 14px; min-width: 40px; }
+
+/* Your model in a chat: replies to tap, rewrite choices, what you missed, translations. */
+.wa-chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 2px 2px 8px; }
+.wa-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 5px 11px; border-radius: 16px; border: 1px solid var(--border); background: var(--widget); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; text-align: left; }
+.wa-chip:hover { border-color: color-mix(in srgb, var(--positive) 55%, var(--border)); }
+.wa-missed { display: flex; align-items: flex-start; gap: 8px; margin: 8px 12px 0; padding: 8px 10px; border-radius: 12px; border: 1px solid var(--border); background: var(--widget); font-size: 13px; }
+.wa-missed-ask { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--text); font: inherit; cursor: pointer; text-align: left; padding: 2px 0; }
+.wa-missed-ask:hover { color: var(--positive); }
+.wa-missed-body ul { margin: 4px 0 0; padding-left: 18px; }
+.wa-missed-body li { margin: 2px 0; line-height: 1.4; }
+.wa-b-tr { display: block; margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border); white-space: pre-wrap; }
+.wa-b-tr i { display: block; font-size: 11px; opacity: .65; }
+.wa-draft { color: var(--positive); font-weight: 600; }
+/* The chat list paints only the rows on screen. */
+.wa-row { content-visibility: auto; contain-intrinsic-size: auto 64px; }
