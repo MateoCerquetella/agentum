@@ -1,9 +1,10 @@
 //! WhatsApp in Agentum. Your chats on the left (unread, pinned, who's waiting on you, what your
 //! model found); open one to read and write as in WhatsApp: reply to a message, react, edit or
 //! delete yours, a draft from your model. Beside it, what your model keeps about the person. With
-//! no chat open, the day's recap. `?chat=<id>` opens a chat, `?day=YYYY-MM-DD` another day's recap.
+//! no chat open, the day's recap (or, with the Waiting filter, who's waiting on you). `?chat=<id>` opens a chat, `?day=YYYY-MM-DD` another day's recap.
 mod review;
 mod thread;
+mod waiting;
 
 use super::journal::{label, shift, today};
 use super::Pane;
@@ -13,6 +14,7 @@ use agentum_ui::prelude::*;
 pub(crate) use review::{day_short, reopen, review_act};
 use review::Review;
 use thread::Conversation;
+use waiting::Waiting;
 
 const NOTIFY_KEY: &str = "agentum-whatsapp-notify";
 /// Toasts for new WhatsApp messages (on unless turned off with the bell on the WhatsApp page).
@@ -361,6 +363,8 @@ fn WhatsAppPage() -> impl IntoView {
             let row = chats.with_untracked(|c| c.as_ref().and_then(|v| v.iter().find(|x| x["id"] == id.as_str()).cloned())).unwrap_or(Value::Null);
             view! { <Conversation id=id row=row tick=tick_n review=review panel=panel/> }.into_any()
         }
+        // The Waiting filter shows its board; otherwise the day's recap.
+        None if filter.get() == "waiting" => view! { <main class="wa-main"><Waiting tick=tick_n filter=filter/></main> }.into_any(),
         None => view! { <main class="wa-main"><Recap day=p_day.get().filter(|d| d.len() == 10).unwrap_or_else(today) tick=tick_n review=review/></main> }.into_any(),
     };
     let seg = move |key: &'static str, label: &'static str| {

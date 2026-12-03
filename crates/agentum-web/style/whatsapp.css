@@ -71,6 +71,30 @@ html[data-scheme="light"] .wa-av, html[data-theme="studio"]:not([data-scheme="da
 .wa-ul { margin: 0; padding-left: 18px; font-size: 13px; color: var(--text); display: flex; flex-direction: column; gap: 3px; }
 .wa-quote { font-size: 12px; color: var(--subdue); border-left: 2px solid var(--border-strong); padding-left: 6px; margin-bottom: 2px; overflow-wrap: anywhere; }
 
+/* ---- the Waiting board (the Waiting filter, no chat open) */
+.wa-w-count { margin-left: 8px; font-size: 13px; font-weight: 600; color: var(--warm); background: color-mix(in srgb, var(--warm) 14%, transparent); border-radius: 10px; padding: 1px 8px; vertical-align: 3px; }
+.wa-w-sub { margin: -4px 0 0; }
+.wa-w-list { display: flex; flex-direction: column; gap: 18px; }
+.wa-w-group { display: flex; flex-direction: column; gap: 8px; }
+.wa-w-h { display: flex; align-items: baseline; gap: 8px; margin: 0; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--subdue); font-weight: 600; }
+.wa-w-h span { color: var(--hi); letter-spacing: 0; }
+.wa-w-h small { text-transform: none; letter-spacing: 0; font-weight: 400; margin-left: auto; }
+.wa-w-card { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--widget); }
+.wa-w-card:hover { border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
+.wa-w-who { display: flex; align-items: center; gap: 10px; border: 0; background: transparent; color: var(--hi); padding: 0; cursor: pointer; text-align: left; font: inherit; min-width: 0; }
+.wa-w-who b { font-size: 14.5px; }
+.wa-w-who:hover b { color: var(--primary); }
+.wa-w-age { margin-left: auto; flex: none; font-size: 12px; color: var(--subdue); }
+.wa-w-age.old { color: var(--warm); font-weight: 600; }
+.wa-w-msgs { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; padding-left: 46px; cursor: pointer; }
+.wa-w-msg { max-width: 100%; padding: 6px 10px; border-radius: 4px 12px 12px 12px; background: var(--hl); color: var(--text); font-size: 13.5px; line-height: 1.4; overflow-wrap: anywhere; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.wa-w-msg + .wa-w-msg { border-radius: 12px; }
+.wa-w-card .wa-chips { padding: 0 0 0 46px; }
+.wa-w-actions { display: flex; align-items: center; gap: 6px; padding-left: 46px; }
+.wa-w-actions .btn { display: inline-flex; align-items: center; gap: 5px; }
+.wa-w-empty { align-items: center; text-align: center; padding: 32px 16px; color: var(--positive); }
+.wa-w-empty b { color: var(--hi); }
+
 /* ---- one chat */
 .wa-chat { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .wa-chat-head { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--sidebar); min-height: 56px; }
