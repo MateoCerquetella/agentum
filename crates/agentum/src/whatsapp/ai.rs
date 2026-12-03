@@ -139,6 +139,11 @@ fn echoes(r: &str, v: &[Line]) -> bool {
     })
 }
 
+/// A message the model only knows by its kind ("🎤 voice note", "📷 photo"…), with no words in it.
+fn unreadable(t: &str) -> bool {
+    ["🎤 voice note", "📷 photo", "🎬 video", "sticker", "📄 document", "📍 location", "👤 contact", "💬 open WhatsApp"].iter().any(|p| t.trim().starts_with(p))
+}
+
 /// Whether a suggestion is one of the user's example replies (the model copying them, not answering).
 fn copies(r: &str, pairs: &[(String, String)]) -> bool {
     let fold = |c: char| match c { 'á' | 'Á' => 'a', 'é' | 'É' => 'e', 'í' | 'Í' => 'i', 'ó' | 'Ó' => 'o', 'ú' | 'Ú' | 'ü' => 'u', c => c };
@@ -289,6 +294,11 @@ exactly three lines, one reply per line, nothing else.",
     // fewer than two are left.
     // What they just wrote (their messages since the user's last), quoted, so the replies are about it.
     let theirs: Vec<&str> = v.iter().rev().take_while(|l| !l.me).map(|l| l.text.as_str()).collect::<Vec<_>>().into_iter().rev().collect();
+    // Nothing to answer (a 👍, an ok, a laugh), or nothing the model can read (a voice note not
+    // transcribed yet, a photo, a sticker): no ideas rather than made-up ones.
+    if theirs.iter().all(|t| super::is_ack(t)) || theirs.iter().all(|t| unreadable(t)) {
+        return Ok(Json(json!({"replies": []})));
+    }
     let ask = format!(
         "{}\n\n---\nThat was the chat. {who} just wrote: \"{}\". Write three replies the user (\"You\") could send {who} now, each one answering that, in the user's style from the examples, with new words: never a copy of any line above or of the examples.",
         turns(&app, &v),
@@ -453,7 +463,7 @@ async fn translate(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value
 
 #[cfg(test)]
 mod tests {
-    use super::{clean, copies, echoes, language, plain, unlabel, Line, Voice};
+    use super::{clean, copies, echoes, language, plain, unlabel, unreadable, Line, Voice};
     fn line(t: &str) -> Line {
         Line { id: String::new(), ts: 0, me: false, who: String::new(), text: t.into() }
     }
@@ -500,6 +510,12 @@ mod tests {
         assert_eq!(v.fit("Sí, también"), "Si, tambien");
         let low = Voice { lower: 80, ..v };
         assert_eq!(low.fit("Dale bro"), "dale bro");
+    }
+
+    #[test]
+    fn media_without_words_is_unreadable() {
+        assert!(unreadable("🎤 voice note") && unreadable("sticker") && unreadable("📷 photo"));
+        assert!(!unreadable("🎤 dale, nos vemos a las 8") && !unreadable("por tu cumple?"));
     }
 
     #[test]
