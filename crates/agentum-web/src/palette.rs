@@ -135,7 +135,7 @@ pub fn Palette(on_close: Callback<()>) -> impl IntoView {
     view! {
         <div class="dialog-bg" style="align-items:flex-start;padding-top:12vh" on:mousedown=move |e| if e.target() == e.current_target() { on_close.run(()) }>
             <div class="dialog" style="padding:8px;gap:4px;width:min(600px,94vw)">
-                <input node_ref=input prop:value=q placeholder="Threads, mail, events, notes… > commands · # threads · @ machines" style="font-size:14px;padding:10px 12px"
+                <input node_ref=input prop:value=q placeholder=if agentum_ui::narrow() { "Search…" } else { "Threads, mail, events, notes… > commands · # threads · @ machines" } style="font-size:14px;padding:10px 12px"
                     on:input=move |e| { q.set(event_target_value(&e)); sel.set(0) }
                     on:keydown=move |e| match e.key().as_str() {
                         "Escape" => on_close.run(()),

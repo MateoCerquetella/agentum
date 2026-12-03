@@ -562,7 +562,7 @@ fn NewThreadPage() -> impl IntoView {
                 <div class="cbox" on:dragover=attach::on_dragover on:drop=move |e| attach::on_drop(e, images)>
                     <attach::Thumbs images=images/>
                     {ta.view()}
-                    <textarea node_ref=area class="cbox-text" rows="3" placeholder="Ask anything. / for commands and skills, @ for threads and files. ⏎ to start" prop:value=text
+                    <textarea node_ref=area class="cbox-text" rows="3" placeholder=if narrow() { "Ask anything…" } else { "Ask anything. / for commands and skills, @ for threads and files. ⏎ to start" } prop:value=text
                         on:paste=move |e| attach::on_paste(e, images)
                         on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set("agentum.draft.new", &v); text.set(v); ta.sync() }
                         on:click=move |_| ta.sync() on:keyup=move |e| if e.key().starts_with("Arrow") || e.key() == "Home" || e.key() == "End" { ta.sync() }
@@ -1055,7 +1055,12 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
             <div class="cbox" on:dragover=attach::on_dragover on:drop=move |e| attach::on_drop(e, images)>
                 {ta.view()}
                 <attach::Thumbs images=images/>
-                <textarea node_ref=area class="cbox-text" rows="2" on:paste=move |e| attach::on_paste(e, images) placeholder=move || if busy() { "Queue a message (⏎) · steer the turn (⌥⏎) · stop and send (⌘⇧⏎)" } else { "Reply… / for commands and skills, @ for threads and files" }
+                <textarea node_ref=area class="cbox-text" rows="2" on:paste=move |e| attach::on_paste(e, images) placeholder=move || match (busy(), narrow()) {
+                    (true, true) => "Queue a message…",
+                    (true, false) => "Queue a message (⏎) · steer the turn (⌥⏎) · stop and send (⌘⇧⏎)",
+                    (false, true) => "Reply…",
+                    (false, false) => "Reply… / for commands and skills, @ for threads and files",
+                }
                     prop:value=text
                     on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set(&key, &v); text.set(v); ta.sync() }
                     on:click=move |_| ta.sync() on:keyup=move |e| if e.key().starts_with("Arrow") || e.key() == "Home" || e.key() == "End" { ta.sync() }
