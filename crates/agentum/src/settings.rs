@@ -101,7 +101,17 @@ pub async fn get(State(app): State<App>) -> R<Json<Value>> {
     Ok(Json(json!({"fields": fs, "ui": st.get("ui").cloned().unwrap_or(json!({})), "calendars": cals, "accounts": accounts, "brand": app.db.kv_get("brand").await?.unwrap_or(json!("Agentum"))})))
 }
 
-pub async fn post(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {
+pub async fn post(State(app): State<App>, headers: axum::http::HeaderMap, Json(body): Json<Value>) -> R<axum::response::Response> {
+    use axum::response::IntoResponse;
+    // Pointing a server address elsewhere (the model, speech, …) could send your mail and chats
+    // to someone else's server: that one change asks for Touch ID. Everything else doesn't.
+    if let Some(env) = body.get("env").and_then(|e| e.as_object()) {
+        let all = fields();
+        let moves_data = env.iter().any(|(k, v)| {
+            all.as_array().unwrap().iter().any(|f| f["key"] == *k && s(f, "type") == "url") && v.as_str().unwrap_or("").trim_end_matches('/') != app.setting(k).trim_end_matches('/')
+        });
+        if moves_data && crate::passkey::needs_unlock(&app, &headers).await { return Ok(crate::passkey::locked_response()); }
+    }
     let mut st = app.db.kv_get("settings").await?.unwrap_or(json!({"env": {}, "ui": {}}));
     if !st["env"].is_object() { st["env"] = json!({}); }
     if let Some(env) = body.get("env").and_then(|e| e.as_object()) {
@@ -124,7 +134,7 @@ pub async fn post(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Val
     app.db.kv_set("settings", &st).await?;
     load(&app).await?;
     app.emit(json!({"kind": "settings"}));
-    get(State(app)).await
+    get(State(app)).await.map(IntoResponse::into_response)
 }
 
 /// The sidebar's order (page ids): a layout choice, so no Touch ID unlock like the rest of Settings.

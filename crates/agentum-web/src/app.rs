@@ -16,6 +16,7 @@ pub fn App() -> impl IntoView {
     // The hub didn't answer at all (no network, VPN off): the sign-in page says that, not "TypeError".
     let unreachable = RwSignal::new(false);
     agentum_ui::api::on_logout(move || me.set(Some(None)));
+    pages::settings::unlock::install();
     spawn_local(async move {
         match api_get::<Value>("/auth/me").await {
             Ok(m) => me.set(Some(Some(m))),
@@ -32,6 +33,7 @@ pub fn App() -> impl IntoView {
             Some(Some(_)) => view! { <Shell/> }.into_any(),
         }}
         <UiLayer/>
+        <pages::settings::unlock::UnlockPrompt/>
         {crate::plugins::overlays()}
     }
 }
