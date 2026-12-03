@@ -1201,10 +1201,12 @@ fn write_soon<F: std::future::Future<Output = ()> + Send + 'static>(key: String,
 fn lang(app: &App) -> &'static str {
     if app.lang_es() { "Spanish (Argentina)" } else { "English" }
 }
-/// The model's JSON answer, from the first `{` to the last `}`.
+/// The model's JSON answer, from the first `{` to the last `}`. A small model often stops before
+/// closing it (`{"people": [ … }` and no `]}`): closed here.
 fn json_of(text: &str) -> Option<Value> {
     let (a, b) = (text.find('{')?, text.rfind('}')?);
-    serde_json::from_str(text.get(a..=b)?).ok()
+    let t = text.get(a..=b)?;
+    ["", "}", "]}", "}]}"].iter().find_map(|end| serde_json::from_str(&format!("{t}{end}")).ok())
 }
 fn lines(v: &Value, k: &str, n: usize) -> Vec<String> {
     v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().chars().take(240).collect::<String>()).filter(|x| !x.is_empty()).take(n).collect()).unwrap_or_default()
@@ -1274,15 +1276,20 @@ Use only the messages; never invent anything; empty lists are fine. Lines starti
 struct DayQ {
     day: Option<String>,
 }
-/// The day's WhatsApp: {day, summary, people: [{chat, name, line, waiting, messages}], writing,
-/// by_model}. The people come from what's kept; your model writes the sentence and each line.
+/// The day's WhatsApp: {day, lang, summary, total, chats, waiting (everyone), hours: [24 counts], people: [{chat, name,
+/// line, waiting, found: [{kind, title}], messages, last}], writing, by_model}. The people come from
+/// what's kept; your model writes each line. What matters is what review found in the day's messages
+/// (plans, to-dos, promises you didn't dismiss), not the model's guess: a small model calls all of it
+/// important.
 async fn recap_api(State(app): State<App>, axum::extract::Query(q): axum::extract::Query<DayQ>) -> R<Json<Value>> {
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
     let day = q.day.as_deref().and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).unwrap_or(today);
     let from = crate::journal::day_start(&app, day);
     let chats = day_chats(&app, from, from + 86400).await;
     let waiting: Vec<String> = waiting(&app).await.unwrap_or_default().iter().map(|w| s(w, "chat")).collect();
-    let sig = format!("{:x}", { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); json!(chats).to_string().hash(&mut h); h.finish() });
+    // The language is in it: switching it in Settings writes the day again.
+    let sig = format!("{:x}", { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); (json!(chats).to_string(), lang(&app)).hash(&mut h); h.finish() });
+    let (hours, total, n_chats) = activity(&app, from, from + 86400).await;
     let key = format!("whatsapp.recap.{day}");
     let kept = app.db.kv_get(&key).await.ok().flatten().filter(|k| k["sig"] == json!(sig));
     let by_line: std::collections::HashMap<String, String> = kept
@@ -1290,6 +1297,7 @@ async fn recap_api(State(app): State<App>, axum::extract::Query(q): axum::extrac
         .and_then(|k| k["people"].as_array())
         .map(|a| a.iter().map(|p| (s(p, "name"), s(p, "line"))).collect())
         .unwrap_or_default();
+    let found = found_on(&app, from, from + 86400).await;
     let people: Vec<Value> = chats
         .iter()
         .map(|c| {
@@ -1298,7 +1306,7 @@ async fn recap_api(State(app): State<App>, axum::extract::Query(q): axum::extrac
             // Marked done (or answered) since the model wrote the line: not "still waiting on you" any more.
             let is_waiting = waiting.contains(&s(c, "chat"));
             let line = if is_waiting { line } else { not_waiting_line(&line) };
-            json!({"chat": c["chat"], "name": name, "line": line, "messages": c["messages"], "waiting": is_waiting})
+            json!({"chat": c["chat"], "name": name, "line": line, "messages": c["messages"], "last": c["last"], "waiting": is_waiting, "found": found.get(&s(c, "chat")).cloned().unwrap_or_default()})
         })
         .collect();
     let writing = kept.is_none() && !chats.is_empty() && crate::llm::configured(&app);
@@ -1309,8 +1317,8 @@ async fn recap_api(State(app): State<App>, axum::extract::Query(q): axum::extrac
         let not_waiting: Vec<String> = chats.iter().filter(|c| !waiting.contains(&s(c, "chat"))).map(|c| s(c, "name")).collect();
         write_soon(key.clone(), async move {
             let sys = format!("You write the user's WhatsApp recap of one day. From each chat's lines (\"You:\" is the user), write in {0}, speaking to the user as \"you\", a JSON object and nothing else: \
-{{\"people\": [{{\"name\": exactly as given, \"line\": one short line on what was said, decided or asked}}]}}. \
-Use only the lines; never invent anything. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Only a chat with waiting_on_the_user true is waiting on the user: say so there (\"X asked for …, still waiting on you\"), never that it was done; never say it of the others. Every line is in {0}, even though these instructions are in English.", lang(&app2));
+{{\"people\": [{{\"name\": exactly as given, \"line\": at most 15 words: what was said, decided or asked}}]}}. \
+Use only the lines; never invent anything. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Only a chat with waiting_on_the_user true is waiting on the user: say so there (\"X asked for …, still waiting on you\"), never that it was done; never say it of the others. Every line is in {0}, even though these instructions are in English. Never write \"the user\" or \"el usuario\": leave them out or say \"you\".", lang(&app2));
             let out = crate::llm::complete_long(&app2, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": facts})], 900, crate::llm::Prio::Bg).await;
             if let Some(v) = out.as_deref().and_then(json_of) {
                 let people: Vec<Value> = v["people"].as_array().cloned().unwrap_or_default().iter().map(|p| {
@@ -1326,8 +1334,50 @@ Use only the lines; never invent anything. Lines starting with \"You:\" are the 
         });
     }
     let summary = counted(app.lang_es(), &people);
-    Ok(Json(json!({"day": day.to_string(), "summary": summary, "people": people,
-        "writing": writing, "by_model": kept.is_some()})))
+    Ok(Json(json!({"day": day.to_string(), "lang": if app.lang_es() { "es" } else { "en" }, "summary": summary, "people": people,
+        "hours": hours, "total": total, "chats": n_chats, "waiting": waiting.len(), "writing": writing, "by_model": kept.is_some()})))
+}
+
+/// What review found in the day's messages, by chat (dismissed ones left out).
+async fn found_on(app: &App, from: i64, to: i64) -> std::collections::HashMap<String, Vec<Value>> {
+    let rows: Vec<(String, String, String)> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare("SELECT i.chat, i.kind, i.title FROM wa_items i JOIN wa_messages m ON m.chat=i.chat AND m.id=i.msg_id WHERE m.ts>=?1 AND m.ts<?2 AND i.status<>'dismissed' ORDER BY m.ts")?;
+            let v = st.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await
+        .unwrap_or_default();
+    let mut m: std::collections::HashMap<String, Vec<Value>> = Default::default();
+    for (chat, kind, title) in rows {
+        m.entry(chat).or_default().push(json!({"kind": kind, "title": title}));
+    }
+    m
+}
+
+/// The day's messages by local hour (24 counts), how many in all, and in how many chats (every
+/// chat, not only the 15 the recap shows).
+async fn activity(app: &App, from: i64, to: i64) -> (Vec<u32>, u32, usize) {
+    let rows: Vec<(String, i64)> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare("SELECT chat, ts FROM wa_messages WHERE ts>=?1 AND ts<?2")?;
+            let v = st.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await
+        .unwrap_or_default();
+    let tz = app.tz();
+    let mut hours = vec![0u32; 24];
+    for (_, ts) in &rows {
+        if let Some(t) = chrono::DateTime::from_timestamp(*ts, 0) {
+            use chrono::Timelike;
+            hours[t.with_timezone(&tz).hour() as usize] += 1;
+        }
+    }
+    let chats: std::collections::HashSet<&String> = rows.iter().map(|(c, _)| c).collect();
+    (hours, rows.len() as u32, chats.len())
 }
 
 /// The day's top line, counted (a small model gets the who-did-what of a whole day wrong):
@@ -1361,24 +1411,41 @@ pub fn overlap(a: &str, b: &str) -> bool {
     x.intersection(&y).filter(|w| !stop.contains(&w.as_str())).count() >= 2
 }
 
-/// The day's chats with their ids (the Journal's `day` without them): [{chat, name, messages, lines}].
+/// The day's chats with their ids and last message (the Journal's `day` without them): [{chat, name, messages, last, lines}].
 async fn day_chats(app: &App, from: i64, to: i64) -> Vec<Value> {
-    let ids: Vec<(String, String)> = app
+    let ids: Vec<(String, String, i64)> = app
         .db
         .call(move |c| {
-            let mut st = c.prepare("SELECT DISTINCT m.chat, coalesce(ch.name, ch.phone, m.chat) FROM wa_messages m LEFT JOIN wa_chats ch ON ch.id=m.chat WHERE m.ts>=?1 AND m.ts<?2")?;
-            let v = st.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(Result::ok).collect();
+            let mut st = c.prepare("SELECT m.chat, coalesce(ch.name, ch.phone, m.chat), max(m.ts) FROM wa_messages m LEFT JOIN wa_chats ch ON ch.id=m.chat WHERE m.ts>=?1 AND m.ts<?2 GROUP BY m.chat")?;
+            let v = st.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.filter_map(Result::ok).collect();
             Ok(v)
         })
         .await
         .unwrap_or_default();
-    let by_name: std::collections::HashMap<String, String> = ids.into_iter().map(|(id, n)| (pretty_name(&n), id)).collect();
-    day(app, from, to).await.into_iter().map(|mut c| { c["chat"] = json!(by_name.get(&s(&c, "name")).cloned().unwrap_or_default()); c }).collect()
+    let by_name: std::collections::HashMap<String, (String, i64)> = ids.into_iter().map(|(id, n, last)| (pretty_name(&n), (id, last))).collect();
+    day(app, from, to)
+        .await
+        .into_iter()
+        .map(|mut c| {
+            let (id, last) = by_name.get(&s(&c, "name")).cloned().unwrap_or_default();
+            c["chat"] = json!(id);
+            c["last"] = json!(last);
+            c
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unclosed_json_is_closed() {
+        assert_eq!(json_of("ok {\"people\": [{\"name\": \"Ana\"}]}").unwrap()["people"][0]["name"], "Ana");
+        assert_eq!(json_of("{\n\"people\": [\n{\"name\": \"Ana\", \"line\": \"x\"}\n]").unwrap()["people"][0]["name"], "Ana");
+        assert_eq!(json_of("{\"people\": [{\"name\": \"Ana\"}").unwrap()["people"][0]["name"], "Ana");
+        assert!(json_of("nothing").is_none());
+    }
 
     #[test]
     fn what_counts() {
