@@ -8,6 +8,8 @@ use crate::pages::settings;
 
 /// "Not now" to the passkey offer, on this device.
 const LATER: &str = "agentum.passkey.later";
+/// The username this device signed in with.
+const USER: &str = "agentum.login.user";
 
 #[derive(Clone, PartialEq)]
 enum Stage {
@@ -32,8 +34,13 @@ fn bio() -> &'static str {
 #[component]
 pub fn Login(on_done: Callback<Value>, #[prop(optional)] unreachable: bool) -> impl IntoView {
     let stage = RwSignal::new(if unreachable { Stage::Unreachable } else { Stage::Form });
-    let user = RwSignal::new("admin".to_string());
+    // The account this device signed in with last: shown, not typed (Change to edit it).
+    let remembered = store::get(USER).filter(|u| !u.is_empty());
+    let user = RwSignal::new(remembered.clone().unwrap_or_else(|| "admin".to_string()));
+    let edit_user = RwSignal::new(remembered.is_none());
     let pass = RwSignal::new(String::new());
+    let show = RwSignal::new(false);
+    let caps = RwSignal::new(false);
     let err = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     // The hub has a passkey and this browser can use one: lead with it.
@@ -58,6 +65,7 @@ pub fn Login(on_done: Callback<Value>, #[prop(optional)] unreachable: bool) -> i
         spawn_local(async move {
             match api_post::<Value>("/auth/login", &body).await {
                 Ok(u) => {
+                    store::set(USER, &user.get_untracked().trim().to_lowercase());
                     if !store::flag(LATER) && settings::passkey_platform().await {
                         stage.set(Stage::Offer(u, password));
                     } else {
@@ -104,10 +112,35 @@ pub fn Login(on_done: Callback<Value>, #[prop(optional)] unreachable: bool) -> i
                 <div class="login-or"><span>"or use your password"</span></div>
             </Show>
             <form class="col login-form" on:submit=submit>
-                <label class="field"><span>"Username"</span>
-                    <input autocomplete="username" autocapitalize="none" spellcheck="false" prop:value=user on:input=move |e| user.set(event_target_value(&e))/></label>
+                {move || if edit_user.get() {
+                    view! {
+                        <label class="field"><span>"Username"</span>
+                            <input autocomplete="username" autocapitalize="none" spellcheck="false" prop:value=user on:input=move |e| user.set(event_target_value(&e))/></label>
+                    }.into_any()
+                } else {
+                    view! {
+                        // Kept in the form (not shown) so password managers pair the password with it.
+                        <input class="login-hidden" tabindex="-1" aria-hidden="true" autocomplete="username" prop:value=user readonly/>
+                        <div class="login-account">
+                            <span class="login-avatar">{move || user.get().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()}</span>
+                            <span class="grow hi">{move || user.get()}</span>
+                            <button type="button" class="btn ghost small" on:click=move |_| edit_user.set(true)>"Change"</button>
+                        </div>
+                    }.into_any()
+                }}
                 <label class="field"><span>"Password"</span>
-                    <input type="password" autocomplete="current-password" autofocus=!lead prop:value=pass on:input=move |e| pass.set(event_target_value(&e))/></label>
+                    <div class="login-pass">
+                        <input type=move || if show.get() { "text" } else { "password" } autocomplete="current-password" autofocus=!lead
+                            prop:value=pass on:input=move |e| pass.set(event_target_value(&e))
+                            on:keyup=move |e: leptos::ev::KeyboardEvent| caps.set(e.get_modifier_state("CapsLock"))
+                            on:keydown=move |e: leptos::ev::KeyboardEvent| caps.set(e.get_modifier_state("CapsLock"))/>
+                        <button type="button" class="login-eye" title=move || if show.get() { "Hide password" } else { "Show password" }
+                            on:click=move |_| show.update(|v| *v = !*v)>
+                            <Icon name=Signal::derive(move || if show.get() { "eye-off".to_string() } else { "eye".to_string() }) size=16/>
+                        </button>
+                    </div>
+                </label>
+                <Show when=move || caps.get()><span class="login-caps small"><Icon name="alert" size=12/>"Caps Lock is on"</span></Show>
                 <button class=if lead { "btn login-btn" } else { "btn primary login-btn" } disabled=move || busy.get() || pass.get().is_empty()>
                     {move || if busy.get() { "Signing in…" } else { "Sign in" }}
                 </button>
@@ -173,11 +206,9 @@ pub fn Login(on_done: Callback<Value>, #[prop(optional)] unreachable: bool) -> i
         <div class="login">
             <div class="card login-card">
                 <div class="login-brand">
-                    <img src="/icon-192.png" width="44" height="44" alt=""/>
-                    <div class="col">
-                        <span class="login-title">"Agentum"</span>
-                        <span class="small subdue">{move || match stage.get() { Stage::Offer(..) => "You're signed in", _ => "Sign in to continue" }}</span>
-                    </div>
+                    <img src="/icon-192.png" width="52" height="52" alt=""/>
+                    <span class="login-title">{move || match stage.get() { Stage::Offer(..) => "You're in", Stage::Unreachable => "Agentum", Stage::Form => "Welcome back" }}</span>
+                    <span class="small subdue">{move || match stage.get() { Stage::Offer(..) => "One more thing", Stage::Unreachable => "Your hub", Stage::Form => "Sign in to Agentum" }}</span>
                 </div>
                 {move || match stage.get() {
                     Stage::Form => form().into_any(),
