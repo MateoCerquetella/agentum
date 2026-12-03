@@ -1,7 +1,7 @@
-//! Touch ID / Face ID: passkeys (WebAuthn). Sign in without the password,
-//! and unlock Settings for 10 minutes; while a passkey exists, changing
-//! settings, accounts, GitHub tokens, the password or the passkeys needs that
-//! unlock (auth.rs guard → locked()). ES256 only (what Apple, Google and
+//! Touch ID / Face ID: passkeys (WebAuthn). Sign in without the password, and unlock this
+//! session for a while (10 minutes to 8 hours, your choice); while a passkey exists, the pages
+//! and changes you put behind Touch ID in Settings → Security wait for that unlock (auth.rs
+//! guard → locked(), kv "auth.protect"). ES256 only (what Apple, Google and
 //! Windows platform authenticators make), user verification required,
 //! attestation "none". Credentials in kv "auth.passkeys"; the relying party
 //! is the host Agentum is opened on (your hub's host name, or localhost in development).
@@ -15,7 +15,6 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Mutex};
 
 const KEY: &str = "auth.passkeys";
-const UNLOCK_SECS: i64 = 600;
 static CHALLENGES: Mutex<Vec<(String, &'static str, String, i64)>> = Mutex::new(Vec::new());
 static UNLOCKED: Mutex<Option<HashMap<String, i64>>> = Mutex::new(None);
 
@@ -31,6 +30,7 @@ pub fn routes() -> Router<App> {
         .route("/api/auth/passkey/unlock/finish", post(unlock_finish))
         .route("/api/auth/passkey/unlock/password", post(unlock_password))
         .route("/api/auth/passkey/{id}", delete(remove))
+        .route("/api/auth/protect", get(protect_get).post(protect_set))
 }
 
 async fn creds(app: &App) -> Vec<Value> { app.db.kv_get(KEY).await.ok().flatten().and_then(|v| v.as_array().cloned()).unwrap_or_default() }
@@ -59,27 +59,93 @@ fn take(c: &str, purpose: &str) -> Option<String> {
 }
 fn unlocked_until(token: &str) -> i64 { UNLOCKED.lock().unwrap().as_ref().and_then(|m| m.get(token).copied()).filter(|t| *t > now_ts()).unwrap_or(0) }
 
-/// A change that needs the Touch ID unlock (only once a passkey exists): the few that hand out
-/// lasting access or secrets, never everyday use. Adding (or replacing) a machine, connected
-/// accounts, GitHub and Eardrop tokens, the password and the passkeys, WhatsApp's link, the
-/// journal's config. (Settings that point your data at a server: settings::post asks itself.)
-pub async fn locked(app: &App, method: &Method, path: &str, h: &HeaderMap) -> bool {
+const PROTECT: &str = "auth.protect";
+static PROTECT_NOW: Mutex<Option<Value>> = Mutex::new(None);
+/// The pages that can need Touch ID to open, and the hub APIs each one reads.
+pub const PAGES: &[(&str, &[&str])] = &[
+    ("mail", &["/api/mail"]), ("calendar", &["/api/calendar"]), ("notes", &["/api/notes"]), ("finance", &["/api/finance", "/api/money"]),
+    ("journal", &["/api/journal"]), ("whatsapp", &["/api/whatsapp"]), ("chat", &["/api/chat"]),
+];
+/// The sidebar's unread counts: numbers only, never locked.
+const BADGES: &[&str] = &["/api/mail/counts", "/api/whatsapp/unread"];
+/// Changes that can need Touch ID. (The password, passkeys and this list itself always do.)
+pub const ACTIONS: &[&str] = &["machines", "accounts", "servers", "send_mail", "send_whatsapp"];
+const DEFAULT_ACTIONS: &[&str] = &["machines", "accounts", "servers"];
+const MINUTES: &[i64] = &[10, 60, 240, 480];
+
+/// What's behind Touch ID: {"pages": [..], "actions": [..], "minutes": n} (kv "auth.protect").
+pub async fn protect(app: &App) -> Value {
+    if let Some(v) = PROTECT_NOW.lock().unwrap().clone() { return v; }
+    let v = clean(&app.db.kv_get(PROTECT).await.ok().flatten().unwrap_or(Value::Null));
+    *PROTECT_NOW.lock().unwrap() = Some(v.clone());
+    v
+}
+/// Only known pages and actions; defaults where unset.
+fn clean(v: &Value) -> Value {
+    let pick = |k: &str, known: &[&str], dflt: &[&str]| -> Vec<String> {
+        match v[k].as_array() {
+            Some(a) => known.iter().filter(|x| a.iter().any(|y| y == **x)).map(|x| x.to_string()).collect(),
+            None => dflt.iter().map(|x| x.to_string()).collect(),
+        }
+    };
+    let pages: Vec<&str> = PAGES.iter().map(|(id, _)| *id).collect();
+    let minutes = v["minutes"].as_i64().filter(|m| MINUTES.contains(m)).unwrap_or(10);
+    json!({"pages": pick("pages", &pages, &[]), "actions": pick("actions", ACTIONS, DEFAULT_ACTIONS), "minutes": minutes})
+}
+fn has(p: &Value, k: &str, x: &str) -> bool { p[k].as_array().is_some_and(|a| a.iter().any(|y| y == x)) }
+/// `path` is `prefix` or under it.
+fn under(path: &str, prefix: &str) -> bool { path.strip_prefix(prefix).is_some_and(|r| r.is_empty() || r.starts_with('/')) }
+pub async fn action_on(app: &App, a: &str) -> bool { has(&protect(app).await, "actions", a) }
+async fn unlock_secs(app: &App) -> i64 { protect(app).await["minutes"].as_i64().unwrap_or(10) * 60 }
+
+/// Why this request waits for Touch ID (only once a passkey exists and this session hasn't
+/// unlocked lately): `{}` for a change, `{"page": id}` for reading a locked page. The
+/// password, the passkeys and this list always; the rest as chosen in Settings → Security.
+pub async fn locked(app: &App, method: &Method, path: &str, h: &HeaderMap) -> Option<Value> {
+    let p = protect(app).await;
+    let mut why = what_locks(&p, method, path)?;
+    why["minutes"] = p["minutes"].clone();
+    needs_unlock(app, h).await.then_some(why)
+}
+fn what_locks(p: &Value, method: &Method, path: &str) -> Option<Value> {
     let write = method != Method::GET;
-    let guarded = write && ((method == Method::POST && path == "/api/code/machines") || path.starts_with("/api/accounts") || path.starts_with("/api/github") || path == "/api/auth/password"
-        || path == "/api/journal/config" || path == "/api/meetings/eardrop/token" || path == "/api/whatsapp/logout" || path == "/api/whatsapp/delete" || path.starts_with("/api/auth/passkey/register") || (method == Method::DELETE && path.starts_with("/api/auth/passkey/")));
-    guarded && needs_unlock(app, h).await
+    let on = |a: &str| has(p, "actions", a);
+    let action = write
+        && (path == "/api/auth/password" || path == "/api/auth/protect" || under(path, "/api/auth/passkey/register") || (method == Method::DELETE && path.starts_with("/api/auth/passkey/"))
+            || (on("machines") && method == Method::POST && path == "/api/code/machines")
+            || (on("accounts") && (under(path, "/api/accounts") || under(path, "/api/github") || path == "/api/journal/config" || path == "/api/meetings/eardrop/token" || path == "/api/whatsapp/logout" || path == "/api/whatsapp/delete"))
+            || (on("send_mail") && path == "/api/mail/send")
+            || (on("send_whatsapp") && (path == "/api/whatsapp/send" || path == "/api/whatsapp/send_media")));
+    if action { return Some(json!({})); }
+    if BADGES.contains(&path) { return None; }
+    PAGES.iter().find(|(id, pre)| has(p, "pages", id) && pre.iter().any(|x| under(path, x))).map(|(id, _)| json!({"page": id}))
 }
 
-/// A passkey exists and this session hasn't unlocked in the last 10 minutes.
+/// A passkey exists and this session hasn't unlocked lately.
 pub async fn needs_unlock(app: &App, h: &HeaderMap) -> bool {
     if creds(app).await.is_empty() { return false; }
     auth::token_from(h).map(|t| unlocked_until(&t) == 0).unwrap_or(true)
 }
 
-/// The answer a locked change gets (the page asks for Touch ID and sends it again).
-pub fn locked_response() -> Response {
+/// The answer a locked request gets (the page asks for Touch ID and sends it again).
+pub fn locked_response(why: Value) -> Response {
     use axum::response::IntoResponse;
-    (StatusCode::FORBIDDEN, Json(json!({"error": "Confirm with Touch ID or Face ID first.", "locked": true}))).into_response()
+    let mut b = json!({"error": "Confirm with Touch ID or Face ID first.", "locked": true});
+    b["minutes"] = why["minutes"].clone();
+    if let Some(id) = why["page"].as_str() { b["page"] = json!(id); b["error"] = json!("This page is locked: confirm with Touch ID or Face ID."); }
+    (StatusCode::FORBIDDEN, Json(b)).into_response()
+}
+
+async fn protect_get(State(app): State<App>) -> Json<Value> {
+    let mut v = protect(&app).await;
+    v["passkeys"] = json!(!creds(&app).await.is_empty());
+    Json(v)
+}
+async fn protect_set(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let v = clean(&b);
+    app.db.kv_set(PROTECT, &v).await?;
+    *PROTECT_NOW.lock().unwrap() = Some(v.clone());
+    Ok(Json(v))
 }
 
 /// Signed out: its unlock goes too.
@@ -211,7 +277,7 @@ async fn unlock_start(State(app): State<App>, h: HeaderMap) -> R<Json<Value>> {
 async fn unlock_finish(State(app): State<App>, h: HeaderMap, Json(b): Json<Value>) -> R<Json<Value>> {
     assert(&app, &h, &b, "unlock").await?;
     let token = auth::token_from(&h).ok_or_else(|| forbidden("sign in first"))?;
-    let until = now_ts() + UNLOCK_SECS;
+    let until = now_ts() + unlock_secs(&app).await;
     let mut g = UNLOCKED.lock().unwrap();
     let m = g.get_or_insert_with(HashMap::new);
     m.retain(|_, t| *t > now_ts());
@@ -223,7 +289,7 @@ async fn unlock_password(State(app): State<App>, h: HeaderMap, Json(b): Json<Val
     let user = auth::user_of(&app, &h).await.ok_or_else(|| forbidden("sign in first"))?;
     let token = auth::token_from(&h).ok_or_else(|| forbidden("sign in first"))?;
     if !auth::password_ok(&app, &user, &s(&b, "password")).await { return Err(forbidden("Wrong password.")); }
-    let until = now_ts() + UNLOCK_SECS;
+    let until = now_ts() + unlock_secs(&app).await;
     UNLOCKED.lock().unwrap().get_or_insert_with(HashMap::new).insert(token, until);
     Ok(Json(json!({"ok": true, "unlocked_until": until})))
 }
@@ -237,6 +303,28 @@ async fn remove(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_needs_touch_id() {
+        let p = clean(&json!({"pages": ["finance", "whatsapp", "nope"], "actions": ["send_mail"], "minutes": 60}));
+        assert_eq!(p["pages"], json!(["finance", "whatsapp"]));
+        assert_eq!(p["minutes"], 60);
+        let (g, w) = (Method::GET, Method::POST);
+        assert_eq!(what_locks(&p, &g, "/api/finance/accounts"), Some(json!({"page": "finance"})));
+        assert_eq!(what_locks(&p, &g, "/api/money"), Some(json!({"page": "finance"})));
+        assert_eq!(what_locks(&p, &g, "/api/financex"), None);
+        assert_eq!(what_locks(&p, &g, "/api/whatsapp/unread"), None); // the sidebar's badge
+        assert_eq!(what_locks(&p, &g, "/api/mail/list"), None);
+        assert_eq!(what_locks(&p, &w, "/api/mail/send"), Some(json!({})));
+        assert_eq!(what_locks(&p, &w, "/api/code/machines"), None); // not chosen
+        assert_eq!(what_locks(&p, &w, "/api/auth/protect"), Some(json!({}))); // always
+        assert_eq!(what_locks(&p, &w, "/api/auth/password"), Some(json!({})));
+        let d = clean(&Value::Null);
+        assert_eq!(d["actions"], json!(["machines", "accounts", "servers"]));
+        assert_eq!(d["minutes"], 10);
+        assert_eq!(what_locks(&d, &w, "/api/code/machines"), Some(json!({})));
+        assert_eq!(what_locks(&d, &g, "/api/finance/accounts"), None);
+    }
     use p256::ecdsa::{signature::Signer, SigningKey};
     #[test]
     fn ceremony_parts() {

@@ -17,16 +17,16 @@ impl fmt::Display for ApiError {
 }
 impl std::error::Error for ApiError {}
 
-type Unlock = std::rc::Rc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool>>>>;
+type Unlock = std::rc::Rc<dyn Fn(Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool>>>>;
 thread_local! {
     static ON_LOGOUT: std::cell::RefCell<Option<Box<dyn Fn()>>> = const { std::cell::RefCell::new(None) };
     static ON_LOCKED: std::cell::RefCell<Option<Unlock>> = const { std::cell::RefCell::new(None) };
 }
 
-/// How to ask for Touch ID when the hub answers a change with `locked` (true: unlocked, so the
-/// request is sent again once).
-pub fn on_locked<F: std::future::Future<Output = bool> + 'static>(f: impl Fn() -> F + 'static) {
-    ON_LOCKED.with(|c| *c.borrow_mut() = Some(std::rc::Rc::new(move || Box::pin(f()))));
+/// How to ask for Touch ID when the hub answers with `locked` (given its answer, e.g. the
+/// locked page; true: unlocked, so the request is sent again once).
+pub fn on_locked<F: std::future::Future<Output = bool> + 'static>(f: impl Fn(Value) -> F + 'static) {
+    ON_LOCKED.with(|c| *c.borrow_mut() = Some(std::rc::Rc::new(move |v| Box::pin(f(v)))));
 }
 /// What to do when the hub says we're signed out (the app shows the login screen).
 pub fn on_logout(f: impl Fn() + 'static) {
@@ -37,10 +37,10 @@ pub fn on_logout(f: impl Fn() + 'static) {
 /// Touch ID asks for it (see [`on_locked`]) and is sent again.
 pub async fn api<T: DeserializeOwned>(path: &str, method: &str, body: Option<&Value>) -> Result<T, ApiError> {
     match send(path, method, body).await {
-        Err((e, true)) => {
+        Err((e, Some(why))) => {
             let unlock = ON_LOCKED.with(|c| c.borrow().clone());
             match unlock {
-                Some(f) if f().await => send(path, method, body).await.map_err(|(e, _)| e),
+                Some(f) if f(why).await => send(path, method, body).await.map_err(|(e, _)| e),
                 _ => Err(e),
             }
         }
@@ -48,9 +48,9 @@ pub async fn api<T: DeserializeOwned>(path: &str, method: &str, body: Option<&Va
     }
 }
 
-/// One request; on error, whether the hub said it's locked.
-async fn send<T: DeserializeOwned>(path: &str, method: &str, body: Option<&Value>) -> Result<T, (ApiError, bool)> {
-    let err0 = |e: gloo_net::Error| (err0(e), false);
+/// One request; on error, the hub's answer when it said it's locked.
+async fn send<T: DeserializeOwned>(path: &str, method: &str, body: Option<&Value>) -> Result<T, (ApiError, Option<Value>)> {
+    let err0 = |e: gloo_net::Error| (err0(e), None);
     let m = match method {
         "POST" => Method::POST,
         "PUT" => Method::PUT,
@@ -78,9 +78,9 @@ async fn send<T: DeserializeOwned>(path: &str, method: &str, body: Option<&Value
     if !(200..300).contains(&status) {
         let message = parsed.get("error").and_then(|e| e.as_str()).map(str::to_string).unwrap_or_else(|| res.status_text());
         let locked = status == 403 && parsed.get("locked").and_then(|l| l.as_bool()) == Some(true);
-        return Err((ApiError { status, message }, locked));
+        return Err((ApiError { status, message }, locked.then_some(parsed)));
     }
-    serde_json::from_value(parsed).map_err(|e| (ApiError { status, message: format!("unexpected answer from {path}: {e}") }, false))
+    serde_json::from_value(parsed).map_err(|e| (ApiError { status, message: format!("unexpected answer from {path}: {e}") }, None))
 }
 
 fn err0(e: impl fmt::Display) -> ApiError {

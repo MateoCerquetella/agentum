@@ -92,9 +92,9 @@ pub async fn guard(State(app): State<App>, req: Request, next: Next) -> Response
         if !same_origin(req.headers()) {
             return (StatusCode::FORBIDDEN, Json(json!({"error": "This request came from another site."}))).into_response();
         }
-        // With a passkey set up, changing settings, accounts or tokens needs a Touch ID unlock first.
-        if crate::passkey::locked(&app, req.method(), p, req.headers()).await {
-            return crate::passkey::locked_response();
+        // With a passkey set up: what you chose in Settings → Security waits for Touch ID.
+        if let Some(why) = crate::passkey::locked(&app, req.method(), p, req.headers()).await {
+            return crate::passkey::locked_response(why);
         }
         return next.run(req).await;
     }
