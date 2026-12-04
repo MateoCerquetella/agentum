@@ -928,11 +928,20 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
             let _ = tick.try_update(|n| *n += 1);
         });
     };
-    let draft = move |_| {
+    // A draft that names a time comes with your day (`day`): check it, or pick another time there
+    // and your model writes it again with that one (`at`, "YYYY-MM-DDTHH:MM").
+    let day = RwSignal::new(None::<Value>);
+    let day_sel = RwSignal::new(String::new());
+    let draft_hint = StoredValue::new(String::new());
+    let run_draft = move |at: Option<String>| {
         drafting.set(true);
-        let (c, hint) = (chat.get_value(), cx.text.get_untracked());
+        let c = chat.get_value();
+        if at.is_none() {
+            draft_hint.set_value(cx.text.get_untracked());
+        }
+        let hint = draft_hint.get_value();
         spawn_local(async move {
-            match api_post::<Value>("/whatsapp/draft", &json!({"chat": c, "hint": hint})).await {
+            match api_post::<Value>("/whatsapp/draft", &json!({"chat": c, "hint": hint, "at": at})).await {
                 Ok(v) => {
                     if let Some(t) = v["text"].as_str() {
                         let _ = cx.text.try_set(t.to_string());
@@ -942,12 +951,33 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                             let _ = el.focus();
                         }
                     }
+                    let d = Some(v["day"].clone()).filter(|d| d.is_object());
+                    if let Some(date) = d.as_ref().and_then(|d| d["date"].as_str()) {
+                        let _ = day_sel.try_set(date.to_string());
+                    }
+                    let _ = day.try_set(d);
+                    // The time in the draft, in view.
+                    request_animation_frame(|| {
+                        let el = web_sys::window().and_then(|w| w.document()).and_then(|d| d.query_selector(".wa-cal-picks [aria-pressed=\"true\"], .wa-cal-row.clash").ok().flatten());
+                        if let Some(el) = el {
+                            let o = web_sys::ScrollIntoViewOptions::new();
+                            o.set_block(web_sys::ScrollLogicalPosition::Nearest);
+                            el.scroll_into_view_with_scroll_into_view_options(&o);
+                        }
+                    });
                 }
                 Err(e) => toast_bad(e.message),
             }
             let _ = drafting.try_set(false);
         });
     };
+    let draft = move |_| run_draft(None);
+    // Sent (or the box cleared): the day goes away with it.
+    Effect::new(move |_| {
+        if cx.text.with(|t| t.trim().is_empty()) && !drafting.get_untracked() {
+            day.set(None);
+        }
+    });
     let keydown = move |e: leptos::ev::KeyboardEvent| {
         if e.key() == "Enter" && !e.shift_key() && !e.is_composing() {
             e.prevent_default();
@@ -1185,6 +1215,58 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                         <span class="grow"><b class="truncate">{a.name.clone()}</b><span>{format!("{} · what you write goes as its caption", size_label(a.size))}</span></span>
                         <button type="button" class="icon-btn" title="Remove" on:click=move |_| cx.attach.set(None)><Icon name="x" size=14/></button>
                     </div>
+                })}
+                {move || day.get().map(|d| {
+                    let (pick_date, pick_time) = (d["date"].as_str().unwrap_or("").to_string(), d["time"].as_str().unwrap_or("").to_string());
+                    let days = d["days"].as_array().cloned().unwrap_or_default();
+                    let sel = day_sel.get();
+                    let cur = days.iter().find(|x| x["date"] == sel.as_str()).or(days.first()).cloned().unwrap_or(Value::Null);
+                    let date = cur["date"].as_str().unwrap_or("").to_string();
+                    let here = date == pick_date;
+                    view! {
+                        <div class="wa-cal">
+                            <div class="wa-cal-head">
+                                <Icon name="calendar" size=14/>
+                                <b class="grow">"Your day · pick a time"</b>
+                                <button type="button" class="icon-btn" title="Close" on:click=move |_| day.set(None)><Icon name="x" size=14/></button>
+                            </div>
+                            <div class="wa-cal-tabs">
+                                {days.iter().map(|x| {
+                                    let dt = x["date"].as_str().unwrap_or("").to_string();
+                                    let on = dt == date;
+                                    view! { <button type="button" class="wa-cal-tab" aria-pressed=on.to_string() on:click=move |_| day_sel.set(dt.clone())>{x["label"].as_str().unwrap_or("").to_string()}</button> }
+                                }).collect_view()}
+                            </div>
+                            <div class="wa-cal-rows">
+                                {cur["rows"].as_array().cloned().unwrap_or_default().into_iter().map(|r| {
+                                    let time = r["time"].as_str().unwrap_or("").to_string();
+                                    if r["free"] == true {
+                                        let picks = strs(&r["picks"]);
+                                        let date = date.clone();
+                                        view! {
+                                            <div class="wa-cal-row free">
+                                                <span class="wa-cal-t">{time}</span>
+                                                <span class="wa-cal-picks">{picks.into_iter().map(|p| {
+                                                    let on = here && p == pick_time;
+                                                    let at = format!("{date}T{p}");
+                                                    view! { <button type="button" class="wa-chip" aria-pressed=on.to_string() title="Use this time" disabled=move || drafting.get() on:click=move |_| run_draft(Some(at.clone()))>{p}</button> }
+                                                }).collect_view()}</span>
+                                            </div>
+                                        }.into_any()
+                                    } else {
+                                        // The time in the draft falls on this: say so.
+                                        let clash = here && time.split_once('–').is_some_and(|(a, b)| a <= pick_time.as_str() && pick_time.as_str() < b);
+                                        view! {
+                                            <div class="wa-cal-row" class:clash=clash title=move || if clash { "The time in the draft falls on this" } else { "" }>
+                                                <span class="wa-cal-t">{time}</span>
+                                                <span class="truncate">{r["title"].as_str().unwrap_or("").to_string()}</span>
+                                            </div>
+                                        }.into_any()
+                                    }
+                                }).collect_view()}
+                            </div>
+                        </div>
+                    }
                 })}
                 {move || emoji_open.get().then(|| view! {
                     <div class="wa-emoji">{EMOJI.into_iter().map(|e| view! {

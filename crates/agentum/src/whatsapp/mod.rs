@@ -895,7 +895,8 @@ async fn set_business(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Va
     Ok(Json(json!({"ok": true})))
 }
 
-/// A reply your model drafts, for you to edit and send from WhatsApp yourself (wa.me?text=):
+/// A reply your model drafts, for you to edit and send from WhatsApp yourself (wa.me?text=). With
+/// the calendar on, a time it proposes is one you're free at.
 /// {text, open} (`open` is the wa.me link with the text when the number is known).
 async fn draft(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     if !crate::llm::configured(&app) {
@@ -920,14 +921,165 @@ async fn draft(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     }
     let who = pretty_name(&name);
     let talk: Vec<String> = msgs.iter().rev().map(|(ts, me, k, t, tr)| format!("{} {}: {}", when(&app, *ts), if *me { "You" } else { who.as_str() }, shown(k, t, tr))).collect();
+    let now = chrono::Utc::now().with_timezone(&app.tz());
+    let days = if crate::plugins::app_on(&app, "calendar").await { week(&app, now).await } else { None };
+    // A time the user picked from their day (the card under the draft): "YYYY-MM-DDTHH:MM".
+    let at = chrono::NaiveDateTime::parse_from_str(&s(&b, "at"), "%Y-%m-%dT%H:%M").ok();
+    let times: &str = match (&days, at) {
+        (_, Some(_)) => "Give the time the user picked (below), said naturally (\"hoy a las HH\", \"mañana a las HH\", \"el jueves a las HH\"). Never mention the calendar.",
+        (Some(_), None) => "When the chat asks for a time or day (to meet, call, send something), propose one of the times the user is free below, the soonest that fits what they already said (\"a la tarde\", \"a la noche\"), today if one fits. \
+Name it plainly (\"a las HH\", \"mañana a las HH\"). If the user says which time below, use theirs. Never mention the calendar or what's in it.",
+        (None, None) => "Never commit the user to a time (\"ya\", \"ahora\", \"mañana\") they didn't give here or in their own lines: write [cuándo] / [when] for them to fill in.",
+    };
     let sys = format!("You draft the user's next WhatsApp reply to {who}. Write it as the user would: the same language and tone as the user's own lines in this chat (Rioplatense Spanish if they write it), short, no greeting unless they use one. \
-Answer only what's pending; never promise anything new or invent facts, dates or amounts. Never commit the user to a time (\"ya\", \"ahora\", \"mañana\") they didn't give here or in their own lines: write [cuándo] / [when] for them to fill in. If something is unclear, ask about it. Output only the reply text.{}", if hint.is_empty() { String::new() } else { format!(" The user wants to say: {hint}") });
+Answer only what's pending; never promise anything new or invent facts, dates or amounts. {times} If something is unclear, ask about it. Output only the reply text.{}{}",
+        days.as_ref().filter(|_| at.is_none()).map(|d| format!("\n\n{}", week_text(now, d))).unwrap_or_default(),
+        match at {
+            // Last, and alone: a small model follows the final line best.
+            Some(t) => format!("{}\n\nThe reply must give exactly this time: {} ({}).", if hint.is_empty() { String::new() } else { format!("\n\nThe user wants to say: {hint}") }, t.format("%H:%M"), match (t.date() - now.date_naive()).num_days() {
+                0 => "today, hoy".to_string(),
+                1 => "tomorrow, mañana".to_string(),
+                _ => {
+                    use chrono::Datelike;
+                    let es = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"][t.weekday().num_days_from_monday() as usize];
+                    format!("on {} {d}, el {es} {d}; not today", t.format("%A"), d = t.day())
+                }
+            }),
+            None if hint.is_empty() => String::new(),
+            None => format!("\n\nThe user wants to say: {hint}"),
+        });
     let out = crate::llm::complete(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": talk.join("\n")})], 200, crate::llm::Prio::Fg)
         .await
         .ok_or_else(|| bad("Your model didn't answer; try again."))?;
     let text: String = out.trim().trim_matches('"').chars().take(1000).collect();
     let open = phone.map(|p| format!("https://wa.me/{p}?text={}", url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>()));
-    Ok(Json(json!({"text": text, "open": open})))
+    // A draft that names a time comes with the user's day, to check it and pick another.
+    let picked = at.map(|t| (t.date(), t.format("%H:%M").to_string())).or_else(|| time_in(&text, now.date_naive()));
+    let day = days.filter(|_| picked.is_some()).map(|d| json!({"days": week_json(now.date_naive(), &d), "date": picked.as_ref().map(|p| p.0.to_string()), "time": picked.map(|p| p.1)}));
+    Ok(Json(json!({"text": text, "open": open, "day": day})))
+}
+
+/// One day of the user's calendar, for a draft that has to pick a time.
+struct Day {
+    date: chrono::NaiveDate,
+    /// What's on, in order: (time ("all day" or "15:00–17:00"), title).
+    on: Vec<(String, String)>,
+    /// When they're free inside their day (from now on): local (from, to).
+    free: Vec<(chrono::NaiveDateTime, chrono::NaiveDateTime)>,
+}
+
+/// The user's next 7 days: what's on and the free stretches, worked out here (a small model can't
+/// subtract times reliably). None when the calendar can't be read.
+async fn week(app: &App, now: chrono::DateTime<chrono_tz::Tz>) -> Option<Vec<Day>> {
+    use chrono::{Duration, NaiveTime, TimeZone, Timelike};
+    let tz = app.tz();
+    let today = now.date_naive();
+    let occ = crate::calendar::occurrences(app, today, today + Duration::days(7)).await.ok()?;
+    let hm = |k: &str, d: &str| NaiveTime::parse_from_str(&app.setting(k), "%H:%M").unwrap_or_else(|_| NaiveTime::parse_from_str(d, "%H:%M").unwrap());
+    let (open, close) = (hm("AGENTUM_DAY_START", "08:00"), hm("AGENTUM_DAY_END", "22:00"));
+    // Soonest from now: half an hour out, on the half hour.
+    let soon = now + Duration::minutes(30);
+    let soon = soon + Duration::minutes(((30 - soon.minute() as i64 % 30) % 30) as i64) - Duration::seconds(soon.second() as i64);
+    let mut out = vec![];
+    for i in 0..7 {
+        let d = today + Duration::days(i);
+        let at = |t: NaiveTime| tz.from_local_datetime(&d.and_time(t)).earliest();
+        let (Some(from), Some(close)) = (at(open), at(close)) else { continue };
+        let mut from = from.max(soon);
+        let on: Vec<_> = occ.iter().filter(|o| o.start.date_naive() <= d && d <= o.end.date_naive() && o.kind != "birthday" && o.end > now).collect();
+        let mut day = Day { date: d, on: vec![], free: vec![] };
+        for o in on.iter().filter(|o| o.all_day) {
+            day.on.push(("all day".into(), o.title.clone()));
+        }
+        let mut timed: Vec<_> = on.iter().filter(|o| !o.all_day).collect();
+        timed.sort_by_key(|o| o.start);
+        for o in &timed {
+            let (a, b) = (o.start.date_naive() == d, o.end.date_naive() == d);
+            day.on.push((format!("{}–{}", if a { o.start.format("%H:%M").to_string() } else { "…".into() }, if b { o.end.format("%H:%M").to_string() } else { "…".into() }), o.title.clone()));
+            if o.start.min(close) - from >= Duration::minutes(30) {
+                day.free.push((from.naive_local(), o.start.min(close).naive_local()));
+            }
+            from = from.max(o.end);
+        }
+        if close - from >= Duration::minutes(30) {
+            day.free.push((from.naive_local(), close.naive_local()));
+        }
+        out.push(day);
+    }
+    Some(out)
+}
+
+/// The times to offer in a free stretch: its start and each hour in it (up to half an hour before it ends).
+fn picks(a: chrono::NaiveDateTime, b: chrono::NaiveDateTime) -> Vec<String> {
+    use chrono::{Duration, Timelike};
+    let mut out = vec![a.format("%H:%M").to_string()];
+    let mut h = a.date().and_hms_opt(a.hour(), 0, 0).unwrap() + Duration::hours(1);
+    while h + Duration::minutes(30) <= b {
+        out.push(h.format("%H:%M").to_string());
+        h += Duration::hours(1);
+    }
+    out
+}
+
+/// For the model: the times the user can do, day by day (it picks one; it never works out gaps).
+fn week_text(now: chrono::DateTime<chrono_tz::Tz>, days: &[Day]) -> String {
+    let mut lines = vec![format!("Now: {}.", now.format("%a %d %b %H:%M")), "Times the user is free (nothing else works):".to_string()];
+    for d in days {
+        let t: Vec<String> = d.free.iter().flat_map(|(a, b)| picks(*a, *b)).collect();
+        lines.push(format!("- {}: {}", d.date.format("%a %d %b"), if t.is_empty() { "busy".to_string() } else { t.join(", ") }));
+    }
+    lines.join("\n")
+}
+
+/// The card's days: [{date, label, rows: [{free, time, title | picks}]}], what's on and the free
+/// stretches in order; a free stretch offers its start and each hour in it to pick.
+fn week_json(today: chrono::NaiveDate, days: &[Day]) -> Value {
+    days.iter()
+        .map(|d| {
+            let mut rows: Vec<(String, Value)> = d.on.iter().map(|(t, w)| (if t == "all day" || t.starts_with('…') { String::new() } else { t.clone() }, json!({"time": t, "title": w}))).collect();
+            for (a, b) in &d.free {
+                rows.push((a.format("%H:%M").to_string(), json!({"free": true, "time": format!("{}–{}", a.format("%H:%M"), b.format("%H:%M")), "picks": picks(*a, *b)})));
+            }
+            rows.sort_by(|x, y| x.0.cmp(&y.0));
+            let label = match (d.date - today).num_days() { 0 => "Today".to_string(), 1 => "Tomorrow".to_string(), _ => d.date.format("%a %-d").to_string() };
+            json!({"date": d.date.to_string(), "label": label, "rows": rows.into_iter().map(|r| r.1).collect::<Vec<_>>()})
+        })
+        .collect()
+}
+
+/// The day and time a draft names ("mañana a las 19", "el jueves 10:30", "at 6pm"): None when it
+/// names no clock time.
+fn time_in(text: &str, today: chrono::NaiveDate) -> Option<(chrono::NaiveDate, String)> {
+    use chrono::{Datelike, Duration};
+    static CLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:\b(?:a las|a la|las|tipo|desde las|at|around)\s+(\d{1,2})(?:[:.](\d{2}))?\b|\b(\d{1,2})[:.](\d{2})\b|\b(\d{1,2})\s*(?:hs|h|pm|am)\b)(\s*pm)?").unwrap()
+    });
+    let c = CLOCK.captures(text)?;
+    let g = |i: usize| c.get(i).map(|m| m.as_str());
+    let mut h: u32 = g(1).or(g(3)).or(g(5))?.parse().ok()?;
+    let m: u32 = g(2).or(g(4)).unwrap_or("0").parse().ok()?;
+    // "a la mañana" is the morning, not tomorrow.
+    let low = text.to_lowercase();
+    let morning = ["a la mañana", "de la mañana", "por la mañana"].iter().any(|w| low.contains(w)) || c.get(0)?.as_str().to_lowercase().contains("am");
+    let low = low.replace("a la mañana", "").replace("de la mañana", "").replace("por la mañana", "");
+    // "a las 6" in a chat is the afternoon; "6pm" too.
+    if (c.get(0)?.as_str().to_lowercase().contains("pm") || ((1..=7).contains(&h) && !morning)) && h < 12 {
+        h += 12;
+    }
+    if h > 23 || m > 59 {
+        return None;
+    }
+    let days = [["lunes", "monday"], ["martes", "tuesday"], ["miércoles", "wednesday"], ["jueves", "thursday"], ["viernes", "friday"], ["sábado", "saturday"], ["domingo", "sunday"]];
+    let date = if low.contains("pasado mañana") {
+        today + Duration::days(2)
+    } else if low.contains("mañana") || low.contains("tomorrow") {
+        today + Duration::days(1)
+    } else if let Some(w) = days.iter().position(|n| n.iter().any(|n| low.contains(n))) {
+        today + Duration::days(((w as i64 - today.weekday().num_days_from_monday() as i64) + 7) % 7)
+    } else {
+        today
+    };
+    Some((date, format!("{h:02}:{m:02}")))
 }
 
 // ---- in the background: voice notes waiting for the speech server, and what's older than you keep
@@ -1533,5 +1685,27 @@ mod tests {
         }
         assert!(asks(&["¿venís?".into()]) && asks(&["por tu cumple ?".into()]));
         assert!(!asks(&["https://facebook.com/share/r/1S/?mibextid=wwX".into()]) && !asks(&["dale".into()]));
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::time_in;
+    use chrono::NaiveDate;
+
+    #[test]
+    fn times_in_drafts() {
+        let fri = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        let t = |s: &str| time_in(s, fri).map(|(d, t)| format!("{d} {t}"));
+        assert_eq!(t("A las 17:30").as_deref(), Some("2026-12-04 17:30"));
+        assert_eq!(t("Dale, mañana a las 19").as_deref(), Some("2026-12-05 19:00"));
+        assert_eq!(t("a las 6 te escribo").as_deref(), Some("2026-12-04 18:00"));
+        assert_eq!(t("el jueves tipo 10").as_deref(), Some("2026-12-10 10:00"));
+        assert_eq!(t("a la mañana a las 7").as_deref(), Some("2026-12-04 07:00"));
+        assert_eq!(t("at 6pm tomorrow").as_deref(), Some("2026-12-05 18:00"));
+        assert_eq!(t("18hs"), Some("2026-12-04 18:00".into()));
+        assert_eq!(t("te llamo a las 6").as_deref(), Some("2026-12-04 18:00"));
+        assert_eq!(t("Sisi, te aviso"), None);
+        assert_eq!(t("tengo 3 cosas"), None);
     }
 }

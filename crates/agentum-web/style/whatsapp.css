@@ -242,6 +242,21 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-compose-bar.file img { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; }
 .wa-compose-bar.file .grow { display: flex; flex-direction: column; min-width: 0; }
 .wa-compose-bar.file b { color: var(--hi); font-weight: 550; }
+.wa-cal { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 10px; border-radius: 10px; background: var(--widget); border: 1px solid var(--border); max-height: 260px; }
+.wa-cal-head { flex: none; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--hi); }
+.wa-cal-head .icon-btn { width: 24px; height: 24px; }
+.wa-cal-tabs { flex: none; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.wa-cal-tab { flex: none; padding: 3px 10px; border-radius: 12px; border: 1px solid var(--border); background: none; color: var(--base); font: inherit; font-size: 12px; cursor: pointer; }
+.wa-cal-tab[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.wa-cal-rows { display: flex; flex-direction: column; gap: 3px; overflow-y: auto; min-height: 0; }
+.wa-cal-row { display: flex; align-items: center; gap: 10px; padding: 4px 8px; border-radius: 6px; font-size: 12.5px; color: var(--base); background: var(--hl); min-width: 0; }
+.wa-cal-row.clash { background: color-mix(in srgb, var(--negative) 18%, transparent); color: var(--hi); }
+.wa-cal-row.free { background: none; border: 1px dashed color-mix(in srgb, var(--positive) 45%, var(--border)); align-items: flex-start; }
+.wa-cal-t { flex: none; width: 104px; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--base); padding-top: 3px; }
+.wa-cal-row.free .wa-cal-t { color: var(--positive); }
+.wa-cal-picks { display: flex; flex-wrap: wrap; gap: 4px; }
+.wa-cal-picks .wa-chip { padding: 2px 9px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.wa-cal-picks .wa-chip[aria-pressed="true"] { border-color: var(--positive); background: color-mix(in srgb, var(--positive) 22%, var(--widget)); color: var(--hi); }
 .wa-emoji { display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 2px; padding: 6px; border-radius: 10px; background: var(--widget); border: 1px solid var(--border); max-height: 160px; overflow-y: auto; }
 .wa-emoji button { height: 34px; border: 0; border-radius: 8px; background: none; font-size: 20px; cursor: pointer; }
 .wa-emoji button:hover { background: var(--hl); }
