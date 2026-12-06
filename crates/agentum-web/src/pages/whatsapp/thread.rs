@@ -1424,9 +1424,12 @@ fn Info(id: String, head: RwSignal<Option<Value>>, tick: RwSignal<u32>, review: 
     };
     view! {
         <aside class="wa-info">
+            <super::Grip name="info"/>
             <button type="button" class="icon-btn wa-info-close" title="Close" on:click=move |_| panel.set(false)><Icon name="x" size=16/></button>
-            {body}
-            <Review chat=Some(id.clone()) tick=tick all=review/>
+            <div class="wa-info-in">
+                {body}
+                <Review chat=Some(id.clone()) tick=tick all=review/>
+            </div>
         </aside>
     }
 }

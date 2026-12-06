@@ -14,6 +14,7 @@ use agentum_ui::prelude::*;
 pub(crate) use review::{day_short, reopen, review_act};
 use review::Review;
 use thread::Conversation;
+use wasm_bindgen::JsCast;
 use waiting::Waiting;
 
 const NOTIFY_KEY: &str = "agentum-whatsapp-notify";
@@ -21,6 +22,71 @@ const NOTIFY_KEY: &str = "agentum-whatsapp-notify";
 pub(crate) fn notify_on() -> bool {
     agentum_ui::store::get(NOTIFY_KEY).as_deref() != Some("off")
 }
+/// The panes' widths you dragged to (this device): the chat list and Info, as `--wa-list` and
+/// `--wa-info` on the page.
+const GRIPS: [(&str, &str); 2] = [("list", "agentum.wa.list"), ("info", "agentum.wa.info")];
+
+/// A drag handle on a pane's edge: the chat list's right edge (`list`) or Info's left edge
+/// (`info`). Drag or arrow keys to resize, double-click to reset; the conversation keeps 360px.
+#[component]
+fn Grip(name: &'static str) -> impl IntoView {
+    let key = GRIPS.iter().find(|g| g.0 == name).map(|g| g.1).unwrap_or_default();
+    let el = NodeRef::<leptos::html::Div>::new();
+    let dragging = RwSignal::new(false);
+    let page = move || el.get_untracked().and_then(|e| e.closest(".wa").ok().flatten()).and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+    let pane = move || el.get_untracked().and_then(|e| e.parent_element());
+    let set = move |w: f64| {
+        let Some(page) = page() else { return };
+        let other = page.query_selector(if name == "list" { ".wa-info" } else { ".wa-list" }).ok().flatten().map(|o| o.get_bounding_client_rect().width()).unwrap_or(0.0);
+        let room = page.get_bounding_client_rect().width() - if page.offset_width() > 1100 { other } else { 0.0 } - 360.0;
+        let lo = if name == "list" { 220.0 } else { 240.0 };
+        let w = w.min(room.min(600.0)).max(lo).round();
+        let _ = page.style().set_property(&format!("--wa-{name}"), &format!("{w}px"));
+        agentum_ui::store::set(key, &w.to_string());
+    };
+    let at = move |x: f64| {
+        let Some(r) = pane().map(|p| p.get_bounding_client_rect()) else { return };
+        set(if name == "list" { x - r.left() } else { r.right() - x });
+    };
+    let body = |on: bool| {
+        if let Some(b) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) {
+            let _ = if on { b.class_list().add_1("wa-resizing") } else { b.class_list().remove_1("wa-resizing") };
+        }
+    };
+    let done = move || {
+        dragging.set(false);
+        body(false);
+    };
+    view! {
+        <div node_ref=el class=move || format!("wa-grip {name}{}", if dragging.get() { " dragging" } else { "" })
+            role="separator" aria-orientation="vertical" tabindex="0"
+            aria-label=if name == "list" { "Resize the chat list" } else { "Resize the info panel" }
+            title="Drag to resize; double-click to reset"
+            on:pointerdown=move |e| {
+                e.prevent_default();
+                if let Some(t) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = t.set_pointer_capture(e.pointer_id()); }
+                dragging.set(true);
+                body(true);
+            }
+            on:pointermove=move |e| if dragging.get_untracked() { at(e.client_x() as f64) }
+            on:pointerup=move |e| {
+                if let Some(t) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = t.release_pointer_capture(e.pointer_id()); }
+                done();
+            }
+            on:pointercancel=move |_| done()
+            on:dblclick=move |_| {
+                if let Some(p) = page() { let _ = p.style().remove_property(&format!("--wa-{name}")); }
+                agentum_ui::store::remove(key);
+            }
+            on:keydown=move |e| {
+                let d = match e.key().as_str() { "ArrowLeft" => -16.0, "ArrowRight" => 16.0, _ => return };
+                e.prevent_default();
+                let Some(w) = pane().map(|p| p.get_bounding_client_rect().width()) else { return };
+                set(w + if name == "list" { d } else { -d });
+            }/>
+    }
+}
+
 fn whatsapp_on_screen() -> bool {
     let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();
     path.trim_start_matches('/').split('/').next() == Some("whatsapp") || agentum_ui::nav::read().get("side").map(String::as_str) == Some("whatsapp")
@@ -196,6 +262,11 @@ fn WhatsAppPage() -> impl IntoView {
     let root = NodeRef::<leptos::html::Div>::new();
     Effect::new(move |_| {
         if let Some(el) = root.get() {
+            for (name, key) in GRIPS {
+                if let Some(w) = agentum_ui::store::get(key).filter(|w| w.parse::<f64>().is_ok()) {
+                    let _ = web_sys::HtmlElement::style(&el).set_property(&format!("--wa-{name}"), &format!("{w}px"));
+                }
+            }
             if el.offset_width() > 0 && el.offset_width() < 1100 {
                 panel.set(false);
             }
@@ -424,6 +495,7 @@ fn WhatsAppPage() -> impl IntoView {
                 </div>
                 <div class="wa-filter">{seg("all", "All")}{seg("unread", "Unread")}{seg("waiting", "Waiting")}{seg("review", "To review")}</div>
                 <div class="wa-rows">{list}</div>
+                <Grip name="list"/>
             </aside>
             {right}
         </div>
