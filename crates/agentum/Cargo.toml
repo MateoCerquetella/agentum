@@ -24,7 +24,6 @@ agentum-plugin-usage = { path = "../../plugins/usage", features = ["hub"] }
 agentum-plugin-context = { path = "../../plugins/context", features = ["hub"] }
 agentum-plugin-concurrency = { path = "../../plugins/concurrency", features = ["hub"] }
 agentum-plugin-notify = { path = "../../plugins/notify", features = ["hub"] }
-agentum-plugin-aura = { path = "../../plugins/aura", features = ["hub"] }
 agentum-plugin-genui = { path = "../../plugins/genui", features = ["hub"] }
 agentum-plugin-browser = { path = "../../plugins/browser", features = ["hub"] }
 agentum-plugin-dockside = { path = "../../plugins/dockside", features = ["hub"] }

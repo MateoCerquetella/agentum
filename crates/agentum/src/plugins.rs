@@ -3,9 +3,7 @@
 //!
 //! - `GET /api/plugins`: every plugin's manifest, whether it is on, and its settings.
 //! - `PUT /api/plugins/{id}`: `{enabled?, settings?}`.
-//! - `POST /api/p/{id}/{method}`: the plugin's RPC (bodies up to 12 MB: Aura's images).
-//! - `GET /api/p/{id}/file/{name}`: a file the plugin keeps in its storage as `_file.<name>` =
-//!   `{mime, b64}` (Aura's images). Its URL carries a version, so browsers keep it for good.
+//! - `POST /api/p/{id}/{method}`: the plugin's RPC.
 use crate::state::App;
 use crate::util::{bad, not_found, R};
 use agentum_plugin::hub::{Ctx, HubCtx, HubPlugin};
@@ -37,7 +35,6 @@ static ALL: &[&dyn HubPlugin] = &[
         &agentum_plugin_context::HUB,
         &agentum_plugin_concurrency::HUB,
         &agentum_plugin_notify::HUB,
-        &agentum_plugin_aura::HUB,
         &agentum_plugin_genui::HUB,
         &agentum_plugin_browser::HUB,
         &agentum_plugin_themes::HUB,
@@ -254,22 +251,7 @@ pub async fn instructions(app: &App, t: &ThreadSummary) -> Option<String> {
 }
 
 pub fn routes() -> Router<App> {
-    Router::new()
-        .route("/api/plugins", get(list))
-        .route("/api/plugins/{id}", put(update))
-        .route("/api/p/{id}/{method}", post(rpc).layer(axum::extract::DefaultBodyLimit::max(12 * 1024 * 1024)))
-        .route("/api/p/{id}/file/{name}", get(file))
-}
-
-async fn file(State(app): State<App>, Path((id, name)): Path<(String, String)>) -> R<axum::response::Response> {
-    use axum::http::header;
-    use axum::response::IntoResponse;
-    use base64::Engine;
-    find(&id).ok_or_else(not_found)?;
-    let f = kv_get(&app, &id, &format!("_file.{name}")).await.ok_or_else(not_found)?;
-    let mime = f["mime"].as_str().filter(|m| m.starts_with("image/")).ok_or_else(not_found)?.to_string();
-    let bytes = base64::engine::general_purpose::STANDARD.decode(f["b64"].as_str().unwrap_or("")).map_err(|_| not_found())?;
-    Ok(([(header::CONTENT_TYPE, mime), (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string())], bytes).into_response())
+    Router::new().route("/api/plugins", get(list)).route("/api/plugins/{id}", put(update)).route("/api/p/{id}/{method}", post(rpc))
 }
 
 async fn list(State(app): State<App>) -> Json<Value> {
