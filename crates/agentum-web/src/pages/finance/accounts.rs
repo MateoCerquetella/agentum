@@ -175,7 +175,7 @@ pub fn AccountPage(id: String, meta: RwSignal<Option<Value>>) -> impl IntoView {
                 Some("balance") => view! {
                     <div class="fin-form">
                         <div class="fin-form-h"><b>"Update balance"</b></div>
-                        <div class="small subdue">{move || if get("valued") == true { "What it's worth on that day: its value changes only this way." } else { "What the account shows on that day. It sets the balance; transactions after it move it from there." }}</div>
+                        <div class="small subdue">{move || if get("valued") == true { "What it's worth on that day. Transfers in or out move it from there; nothing else does." } else { "What the account shows on that day. It sets the balance; transactions after it move it from there." }}</div>
                         <div class="fin-form-grid">
                             <label class="fin-f"><span>"Balance"</span><input inputmode="decimal" placeholder="0.00" prop:value=f_amount on:input=move |e| f_amount.set(event_target_value(&e)) on:keydown=move |e: leptos::ev::KeyboardEvent| if e.key() == "Enter" { save_balance() }/></label>
                             <label class="fin-f"><span>"On"</span><input type="date" prop:value=f_date on:input=move |e| f_date.set(event_target_value(&e))/></label>
