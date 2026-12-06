@@ -186,7 +186,7 @@ pub struct Cfg { pub l: Lang, pub day: (i64, i64), pub hot: f64, pub cold: f64 }
 pub fn matters_of(cfg: &Cfg, b: &Value, t_now: i64) -> Vec<Value> {
     let l = cfg.l;
     let ev: Vec<&Value> = b["events"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
-    let (w, sh, mail) = (&b["weather"], &b["shape"], &b["mail"]);
+    let (w, sh) = (&b["weather"], &b["shape"]);
     let up: Vec<&Value> = b["upcoming"].as_array().map(|a| a.iter().collect()).unwrap_or_default();
     let s = super::s;
     let done = |e: &Value| e["done"].as_bool().unwrap_or(false);
@@ -236,10 +236,6 @@ pub fn matters_of(cfg: &Cfg, b: &Value, t_now: i64) -> Vec<Value> {
     let inn = |u: &Value| u["in"].as_i64().unwrap_or(0);
     for u in up.iter().filter(|u| u["kind"] == "money" && inn(u) <= 3) {
         out.push(json!({"k": "pay", "text": u["title"], "detail": format!("{} · {}", s(u, "when"), in_days(l, inn(u)))}));
-    }
-    if let Some(n) = mail["people_waiting"].as_i64().filter(|n| *n > 0) {
-        out.push(json!({"k": "mail", "text": L::t(l, if n == 1 { "waiting_1" } else { "waiting_n" }, &[("n", &n.to_string())]),
-            "detail": L::t(l, "oldest", &[("n", &mail["oldest_to_reply_days"].as_i64().unwrap_or(0).to_string())]), "who": mail.get("waiting").cloned().unwrap_or(json!([]))}));
     }
     out.extend(code_matters(l, &b["code"]));
     out.extend(wa_matters(l, &b["whatsapp"]));
@@ -472,7 +468,7 @@ mod tests {
         let cfg = Cfg { l: Lang::En, day: (480, 1320), hot: 30.0, cold: 12.0 };
         let got = matters_of(&cfg, &b, 9 * 60 + 10);
         let ks: Vec<&str> = got.iter().map(|x| x["k"].as_str().unwrap()).collect();
-        assert_eq!(ks, ["pay", "now", "next", "rain", "heat", "pay", "mail"]);
+        assert_eq!(ks, ["pay", "now", "next", "rain", "heat", "pay", "birthday"]);
         assert_eq!(got[2]["detail"], "16:00 · free until then (6h30)");
         assert_eq!(got[3]["detail"], "umbrella · during Dentist");
         // the evening: nothing left, tomorrow's first event; a done payment is not asked again

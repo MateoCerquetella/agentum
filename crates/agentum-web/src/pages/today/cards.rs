@@ -392,13 +392,12 @@ pub fn side_card(b: &Value, c: Tx) -> AnyView {
         view! { <div class="td-empty">{t("No forecast right now.")}</div> }.into_any()
     };
     let num = |v: &Value| v.as_i64().unwrap_or(0);
-    let waiting = if m["people_waiting"].is_number() { num(&m["people_waiting"]) } else { num(&m["to_reply"]) };
     let body = view! {
         {tmr}
         <h2 style="margin-top:18px"><span>{t("Sky")}</span><span>{s(w, "day_sky")}</span></h2>
         {sky}
         <h2 style="margin-top:18px"><span>{t("Mail")}</span></h2>
-        <dl class="td-kv"><dt>{t("People waiting")}</dt><dd>{waiting}</dd><dt>{t("You're waiting on")}</dt><dd>{num(&m["awaiting"])}</dd><dt>{t("New overnight")}</dt><dd>{num(&m["new_overnight"])}</dd></dl>
+        <dl class="td-kv"><dt>{t("You're waiting on")}</dt><dd>{num(&m["awaiting"])}</dd><dt>{t("New overnight")}</dt><dd>{num(&m["new_overnight"])}</dd></dl>
     }
     .into_any();
     card(t("Tomorrow").into_any(), ().into_any(), 0.65, "", body)

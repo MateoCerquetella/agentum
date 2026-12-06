@@ -137,7 +137,6 @@ pub fn Strip(start: RwSignal<String>, sel: Signal<String>, today: Signal<String>
 pub struct Counts {
     pub ev: usize,
     pub todo: usize,
-    pub rep: usize,
     pub pay: usize,
 }
 
@@ -153,7 +152,6 @@ pub fn greeting(day: &str, today: &str, counts: Counts, filter: RwSignal<Option<
         view! {
             <button type="button" class="td-chip" style=format!("--tc:{tone}") aria-pressed=move || (f.is_some() && filter.get() == f).to_string()
                 on:click=move |_| match k {
-                    "rep" => navigate("mail", Where::Right, &[("tab", "reply")]),
                     "pay" => filter.set(None),
                     _ => filter.update(|x| *x = if *x == f { None } else { f }),
                 }>
@@ -171,9 +169,6 @@ pub fn greeting(day: &str, today: &str, counts: Counts, filter: RwSignal<Option<
     }
     if is_t && counts.pay > 0 {
         parts.push(chip("pay", format!("{} {}", counts.pay, c.t("to pay")), "money", "var(--money)"));
-    }
-    if is_t && counts.rep > 0 {
-        parts.push(chip("rep", n(counts.rep, "reply", "replies", c), "reply", "var(--positive)"));
     }
     let k = parts.len();
     let mut joined: Vec<AnyView> = vec![];
@@ -477,14 +472,13 @@ pub fn QuickAdd(day: Option<String>, c: Tx, acts: TodoActs, #[prop(optional)] on
 }
 
 /// The Inbox: everything waiting on you. Your agents (a question or a permission, or a turn you
-/// haven't read), to-dos without a date and mail waiting for your reply. Drop a to-do here to take
+/// haven't read) and to-dos without a date. Drop a to-do here to take
 /// its date off.
 #[component]
-pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: Signal<String>, c: Tx, acts: TodoActs) -> impl IntoView {
+pub fn Inbox(todos: RwSignal<Vec<Todo>>, today: Signal<String>, c: Tx, acts: TodoActs) -> impl IntoView {
     use agentum_proto::Attention;
     let over = RwSignal::new(false);
     let none = move || todos.with(|ts| ts.iter().filter(|t| t.due.is_empty() && !t.done).cloned().collect::<Vec<_>>());
-    let mail = move || replies.with(|r| r.iter().take(6).cloned().collect::<Vec<_>>());
     let ov = crate::code::store::overview();
     let agents = move || {
         let mut v = ov.with(|o| {
@@ -716,7 +710,7 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
                     }
                 }
             }>
-            <h2><span>{move || c.t("Inbox")}</span><span>{move || { let k = none().len() + mail().len() + agents().len() + wa_rows().len(); if k > 0 { k.to_string() } else { String::new() } }}</span></h2>
+            <h2><span>{move || c.t("Inbox")}</span><span>{move || { let k = none().len() + agents().len() + wa_rows().len(); if k > 0 { k.to_string() } else { String::new() } }}</span></h2>
             {agents_view}
             {wa_view}
             {money_view}
@@ -737,29 +731,6 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, replies: RwSignal<Vec<Value>>, today: S
                         </div>
                     }
                 }).collect_view().into_any()
-            }}
-            {move || {
-                let ms = mail();
-                (!ms.is_empty()).then(|| view! {
-                    <div class="td-sub3">{c.t("Waiting for your reply")}</div>
-                    {ms.into_iter().map(|m| {
-                        let s = |k: &str| m[k].as_str().unwrap_or("").to_string();
-                        let id = format!("{}:{}", s("account"), m["uid"]);
-                        let folder = if s("folder").is_empty() { "INBOX".to_string() } else { s("folder") };
-                        let who = if s("from_name").is_empty() { s("from_addr") } else { s("from_name") };
-                        let subj = s("subject");
-                        let todo_title = format!("{} {}: {}", c.t("Reply to"), who, subj).trim().to_string();
-                        view! {
-                            <div class="td-ib mail">
-                                <Icon name="mail" size=14 class="muted"/>
-                                <button type="button" class="ti" on:click=move |_| navigate("mail", Where::Right, &[("msg", &id), ("folder", &folder)])>
-                                    {if subj.is_empty() { c.t("(no subject)") } else { subj.clone() }}<small>{format!("{who} · {}", ago(m["ts"].as_i64().unwrap_or(0)))}</small>
-                                </button>
-                                <button type="button" class="td-ib-go" title=c.t("A to-do for today to answer it") on:click=move |_| { let tt = todo_title.clone(); spawn_local(async move { acts.add(tt, today.get_untracked(), None).await; }) }>{c.t("To-do")}</button>
-                            </div>
-                        }
-                    }).collect_view()}
-                })
             }}
             <p class="td-tip">{move || c.t("Drag a to-do onto a day above to plan it.")}</p>
         </section>
