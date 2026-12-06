@@ -25,7 +25,7 @@ pub enum Group {
     Thread,
     /// Usage, context, limits, notifications.
     Usage,
-    /// Themes, aura, generative UI.
+    /// Themes, generative UI.
     Looks,
 }
 

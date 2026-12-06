@@ -24,7 +24,6 @@ static ALL: &[&dyn WebPlugin] = &[
         &agentum_plugin_context::WEB,
         &agentum_plugin_concurrency::WEB,
         &agentum_plugin_notify::WEB,
-        &agentum_plugin_aura::WEB,
         &agentum_plugin_genui::WEB,
         &agentum_plugin_browser::WEB,
         &agentum_plugin_themes::WEB,
