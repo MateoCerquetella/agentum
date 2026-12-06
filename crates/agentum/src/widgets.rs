@@ -12,38 +12,36 @@ const UA: &str = "Mozilla/5.0 (X11; Linux aarch64) agentum/1.0";
 
 pub fn default_widgets() -> Value {
     json!([
-      {"id":"day","type":"day","title":"Today","options":{}},
-      {"id":"waiting","type":"waiting","title":"Waiting on you","options":{}},
-      {"id":"agents","type":"agents","title":"Agents","options":{}},
-      {"id":"finance","type":"finance","title":"This month","options":{}},
       {"id":"calendar","type":"calendar","title":"Calendar","options":{}},
       {"id":"weather-home","type":"weather","title":"Weather","options":{"location":"London, United Kingdom","units":"metric","hour-format":"24h"}},
       {"id":"clock","type":"clock","title":"Clock","options":{"hour-format":"24h","timezones":[{"timezone":"Etc/UTC","label":"UTC"},{"timezone":"America/New_York","label":"New York"},{"timezone":"Europe/London","label":"London"},{"timezone":"Asia/Tokyo","label":"Tokyo"}]}},
       {"id":"brief","type":"brief","title":"Brief","options":{}},
-      {"id":"services","type":"monitor","title":"Services","options":{"sites":[{"title":"GitHub","url":"https://github.com","icon":"si:github"}]}},
+      {"id":"dolar","type":"dolar","title":"Dólar","options":{"casas":["oficial","blue","bolsa","contadoconliqui","tarjeta"]}},
       {"id":"hacker-news","type":"hacker-news","title":"Hacker News","options":{"sort-by":"top","limit":20,"collapse-after":10}},
       {"id":"news","type":"rss","title":"News","options":{"limit":30,"collapse-after":13,"feeds":[{"url":"https://www.ft.com/technology?format=rss","title":"Financial Times"},{"url":"https://feeds.a.dj.com/rss/RSSMarketsMain.xml","title":"Wall Street Journal"}]}},
       {"id":"mail","type":"mail","title":"Mail","options":{}},
       {"id":"markets-index","type":"markets","title":"Markets","options":{"markets":[{"symbol":"SPY","name":"S&P 500"},{"symbol":"DX-Y.NYB","name":"Dollar Index"},{"symbol":"BTC-USD","name":"Bitcoin"}]}},
       {"id":"lobsters","type":"lobsters","title":"Lobsters","options":{"sort-by":"hot","limit":15,"collapse-after":6}},
       {"id":"todo","type":"todo","title":"To-do","options":{}},
+      {"id":"finance","type":"finance","title":"This month","options":{}},
       {"id":"search","type":"search","title":"Search","options":{"search-engine":"duckduckgo","new-tab":true}}
     ])
 }
 
 /// The widgets the default layout needs, which an older saved list may not have yet.
-const CORE: &[&str] = &["day", "waiting", "agents", "finance"];
+const CORE: &[&str] = &["dolar"];
 
-/// Today first (the day, then who's waiting on you), and a side column with the rest.
+/// The brief across the top, then the calendar and the dollar, the news, and the markets.
 pub fn default_layout() -> Value {
     json!({"pages":[
       {"name":"Dashboard","columns":[
-        {"size":"full","widgets":["day","waiting"]},
-        {"size":"rail","widgets":["agents","finance","markets-index","services","todo"]}]},
-      {"name":"Feeds","columns":[
-        {"size":"small","widgets":["calendar","weather-home","clock"]},
+        {"size":"top","widgets":["brief"]},
+        {"size":"small","widgets":["calendar","dolar","todo"]},
         {"size":"full","widgets":["hacker-news","news"]},
-        {"size":"small","widgets":["mail","lobsters"]}]}
+        {"size":"small","widgets":["markets-index","finance","clock"]}]},
+      {"name":"More","columns":[
+        {"size":"small","widgets":["weather-home","mail"]},
+        {"size":"full","widgets":["lobsters"]}]}
     ]})
 }
 
@@ -64,6 +62,7 @@ pub fn types() -> Value {
       "videos": {"label":"YouTube","fields":[{"key":"channels","kind":"strings","label":"Channel IDs","hint":"Starts with UC"},{"key":"limit","kind":"number","label":"Videos"}]},
       "bookmarks": {"label":"Bookmarks","fields":[{"key":"groups","kind":"items","label":"Groups","fields":[{"key":"title","label":"Group"},{"key":"links","kind":"items","label":"Links","fields":[{"key":"title","label":"Title"},{"key":"url","label":"URL"},{"key":"icon","label":"Icon","hint":"si:<name> from simple-icons.org"}]}]}]},
       "search": {"label":"Search","fields":[{"key":"search-engine","kind":"choice","label":"Engine","options":[["duckduckgo","DuckDuckGo"],["google","Google"],["bing","Bing"],["kagi","Kagi"],["startpage","Startpage"]]}]},
+      "dolar": {"label":"Dólar (Argentina)","fields":[{"key":"casas","kind":"strings","label":"Dollars","hint":"oficial, blue, bolsa (MEP), contadoconliqui (CCL), tarjeta, cripto, mayorista"}]},
       "day": {"label":"Today","fields":[]},
       "waiting": {"label":"Waiting on you","fields":[]},
       "agents": {"label":"Agents","fields":[]},
@@ -132,7 +131,7 @@ pub async fn widget_data(State(app): State<App>, Path(id): Path<String>) -> R<Js
     let o = w["options"].clone();
     let ty = s(&w, "type");
     let key = format!("w:{id}:{}", o);
-    let ttl = Duration::from_secs(match ty.as_str() { "markets" | "watchlist" => 300, "monitor" => 60, "weather" => 900, "releases" | "repository" => 3600, _ => 600 });
+    let ttl = Duration::from_secs(match ty.as_str() { "markets" | "watchlist" => 300, "monitor" => 60, "weather" => 900, "dolar" => 900, "releases" | "repository" => 3600, _ => 600 });
     let a = app.clone();
     let v = app.cache.get_or(&key, ttl, || async move {
         match ty.as_str() {
@@ -147,6 +146,7 @@ pub async fn widget_data(State(app): State<App>, Path(id): Path<String>) -> R<Js
             "repository" => repository(&a, &o).await,
             "monitor" => monitor(&a, &o).await,
             "videos" => videos(&a, &o).await,
+            "dolar" => dolar(&a, &o).await,
             _ => Ok(json!({})),
         }
     }).await?;
@@ -273,6 +273,40 @@ pub async fn forecast(app: &App, location: &str, imperial: bool) -> anyhow::Resu
 async fn weather(app: &App, o: &Value) -> anyhow::Result<Value> {
     let loc = s(o, "location");
     forecast(app, if loc.is_empty() { "London, United Kingdom" } else { &loc }, s(o, "units") == "imperial").await
+}
+
+/// Argentina's dollars from dolarapi.com (what each sells for now) with a month of closes from
+/// argentinadatos.com for the sparkline and the change since the day before.
+async fn dolar(app: &App, o: &Value) -> anyhow::Result<Value> {
+    let mut casas: Vec<String> = arr(o, "casas").iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+    if casas.is_empty() {
+        casas = ["oficial", "blue", "bolsa", "contadoconliqui", "tarjeta"].map(String::from).to_vec();
+    }
+    let now = get_json(app, "https://dolarapi.com/v1/dolares").await?;
+    let now = now.as_array().cloned().unwrap_or_default();
+    let rows = join_all(casas.iter().map(|c| {
+        let cur = now.iter().find(|x| s(x, "casa") == *c).cloned();
+        async move {
+            let cur = cur?;
+            let url = format!("https://api.argentinadatos.com/v1/cotizaciones/dolares/{c}");
+            let hist = app.cache.get_or(&format!("dolar-hist:{c}"), Duration::from_secs(3 * 3600), || async move {
+                let all = get_json(app, &url).await?;
+                let a = all.as_array().cloned().unwrap_or_default();
+                Ok(json!(a[a.len().saturating_sub(40)..]))
+            }).await.unwrap_or_default();
+            let hist = hist.as_array().cloned().unwrap_or_default();
+            let sell = cur["venta"].as_f64().unwrap_or(0.0);
+            let day = s(&cur, "fechaActualizacion").chars().take(10).collect::<String>();
+            let prev = hist.iter().rev().find(|h| s(h, "fecha") < day).and_then(|h| h["venta"].as_f64());
+            let change = prev.filter(|p| *p > 0.0).map(|p| (sell - p) / p * 100.0).unwrap_or(0.0);
+            let spark: Vec<f64> = hist.iter().rev().take(30).rev().filter_map(|h| h["venta"].as_f64()).collect();
+            let name = match c.as_str() { "bolsa" => "MEP".to_string(), "contadoconliqui" => "CCL".to_string(), _ => s(&cur, "nombre") };
+            Some(json!({"casa": c, "name": name, "buy": cur["compra"], "sell": sell, "change": change, "spark": spark, "updated": cur["fechaActualizacion"]}))
+        }
+    })).await;
+    let rows: Vec<Value> = rows.into_iter().flatten().collect();
+    let oficial = now.iter().find(|x| s(x, "casa") == "oficial").and_then(|x| x["venta"].as_f64());
+    Ok(json!({"rates": rows, "oficial": oficial}))
 }
 
 async fn fetch_feed(app: &App, url: &str, title: &str) -> anyhow::Result<Vec<Value>> {

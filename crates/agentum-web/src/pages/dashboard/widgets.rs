@@ -104,7 +104,7 @@ pub fn body(w: &Value) -> AnyView {
         "finance" => view! { <crate::pages::finance::FinanceW/> }.into_any(),
         t => {
             let t = t.to_string();
-            let every = match t.as_str() { "monitor" => Some(60), "markets" | "watchlist" => Some(300), "weather" => Some(900), _ => None };
+            let every = match t.as_str() { "monitor" => Some(60), "markets" | "watchlist" => Some(300), "weather" | "dolar" => Some(900), _ => None };
             let d = fetch(format!("/widgets/{}/data", js_sys::encode_uri_component(&id)), every);
             let collapse = o["collapse-after"].as_u64().map(|x| x as usize);
             (move || {
@@ -117,6 +117,7 @@ pub fn body(w: &Value) -> AnyView {
                     "weather" => weather(&v, &o).into_any(),
                     "monitor" => monitor(&v).into_any(),
                     "markets" => markets(&arr(&v, "markets")).into_any(),
+                    "dolar" => dolar(&v).into_any(),
                     "watchlist" => watchlist(&v, &o),
                     "repository" => repository(&v).into_any(),
                     "releases" => view! { <Collapse n=collapse items=arr(&v, "items") row=release/> }.into_any(),
@@ -326,6 +327,40 @@ fn markets(list: &[Value]) -> impl IntoView + use<> {
                     </li>
                 }
             }).collect_view()}
+        </ul>
+    }
+}
+/// Argentina's dollars like the markets: the name, a month's sparkline, what it sells for over
+/// the day's change, and (but for the official one) the gap to it ("brecha").
+fn dolar(v: &Value) -> impl IntoView + use<> {
+    let of = v["oficial"].as_f64().filter(|x| *x > 0.0);
+    let rows = arr(v, "rates");
+    let when = rows.iter().filter_map(|r| r["updated"].as_str()).max().map(|u| u.get(..10).unwrap_or(u).to_string());
+    view! {
+        <ul class="dw-markets dw-dolar">
+            {rows.into_iter().map(|r| {
+                let sell = r["sell"].as_f64().unwrap_or(0.0);
+                let buy = r["buy"].as_f64();
+                let ch = r["change"].as_f64().unwrap_or(0.0);
+                let pts: Vec<f64> = r["spark"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+                let gap = of.filter(|_| s(&r, "casa") != "oficial").map(|o| format!("brecha {:+.0}%", (sell - o) / o * 100.0));
+                let sub = match (buy, gap) {
+                    (_, Some(g)) => g,
+                    (Some(b), None) => format!("buy ${}", price_text(b, Some(0))),
+                    _ => String::new(),
+                };
+                view! {
+                    <li>
+                        <span class="dw-mk-name"><b class="truncate">{s(&r, "name")}</b><small class="truncate">{sub}</small></span>
+                        {(pts.len() > 1).then(|| spark(&pts))}
+                        <span class="dw-mk-num">
+                            <b>{format!("${}", price_text(sell, Some(0)))}</b>
+                            <small class={ if ch > 0.0 { "pos" } else if ch < 0.0 { "neg" } else { "" } }>{format!("{}{:.1}%", if ch >= 0.0 { "+" } else { "" }, ch)}</small>
+                        </span>
+                    </li>
+                }
+            }).collect_view()}
+            {when.map(|w| view! { <li class="dw-dolar-when">"dolarapi.com · "{w}</li> })}
         </ul>
     }
 }
@@ -900,7 +935,7 @@ fn ribbon(b: &Value) -> impl IntoView + use<> {
     };
     let hours: Vec<i32> = ((lo + 179) / 180 * 3..).step_by(3).take_while(|h| h * 60 <= hi).collect();
     view! {
-        <div>
+        <div class="bw-day">
             <div class="bw-next">{head}</div>
             <div class="bw-rib" aria-hidden="true">
                 {ev.iter().enumerate().map(|(i, e)| {
