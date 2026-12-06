@@ -64,7 +64,7 @@ pub(super) fn Review(chat: Option<String>, tick: RwSignal<u32>, all: RwSignal<Ve
             let action = body["action"].as_str().unwrap_or("").to_string();
             match review_act(&id, body).await {
                 Ok(()) if action == "add" => toast(if kind == "event" { "Added to your calendar." } else { "Added to your to-dos." }),
-                Ok(()) => agentum_ui::ui::toast_action(if action == "done" { "Marked done · Undo" } else { "Dismissed · Undo" }, move || reopen(id.clone())),
+                Ok(()) => agentum_ui::ui::toast_action(if action == "done" { "Marked done · Undo" } else { "Dismissed · it won't suggest this again · Undo" }, move || reopen(id.clone())),
                 Err(e) => {
                     toast_bad(e);
                     load();
@@ -108,7 +108,7 @@ pub(super) fn Review(chat: Option<String>, tick: RwSignal<u32>, all: RwSignal<Ve
                 <div class="wa-review-head">
                     <b>"To review"</b><span class="wa-count">{v.len()}</span>
                     <span class="grow"></span>
-                    <span class="small subdue">"Found by your model in your chats. Nothing happens until you choose; what you leave goes away by itself after a few days."</span>
+                    <span class="small subdue">"Found by your model in your chats. Nothing happens until you choose; it learns from what you dismiss, and what you leave goes away by itself after a few days."</span>
                 </div>
                 {GROUPS.into_iter().filter_map(|(kind, head)| {
                     let rows: Vec<Value> = v.iter().filter(|i| i["kind"] == kind).cloned().collect();
