@@ -40,7 +40,7 @@ Cursor, or the provider you set for OpenCode).
 | `api.open-meteo.com`, `geocoding-api.open-meteo.com` | The brief's latitude/longitude and time zone; place names you search | Today brief and weather, when a place is set |
 | `nominatim.openstreetmap.org`, `router.project-osrm.org`, `routing.openstreetmap.de` | **The place of a calendar event and your home coordinates**, for "when to leave" | Today, automatically when a home place is set (cached 30 days) |
 | `html.duckduckgo.com`, `bing.com`, or your SearXNG (`AGENTUM_SEARXNG`) | The search query the chat model writes | Chat with web on (the default) |
-| Any public web page | A request to the URL the chat model picks (private and LAN addresses are refused) | Chat with web on |
+| Any public web page | A request to the URL the chat model picks (private and LAN addresses are refused) | Chat with web on, **after you approve each page** (a link you wrote yourself opens without asking) |
 | `dolarapi.com` | Nothing personal (downloads ARS rates) | Finance with ARS accounts |
 | Dashboard sources (Yahoo Finance, Hacker News, Lobsters, Reddit, YouTube, RSS, GitHub, jsDelivr, sites you monitor) | The tickers, feeds, repos and URLs you configure; `GITHUB_TOKEN` to GitHub if set | Dashboard widgets you show |
 | An email's unsubscribe link or address | One-click unsubscribe, or an email from you | When you press Unsubscribe |
@@ -49,7 +49,7 @@ Cursor, or the provider you set for OpenCode).
 | Your git remote / GitHub | Commits, branches, PR requests | When you push, merge or open a PR |
 | `ghcr.io` and the sites an agent browses | The browser image (once); the browsing itself | The project browser (Surf), on demand |
 | WhatsApp (as a linked device) | What WhatsApp Web sends: history sync (30 days by default), messages you send, receipts, media downloads. Never shows you online | When WhatsApp is linked |
-| From your browser: remote images in HTML mail | Your IP address and when you opened it, to the sender | When you open such an email |
+| From your browser: remote images in HTML mail | Your IP address and when you opened it, to the sender | Only when you press *Load pictures* (or chose *Always from this sender*, kept in that browser) |
 
 Between your own machines (hub ↔ agentd, hub ↔ WhatsApp sidecar, hub ↔ Floatnote) everything goes
 to the hub only.
@@ -64,9 +64,9 @@ files listed after the tables. "Until you delete it" means nothing removes it on
 | Table | What | How long |
 |---|---|---|
 | `email_accounts` | Server, user, password or OAuth tokens (encrypted), from address | Until you delete it |
-| `msg` | Headers of synced mail (from, to, cc, subject, date, flags, labels) and facts from the body: a one-line preview, an amount, a due date, an invitation's time, **a sign-in code** | Newest 1,500 per folder (Inbox), 800 (Sent), 300 (Junk); gone when gone from the server |
-| `mail_body` | Opened and prefetched messages, whole | Newest 500 |
-| `actlog` | What mail rules did: subject, sender, folders | No cleanup |
+| `msg` | Headers of synced mail (from, to, cc, subject, date, flags, labels) and facts from the body: a one-line preview, an amount, a due date, an invitation's time, a sign-in code | Newest 1,500 per folder (Inbox), 800 (Sent), 300 (Junk); gone when gone from the server. A sign-in code and its preview: **1 hour** |
+| `mail_body` | Opened and prefetched messages, whole | Newest 500; sign-in code emails 1 hour |
+| `actlog` | What mail rules did: subject, sender, folders | 90 days |
 | `folders` | Each account's folder list | Replaced on each sync |
 | `uploads` | Attachments of a draft (files in `uploads/`) | 1 day |
 
@@ -88,7 +88,7 @@ files listed after the tables. "Until you delete it" means nothing removes it on
 | `chat_sessions` | Chat names | 14 days unused, unless pinned |
 | `chat_messages` | Chat transcripts | With their chat |
 | `memories` | Facts the model saved about you | Until you or the model delete them |
-| `chat_files` | Text of files you attached (PDF, Word, Excel…) | No cleanup |
+| `chat_files` | Text of files you attached (PDF, Word, Excel…) | A day after no chat refers to it |
 
 ### Agents
 
@@ -112,9 +112,9 @@ files listed after the tables. "Until you delete it" means nothing removes it on
 | `fin_budgets`, `fin_budget_categories` | Budgets | No cleanup |
 | `fin_goals` | Savings goals | Until you delete them |
 | `fin_statements` | Card statements (PDFs in `finance/statements/`) | Until you delete them |
-| `fin_mail_imports` | Which statement emails were imported | No cleanup |
-| `fin_mail_seen` | Which emails the model already read for money | No cleanup |
-| `fin_mail_finds` | What the model found in mail: amount, date, sender, subject | No cleanup (dismissed ones stay) |
+| `fin_mail_imports` | Which statement emails were imported | 400 days (past the 150 it looks back) |
+| `fin_mail_seen` | Which emails the model already read for money | 400 days (past the 365 it looks back) |
+| `fin_mail_finds` | What the model found in mail: amount, date, sender, subject | Added or dismissed: 180 days; waiting for you: until you act |
 | `fin_recurring_dismissed` | Recurring charges you dismissed | No cleanup |
 | `fin_rates` | Exchange rates (not personal) | Replaced |
 
@@ -125,11 +125,13 @@ files listed after the tables. "Until you delete it" means nothing removes it on
 | `wa_chats` | Chats: name, number, last message | Empty 1:1 chats go with their messages |
 | `wa_messages` | Messages (card numbers masked, sign-in codes replaced by "code hidden"), voice-note transcripts | 30, 90 (default) or 365 days, or forever: *Settings → WhatsApp* |
 | `wa_audio` | Voice notes waiting to be transcribed | Until transcribed, at most 3 days |
-| `wa_calls` | Calls: chat, time, video or not | No cleanup |
-| `wa_items` | To-dos and plans the model found in chats | No cleanup (marked expired after 3 days) |
+| `wa_calls` | Calls: chat, time, video or not | As messages |
+| `wa_items` | To-dos and plans the model found in chats | As messages (marked expired after 3 days) |
 | `wa_avatars` | Profile photos | Replaced on refresh |
 
 Photos, videos and documents you open are cached in `wa-media/`, up to 1 GB (oldest go first).
+*Delete all* in *Settings → WhatsApp* removes every one of these, the media cache and the model's
+notes on people and days.
 
 ### Notes, meetings, settings
 
@@ -138,8 +140,8 @@ Photos, videos and documents you open are cached in `wa-media/`, up to 1 GB (old
 | `notes` | Notes and to-dos | Until you delete them |
 | `meetings` | Meetings from Eardrop: summary, notes, **full transcript** | Until you delete them |
 | `users` | Your user name and password hash (bcrypt) | Until you delete it |
-| `auth_sessions` | Signed-in devices: a hash of the session, device (user agent), IP, last use | Valid 30 days after last use; rows stay until you sign that device out |
-| `kv` | Settings and small state: your settings (name, places, servers), mail rules and state, passkeys (public keys), push subscriptions, the day's journal (`journal.<day>`), the morning brief, WhatsApp settings and the model's notes on people and days (`whatsapp.person.*`, `whatsapp.recap.*`), dashboard layout | Journal and recaps no cleanup; the rest replaced as it changes |
+| `auth_sessions` | Signed-in devices: a hash of the session, device (user agent), IP, last use | Ends 30 days after last use, and then goes; or when you sign that device out |
+| `kv` | Settings and small state: your settings (name, places, servers), mail rules and state, passkeys (public keys), push subscriptions, the day's journal (`journal.<day>`), the morning brief, WhatsApp settings and the model's notes on people and days (`whatsapp.person.*`, `whatsapp.recap.*`), dashboard layout | Journal kept (it's your diary); WhatsApp recaps as messages; the rest replaced as it changes |
 
 ### Files in the data folder
 
@@ -178,7 +180,7 @@ and files or diffs the web app asks for. Of `.env` files it sends key names only
 | Where | What | How long |
 |---|---|---|
 | `auth/` | WhatsApp link keys | Until you unlink |
-| `media.db`: `media` | Media messages (caption, thumbnail, the key to download the file) | 90 days (`AGENTUM_WA_MEDIA_DAYS`) |
+| `media.db`: `media` | Media messages (caption, thumbnail, the key to download the file) | 90 days (`AGENTUM_WA_MEDIA_DAYS`); all of it when you unlink |
 | `late.jsonl` | Delivery timings, no content | Last 1,000 lines |
 
 Chats you leave out are dropped before anything is stored or sent to the hub.
@@ -220,25 +222,20 @@ database: the encryption doesn't protect a backup.
 - No calls to cloud model APIs from the hub.
 - Voice recordings: passed to your speech server and not stored. WhatsApp voice notes are kept
   only until transcribed (and in the media cache if you play them).
-- WhatsApp sign-in codes and card numbers are hidden before storing.
+- WhatsApp sign-in codes and card numbers are hidden before storing; a sign-in code read from
+  an email is wiped an hour after it arrives (the email stays in your mailbox).
 - The chat's web tool refuses private and LAN addresses.
 
 ## Known gaps
 
-What this inventory turned up that doesn't match the rest of the page, to fix:
+What this inventory turned up that doesn't match the rest of the page yet:
 
-- No cleanup for `chat_files`, `actlog`, `wa_calls`, `wa_items`, `fin_mail_finds`,
-  `fin_mail_seen`, `fin_mail_imports`, the journal and WhatsApp recaps in `kv`, or expired
-  `auth_sessions` (which keep IP and device).
-- `msg` keeps the sign-in code found in an email, while WhatsApp hides them.
-- WhatsApp *Delete all* clears messages and chats but leaves voice notes waiting, items, calls,
-  photos, `wa-media/` and the per-person notes; unlinking leaves the sidecar's `media.db`.
 - Deleting a finance account leaves its statements and their PDFs.
 - On agentd, deleted threads leave their worktree (and its `.env`) and their row in `agentd.db`;
   project browser profiles are never removed.
-- Remote images in HTML mail load automatically.
-- The chat's web search and fetch need no approval; a crafted email could ask the model to put
-  something it read into a URL.
+- `wa_avatars` and the model's notes on people (`whatsapp.person.*`) stay until *Delete all*.
+- The chat's web search needs no approval: the query is the model's, so a crafted email could
+  still try to put something in it (opening a page now needs your approval).
 - Changing the speech server address doesn't ask for Touch ID, unlike the model server.
 - "When to leave" sends event places and your home coordinates to OpenStreetMap services without
   a switch of its own.

@@ -15,6 +15,7 @@ export function openMedia(dir) {
 	const get = db.prepare('SELECT msg FROM media WHERE chat = ? AND id = ?');
 	const prune = db.prepare('DELETE FROM media WHERE ts < ?');
 	const count = db.prepare('SELECT count(*) AS n FROM media');
+	const clear = db.prepare('DELETE FROM media');
 	return {
 		/** Keep a media message (as Baileys gave it) under the chat the hub knows it by. */
 		save(chat, id, ts, msg) {
@@ -28,6 +29,10 @@ export function openMedia(dir) {
 		},
 		prune() {
 			prune.run(Math.floor(Date.now() / 1000) - KEEP_DAYS * 86400);
+		},
+		/** Forget every media message (WhatsApp was unlinked). */
+		clear() {
+			clear.run();
 		},
 		size() {
 			return count.get().n;

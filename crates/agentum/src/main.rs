@@ -18,6 +18,7 @@ mod meetings;
 mod passkey;
 mod plugins;
 mod push;
+mod retention;
 mod secrets;
 mod settings;
 mod state;
@@ -101,7 +102,8 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
             journal::start(a.clone());
             finance::start(a.clone());
             whatsapp::start(a.clone());
-            wait(30).await; chat::start_prune(a);
+            wait(30).await; chat::start_prune(a.clone());
+            wait(30).await; retention::start(a);
         });
     }
 

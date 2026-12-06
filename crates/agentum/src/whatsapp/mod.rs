@@ -575,8 +575,16 @@ async fn control(app: &App, what: &str) -> R<Value> {
     Ok(r.json().await.unwrap_or(json!({"ok": true})))
 }
 
+/// Delete everything Agentum kept of WhatsApp: messages, chats, voice notes waiting, calls, what the
+/// model found and wrote about people and days, photos, and the media fetched. Settings stay.
 async fn delete_all(State(app): State<App>) -> R<Json<Value>> {
-    app.db.call(|c| c.execute_batch("DELETE FROM wa_messages; DELETE FROM wa_chats;")).await?;
+    app.db
+        .call(|c| c.execute_batch(
+            "DELETE FROM wa_messages; DELETE FROM wa_chats; DELETE FROM wa_audio; DELETE FROM wa_calls; DELETE FROM wa_items; DELETE FROM wa_avatars;
+             DELETE FROM kv WHERE k LIKE 'whatsapp.person.%' OR k LIKE 'whatsapp.recap.%';",
+        ))
+        .await?;
+    let _ = tokio::fs::remove_dir_all(chat::media_dir(&app)).await;
     app.emit(json!({"kind": "whatsapp"}));
     Ok(Json(json!({"ok": true})))
 }
@@ -1231,6 +1239,12 @@ pub async fn prune(app: &App) -> anyhow::Result<()> {
         .call(move |c| {
             let n = c.execute("DELETE FROM wa_messages WHERE ts<?1", [before])?;
             c.execute("DELETE FROM wa_chats WHERE is_group=0 AND id NOT IN (SELECT DISTINCT chat FROM wa_messages)", [])?;
+            // What came from those messages goes with them: calls, the to-dos and plans found in
+            // them, and the day's recaps (whatsapp.recap.<YYYY-MM-DD>).
+            c.execute("DELETE FROM wa_calls WHERE ts<?1", [before])?;
+            c.execute("DELETE FROM wa_items WHERE created<?1", [before])?;
+            let day = chrono::DateTime::from_timestamp(before, 0).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
+            c.execute("DELETE FROM kv WHERE k LIKE 'whatsapp.recap.%' AND substr(k, 16) < ?1", [day])?;
             Ok(n)
         })
         .await?;

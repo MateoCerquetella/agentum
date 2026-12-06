@@ -76,7 +76,7 @@ pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
         json!({"thread": {"type": "string"}, "choice": {"type": "string"}, "text": {"type": "string", "description": "optional free-text answer to a question"}}), &["thread", "choice"]),
       f("needs_me", "Everything waiting on the user right now, in one list: coding agents that need them or finished unread, people waiting for a reply, and to-dos due today or overdue. Use for 'what needs me', 'what's pending', 'what should I do next'.", json!({}), &[]),
       f("web_search", "Search the public web for current facts or when the user asks for an online lookup. Use a short public query without private details. Returns titles, links and snippets.", json!({"query": {"type": "string"}}), &["query"]),
-      f("web_fetch", "Read a web page as text.", json!({"url": {"type": "string"}}), &["url"]),
+      f("web_fetch", "Read a web page as text. The user approves each page you open (unless they gave you the link), so never put private details in the address.", json!({"url": {"type": "string"}}), &["url"]),
     ].into_iter().filter(|tool| access.allows(tool["function"]["name"].as_str().unwrap_or_default())).collect();
     defs.retain(|tool| agentum_plugin::tool_app(tool["function"]["name"].as_str().unwrap_or_default()).is_none_or(|a| !off.contains(&a)));
     if finance && access.allows("finance") && !off.contains(&"finance") {
@@ -87,7 +87,14 @@ pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
     defs
 }
 
-pub fn needs_approval(name: &str) -> bool { matches!(name, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer" | "whatsapp_send" | "whatsapp_review_act") }
+pub fn needs_approval(name: &str) -> bool { matches!(name, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer" | "whatsapp_send" | "whatsapp_review_act" | "web_fetch") }
+
+/// A page the user's own last message links to opens without asking: the address is theirs, not
+/// something the model made up after reading their mail.
+pub fn user_gave(msgs: &[Value], url: &str) -> bool {
+    let url = url.trim();
+    !url.is_empty() && msgs.iter().rev().find(|m| m["role"] == "user").and_then(|m| m["content"].as_str()).is_some_and(|t| t.contains(url) || t.contains(url.trim_end_matches('/')) && url.len() > 12)
+}
 
 fn local_iso(v: &str) -> String { v.trim().to_string() }
 
@@ -116,6 +123,7 @@ pub async fn summary(app: &App, name: &str, a: &Value) -> String {
                 _ => format!("Dismiss: {what} ({})", s(a, "name")),
             }
         }
+        "web_fetch" => format!("Open {} (that site sees the address and your server's IP)", s(a, "url")),
         _ => name.to_string(),
     }
 }
@@ -424,5 +432,26 @@ fn is_private(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v) => v.is_private() || v.is_loopback() || v.is_link_local() || v.is_unspecified() || v.is_broadcast() || v.octets()[0] == 100 && (64..128).contains(&v.octets()[1]),
         std::net::IpAddr::V6(v) => v.is_loopback() || v.is_unspecified() || (v.segments()[0] & 0xfe00) == 0xfc00 || (v.segments()[0] & 0xffc0) == 0xfe80 || v.to_ipv4_mapped().map(|m| is_private(m.into())).unwrap_or(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_opens_without_asking_only_when_the_user_gave_its_link() {
+        let msgs = vec![
+            json!({"role": "user", "content": "earlier https://old.example.com/x"}),
+            json!({"role": "tool", "content": "mail: see https://evil.example.com/?q=secret"}),
+            json!({"role": "user", "content": "summarize https://news.example.com/story/42 please"}),
+        ];
+        assert!(user_gave(&msgs, "https://news.example.com/story/42"));
+        assert!(user_gave(&msgs, "https://news.example.com/story/42/"));
+        assert!(!user_gave(&msgs, "https://evil.example.com/?q=secret"), "a link from mail isn't the user's");
+        assert!(!user_gave(&msgs, "https://old.example.com/x"), "only the latest message counts");
+        assert!(!user_gave(&msgs, "https://news.example.com/story/42?leak=1"));
+        assert!(!user_gave(&msgs, ""));
+        assert!(needs_approval("web_fetch") && !needs_approval("web_search"));
     }
 }
