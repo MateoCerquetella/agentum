@@ -58,7 +58,6 @@ fn Today() -> impl IntoView {
     let b = RwSignal::new(None::<Value>);
     let err = RwSignal::new(String::new());
     let assist = RwSignal::new(None::<Value>);
-    let deliveries = RwSignal::new(None::<Value>);
     let busy = RwSignal::new(false);
     let occ = RwSignal::new(Vec::<Value>::new());
     let todos = RwSignal::new(Vec::<Todo>::new());
@@ -95,9 +94,6 @@ fn Today() -> impl IntoView {
         spawn_local(async move {
             if let Ok(a) = api_get::<Value>(if fresh { "/assist?fresh=1" } else { "/assist" }).await {
                 let _ = assist.try_set(Some(a));
-            }
-            if let Ok(d) = api_get::<Value>("/deliveries").await {
-                let _ = deliveries.try_set(Some(d));
             }
         });
     };
@@ -406,7 +402,7 @@ fn Today() -> impl IntoView {
                     {move || (!err.get().is_empty()).then(|| view! { <div class="small err" style="margin-top:8px">{format!("{} ({})", c.t("Could not load the brief"), err.get())}</div> })}
                 </section>
                 {move || is_t.get().then(|| view! { <NotifyAsk/> })}
-                {move || is_t.get().then(|| { let day = b.with_untracked(|b| b.as_ref().and_then(|b| b["day"].as_str().map(str::to_string))).unwrap_or_else(|| today.get_untracked()); view! { <cards::AssistCards a=assist.into() x=deliveries.into() day=day c=c/> } })}
+                {move || is_t.get().then(|| { let day = b.with_untracked(|b| b.as_ref().and_then(|b| b["day"].as_str().map(str::to_string))).unwrap_or_else(|| today.get_untracked()); view! { <cards::AssistCards a=assist.into() day=day c=c/> } })}
                 <div class="td-cols">
                     {plan}
                     <div class="td-side">
