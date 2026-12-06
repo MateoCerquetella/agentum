@@ -517,7 +517,7 @@ async fn avatar_api(State(app): State<App>, Query(q): Query<AvatarQ>) -> R<axum:
 /// Fetched files, kept on the hub (1 GB at most, the oldest go first).
 const MEDIA_CAP: u64 = 1024 * 1024 * 1024;
 
-fn media_dir(app: &App) -> std::path::PathBuf {
+pub(super) fn media_dir(app: &App) -> std::path::PathBuf {
     std::path::Path::new(&app.cfg.data_dir).join("wa-media")
 }
 fn media_key(chat: &str, id: &str) -> String {

@@ -236,3 +236,6 @@ a.ml-att:hover { border-color: var(--primary); color: var(--hi); }
 .ml-warn { flex: none; display: flex; align-items: center; gap: 10px; margin: 8px 12px 0; padding: 8px 12px; border-radius: 8px; font-size: 12.5px; color: var(--hi);
   border: 1px solid color-mix(in srgb, var(--money) 55%, transparent); background: color-mix(in srgb, var(--money) 12%, var(--widget)); }
 .ml-warn svg { color: var(--money); flex: none; }
+
+.ml-imgbar { display: flex; align-items: center; gap: 8px; margin: 6px 0; padding: 6px 10px; border-radius: 8px; background: var(--surface-2, rgba(127,127,127,.08)); color: var(--subdue); }
+.ml-imgbar[hidden] { display: none; }

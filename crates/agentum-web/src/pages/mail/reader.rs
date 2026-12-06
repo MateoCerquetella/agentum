@@ -51,6 +51,8 @@ pub fn Reader(r: Reading, on_close: Callback<()>) -> impl IntoView {
     let m = RwSignal::new(None::<Full>);
     let err = RwSignal::new(String::new());
     let dark = RwSignal::new(None::<bool>);
+    // Pictures from the web: off until asked, since loading one tells the sender you opened it.
+    let images = RwSignal::new(false);
     let theme = RwSignal::new(None::<(String, String, String)>);
     let item = r.item.clone();
     let set = r.set;
@@ -208,7 +210,8 @@ pub fn Reader(r: Reading, on_close: Callback<()>) -> impl IntoView {
     let look = move || {
         let (m, t) = (m.get()?, theme.get()?);
         let l = mail_look(&m, is_dark_now(), &Theme { bg: t.0, fg: t.1, link: t.2 });
-        let csp = "default-src 'none'; style-src 'unsafe-inline'; img-src data: https: http:; font-src data:";
+        let img = if images.get() || trusted(&m.from_address) { "data: https: http:" } else { "data:" };
+        let csp = format!("default-src 'none'; style-src 'unsafe-inline'; img-src {img}; font-src data:");
         // Links open in a new tab (base target; the sandbox lets only that popup out), without telling the site where you came from.
         let body = if m.body_html.is_empty() { format!("<pre style=\"white-space:pre-wrap;font:inherit\">{}</pre>", esc(&m.body)) } else { m.body_html.clone() };
         let doc = format!("<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\"><meta name=\"referrer\" content=\"no-referrer\"><base target=\"_blank\"><style>{}</style>{body}", l.css);
@@ -283,6 +286,17 @@ pub fn Reader(r: Reading, on_close: Callback<()>) -> impl IntoView {
                             }).collect_view()}
                         </div>
                     })}
+                    {remote_pictures(&f2.body_html).then(|| {
+                        let from = f2.from_address.clone();
+                        view! {
+                            <div class="ml-imgbar small" hidden=move || images.get() || m.with(|m| m.as_ref().is_some_and(|m| trusted(&m.from_address)))>
+                                <Icon name="eye" size=13/>
+                                <span class="grow">"Pictures from the web are off: loading them tells the sender you opened this."</span>
+                                <button type="button" class="btn small" on:click=move |_| images.set(true)>"Load pictures"</button>
+                                <button type="button" class="btn small ghost" on:click=move |_| { trust(&from); images.set(true) }>"Always from this sender"</button>
+                            </div>
+                        }
+                    })}
                     {move || look().map(|(doc, style)| view! {
                         <iframe class="ml-frame" title="Email" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" srcdoc=doc style=style/>
                     })}
@@ -290,4 +304,28 @@ pub fn Reader(r: Reading, on_close: Callback<()>) -> impl IntoView {
             }}
         </div>
     }
+}
+
+const TRUSTED_KEY: &str = "agentum.mail.images";
+
+/// Senders whose emails load pictures from the web (kept in this browser only).
+fn trusted(addr: &str) -> bool {
+    let addr = addr.trim();
+    !addr.is_empty() && agentum_ui::store::get(TRUSTED_KEY).is_some_and(|v| v.lines().any(|x| x.eq_ignore_ascii_case(addr)))
+}
+
+fn trust(addr: &str) {
+    if trusted(addr) || addr.trim().is_empty() {
+        return;
+    }
+    let mut v = agentum_ui::store::get(TRUSTED_KEY).unwrap_or_default();
+    v.push_str(addr.trim());
+    v.push('\n');
+    agentum_ui::store::set(TRUSTED_KEY, &v);
+}
+
+/// Does the email point at pictures on the web (not ones inside it)?
+fn remote_pictures(html: &str) -> bool {
+    let h = html.to_lowercase().replace([' ', '\n', '\t'], "");
+    ["src=\"http", "src='http", "src=http", "url(http", "url('http", "url(\"http", "background=\"http", "srcset=\"http"].iter().any(|p| h.contains(p))
 }
