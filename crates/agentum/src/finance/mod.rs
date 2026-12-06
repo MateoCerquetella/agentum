@@ -145,7 +145,8 @@ pub enum Moves {
     Cash,
     /// A loan: transactions move the debt.
     Loan,
-    /// Property, vehicles, other assets and other liabilities: only valuations change it.
+    /// Property, vehicles, other assets and other liabilities: valuations set it, and only
+    /// transfers in or out move it from there.
     Valued,
 }
 
@@ -168,6 +169,8 @@ pub struct Flow {
     pub amount: i64,
     /// "opening_anchor" / "reconciliation" / … for a valuation, None for a transaction.
     pub valuation: Option<String>,
+    /// One side of a transfer: the only transaction that moves a property, vehicle or other account.
+    pub transfer: bool,
 }
 
 /// The account's balance at the end of each day from its first entry (or opening valuation) to
@@ -176,7 +179,8 @@ pub struct Flow {
 /// - it starts at the opening valuation (no opening valuation: zero, the day before the first entry);
 /// - a day with a valuation ends at that valuation, whatever else happened that day;
 /// - otherwise the day's transactions move it: money out (a positive amount) lowers an asset and
-///   raises a liability; on a property, vehicle or other account they change nothing.
+///   raises a liability; on a property, vehicle or other account only transfers do (money taken
+///   out of a car sold in payments lowers what's left of it).
 pub fn daily_balances(kind: &str, flows: &[Flow], today: NaiveDate) -> Vec<(NaiveDate, i64)> {
     let flows: Vec<&Flow> = flows.iter().filter(|f| f.date <= today).collect();
     let anchor = flows.iter().find(|f| f.valuation.as_deref() == Some("opening_anchor"));
@@ -200,8 +204,9 @@ pub fn daily_balances(kind: &str, flows: &[Flow], today: NaiveDate) -> Vec<(Naiv
         let day = by_day.get(&d).map(Vec::as_slice).unwrap_or(&[]);
         if let Some(v) = day.iter().find(|f| f.valuation.is_some()) {
             bal = v.amount;
-        } else if moves(kind) != Moves::Valued {
-            bal += sign * day.iter().filter(|f| f.valuation.is_none()).map(|f| f.amount).sum::<i64>();
+        } else {
+            let valued = moves(kind) == Moves::Valued;
+            bal += sign * day.iter().filter(|f| f.valuation.is_none() && (!valued || f.transfer)).map(|f| f.amount).sum::<i64>();
         }
         out.push((d, bal));
         match d.succ_opt() {
@@ -313,13 +318,13 @@ fn load_flows(c: &rusqlite::Connection) -> rusqlite::Result<Vec<(String, String,
         .prepare("SELECT id, name, kind, currency FROM fin_accounts ORDER BY position, name")?
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, vec![])))?
         .collect::<Result<_, _>>()?;
-    let mut st = c.prepare("SELECT account_id, date, amount, kind FROM fin_entries ORDER BY date, created_at")?;
-    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))?;
+    let mut st = c.prepare("SELECT account_id, date, amount, kind, transfer_id IS NOT NULL FROM fin_entries ORDER BY date, created_at")?;
+    let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, bool>(4)?)))?;
     for row in rows {
-        let (acct, day, amount, kind) = row?;
+        let (acct, day, amount, kind, transfer) = row?;
         let Some(day) = date(&day) else { continue };
         if let Some(a) = accts.iter_mut().find(|a| a.0 == acct) {
-            a.4.push(Flow { date: day, amount, valuation: VALUATION_KINDS.contains(&kind.as_str()).then_some(kind) });
+            a.4.push(Flow { date: day, amount, valuation: VALUATION_KINDS.contains(&kind.as_str()).then_some(kind), transfer });
         }
     }
     Ok(accts)
@@ -1004,10 +1009,10 @@ mod tests {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
     }
     fn tx(day: &str, amount: &str) -> Flow {
-        Flow { date: d(day), amount: parse_money(amount).unwrap(), valuation: None }
+        Flow { date: d(day), amount: parse_money(amount).unwrap(), valuation: None, transfer: false }
     }
     fn val(day: &str, amount: &str, kind: &str) -> Flow {
-        Flow { date: d(day), amount: parse_money(amount).unwrap(), valuation: Some(kind.into()) }
+        Flow { date: d(day), amount: parse_money(amount).unwrap(), valuation: Some(kind.into()), transfer: false }
     }
     fn last(v: &[(NaiveDate, i64)]) -> String {
         fmt_money(v.last().unwrap().1)
@@ -1146,6 +1151,18 @@ mod tests {
         assert_eq!(fmt_money(v.iter().find(|x| x.0 == d("2026-02-15")).unwrap().1), "20000.00");
         assert_eq!(last(&v), "18000.00");
         assert_eq!(last(&daily_balances("OtherLiability", &f, d("2026-11-30"))), "18000.00");
+    }
+
+    #[test]
+    fn a_transfer_moves_a_valued_account_from_its_last_valuation() {
+        // A car sold in payments: 12000 in and the 3000 left set the same day, then 1000 more.
+        let out = |day: &str, amount: &str| Flow { transfer: true, ..tx(day, amount) };
+        let f = [val("2024-04-10", "17000", "opening_anchor"), val("2026-10-30", "3000", "reconciliation"), out("2026-10-30", "12000"), out("2026-12-06", "1000")];
+        let v = daily_balances("Vehicle", &f, d("2026-12-06"));
+        assert_eq!(fmt_money(v.iter().find(|x| x.0 == d("2026-10-30")).unwrap().1), "3000.00");
+        assert_eq!(last(&v), "2000.00");
+        // paying 500 off another debt lowers it
+        assert_eq!(last(&daily_balances("OtherLiability", &[val("2026-01-01", "2000", "opening_anchor"), out("2026-01-02", "-500")], d("2026-11-30"))), "1500.00");
     }
 
     #[test]
