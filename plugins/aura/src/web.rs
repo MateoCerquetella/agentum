@@ -1,10 +1,10 @@
-//! Aura's web part: a background behind the Agents side (html[data-side="agents"], set by the app;
-//! Personal pages never show it), one of your images or a slow colour field.
-//! The colour field is pure CSS (radial gradients moved by transform keyframes on two compositor
-//! layers): no JS animation loop, nothing repaints while you scroll, and it holds still under
-//! prefers-reduced-motion. An image is one fixed layer (a GIF plays as the browser plays it). Its CSS
-//! is crates/agentum-web/style/plugins/agentum-aura.css; while it is drawn, html[data-aura] makes the
-//! sidebar and panes see-through by `--aura-keep` (Settings: See-through panes).
+//! Aura's web part: a wallpaper inside the coding agents' conversation (an open thread's messages
+//! and composer, and the new-thread screen), like the BB plugin: one of your images or a slow
+//! colour field. Never the sidebar, a thread's side panel or Personal pages.
+//! It is all CSS (crates/agentum-web/style/plugins/agentum-aura.css): a backdrop layer under the
+//! conversation, the colour field's gradients moved by a transform animation (no JS loop, still under
+//! prefers-reduced-motion), an image as it is (a GIF plays). Agent messages get a soft backing so
+//! they stay readable over it.
 //!
 //! Its settings view is the gallery: your images (up to six, kept on the hub), the colour field,
 //! and Add image.
@@ -55,20 +55,27 @@ fn root() -> Option<web_sys::HtmlElement> {
     web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()).and_then(|e| e.dyn_into().ok())
 }
 
-/// `html[data-aura]` and how much of each surface stays opaque, while Aura is drawn.
-fn html_attr(see: Option<f64>) {
+/// What Aura paints, as `html[data-aura]` (`image` or `colours`), `[data-aura-still]` and CSS
+/// variables the conversation column's backdrop reads (None: nothing).
+fn paint(p: Option<(&str, bool, Vec<(&str, String)>)>) {
     let Some(el) = root() else { return };
-    match see {
-        Some(see) => {
-            let _ = el.set_attribute("data-aura", "");
-            let keep = (100.0 - see.clamp(0.0, 85.0)).round();
-            let _ = el.style().set_property("--aura-keep", &format!("{keep}%"));
-            let _ = el.style().set_property("--aura-keep-side", &format!("{}%", (keep + 8.0).min(100.0)));
+    const VARS: [&str; 7] = ["--aura-bg", "--aura-size", "--aura-repeat", "--aura-op", "--aura-a", "--aura-b", "--aura-c"];
+    for v in VARS {
+        let _ = el.style().remove_property(v);
+    }
+    let _ = el.remove_attribute("data-aura-still");
+    match p {
+        Some((kind, still, vars)) => {
+            let _ = el.set_attribute("data-aura", kind);
+            if still {
+                let _ = el.set_attribute("data-aura-still", "");
+            }
+            for (k, v) in vars {
+                let _ = el.style().set_property(k, &v);
+            }
         }
         None => {
             let _ = el.remove_attribute("data-aura");
-            let _ = el.style().remove_property("--aura-keep");
-            let _ = el.style().remove_property("--aura-keep-side");
         }
     }
 }
@@ -122,38 +129,30 @@ fn live() -> (RwSignal<Value>, RwSignal<Value>) {
     (set, state)
 }
 
+/// Draws nothing itself: it tells the CSS what to paint behind the conversation (the thread's
+/// messages and composer, and the new-thread screen), never the sidebar, the side panel or
+/// Personal pages.
 #[component]
 fn Aura() -> impl IntoView {
     let (set, state) = live();
-    Effect::new(move |_| html_attr(Some(set.with(|s| s["see"].as_f64().unwrap_or(45.0)))));
-    on_cleanup(|| html_attr(None));
-    let strength = move || set.with(|s| s["intensity"].as_f64().unwrap_or(60.0).clamp(5.0, 100.0) / 100.0);
-    move || match state.with(active) {
-        Some(img) => {
-            let fit = set.with(|s| match s["fit"].as_str() {
-                Some("fit") => "background-size:contain;background-repeat:no-repeat",
-                Some("tile") => "background-size:auto;background-repeat:repeat",
-                _ => "background-size:cover;background-repeat:no-repeat",
-            });
-            view! { <div class="aura-image" aria-hidden="true" style=move || format!("background-image:url('{}');{fit};opacity:{:.2}", src(&img), strength())/> }.into_any()
-        }
-        None => {
-            let style = move || {
-                set.with(|s| {
-                    let [a, b, c] = colors(s["palette"].as_str().unwrap_or("aurora"), s["colors"].as_str().unwrap_or(""));
-                    format!("--aura-a:{a};--aura-b:{b};--aura-c:{c};opacity:{:.2}", strength())
-                })
-            };
-            let still = move || set.with(|s| s["motion"] == false);
-            view! {
-                <div class="aura-field" class:still=still aria-hidden="true" style=style>
-                    <i class="aura-l1"/>
-                    <i class="aura-l2"/>
-                </div>
+    Effect::new(move |_| {
+        let op = format!("{:.2}", set.with(|s| s["intensity"].as_f64().unwrap_or(60.0).clamp(5.0, 100.0) / 100.0));
+        match state.with(active) {
+            Some(img) => {
+                let (size, repeat) = set.with(|s| match s["fit"].as_str() {
+                    Some("fit") => ("contain", "no-repeat"),
+                    Some("tile") => ("auto", "repeat"),
+                    _ => ("cover", "no-repeat"),
+                });
+                paint(Some(("image", false, vec![("--aura-bg", format!("url('{}')", src(&img))), ("--aura-size", size.into()), ("--aura-repeat", repeat.into()), ("--aura-op", op)])));
             }
-            .into_any()
+            None => {
+                let ([a, b, c], still) = set.with(|s| (colors(s["palette"].as_str().unwrap_or("aurora"), s["colors"].as_str().unwrap_or("")), s["motion"] == false));
+                paint(Some(("colours", still, vec![("--aura-a", a), ("--aura-b", b), ("--aura-c", c), ("--aura-op", op)])));
+            }
         }
-    }
+    });
+    on_cleanup(|| paint(None));
 }
 
 /// Read a picked or dropped file and send it to the hub.
