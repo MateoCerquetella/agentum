@@ -5,6 +5,7 @@
 //! more from the panel (+ Add widget: drag in, or +; or create a new one of any type).
 mod chart;
 mod editor;
+mod home;
 mod widgets;
 
 use super::Pane;
@@ -22,6 +23,16 @@ pub fn page(pane: Pane) -> AnyView {
 }
 
 type Cols = Vec<(String, Vec<String>)>;
+
+/// A column's width by its size: "full" takes what's left, "small" is Glance's side column, and
+/// "rail" the wider side column beside Today. A "top" column spans the row instead (no track).
+fn track(size: &str) -> &'static str {
+    match size {
+        "full" => "minmax(0, 1fr)",
+        "rail" => "minmax(280px, 340px)",
+        _ => "minmax(250px, 300px)",
+    }
+}
 
 #[component]
 fn Dashboard(pane: Pane) -> impl IntoView {
@@ -234,7 +245,8 @@ fn Dashboard(pane: Pane) -> impl IntoView {
             </Show>
             <Show when=move || !err.get().is_empty()><div class="small err" style="padding:8px 14px">{move || err.get()}</div></Show>
             {move || data.with(|d| d.is_none()).then(|| view! { <div class="empty">"Loading…"</div> })}
-            <div class="dash-cols">
+            <div class=move || cols.with(|c| if c.iter().any(|(s, _)| s == "rail") { "dash-cols has-rail" } else { "dash-cols" })
+                style=move || format!("--cols:{}", cols.with(|c| c.iter().filter(|(s, _)| s != "top").map(|(s, _)| track(s)).collect::<Vec<_>>().join(" ")))>
                 {move || { pg.track(); cols.with(|c| c.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>()) }.into_iter().enumerate().map(|(i, s)| column(i, s)).collect_view()}
             </div>
             <Show when=move || drawer.get()>
