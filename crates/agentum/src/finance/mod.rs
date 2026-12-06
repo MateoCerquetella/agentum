@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 pub mod ask;
+mod autocat;
 mod extras;
 pub mod fx;
 mod mailimport;
@@ -95,6 +96,7 @@ const VALUATION_KINDS: &[&str] = &["opening_anchor", "reconciliation", "current_
 pub fn routes() -> Router<App> {
     manage::routes()
         .merge(reports::routes())
+        .merge(autocat::routes())
         .merge(extras::routes())
         .merge(statements::routes())
         .merge(fx::routes())

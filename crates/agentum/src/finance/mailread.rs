@@ -350,7 +350,7 @@ async fn add_find(app: &App, id: &str, b: Value) -> anyhow::Result<Value> {
                     return Ok(Ok(json!({"status": "added"})));
                 }
                 return Ok(Ok(match apply_to(c, &st, &acct, &aname, &new_id(), None, today, "Read from your mail", "Read from your mail")? {
-                    Outcome::Imported { added, skipped, .. } => { set(c, "added", &format!("{added} lines added, {skipped} already there"))?; json!({"status": "added"}) }
+                    Outcome::Imported { added, skipped, .. } => { set(c, "added", &format!("{added} lines added, {skipped} already there"))?; json!({"status": "added", "statement_of": acct}) }
                     Outcome::Already => { set(c, "already", "this statement is already in Finance")?; json!({"status": "already"}) }
                     Outcome::Review(why) => { set(c, "review", &why)?; json!({"status": "review", "detail": why}) }
                 }));
@@ -382,6 +382,10 @@ async fn add_find(app: &App, id: &str, b: Value) -> anyhow::Result<Value> {
         })
         .await?;
     app.emit(json!({"kind": "finance"}));
+    // A statement's lines come in uncategorized: sort them now.
+    if let Some(acct) = r.as_ref().ok().and_then(|v| v["statement_of"].as_str()) {
+        super::autocat::soon(app, Some(acct.to_string()));
+    }
     r.map_err(|e| anyhow::anyhow!(e))
 }
 
