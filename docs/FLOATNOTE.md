@@ -59,17 +59,22 @@ and its to-dos also remain available.
 
 ## Use the same notes on both hosts
 
-The desktop app uses `~/Documents/Notes` by default. Point Syncthing at that
-folder and the hub’s existing notes folder. The hub uses `AGENTUM_NOTES_DIR` or
-`<Agentum data directory>/notes`. Keep the Markdown files and the `.deleted`
-directory in the shared folder. Add `.floatnote.lock` and `.floatnote-*.tmp` to
-each Syncthing folder’s ignore list.
+The desktop app uses `~/Documents/Notes` by default; the hub uses
+`AGENTUM_NOTES_DIR` or `<Agentum data directory>/notes`. With a hub connection in
+`device.json`, Floatnote syncs the two through the hub: the local Markdown files
+stay the working copy, and the hub keeps a revision of each note. An edit on one
+computer reaches the other in about a second. Offline edits queue and push when
+the hub is reachable; a note changed on both sides keeps the older draft as its
+own `… conflict …` note and shows the usual keep-mine / use-synced choice.
 
-Save an edit in either surface and wait for Syncthing to deliver the file.
-Reopen the note on the other surface to see it. If a synced version reaches the
-same disk before your save, Floatnote displays a conflict choice and keeps the
-draft while you decide. When two machines save offline before either receives
-the other’s write, Syncthing handles that file conflict.
+Syncthing is no longer needed for notes when the hub is connected. Without a hub
+connection it remains a fallback: point it at the same notes folder, keep the
+Markdown files and `.deleted`, and add `.floatnote.lock` and `.floatnote-*.tmp`
+to its ignore list.
+
+Use one path per folder. When the hub connection is on, pause or remove the
+notes folder in Syncthing: running both on the same files makes two writers and
+produces conflict copies.
 
 ## Device settings and hub connection
 
