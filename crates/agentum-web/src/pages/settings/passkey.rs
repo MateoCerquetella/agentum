@@ -115,7 +115,13 @@ async fn assert(start: &str, finish: &str) -> Result<Value, String> {
 
 /// Passkeys need a secure page (https, or localhost) and a browser that has them.
 pub fn works() -> bool {
-    web_sys::window().is_some_and(|w| w.is_secure_context() && Reflect::has(&w, &"PublicKeyCredential".into()).unwrap_or(false))
+    web_sys::window().is_some_and(|w| {
+        // Passkeys need a domain: at https://192.168.88.250 the browser throws "The effective
+        // domain of the document is not a valid domain", so an IP gets the password only.
+        let host = w.location().hostname().unwrap_or_default();
+        let ip = host.contains(':') || host.parse::<std::net::Ipv4Addr>().is_ok();
+        !ip && w.is_secure_context() && Reflect::has(&w, &"PublicKeyCredential".into()).unwrap_or(false)
+    })
 }
 
 /// Does this device have its own Touch ID / Face ID / Windows Hello (not only a phone or a key)?
