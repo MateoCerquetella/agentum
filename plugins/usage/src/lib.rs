@@ -1,5 +1,5 @@
 //! Usage: Each agent's limits, tokens and cost by day and project.
-use agentum_plugin::{Group, Manifest};
+use agentum_plugin::{Group, Manifest, SettingDef, SettingKind};
 
 pub static MANIFEST: Manifest = Manifest {
     id: "usage",
@@ -8,8 +8,29 @@ pub static MANIFEST: Manifest = Manifest {
     icon: "bar-chart",
     group: Group::Usage,
     default_on: true,
-    settings: &[],
+    settings: &[
+        account("claude-code", "Claude Code", "Show its accounts' limits: the sidebar meter, the Dashboard and the Usage page. Off: hidden there (its threads still warn you at a limit)."),
+        account("codex", "Codex (OpenAI)", ""),
+        account("opencode", "OpenCode", ""),
+        account("cursor", "Cursor", ""),
+    ],
 };
+
+/// A switch for one agent's accounts; its key is the agent's id.
+const fn account(agent: &'static str, label: &'static str, help: &'static str) -> SettingDef {
+    SettingDef {
+        key: agent,
+        label,
+        help,
+        kind: SettingKind::Bool,
+        default: "true",
+    }
+}
+
+/// Are this agent's accounts shown, by Usage's settings (`{agent id: bool}`; missing: shown)?
+pub fn agent_shown(settings: &serde_json::Value, agent: &str) -> bool {
+    settings[agent] != false
+}
 
 /// Tokens and cost of some turns (the hub's sums, by hour and by agent, machine and project).
 #[derive(serde::Serialize, serde::Deserialize, Default, Clone, Debug, PartialEq)]

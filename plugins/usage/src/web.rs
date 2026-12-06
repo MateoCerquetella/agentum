@@ -128,6 +128,18 @@ fn UsagePage() -> impl IntoView {
     let total = RwSignal::new(Vec::<Row>::new());
     let loaded = RwSignal::new(false);
     let by_cost = RwSignal::new(false);
+    // Usage's own settings: which agents' accounts are shown.
+    let settings = RwSignal::new(Value::Null);
+    let load_settings = move || {
+        spawn_local(async move {
+            if let Ok(v) = api_get::<Vec<Value>>("/plugins").await
+                && let Some(p) = v.into_iter().find(|p| p["id"] == "usage")
+            {
+                settings.set(p["settings"].clone());
+            }
+        })
+    };
+    load_settings();
     let load = move || {
         spawn_local(async move {
             match rpc::<Value>("usage", "summary", &json!({})).await {
@@ -165,6 +177,7 @@ fn UsagePage() -> impl IntoView {
     let pending = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
     on_ws(move |m| match m {
         WsOut::Limits { limits: l } => limits.update(|all| put_limits(all, l.clone())),
+        WsOut::Plugin { plugin, payload } if plugin == "usage" && payload["settings"] == true => load_settings(),
         WsOut::Plugin { plugin, payload } if plugin == "usage" && payload["changed"] == true => {
             if pending.with_value(|p| p.is_none()) {
                 pending.set_value(Some(gloo_timers::callback::Timeout::new(1000, move || {
@@ -236,9 +249,10 @@ fn UsagePage() -> impl IntoView {
                     tick.track();
                     // By agent, then account.
                     let mut l = limits.get();
+                    settings.with(|st| l.retain(|a| super::agent_shown(st, a.agent.id())));
                     l.sort_by_key(|a| (AgentKind::ALL.iter().position(|x| *x == a.agent), a.account_label.clone().unwrap_or_default().to_lowercase()));
                     if l.is_empty() {
-                        return view! { <p class="small subdue">"No limits reported yet. Claude Code, Codex and Cursor report theirs (per account) as their turns run or when asked."</p> }.into_any();
+                        return view! { <p class="small subdue">"No limits to show. Claude Code, Codex and Cursor report theirs (per account) as their turns run or when asked; Usage's settings choose which agents show."</p> }.into_any();
                     }
                     view! {
                         <div class="usage-limits">

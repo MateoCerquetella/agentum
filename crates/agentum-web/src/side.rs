@@ -207,9 +207,10 @@ impl AgentUse {
         self.label.clone().unwrap_or_else(|| format!("on {}", self.machine))
     }
 }
-/// Every account that reported limits, one per agent unless its machines are on different ones.
+/// Every account that reported limits, one per agent unless its machines are on different ones
+/// (an agent switched off in Usage's settings has none).
 pub fn agents_use(o: &Overview) -> Vec<AgentUse> {
-    let mut reports: Vec<&agentum_proto::api::AgentLimits> = o.limits.iter().filter(|l| !l.limits.is_empty()).collect();
+    let mut reports: Vec<&agentum_proto::api::AgentLimits> = o.limits.iter().filter(|l| !l.limits.is_empty() && crate::plugins::agent_shown(l.agent)).collect();
     reports.sort_by(|a, b| b.at.cmp(&a.at));
     let mut by: Vec<AgentUse> = vec![];
     for l in reports {

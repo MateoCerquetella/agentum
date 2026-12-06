@@ -31,3 +31,9 @@
 .set-icon img { border-radius: 10px; display: block; }
 .set-icon:hover { transform: translateY(-1px); }
 .set-icon.on { border-color: var(--primary); }
+/* Settings → Plugins: a category under the tabs, one row per plugin (dimmed while it's off). */
+.set-nav-label { margin: 14px 8px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--subdue); }
+.set-nav .nav.off { color: var(--subdue); }
+.set-nav .nav svg { flex: none; }
+.set-plugin { gap: 12px; }
+@media (max-width: 760px) { .set-nav-label { margin: 0 4px; align-self: center; } }
