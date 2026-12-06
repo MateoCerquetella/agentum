@@ -234,9 +234,8 @@ A Psalm for the Wild-Built', '[]', 'note', 0, NULL, 2, datetime('now', '-20 days
 
 -- Dashboard: what this demo has data for (no news or market feeds).
 INSERT INTO kv VALUES ('dash.layout', json('{"pages":[{"name":"Dashboard","columns":[
-  {"size":"small","widgets":["calendar","weather-home"]},
-  {"size":"full","widgets":["brief","todo"]},
-  {"size":"small","widgets":["mail","clock"]}]}]}'));
+  {"size":"full","widgets":["day","waiting"]},
+  {"size":"rail","widgets":["agents","todo","calendar","clock"]}]}]}'));
 
 -- Coding: one machine (offline here, it has no agentd) and two finished threads.
 INSERT INTO code_machines (id, name, token_hash, main, created_at, last_seen, hello) VALUES ('laptop', 'laptop', 'demo-no-token', 1,

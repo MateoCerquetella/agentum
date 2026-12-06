@@ -12,6 +12,10 @@ const UA: &str = "Mozilla/5.0 (X11; Linux aarch64) agentum/1.0";
 
 pub fn default_widgets() -> Value {
     json!([
+      {"id":"day","type":"day","title":"Today","options":{}},
+      {"id":"waiting","type":"waiting","title":"Waiting on you","options":{}},
+      {"id":"agents","type":"agents","title":"Agents","options":{}},
+      {"id":"finance","type":"finance","title":"This month","options":{}},
       {"id":"calendar","type":"calendar","title":"Calendar","options":{}},
       {"id":"weather-home","type":"weather","title":"Weather","options":{"location":"London, United Kingdom","units":"metric","hour-format":"24h"}},
       {"id":"clock","type":"clock","title":"Clock","options":{"hour-format":"24h","timezones":[{"timezone":"Etc/UTC","label":"UTC"},{"timezone":"America/New_York","label":"New York"},{"timezone":"Europe/London","label":"London"},{"timezone":"Asia/Tokyo","label":"Tokyo"}]}},
@@ -20,25 +24,26 @@ pub fn default_widgets() -> Value {
       {"id":"hacker-news","type":"hacker-news","title":"Hacker News","options":{"sort-by":"top","limit":20,"collapse-after":10}},
       {"id":"news","type":"rss","title":"News","options":{"limit":30,"collapse-after":13,"feeds":[{"url":"https://www.ft.com/technology?format=rss","title":"Financial Times"},{"url":"https://feeds.a.dj.com/rss/RSSMarketsMain.xml","title":"Wall Street Journal"}]}},
       {"id":"mail","type":"mail","title":"Mail","options":{}},
-      {"id":"markets-index","type":"markets","title":"Index","options":{"markets":[{"symbol":"SPY","name":"S&P 500"},{"symbol":"DX-Y.NYB","name":"Dollar Index"}]}},
-      {"id":"releases","type":"releases","title":"Software Releases","options":{"repositories":["portainer/portainer","louislam/uptime-kuma","vaultwarden/server","nextcloud/server","pi-hole/pi-hole","glanceapp/glance","NginxProxyManager/nginx-proxy-manager"],"collapse-after":5}},
-      {"id":"markets-crypto","type":"markets","title":"Crypto","options":{"markets":[{"symbol":"BTC-USD","name":"Bitcoin"},{"symbol":"ETH-USD","name":"Ethereum"}]}},
-      {"id":"markets-stocks","type":"markets","title":"Stocks","options":{"sort-by":"absolute-change","markets":[{"symbol":"NVDA","name":"NVIDIA"},{"symbol":"AAPL","name":"Apple"},{"symbol":"MSFT","name":"Microsoft"},{"symbol":"GOOGL","name":"Google"},{"symbol":"AMD","name":"AMD"},{"symbol":"AMZN","name":"Amazon"},{"symbol":"TSLA","name":"Tesla"},{"symbol":"META","name":"Meta"}]}},
-      {"id":"reddit-selfhosted","type":"reddit","title":"r/selfhosted","options":{"subreddit":"selfhosted","collapse-after":8}},
-      {"id":"reddit-homelab","type":"reddit","title":"r/homelab","options":{"subreddit":"homelab","collapse-after":8}},
-      {"id":"homelab-news","type":"rss","title":"Homelab News","options":{"style":"horizontal-cards","limit":15,"collapse-after":3,"feeds":[{"url":"https://www.servethehome.com/feed/","title":"ServeTheHome"},{"url":"https://blog.linuxserver.io/feed","title":"LinuxServer.io"},{"url":"https://blog.cloudflare.com/rss/","title":"Cloudflare Blog"},{"url":"https://selfh.st/feed/","title":"selfh.st"}]}},
+      {"id":"markets-index","type":"markets","title":"Markets","options":{"markets":[{"symbol":"SPY","name":"S&P 500"},{"symbol":"DX-Y.NYB","name":"Dollar Index"},{"symbol":"BTC-USD","name":"Bitcoin"}]}},
       {"id":"lobsters","type":"lobsters","title":"Lobsters","options":{"sort-by":"hot","limit":15,"collapse-after":6}},
       {"id":"todo","type":"todo","title":"To-do","options":{}},
       {"id":"search","type":"search","title":"Search","options":{"search-engine":"duckduckgo","new-tab":true}}
     ])
 }
 
+/// The widgets the default layout needs, which an older saved list may not have yet.
+const CORE: &[&str] = &["day", "waiting", "agents", "finance"];
+
+/// Today first (the day, then who's waiting on you), and a side column with the rest.
 pub fn default_layout() -> Value {
     json!({"pages":[
       {"name":"Dashboard","columns":[
+        {"size":"full","widgets":["day","waiting"]},
+        {"size":"rail","widgets":["agents","finance","markets-index","services","todo"]}]},
+      {"name":"Feeds","columns":[
         {"size":"small","widgets":["calendar","weather-home","clock"]},
-        {"size":"full","widgets":["brief","services","hacker-news","news"]},
-        {"size":"small","widgets":["mail","markets-index","releases"]}]}
+        {"size":"full","widgets":["hacker-news","news"]},
+        {"size":"small","widgets":["mail","lobsters"]}]}
     ]})
 }
 
@@ -59,6 +64,9 @@ pub fn types() -> Value {
       "videos": {"label":"YouTube","fields":[{"key":"channels","kind":"strings","label":"Channel IDs","hint":"Starts with UC"},{"key":"limit","kind":"number","label":"Videos"}]},
       "bookmarks": {"label":"Bookmarks","fields":[{"key":"groups","kind":"items","label":"Groups","fields":[{"key":"title","label":"Group"},{"key":"links","kind":"items","label":"Links","fields":[{"key":"title","label":"Title"},{"key":"url","label":"URL"},{"key":"icon","label":"Icon","hint":"si:<name> from simple-icons.org"}]}]}]},
       "search": {"label":"Search","fields":[{"key":"search-engine","kind":"choice","label":"Engine","options":[["duckduckgo","DuckDuckGo"],["google","Google"],["bing","Bing"],["kagi","Kagi"],["startpage","Startpage"]]}]},
+      "day": {"label":"Today","fields":[]},
+      "waiting": {"label":"Waiting on you","fields":[]},
+      "agents": {"label":"Agents","fields":[]},
       "todo": {"label":"To-do","fields":[]},
       "calendar": {"label":"Calendar","fields":[]},
       "mail": {"label":"Mail numbers","fields":[]},
@@ -69,7 +77,15 @@ pub fn types() -> Value {
 }
 
 async fn widgets_of(app: &App) -> anyhow::Result<Value> {
-    Ok(app.db.kv_get("dash.widgets").await?.unwrap_or_else(default_widgets))
+    let mut all = app.db.kv_get("dash.widgets").await?.unwrap_or_else(default_widgets);
+    if let Some(a) = all.as_array_mut() {
+        for w in default_widgets().as_array().into_iter().flatten().filter(|w| CORE.contains(&w["id"].as_str().unwrap_or(""))) {
+            if !a.iter().any(|x| x["id"] == w["id"]) {
+                a.push(w.clone());
+            }
+        }
+    }
+    Ok(all)
 }
 
 pub async fn get_dashboard(State(app): State<App>) -> R<Json<Value>> {
@@ -467,4 +483,27 @@ pub fn urlencode(x: &str) -> String { url::form_urlencoded::byte_serialize(x.as_
 pub fn strip_tags(h: &str) -> String {
     let re = regex::Regex::new(r"(?s)<[^>]*>").unwrap();
     html_escape::decode_html_entities(&re.replace_all(h, " ")).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_layout_uses_known_widgets_and_types() {
+        let ids: Vec<String> = default_widgets().as_array().unwrap().iter().map(|w| w["id"].as_str().unwrap().to_string()).collect();
+        for w in default_widgets().as_array().unwrap() {
+            assert!(types().get(w["type"].as_str().unwrap()).is_some(), "unknown type {}", w["type"]);
+        }
+        for p in default_layout()["pages"].as_array().unwrap() {
+            for c in p["columns"].as_array().unwrap() {
+                for id in c["widgets"].as_array().unwrap() {
+                    assert!(ids.iter().any(|x| x == id.as_str().unwrap()), "layout names a missing widget {id}");
+                }
+            }
+        }
+        for id in CORE {
+            assert!(ids.iter().any(|x| x == id), "core widget {id} not in the defaults");
+        }
+    }
 }

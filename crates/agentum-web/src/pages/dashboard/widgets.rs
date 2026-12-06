@@ -75,14 +75,14 @@ pub fn frameless(w: &Value) -> bool {
     match s(w, "type").as_str() {
         "watchlist" => !matches!(o["layout"].as_str(), Some("list") | Some("tabs")),
         "rss" => o["style"].as_str() == Some("horizontal-cards"),
-        "videos" => true,
+        "videos" | "day" | "waiting" => true,
         _ => false,
     }
 }
 /// The widget's sections carry the headers (a watchlist in sections, as Glance's split column):
-/// its own shows only while editing the layout.
+/// its own shows only while editing the layout. Today and Waiting on you draw their own headings.
 pub fn headless(w: &Value) -> bool {
-    s(w, "type") == "watchlist" && frameless(w)
+    matches!(s(w, "type").as_str(), "day" | "waiting") || (s(w, "type") == "watchlist" && frameless(w))
 }
 
 /// The body of a widget.
@@ -93,6 +93,9 @@ pub fn body(w: &Value) -> AnyView {
         "calendar" => view! { <CalendarW/> }.into_any(),
         "mail" => view! { <MailW/> }.into_any(),
         "brief" => view! { <BriefW/> }.into_any(),
+        "day" => view! { <super::home::DayW/> }.into_any(),
+        "waiting" => view! { <super::home::WaitingW/> }.into_any(),
+        "agents" => view! { <super::home::AgentsW/> }.into_any(),
         "todo" => view! { <TodoW/> }.into_any(),
         "clock" => view! { <ClockW o=o/> }.into_any(),
         "search" => view! { <SearchW o=o/> }.into_any(),
@@ -842,7 +845,7 @@ fn BriefW() -> impl IntoView {
     }
 }
 /// A brief still being written is asked for again in 4 s.
-fn load_brief(b: RwSignal<Option<Result<Value, String>>>) {
+pub(super) fn load_brief(b: RwSignal<Option<Result<Value, String>>>) {
     spawn_local(async move {
         let r = api_get::<Value>("/brief").await.map_err(|e| e.message);
         let pending = r.as_ref().is_ok_and(|v| v["pending"].as_bool() == Some(true));
