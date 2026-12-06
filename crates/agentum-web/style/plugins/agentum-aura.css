@@ -1,5 +1,7 @@
-/* Aura plugin: a slow colour field behind the app. Two large layers of soft radial gradients, each
+/* Aura plugin: a background behind the Agents side only (html[data-side="agents"]); Personal
+   pages stay as they are. A slow colour field behind the app. Two large layers of soft radial gradients, each
    moved only by transform (the compositor animates them; nothing repaints, scrolling included). */
+html:not([data-side="agents"]) :is(.aura-field, .aura-image) { display: none; }
 .aura-field { position: fixed; inset: -12vmax; z-index: -1; pointer-events: none; overflow: hidden; contain: strict; transition: opacity .6s ease; }
 .aura-field i { position: absolute; inset: 0; will-change: transform; animation: aura-drift-1 72s ease-in-out infinite alternate; }
 .aura-l1 { background:
@@ -13,11 +15,35 @@
 @keyframes aura-drift-2 { from { transform: translate3d(4%, 2%, 0) rotate(0deg) scale(1.08); } to { transform: translate3d(-5%, -4%, 0) rotate(8deg) scale(1); } }
 .aura-field.still i { animation: none; }
 @media (prefers-reduced-motion: reduce) { .aura-field i { animation: none !important; } }
-/* The app's surfaces let it through (colour only: no backdrop blur, which would cost a repaint). */
-html[data-aura] body { background: var(--bg); }
-html[data-aura][data-theme] .sidebar { background: color-mix(in srgb, var(--sidebar) 78%, transparent); }
-html[data-aura][data-theme] .pane { background: color-mix(in srgb, var(--bg) 84%, transparent); }
-html[data-aura][data-theme="studio"] body { background: var(--frame); }
-html[data-aura][data-theme="studio"] .pane { background: color-mix(in oklch, var(--background) 84%, transparent); }
-html[data-aura][data-theme="glass"] .pane { background: var(--bg); }
-html[data-aura][data-theme="glass"] .sidebar { background: var(--sidebar); }
+/* An image instead: one fixed layer (a GIF plays as the browser plays it). */
+.aura-image { position: fixed; inset: 0; z-index: -1; pointer-events: none; background-position: center; transition: opacity .6s ease; }
+/* The app's surfaces let it through by --aura-keep (Settings → See-through panes; colour only: no
+   backdrop blur, which would cost a repaint). */
+html[data-aura][data-side="agents"] body { background: var(--bg); }
+html[data-aura][data-side="agents"][data-theme] .sidebar { background: color-mix(in srgb, var(--sidebar) var(--aura-keep-side, 92%), transparent); }
+html[data-aura][data-side="agents"][data-theme] .pane { background: color-mix(in srgb, var(--bg) var(--aura-keep, 84%), transparent); }
+html[data-aura][data-side="agents"][data-theme="studio"] body { background: var(--frame); }
+html[data-aura][data-side="agents"][data-theme="studio"] .pane { background: color-mix(in oklch, var(--background) var(--aura-keep, 84%), transparent); }
+html[data-aura][data-side="agents"][data-theme="glass"] .pane { background: var(--bg); }
+html[data-aura][data-side="agents"][data-theme="glass"] .sidebar { background: var(--sidebar); }
+
+/* Its settings: the gallery first, then the rows. */
+.pl-settings:has(.aura-gallery) { display: flex; flex-direction: column; }
+.pl-settings:has(.aura-gallery) > .ag-plugin-own { order: -1; }
+.aura-gallery-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.aura-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 8px; }
+.aura-tile { position: relative; aspect-ratio: 16 / 10; border-radius: 10px; border: 1px solid var(--border); background: var(--widget); overflow: hidden; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--muted); cursor: pointer; }
+.aura-tile.on { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 45%, transparent); }
+.aura-tile:hover { border-color: var(--border-strong); }
+.aura-tile-pick { all: unset; position: absolute; inset: 0; cursor: pointer; }
+.aura-tile-pick:focus-visible, .aura-tile:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.aura-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.aura-tile-x { position: absolute; top: 4px; right: 4px; width: 22px; height: 22px; border-radius: 50%; border: 0; display: grid; place-items: center; background: rgb(0 0 0 / .55); color: #fff; opacity: 0; transition: opacity .15s; cursor: pointer; }
+.aura-tile:hover .aura-tile-x, .aura-tile-x:focus-visible { opacity: 1; }
+@media (hover: none) { .aura-tile-x { opacity: 1; } }
+.aura-tile-name { font-size: 12px; position: relative; }
+.aura-tile.colours .aura-tile-fill { position: absolute; inset: 0; background: radial-gradient(60% 70% at 25% 30%, #7c5cff, transparent 70%), radial-gradient(60% 70% at 80% 75%, #00c2a8, transparent 70%), radial-gradient(50% 60% at 75% 20%, #2f80ff, transparent 70%); opacity: .7; }
+.aura-tile.colours .aura-tile-name { color: #fff; text-shadow: 0 1px 2px rgb(0 0 0 / .6); }
+.aura-tile.add { border-style: dashed; background: transparent; }
+.aura-tile.add.over { border-color: var(--primary); color: var(--hi); }
+.aura-tile.add:disabled { cursor: progress; opacity: .7; }
