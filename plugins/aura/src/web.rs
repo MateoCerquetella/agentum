@@ -1,13 +1,10 @@
-//! Aura's web part: a wallpaper inside the coding agents' conversation (an open thread's messages
-//! and composer, and the new-thread screen), like the BB plugin: one of your images or a slow
-//! colour field. Never the sidebar, a thread's side panel or Personal pages.
-//! It is all CSS (crates/agentum-web/style/plugins/agentum-aura.css): a backdrop layer under the
-//! conversation, the colour field's gradients moved by a transform animation (no JS loop, still under
-//! prefers-reduced-motion), an image as it is (a GIF plays). Agent messages get a soft backing so
-//! they stay readable over it.
+//! Aura's web part. The wallpaper itself is BB Aura's renderer (plugins/aura/web: Capy's dithering
+//! layer, mounted on an open thread's column and the new-thread screen); this part hands it what to
+//! show, as `window.__agentumAura` and an `agentum:aura` event: `{settings, image}` (BB's settings
+//! shape) or null (off, or no image or video picked). Images and videos only.
 //!
-//! Its settings view is the gallery: your images (up to six, kept on the hub), the colour field,
-//! and Add image.
+//! Its settings view is the gallery: your images and videos (up to six, kept on the hub), click one
+//! to use it, × removes it, Add (or drop a file on it) adds one.
 use agentum_plugin::web::WebPlugin;
 use agentum_plugin::Manifest;
 use agentum_proto::api::WsOut;
@@ -29,60 +26,65 @@ impl WebPlugin for Plugin {
     }
 }
 
-/// The hub's largest image (hub.rs MAX_BYTES).
+/// The hub's largest image and video (hub.rs MAX_BYTES, MAX_VIDEO_BYTES).
 const MAX_MB: f64 = 8.0;
+const MAX_VIDEO_MB: f64 = 24.0;
 const MAX_IMAGES: usize = 6;
+const ACCEPT: &str = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
 
-fn colors(palette: &str, custom: &str) -> [String; 3] {
-    let p: [&str; 3] = match palette {
-        "sunset" => ["#ff6b6b", "#ffb347", "#c86bfa"],
-        "ocean" => ["#00b4d8", "#2f6bff", "#48e5c2"],
-        "forest" => ["#2ecc71", "#16a085", "#c6d93a"],
-        "theme" => ["var(--primary)", "var(--positive)", "var(--warm)"],
-        "custom" => {
-            let c: Vec<String> = custom.split(',').map(|c| c.trim().to_string()).filter(|c| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric() || "#(),.% -".contains(ch))).collect();
-            if c.len() >= 3 {
-                return [c[0].clone(), c[1].clone(), c[2].clone()];
-            }
-            ["#7c5cff", "#00c2ff", "#ff5ca8"]
-        }
-        _ => ["#7c5cff", "#00c2a8", "#2f80ff"],
-    };
-    p.map(str::to_string)
+fn is_video(img: &Value) -> bool {
+    img["mime"].as_str().is_some_and(|m| m.starts_with("video/"))
 }
 
-fn root() -> Option<web_sys::HtmlElement> {
-    web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()).and_then(|e| e.dyn_into().ok())
-}
-
-/// What Aura paints, as `html[data-aura]` (`image` or `colours`), `[data-aura-still]` and CSS
-/// variables the conversation column's backdrop reads (None: nothing).
-fn paint(p: Option<(&str, bool, Vec<(&str, String)>)>) {
-    let Some(el) = root() else { return };
-    const VARS: [&str; 7] = ["--aura-bg", "--aura-size", "--aura-repeat", "--aura-op", "--aura-a", "--aura-b", "--aura-c"];
-    for v in VARS {
-        let _ = el.style().remove_property(v);
-    }
-    let _ = el.remove_attribute("data-aura-still");
-    match p {
-        Some((kind, still, vars)) => {
-            let _ = el.set_attribute("data-aura", kind);
-            if still {
-                let _ = el.set_attribute("data-aura-still", "");
-            }
-            for (k, v) in vars {
-                let _ = el.style().set_property(k, &v);
-            }
-        }
-        None => {
-            let _ = el.remove_attribute("data-aura");
-        }
-    }
-}
-
-/// An image's address on the hub (its version keeps browsers' copy fresh).
+/// An image's or video's address on the hub (its version keeps browsers' copy fresh), with the
+/// renderer's type hint (BB's `&type=gif`, and `&type=video`).
 fn src(img: &Value) -> String {
-    format!("/api/p/aura/file/{}?v={}", img["id"].as_str().unwrap_or(""), img["v"].as_i64().unwrap_or(0))
+    let hint = match img["mime"].as_str() {
+        Some("image/gif") => "&type=gif",
+        Some(m) if m.starts_with("video/") => "&type=video",
+        _ => "",
+    };
+    format!("/api/p/aura/file/{}?v={}{hint}", img["id"].as_str().unwrap_or(""), img["v"].as_i64().unwrap_or(0))
+}
+
+/// BB Aura's settings (its lib/model.ts shape) from Aura's plugin settings.
+fn bb_settings(s: &Value) -> Value {
+    let pick = |k: &str, d: &str| s[k].as_str().unwrap_or(d).to_string();
+    json!({
+        "enabled": true,
+        "newThreadOnly": s["new_thread_only"] == true,
+        "dimmerEnabled": s["half"] != false,
+        "topbarBackground": false,
+        "activityOverview": false,
+        "effect": if pick("effect", "capy dithering") == "no texture" { "none" } else { "pixels" },
+        "pattern": "noise",
+        "dither": match pick("dither", "8x8").as_str() { "grain" => "random", "2x2" => "2x2", "4x4" => "4x4", _ => "8x8" },
+        "photoMotion": match pick("photo_motion", "wave").as_str() { "ripple" => "ripple", "diagonal drift" => "drift", "shimmer" => "shimmer", "still" => "still", _ => "wave" },
+        "fps": match pick("fps", "15").as_str() { "30" => 30, "60" => 60, _ => 15 },
+        "quality": match pick("quality", "balanced").as_str() { "performance" => "performance", "sharp" => "sharp", _ => "balanced" },
+        "tint": "lavender",
+        "intensity": 0.5,
+        "imageOpacity": (s["image_opacity"].as_f64().unwrap_or(70.0) / 100.0).clamp(0.0, 1.0),
+        "fit": if pick("image_fit", "cover") == "contain" { "contain" } else { "cover" },
+        "fade": 0.35,
+    })
+}
+
+/// Tell the renderer (now, and whenever it loads).
+fn tell(snapshot: Value) {
+    let Some(w) = web_sys::window() else { return };
+    let v = to_js(&snapshot);
+    let _ = js_sys::Reflect::set(&w, &"__agentumAura".into(), &v);
+    let init = web_sys::CustomEventInit::new();
+    init.set_detail(&v);
+    if let Ok(e) = web_sys::CustomEvent::new_with_event_init_dict("agentum:aura", &init) {
+        let _ = w.dispatch_event(&e);
+    }
+}
+
+/// A JSON value as a JS value (through JSON.parse: plain data only).
+fn to_js(v: &Value) -> wasm_bindgen::JsValue {
+    js_sys::JSON::parse(&v.to_string()).unwrap_or(wasm_bindgen::JsValue::NULL)
 }
 
 /// The image in use: `{id, v, …}` from the hub's state.
@@ -129,40 +131,30 @@ fn live() -> (RwSignal<Value>, RwSignal<Value>) {
     (set, state)
 }
 
-/// Draws nothing itself: it tells the CSS what to paint behind the conversation (the thread's
-/// messages and composer, and the new-thread screen), never the sidebar, the side panel or
-/// Personal pages.
+/// Hands BB's renderer the settings and the image or video in use; it draws the rest.
 #[component]
 fn Aura() -> impl IntoView {
     let (set, state) = live();
     Effect::new(move |_| {
-        let op = format!("{:.2}", set.with(|s| s["intensity"].as_f64().unwrap_or(60.0).clamp(5.0, 100.0) / 100.0));
-        match state.with(active) {
-            Some(img) => {
-                let (size, repeat) = set.with(|s| match s["fit"].as_str() {
-                    Some("fit") => ("contain", "no-repeat"),
-                    Some("tile") => ("auto", "repeat"),
-                    _ => ("cover", "no-repeat"),
-                });
-                paint(Some(("image", false, vec![("--aura-bg", format!("url('{}')", src(&img))), ("--aura-size", size.into()), ("--aura-repeat", repeat.into()), ("--aura-op", op)])));
-            }
-            None => {
-                let ([a, b, c], still) = set.with(|s| (colors(s["palette"].as_str().unwrap_or("aurora"), s["colors"].as_str().unwrap_or("")), s["motion"] == false));
-                paint(Some(("colours", still, vec![("--aura-a", a), ("--aura-b", b), ("--aura-c", c), ("--aura-op", op)])));
-            }
-        }
+        let img = state.with(active);
+        tell(match img {
+            Some(img) => json!({ "settings": set.with(bb_settings), "image": src(&img) }),
+            None => Value::Null,
+        });
     });
-    on_cleanup(|| paint(None));
+    on_cleanup(|| tell(Value::Null));
 }
 
 /// Read a picked or dropped file and send it to the hub.
 fn upload(file: web_sys::File, state: RwSignal<Value>, busy: RwSignal<bool>) {
     let mb = file.size() / 1_048_576.0;
-    if mb > MAX_MB {
-        return toast_bad(format!("That image is {mb:.1} MB: up to {MAX_MB:.0} MB."));
+    let video = file.type_().starts_with("video/");
+    if !video && !file.type_().starts_with("image/") {
+        return toast_bad("Only images (PNG, JPG, GIF, WebP) and videos (MP4, WebM).");
     }
-    if !file.type_().starts_with("image/") {
-        return toast_bad("Only PNG, JPG, GIF and WebP images.");
+    let max = if video { MAX_VIDEO_MB } else { MAX_MB };
+    if mb > max {
+        return toast_bad(format!("That {} is {mb:.1} MB: up to {max:.0} MB.", if video { "video" } else { "image" }));
     }
     let Ok(reader) = web_sys::FileReader::new() else { return };
     let r2 = reader.clone();
@@ -178,7 +170,7 @@ fn upload(file: web_sys::File, state: RwSignal<Value>, busy: RwSignal<bool>) {
             match rpc::<Value>("aura", "upload", &json!({"data_url": url, "name": name})).await {
                 Ok(v) => {
                     state.set(v);
-                    toast("Image added: it's your background now.");
+                    toast("Added: it's your wallpaper now.");
                 }
                 Err(e) => toast_bad(e.message),
             }
@@ -199,8 +191,8 @@ fn act(method: &'static str, input: Value, state: RwSignal<Value>) {
     });
 }
 
-/// Your images and the colour field: click one to use it, × removes an image, the last tile adds
-/// one (or drop an image on it).
+/// Your images and videos: click one to use it (again: none), × removes it, the last tile adds one
+/// (or drop a file on it).
 #[component]
 fn Gallery() -> impl IntoView {
     let (_, state) = live();
@@ -212,29 +204,32 @@ fn Gallery() -> impl IntoView {
     view! {
         <div class="aura-gallery-head">
             <span class="hi">"Background"</span>
-            <span class="small subdue">{move || format!("{} of {MAX_IMAGES} images · PNG, JPG, GIF or WebP up to {MAX_MB:.0} MB", images().len())}</span>
+            <span class="small subdue">{move || format!("{} of {MAX_IMAGES} · images up to {MAX_MB:.0} MB (PNG, JPG, GIF, WebP), videos up to {MAX_VIDEO_MB:.0} MB (MP4, WebM)", images().len())}</span>
         </div>
         <div class="aura-gallery">
-            <button type="button" class=move || if on_id().is_none() { "aura-tile colours on" } else { "aura-tile colours" }
-                title="The colour field (Colours, below)" aria-pressed=move || on_id().is_none().to_string()
-                on:click=move |_| act("use", json!({"id": null}), state)>
-                <span class="aura-tile-fill"/>
-                <span class="aura-tile-name">"Colours"</span>
-            </button>
             <For each=images key=|i| format!("{}-{}", i["id"], i["v"]) let:img>
                 {
                     let id = img["id"].as_str().unwrap_or("").to_string();
                     let (id1, id2, id3) = (id.clone(), id.clone(), id.clone());
-                    let name = img["name"].as_str().filter(|n| !n.is_empty()).unwrap_or("Image").to_string();
+                    let name = img["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(if is_video(&img) { "Video" } else { "Image" }).to_string();
+                    let id4 = id.clone();
                     let kb = img["bytes"].as_f64().unwrap_or(0.0) / 1024.0;
                     let size = if kb >= 1024.0 { format!("{:.1} MB", kb / 1024.0) } else { format!("{kb:.0} KB") };
                     view! {
                         <div class=move || if on_id().as_deref() == Some(id1.as_str()) { "aura-tile on" } else { "aura-tile" }>
                             <button type="button" class="aura-tile-pick" title=format!("{name} · {size}") aria-pressed=move || (on_id().as_deref() == Some(id2.as_str())).to_string()
-                                on:click=move |_| act("use", json!({"id": id3.clone()}), state)>
-                                <img src=src(&img) alt=name.clone() loading="lazy" decoding="async"/>
+                                on:click=move |_| {
+                                    // The one in use, again: none.
+                                    let again = on_id().as_deref() == Some(id4.as_str());
+                                    act("use", json!({"id": if again { None } else { Some(id3.clone()) }}), state)
+                                }>
+                                {if is_video(&img) {
+                                    view! { <video src=src(&img) muted=true playsinline=true preload="metadata" aria-label=name.clone()/><span class="aura-tile-kind"><Icon name="play" size=11/></span> }.into_any()
+                                } else {
+                                    view! { <img src=src(&img) alt=name.clone() loading="lazy" decoding="async"/> }.into_any()
+                                }}
                             </button>
-                            <button type="button" class="aura-tile-x" title="Remove this image" aria-label=format!("Remove {name}")
+                            <button type="button" class="aura-tile-x" title="Remove it" aria-label=format!("Remove {name}")
                                 on:click=move |_| act("delete", json!({"id": id.clone()}), state)><Icon name="x" size=12/></button>
                         </div>
                     }
@@ -253,10 +248,10 @@ fn Gallery() -> impl IntoView {
                         }
                     }>
                     <Icon name=if busy.get_untracked() { "refresh" } else { "plus" } size=18/>
-                    <span class="aura-tile-name">{move || if busy.get() { "Adding…" } else { "Add image" }}</span>
+                    <span class="aura-tile-name">{move || if busy.get() { "Adding…" } else { "Add image or video" }}</span>
                 </button>
             </Show>
-            <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" node_ref=input style="display:none"
+            <input type="file" accept=ACCEPT node_ref=input style="display:none"
                 on:change=move |e| {
                     let Some(i) = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) else { return };
                     if let Some(f) = i.files().and_then(|f| f.get(0)) {

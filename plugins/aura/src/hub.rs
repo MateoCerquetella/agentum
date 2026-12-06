@@ -1,9 +1,9 @@
-//! Aura's hub part: your background images. Up to [`MAX_IMAGES`] of them, each in the plugin's
+//! Aura's hub part: your backgrounds, images or videos. Up to [`MAX_IMAGES`] of them, each in the plugin's
 //! storage as `_file.<id>` = `{mime, b64}` (served by the hub at `/api/p/aura/file/<id>`), listed in
-//! `images`; `active` is the one drawn (none: the colour field).
+//! `images`; `active` is the one drawn (none: no wallpaper).
 //!
 //! RPC: `state` → `{images: [{id, v, mime, name, bytes}], active}`; `upload {data_url, name}` adds
-//! one and uses it; `use {id}` (null: the colour field); `delete {id}`. Each change returns the
+//! one and uses it; `use {id}` (null: none); `delete {id}`. Each change returns the
 //! state and tells open pages (`{changed: true}`).
 use agentum_plugin::hub::{Ctx, HubPlugin};
 use agentum_plugin::Manifest;
@@ -15,10 +15,14 @@ pub static PLUGIN: Plugin = Plugin;
 pub const MAX_IMAGES: usize = 6;
 /// The largest image, decoded (a GIF stays as it is, or it would stop moving).
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
+/// The largest video (MP4 or WebM).
+pub const MAX_VIDEO_BYTES: usize = 24 * 1024 * 1024;
 
-/// The image type its first bytes say (PNG, JPEG, GIF, WebP), never what the browser claimed.
+/// The type its first bytes say (PNG, JPEG, GIF, WebP, MP4, WebM), never what the browser claimed.
 fn sniff(head: &[u8]) -> Option<&'static str> {
     match head {
+        [_, _, _, _, b'f', b't', b'y', b'p', ..] => Some("video/mp4"),
+        [0x1A, 0x45, 0xDF, 0xA3, ..] => Some("video/webm"),
         [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
         [0xFF, 0xD8, 0xFF, ..] => Some("image/jpeg"),
         [b'G', b'I', b'F', b'8', ..] => Some("image/gif"),
@@ -33,11 +37,12 @@ fn parse_data_url(url: &str) -> Result<(&'static str, String, usize), String> {
     let b64 = url.split_once(";base64,").map(|x| x.1).ok_or("Not an image file.")?;
     let b64: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
     let bytes = b64.len() / 4 * 3;
-    if bytes > MAX_BYTES + 4 {
-        return Err(format!("That image is {:.1} MB: up to {} MB.", bytes as f64 / 1_048_576.0, MAX_BYTES / 1_048_576));
+    let head = base64::engine::general_purpose::STANDARD.decode(&b64[..b64.len().min(16)]).map_err(|_| "Not an image or video file.")?;
+    let mime = sniff(&head).ok_or("Only images (PNG, JPG, GIF, WebP) and videos (MP4, WebM).")?;
+    let max = if mime.starts_with("video/") { MAX_VIDEO_BYTES } else { MAX_BYTES };
+    if bytes > max + 4 {
+        return Err(format!("That file is {:.1} MB: up to {} MB for {}.", bytes as f64 / 1_048_576.0, max / 1_048_576, if max == MAX_BYTES { "an image" } else { "a video" }));
     }
-    let head = base64::engine::general_purpose::STANDARD.decode(&b64[..b64.len().min(16)]).map_err(|_| "Not an image file.")?;
-    let mime = sniff(&head).ok_or("Only PNG, JPG, GIF and WebP images.")?;
     let len = base64::engine::general_purpose::STANDARD.decode(&b64).map_err(|_| "The image didn't arrive whole: try again.")?.len();
     Ok((mime, b64, len))
 }
@@ -116,6 +121,8 @@ mod tests {
         assert_eq!(parse_data_url(&url(&png, "image/jpeg")).unwrap().0, "image/png");
         assert_eq!(parse_data_url(&url(b"GIF89a......", "image/gif")).unwrap().0, "image/gif");
         assert_eq!(parse_data_url(&url(b"RIFF\0\0\0\0WEBPVP8 ", "image/webp")).unwrap().0, "image/webp");
+        assert_eq!(parse_data_url(&url(b"\0\0\0\x18ftypmp42", "video/quicktime")).unwrap().0, "video/mp4");
+        assert_eq!(parse_data_url(&url(&[0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81], "video/webm")).unwrap().0, "video/webm");
         assert!(parse_data_url(&url(b"<svg onload=alert(1)>", "image/svg+xml")).is_err());
         assert!(parse_data_url("not a data url").is_err());
     }
@@ -124,6 +131,9 @@ mod tests {
     fn too_big_is_refused() {
         let mut big = vec![0u8; MAX_BYTES + 1024];
         big[..4].copy_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0]);
-        assert!(parse_data_url(&url(&big, "image/jpeg")).unwrap_err().contains("MB"));
+        assert!(parse_data_url(&url(&big, "image/jpeg")).unwrap_err().contains("8 MB"));
+        // The same size is fine for a video.
+        big[..8].copy_from_slice(b"\0\0\0\x18ftyp");
+        assert_eq!(parse_data_url(&url(&big, "video/mp4")).unwrap().0, "video/mp4");
     }
 }

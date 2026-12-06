@@ -19,7 +19,7 @@ tokio = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 leptos = { workspace = true, optional = true }
 agentum-ui = { workspace = true, optional = true }
-web-sys = { workspace = true, optional = true, features = ["File", "FileList", "FileReader", "HtmlInputElement", "HtmlElement", "CssStyleDeclaration", "DragEvent", "DataTransfer"] }
+web-sys = { workspace = true, optional = true, features = ["File", "FileList", "FileReader", "HtmlInputElement", "HtmlElement", "CssStyleDeclaration", "DragEvent", "DataTransfer", "CustomEvent", "CustomEventInit"] }
 wasm-bindgen = { workspace = true, optional = true }
 js-sys = { workspace = true, optional = true }
 gloo-timers = { workspace = true, optional = true }

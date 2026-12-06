@@ -1,19 +1,26 @@
-//! Aura: a wallpaper inside the agents' conversation (threads and the new-thread screen): one of your images, or a slow animated colour field.
+//! Aura: your images and videos as the wallpaper of the agents' threads and the new-thread screen,
+//! with Capy's dithering, ported from BB Aura (its renderer is plugins/aura/web).
 use agentum_plugin::{Group, Manifest, SettingDef, SettingKind};
 
 pub static MANIFEST: Manifest = Manifest {
     id: "aura",
     name: "Aura",
-    description: "A wallpaper inside your agents' threads and the new-thread screen: one of your images (PNG, JPG, GIF or WebP), or a slow animated colour field.",
+    description: "Your images and videos as the wallpaper of your agents' threads and the new-thread screen, with Capy's animated dithering (from the BB plugin).",
     icon: "sparkle",
     group: Group::Looks,
     default_on: false,
+    // BB Aura's settings (lib/model.ts), with its defaults. Read by plugins/aura/web (the renderer)
+    // through the web part.
     settings: &[
-        SettingDef { key: "intensity", label: "Strength", help: "How strong the image or the colours are: 5 (a hint) to 100 (full).", kind: SettingKind::Number { min: 5.0, max: 100.0 }, default: "60" },
-        SettingDef { key: "fit", label: "Image fit", help: "Fill the window (cropping the edges), fit it whole, or tile it.", kind: SettingKind::Choice { options: &["fill", "fit", "tile"] }, default: "\"fill\"" },
-        SettingDef { key: "palette", label: "Colours", help: "Without an image: \"theme\" follows your look's accent; \"custom\" uses the three colours below.", kind: SettingKind::Choice { options: &["aurora", "sunset", "ocean", "forest", "theme", "custom"] }, default: "\"aurora\"" },
-        SettingDef { key: "motion", label: "Drift", help: "Slowly move the colours (never when your system asks for reduced motion).", kind: SettingKind::Bool, default: "true" },
-        SettingDef { key: "colors", label: "Custom colours", help: "Three CSS colours, comma-separated.", kind: SettingKind::Text, default: "\"#7c5cff, #00c2ff, #ff5ca8\"" },
+        SettingDef { key: "image_opacity", label: "Image visibility", help: "0 to 100%.", kind: SettingKind::Number { min: 0.0, max: 100.0 }, default: "70" },
+        SettingDef { key: "half", label: "Half wallpaper on New thread", help: "On: the wallpaper fills the top half of New thread and fades out at the middle. Threads always show it in full, in their margins.", kind: SettingKind::Bool, default: "true" },
+        SettingDef { key: "new_thread_only", label: "New thread screen only", help: "Hide Aura inside threads.", kind: SettingKind::Bool, default: "false" },
+        SettingDef { key: "image_fit", label: "Fit", help: "Cover the area, or show the whole image.", kind: SettingKind::Choice { options: &["cover", "contain"] }, default: "\"cover\"" },
+        SettingDef { key: "effect", label: "Texture", help: "Capy dithering over the image, or none (the image or video as it is).", kind: SettingKind::Choice { options: &["capy dithering", "no texture"] }, default: "\"capy dithering\"" },
+        SettingDef { key: "dither", label: "Dither", help: "Grain, or a 2×2, 4×4 or 8×8 ordered grid.", kind: SettingKind::Choice { options: &["8x8", "4x4", "2x2", "grain"] }, default: "\"8x8\"" },
+        SettingDef { key: "photo_motion", label: "Texture motion", help: "How the dither texture moves (the image itself stays still).", kind: SettingKind::Choice { options: &["wave", "ripple", "diagonal drift", "shimmer", "still"] }, default: "\"wave\"" },
+        SettingDef { key: "fps", label: "Animation speed", help: "Frames per second: higher uses more GPU.", kind: SettingKind::Choice { options: &["15", "30", "60"] }, default: "\"15\"" },
+        SettingDef { key: "quality", label: "Render quality", help: "Higher uses more GPU.", kind: SettingKind::Choice { options: &["performance", "balanced", "sharp"] }, default: "\"balanced\"" },
     ],
 };
 
