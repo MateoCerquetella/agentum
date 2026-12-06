@@ -123,15 +123,23 @@ fn Shell() -> impl IntoView {
         nav::refresh();
     };
     // Replace: where the page already is (the first slot showing it), else slot 0. A slot past
-    // the panes open adds one.
+    // the panes open adds one. A phone has one page: anything "beside" replaces it, and the extra
+    // panes of a URL it was opened with go away.
     let open = move |p: &str, at: Where, params: BTreeMap<String, String>| {
         mobile_open.set(false);
+        let one = agentum_ui::narrow();
         let mut pages = pages_now();
         let mut ps = params_now(pages.len());
         let p = p.to_string();
-        let slot = match at.slot() {
-            Some(i) => i as usize,
-            None => pages.iter().position(|x| *x == p).unwrap_or(0),
+        let slot = if one {
+            pages.truncate(1);
+            ps.truncate(1);
+            0
+        } else {
+            match at.slot() {
+                Some(i) => i as usize,
+                None => pages.iter().position(|x| *x == p).unwrap_or(0),
+            }
         };
         if slot < pages.len() {
             pages[slot] = p;
@@ -166,10 +174,15 @@ fn Shell() -> impl IntoView {
         maxed.set(None);
         nav::refresh();
     });
-    // Turned sideways or widened: the drawer is desktop furniture again.
+    // Turned sideways or widened: the drawer is desktop furniture again; on a phone the panes'
+    // maximize has nothing to show.
     agentum_ui::on_window(leptos::ev::resize, move |_| {
         let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
-        if !narrow { mobile_open.set(false); }
+        if narrow {
+            maxed.set(None);
+        } else {
+            mobile_open.set(false);
+        }
     });
     // Swipes on a phone, by touch events: iOS cancels pointer events as soon as it scrolls or a
     // native control (the haptic switch over every button) takes the drag, so the swipe never
@@ -548,19 +561,19 @@ fn Shell() -> impl IntoView {
                     <Show when=move || !ctx.menu.with(|m| m.is_empty())>
                         <agentum_ui::picker::Menu items=Signal::derive(move || {
                             let mut m = ctx.menu.get();
-                            if count() > 1 {
+                            if count() > 1 && !agentum_ui::narrow() {
                                 m.push(PaneAction::new(if maxed.get_untracked().is_some() { "minimize" } else { "maximize" }, if maxed.get_untracked().is_some() { "Restore" } else { "Maximize" }, move || maxed.update(|x| *x = if x.is_some() { None } else { Some(slot) })));
                             }
                             m
                         }) title="More"/>
                     </Show>
                     <Show when=move || ctx.menu.with(|m| m.is_empty()) && several()>
-                        <button class="icon-btn" title=move || if maxed.get().is_some() { "Restore" } else { "Maximize" }
+                        <button class="icon-btn pane-max" title=move || if maxed.get().is_some() { "Restore" } else { "Maximize" }
                             on:click=move |_| maxed.update(|m| *m = if m.is_some() { None } else { Some(slot) })>
                             <Icon name=Signal::derive(move || if maxed.get().is_some() { "minimize".to_string() } else { "maximize".to_string() })/></button>
                     </Show>
                     <Show when=move || several() || id.get() != "dashboard">
-                        <button class=move || if several() { "icon-btn" } else { "icon-btn pane-close" } title="Close" on:click=move |_| close(slot)><Icon name="x"/></button>
+                        <button class="icon-btn pane-close" title="Close" on:click=move |_| close(slot)><Icon name="x"/></button>
                     </Show>
                 </header>
                 <div class="pane-body">{body}</div>
@@ -626,7 +639,7 @@ fn Shell() -> impl IntoView {
                 <div class="side-find">
                     <button class="nav nav-search" title="Go to… (⌘K)" on:click=move |_| palette.set(true)>
                         <Icon name="search"/>
-                        <Show when=move || !collapsed.get()><span>"Go to…"</span><span class="kbd" style="margin-left:auto">"⌘K"</span></Show>
+                        <Show when=move || !collapsed.get()><span>"Go to…"</span><span class="kbd kbd-only" style="margin-left:auto">"⌘K"</span></Show>
                     </button>
                     <button class="side-new" title=move || if side.get() == Side::Work { "New thread · drag to a side of the window" } else { "New private chat" }
                         on:pointerdown=move |e| if side.get_untracked() == Side::Work { agentum_ui::dnd::press(&e, "New thread", "code", &[("thread", "")]) }

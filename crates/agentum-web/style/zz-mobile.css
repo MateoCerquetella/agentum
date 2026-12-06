@@ -27,6 +27,11 @@ html, body { overscroll-behavior: none; }
   /* A phone is all page: white in light and dark in dark, not the frame's off-white/grey. */
   html[data-theme="studio"] body,
   html[data-theme="studio"] .sidebar { background: var(--background); }
+  /* The drawer covers the page, so nothing may show through it. Glass (and any look or plugin
+     that makes the desktop sidebar translucent) would let the thread underneath read through. */
+  html[data-theme] .shell > .sidebar { background: var(--sidebar); }
+  html[data-theme="studio"] .shell > .sidebar { background: var(--background); }
+  html[data-theme="glass"] .shell > .sidebar { background: var(--glass-base, var(--sidebar)); backdrop-filter: none; -webkit-backdrop-filter: none; }
   /* What sits at the bottom of a page clears the home bar. */
   .code-composer, .compose-home { padding-bottom: calc(10px + var(--sab)); }
   .pane-body { scroll-padding-bottom: var(--sab); }
@@ -82,8 +87,12 @@ html, body { overscroll-behavior: none; }
   /* Keyboard-only controls (shortcut sheets) have nothing to do on a phone. */
   .kbd-only { display: none !important; }
 
-  /* One page at a time on a phone: no new pane, no closing the only one. */
-  .pane-head .pane-launch, .pane-head .pane-close { display: none; }
+  /* One page at a time on a phone: no new pane, no maximize, no closing the only one. */
+  .pane-head .pane-launch, .pane-head .pane-max, .pane-head .pane-close { display: none; }
+  /* The thread's side panel (files, git, terminal…) is the screen over the thread, not a 179px
+     column that squeezes the conversation into the other half. */
+  .code-thread { position: relative; }
+  .code-rail { position: absolute; inset: 0; z-index: 20; width: 100%; border-left: 0; }
 }
 
 /* The drawer is the screen on a phone: the scrim takes its colour too, so no grey band peeks
