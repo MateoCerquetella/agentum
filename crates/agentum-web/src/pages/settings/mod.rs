@@ -149,6 +149,14 @@ fn Body() -> impl IntoView {
             saving.set(false);
         });
     };
+    // Another tab opens at its top (the body scrolls on its own).
+    let body = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        tab.track();
+        if let Some(b) = body.get_untracked() {
+            b.set_scroll_top(0);
+        }
+    });
     let info = move || match plugin() {
         Some(m) => (m.id, m.name, m.description),
         None => TABS.iter().find(|t| tab.with(|x| t.0 == x)).copied().unwrap_or(TABS[0]),
@@ -174,7 +182,7 @@ fn Body() -> impl IntoView {
                     }
                 }).collect_view()}
             </nav>
-            <div class="set-body">
+            <div class="set-body" node_ref=body>
                 <h2>{move || info().1}</h2>
                 <div class="muted small" style="margin-bottom:14px">{move || info().2}</div>
                 {move || {
