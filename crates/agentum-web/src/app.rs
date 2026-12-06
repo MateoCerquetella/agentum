@@ -82,6 +82,14 @@ fn Shell() -> impl IntoView {
     let last_touch = StoredValue::new_local(None::<(i32, i32)>);
     let palette = crate::palette::shown();
     let side = RwSignal::new(side_of(&left.get_untracked()).unwrap_or_else(|| Side::from_key(&store::get("agentum.side").unwrap_or_default())));
+    // `html[data-side]`: "agents" or "personal", by the page open on the left (by the switch for a
+    // page of neither side, like Settings). Aura draws only on the Agents side.
+    Effect::new(move |_| {
+        let s = side_of(&left.get()).unwrap_or_else(|| side.get());
+        if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
+            let _ = el.set_attribute("data-side", if s == Side::Work { "agents" } else { "personal" });
+        }
+    });
     let brand = RwSignal::new("Agentum".to_string());
     let ui_prefs = RwSignal::new(Value::Null);
     let counts = RwSignal::new(BTreeMap::<String, u64>::new());
