@@ -181,13 +181,37 @@ fn story(it: Value) -> AnyView {
     }
     let domain = s(&it, "domain");
     if !domain.is_empty() {
-        meta.push(view! { <a class="dw-domain" href=s(&it, "url") target="_blank" rel="noopener noreferrer">{domain}</a> }.into_any());
+        meta.push(view! { <a class="dw-domain" href=s(&it, "url") target="_blank" rel="noopener noreferrer">{domain.clone()}</a> }.into_any());
+    }
+    // Link sites (Hacker News, Lobsters, Reddit) get the story's site icon; feeds are one site.
+    let host = if domain.is_empty() { host_of(&s(&it, "url")) } else { domain };
+    if it["score"].is_number() && !host.is_empty() {
+        let letter = host.chars().next().unwrap_or('·').to_ascii_uppercase().to_string();
+        let gone = RwSignal::new(false);
+        return view! {
+            <div class="dw-story">
+                <span class="dw-fav" aria-hidden="true">{letter}
+                    <img src=format!("/api/icons/site/{host}") alt="" loading="lazy" class:gone=move || gone.get() on:error=move |_| gone.set(true)/>
+                </span>
+                <div class="dw-story-tx">
+                    <a class="dw-title" href=s(&it, "url") target="_blank" rel="noopener noreferrer">{s(&it, "title")}</a>
+                    {dots(meta)}
+                </div>
+            </div>
+        }
+        .into_any();
     }
     view! {
         <a class="dw-title" href=s(&it, "url") target="_blank" rel="noopener noreferrer">{s(&it, "title")}</a>
         {dots(meta)}
     }
     .into_any()
+}
+/// "news.ycombinator.com" from "https://www.news.ycombinator.com/item?id=1".
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or("");
+    let host = rest.split(['/', '?', '#', ':']).next().unwrap_or("");
+    host.trim_start_matches("www.").to_ascii_lowercase()
 }
 fn release(it: Value) -> AnyView {
     let mut meta: Vec<AnyView> = vec![];

@@ -504,6 +504,59 @@ async fn fetch_icon(app: &App, name: &str) -> Option<Vec<u8>> {
     safe.then(|| b.to_vec())
 }
 
+/// GET /api/icons/site/{domain}: a site's favicon (for the stories in Hacker News and Lobsters),
+/// fetched once through DuckDuckGo's icon service and kept in `<data>/icons/site/`. Only bitmap
+/// images (PNG, ICO, GIF, JPEG, WebP) are served; a site without one gets 404 and the page shows a letter.
+pub async fn site_icon(State(app): State<App>, Path(domain): Path<String>) -> axum::response::Response {
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+    let domain = domain.to_ascii_lowercase();
+    if domain.is_empty() || domain.len() > 100 || domain.starts_with('.') || domain.contains("..") || !domain.contains('.')
+        || !domain.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let dir = std::path::Path::new(&app.cfg.data_dir).join("icons").join("site");
+    let file = dir.join(&domain);
+    let img = match tokio::fs::read(&file).await {
+        Ok(b) => b,
+        Err(_) => {
+            let key = format!("site:{domain}");
+            let missed = ICON_MISSES.lock().unwrap().as_ref().and_then(|m| m.get(&key).copied()).is_some_and(|t| t.elapsed() < Duration::from_secs(6 * 3600));
+            let got = if missed { None } else { fetch_site_icon(&app, &domain).await };
+            match got {
+                Some(b) => {
+                    let tmp = dir.join(format!(".{domain}.tmp"));
+                    if tokio::fs::create_dir_all(&dir).await.is_ok() && tokio::fs::write(&tmp, &b).await.is_ok() {
+                        let _ = tokio::fs::rename(&tmp, &file).await;
+                    }
+                    b
+                }
+                None => {
+                    ICON_MISSES.lock().unwrap().get_or_insert_with(Default::default).insert(key, std::time::Instant::now());
+                    return (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "private, max-age=21600")]).into_response();
+                }
+            }
+        }
+    };
+    let Some(ty) = bitmap_type(&img) else { return StatusCode::NOT_FOUND.into_response() };
+    ([(header::CONTENT_TYPE, ty), (header::CACHE_CONTROL, "private, max-age=604800"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], img).into_response()
+}
+async fn fetch_site_icon(app: &App, domain: &str) -> Option<Vec<u8>> {
+    let r = app.http.get(format!("https://icons.duckduckgo.com/ip3/{domain}.ico")).header("User-Agent", UA).timeout(Duration::from_secs(10)).send().await.ok()?;
+    if !r.status().is_success() { return None; }
+    let b = r.bytes().await.ok()?;
+    (b.len() < 256 * 1024 && bitmap_type(&b).is_some()).then(|| b.to_vec())
+}
+/// The image type of a bitmap by its first bytes, or None for anything else.
+fn bitmap_type(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(b"\x89PNG") { Some("image/png") }
+    else if b.starts_with(&[0, 0, 1, 0]) { Some("image/x-icon") }
+    else if b.starts_with(b"GIF8") { Some("image/gif") }
+    else if b.starts_with(&[0xff, 0xd8, 0xff]) { Some("image/jpeg") }
+    else if b.len() > 12 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" { Some("image/webp") }
+    else { None }
+}
+
 async fn videos(app: &App, o: &Value) -> anyhow::Result<Value> {
     let chans: Vec<String> = arr(o, "channels").iter().filter_map(|x| x.as_str().map(String::from)).collect();
     let all = join_all(chans.iter().map(|c| async move { fetch_feed(app, &format!("https://www.youtube.com/feeds/videos.xml?channel_id={c}"), "").await.unwrap_or_default() })).await;
@@ -522,6 +575,14 @@ pub fn strip_tags(h: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn site_icons_are_only_bitmaps() {
+        assert_eq!(bitmap_type(b"\x89PNG\r\n"), Some("image/png"));
+        assert_eq!(bitmap_type(&[0, 0, 1, 0, 1]), Some("image/x-icon"));
+        assert_eq!(bitmap_type(b"<svg onload=alert(1)>"), None);
+        assert_eq!(bitmap_type(b"<html>"), None);
+    }
 
     #[test]
     fn default_layout_uses_known_widgets_and_types() {

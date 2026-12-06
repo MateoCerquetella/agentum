@@ -420,3 +420,10 @@ html[data-theme] .dw.frameless > .dw-body { box-shadow: none; }
 .dw-dolar .dw-mk-num small.pos { color: var(--positive); }
 .dw-dolar .dw-mk-num small.neg { color: var(--negative); }
 .dw-dolar li.dw-dolar-when { display: block; font-size: 11px; color: var(--subdue); text-align: right; border-top: 0; padding-top: 0; }
+
+/* A story with its site's icon (Hacker News, Lobsters): the letter shows until the icon loads, or if there's none */
+.dw-story { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; align-items: start; }
+.dw-fav { position: relative; width: 22px; height: 22px; margin-top: 2px; border-radius: 5px; background: var(--hl); color: var(--subdue); font-size: 11px; display: grid; place-items: center; overflow: hidden; }
+.dw-fav img { position: absolute; inset: 3px; width: 16px; height: 16px; object-fit: contain; background: var(--hl); }
+.dw-fav img.gone { display: none; }
+.dw-story-tx { min-width: 0; }
