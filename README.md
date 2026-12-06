@@ -23,7 +23,8 @@ It is all Rust: the server, the agent daemon, and the web app (Leptos compiled t
 - **Meetings from Eardrop** (meeting notes recorded on your computer): each note it sends
   arrives in the Journal and the Secretary; start coding from one with its summary as the brief.
 - **The Secretary**: a private chat on *your own* model (Ollama), with voice, that can look across
-  your mail, calendar and notes. Your private life never reaches a cloud provider.
+  your mail, calendar and notes. Your private life never reaches a cloud provider
+  ([what's kept and what leaves your machines](PRIVACY.md)).
 
 **Agents**
 - Threads for **Claude Code, Codex, OpenCode and Cursor** on any machine running `agentd`. Watch
