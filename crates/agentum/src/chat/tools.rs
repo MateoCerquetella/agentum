@@ -309,9 +309,13 @@ pub async fn run(app: &App, name: &str, a: &Value) -> Result<String, String> {
                 if title.is_empty() { anyhow::bail!("a note needs a title"); }
                 let md = if content.trim().is_empty() { title } else { format!("{title}\n\n{}", content.trim()) };
                 let (d, stamp) = (crate::floatnote::dir(app), crate::today::now(app).format("%Y-%m-%d %H.%M.%S").to_string());
-                let id = tokio::task::spawn_blocking(move || crate::floatnote::create_in(&d, &stamp, &md)).await??;
-                app.emit(json!({"kind": "notes"}));
-                Ok(format!("Saved note id={id}"))
+                let _guard = crate::floatnote_sync::lock().await;
+                let note = tokio::task::spawn_blocking(move || {
+                    let id = crate::floatnote::create_in(&d, &stamp, &md)?;
+                    crate::floatnote::read_in(&d, &id)
+                }).await??;
+                crate::floatnote_sync::record(app, &note.id, Some(&note.md), note.mtime).await?;
+                Ok(format!("Saved note id={}", note.id))
             }
             "memory_add" => {
                 let new = super::memory::add(app, &s(a, "text")).await?;

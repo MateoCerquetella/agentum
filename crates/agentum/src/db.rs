@@ -45,6 +45,11 @@ CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT, content TEXT,
   color TEXT, label TEXT, pinned INTEGER DEFAULT 0, archived INTEGER DEFAULT 0, due_date TEXT, sort_order INTEGER DEFAULT 0,
   created_at TEXT, updated_at TEXT);
 
+-- Floatnote's Markdown files: which note changed, its revision, mtime and content hash, for the
+-- desktop app's delta sync. Bodies stay in <data>/notes/.
+CREATE TABLE IF NOT EXISTS note_sync (id TEXT PRIMARY KEY, rev INTEGER NOT NULL, mtime REAL NOT NULL,
+  hash TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+
 -- Chat
 CREATE TABLE IF NOT EXISTS chat_sessions (id TEXT PRIMARY KEY, name TEXT, archived INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0,
   created_at TEXT, updated_at TEXT);

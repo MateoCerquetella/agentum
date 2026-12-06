@@ -138,6 +138,7 @@ notes on people and days.
 | Table | What | How long |
 |---|---|---|
 | `notes` | Notes and to-dos | Until you delete them |
+| `note_sync` | Floatnote sync revisions: note id, revision, mtime, content hash, deleted | With its note |
 | `meetings` | Meetings from Eardrop: summary, notes, **full transcript** | Until you delete them |
 | `users` | Your user name and password hash (bcrypt) | Until you delete it |
 | `auth_sessions` | Signed-in devices: a hash of the session, device (user agent), IP, last use | Ends 30 days after last use, and then goes; or when you sign that device out |

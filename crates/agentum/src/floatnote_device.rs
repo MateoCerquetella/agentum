@@ -18,9 +18,10 @@ pub fn routes() -> axum::Router<App> {
             "/api/floatnote-device/launch",
             axum::routing::post(acknowledge),
         )
+        .merge(crate::floatnote_sync::routes())
 }
 
-fn authorize(headers: &HeaderMap) -> R<()> {
+pub(crate) fn authorize(headers: &HeaderMap) -> R<()> {
     let candidate = headers
         .get(header::AUTHORIZATION)
         .and_then(|header| header.to_str().ok())
