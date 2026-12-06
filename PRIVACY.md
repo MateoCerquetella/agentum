@@ -196,8 +196,10 @@ Chats you leave out are dropped before anything is stored or sent to the hub.
 
 ### Floatnote (desktop)
 
-Notes are plain Markdown in your notes folder, synced with the hub by Syncthing. The device file
-(`device.json`) holds the notes folder and the device key.
+Notes are plain Markdown in your notes folder. With a hub connection, the app syncs them through the
+hub's notes API: local Markdown stays the working copy and the hub keeps a revision of each note.
+Without one, Syncthing can carry them. `device.json` holds the notes folder and the device key;
+`sync.json` holds the sync cursor and each note's revision and content hash (no note text).
 
 ### Copies you make
 

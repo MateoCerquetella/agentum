@@ -2,8 +2,8 @@
 
 Floatnote opens as a floating desktop window or as a quick panel in Agentum. Both
 use the same TipTap editor and Markdown files. The desktop app edits local files
-while offline. Syncthing carries those edits to Agentum when the machines can
-connect again.
+while offline. With a hub connection, Agentum syncs those edits between your
+machines; without one, Syncthing can carry them.
 
 ## Install the desktop app
 
@@ -80,13 +80,14 @@ under the platform app config directory. On macOS this is
 
 The optional `notes_dir` and `shortcut` keys apply only to that device. Restart
 the app after changing them. On Wayland, change the shortcut in the compositor.
-Set the optional `hub` object to sync pinning, editor zoom, format bar, word count,
-and appearance with Agentum and confirm browser launches.
+Set the optional `hub` object to sync notes, pinning, editor zoom, format bar,
+word count, and appearance with Agentum and confirm browser launches.
 
 Use a random device key of at least 32 characters. Set it as
 `AGENTUM_FLOATNOTE_DEVICE_KEY` in the hub’s protected environment and restart the
 hub. Store the matching key in the local file with owner-only permissions.
-The key grants access to Floatnote preferences and launch acknowledgments.
+The key grants access to Floatnote preferences, launch acknowledgments, and the
+notes sync API.
 Rotate it on the hub to revoke existing standalone connections.
 
 ```json
@@ -102,7 +103,7 @@ Rotate it on the hub to revoke existing standalone connections.
 
 Omit `ca` when the certificate is already trusted by the system. With the
 connection omitted or temporarily unavailable, local notes and cached
-preferences are still available.
+preferences are still available; edits made offline sync when it returns.
 
 ## Verify a candidate
 
@@ -115,5 +116,6 @@ On a Mac, `sh apps/floatnote/packaging/macos/measure.sh` (in Agentum-apps) repor
 for the installed app. Elsewhere, start the app with `FLOATNOTE_TRACE=1` to log each
 shortcut's `shown` and `painted` milliseconds.
 Also verify the default light and dark palettes,
-the signed-in quick-panel launch with and without the desktop app, two-way
-Syncthing visibility, and conflict recovery with an intentionally stale draft.
+the signed-in quick-panel launch with and without the desktop app, two-way hub
+sync (and Syncthing as the hub-less fallback), and conflict recovery with an
+intentionally stale draft.
