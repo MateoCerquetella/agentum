@@ -57,3 +57,31 @@ CREATE TABLE IF NOT EXISTS chat_files (id TEXT PRIMARY KEY, name TEXT, kind TEXT
 "#;
 
 pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> { c.execute_batch(SCHEMA)?; crate::auth::migrate(c)?; c.execute_batch(crate::meetings::SCHEMA)?; crate::whatsapp::migrate(c)?; crate::finance::migrate(c) }
+
+#[cfg(test)]
+mod tests {
+    /// PRIVACY.md lists every table the hub and agentd keep: a new table without a line there fails here.
+    #[test]
+    fn privacy_md_lists_every_table() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let privacy = std::fs::read_to_string(root.join("../../PRIVACY.md")).expect("PRIVACY.md at the repo root");
+        let re = regex::Regex::new(r"CREATE (?:VIRTUAL )?TABLE IF NOT EXISTS ([a-z_0-9]+)").unwrap();
+        let mut missing = std::collections::BTreeSet::new();
+        let mut dirs = vec![root.join("src"), root.join("../agentd/src")];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    for t in re.captures_iter(&std::fs::read_to_string(&p).unwrap()) {
+                        if !privacy.contains(&format!("`{}`", &t[1])) {
+                            missing.insert(t[1].to_string());
+                        }
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "tables not in PRIVACY.md (add a line saying what they keep and for how long): {missing:?}");
+    }
+}
