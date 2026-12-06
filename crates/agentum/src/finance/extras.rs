@@ -302,6 +302,7 @@ async fn import_csv(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Valu
         parsed.push((day, if name.is_empty() { "Transaction".to_string() } else { name }, -money_in, get(cc)));
     }
     let account = s(&b, "account_id");
+    let acct = account.clone();
     let dry = b["dry"].as_bool().unwrap_or(false);
     let v = app
         .db
@@ -342,6 +343,9 @@ async fn import_csv(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Valu
         .map_err(bad)?;
     if !dry {
         app.emit(json!({"kind": "finance"}));
+        if v["added"].as_i64().unwrap_or(0) > 0 {
+            super::autocat::soon(&app, Some(acct));
+        }
     }
     Ok(Json(v))
 }
