@@ -62,6 +62,7 @@ pub fn types() -> Value {
       "videos": {"label":"YouTube","fields":[{"key":"channels","kind":"strings","label":"Channel IDs","hint":"Starts with UC"},{"key":"limit","kind":"number","label":"Videos"}]},
       "bookmarks": {"label":"Bookmarks","fields":[{"key":"groups","kind":"items","label":"Groups","fields":[{"key":"title","label":"Group"},{"key":"links","kind":"items","label":"Links","fields":[{"key":"title","label":"Title"},{"key":"url","label":"URL"},{"key":"icon","label":"Icon","hint":"si:<name> from simple-icons.org"}]}]}]},
       "search": {"label":"Search","fields":[{"key":"search-engine","kind":"choice","label":"Engine","options":[["duckduckgo","DuckDuckGo"],["google","Google"],["bing","Bing"],["kagi","Kagi"],["startpage","Startpage"]]}]},
+      "server": {"label":"Server (SSH)","fields":[{"key":"host","label":"Address","hint":"The server's IP or name"},{"key":"port","kind":"number","label":"SSH port"},{"key":"user","label":"User"},{"key":"limit","kind":"number","label":"Monthly allowance (GB)","hint":"Your plan's transfer; empty to just count"},{"key":"count","kind":"choice","label":"The plan counts","options":[["total","In + out"],["out","Out only"],["in","In only"]]},{"key":"reset-day","kind":"number","label":"Resets on day","hint":"Day of the month the allowance starts again (1–31)"},{"key":"interface","label":"Interface","hint":"Default eth0"},{"key":"tunnel","label":"Tunnel interface","hint":"Default wg0"}]},
       "dolar": {"label":"Dólar (Argentina)","fields":[{"key":"casas","kind":"strings","label":"Dollars","hint":"oficial, blue, bolsa (MEP), contadoconliqui (CCL), tarjeta, cripto, mayorista"}]},
       "day": {"label":"Today","fields":[]},
       "waiting": {"label":"Waiting on you","fields":[]},
@@ -131,7 +132,7 @@ pub async fn widget_data(State(app): State<App>, Path(id): Path<String>) -> R<Js
     let o = w["options"].clone();
     let ty = s(&w, "type");
     let key = format!("w:{id}:{}", o);
-    let ttl = Duration::from_secs(match ty.as_str() { "markets" | "watchlist" => 300, "monitor" => 60, "weather" => 900, "dolar" => 900, "releases" | "repository" => 3600, _ => 600 });
+    let ttl = Duration::from_secs(match ty.as_str() { "markets" | "watchlist" => 300, "monitor" => 60, "weather" => 900, "dolar" => 900, "server" => 300, "releases" | "repository" => 3600, _ => 600 });
     let a = app.clone();
     let v = app.cache.get_or(&key, ttl, || async move {
         match ty.as_str() {
@@ -147,6 +148,7 @@ pub async fn widget_data(State(app): State<App>, Path(id): Path<String>) -> R<Js
             "monitor" => monitor(&a, &o).await,
             "videos" => videos(&a, &o).await,
             "dolar" => dolar(&a, &o).await,
+            "server" => crate::server_stats::data(&a, &o).await,
             _ => Ok(json!({})),
         }
     }).await?;
