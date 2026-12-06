@@ -21,6 +21,7 @@ mod plugins;
 mod push;
 mod retention;
 mod secrets;
+mod server_stats;
 mod settings;
 mod state;
 mod today;
