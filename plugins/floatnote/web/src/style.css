@@ -125,8 +125,11 @@ kbd { font: 10.5px var(--font); letter-spacing: 0.04em; color: var(--dim); backg
 #formatbar .sep { width: 1px; height: 14px; background: var(--hair); margin: 0 4px; }
 
 /* --- status + toast ---------------------------------------------------- */
-#status { position: absolute; right: 16px; bottom: 10px; font-size: 13px; color: var(--signal); pointer-events: none; font-variant-numeric: tabular-nums; }
+#status { position: absolute; right: 16px; bottom: 10px; display: flex; align-items: baseline; gap: 0.9em; font-size: 13px; color: var(--signal); pointer-events: none; font-variant-numeric: tabular-nums; }
 #status .k { margin-right: 0.5em; }
+#status .sync { font-size: 0.72em; font-weight: 600; letter-spacing: 0.14em; color: var(--mute); }
+#status .sync.synced { color: var(--signal); }
+#status .sync.offline, #status .sync.conflict { color: var(--alert); }
 #app.formatbar-on #status { display: none; }
 #toast {
   position: absolute; left: 50%; bottom: 52px; transform: translateX(-50%); padding: 7px 16px;

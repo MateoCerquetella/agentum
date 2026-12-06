@@ -6,7 +6,7 @@
 //! text, deleting moves to .deleted/ (empty notes are just removed), writes
 //! are atomic. A write that carries the mtime it started from is refused
 //! (409, with the note as it is now) when the file changed elsewhere since.
-use crate::{state::App, util::*};
+use crate::{floatnote_sync, state::App, util::*};
 use axum::{extract::{Path, Query, State}, http::StatusCode, response::{IntoResponse, Response}, routing::get, Json, Router};
 use serde_json::{json, Value};
 use floatnote_core::{Note, Summary, delete_in, valid_id, write_in};
@@ -39,20 +39,26 @@ async fn read(State(app): State<App>, Path(id): Path<String>) -> R<Json<Note>> {
     Ok(Json(blocking(move || read_in(&d, &id)).await?.map_err(anyhow::Error::from)?))
 }
 async fn create(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Note>> {
+    let _guard = floatnote_sync::lock().await;
     let (d, md) = (dir(&app), s(&b, "md"));
     let stamp = crate::today::now(&app).format("%Y-%m-%d %H.%M.%S").to_string();
     let note = blocking(move || {
         let id = create_in(&d, &stamp, &md)?;
         read_in(&d, &id)
     }).await?.map_err(anyhow::Error::from)?;
-    app.emit(json!({"kind": "notes"}));
+    floatnote_sync::record(&app, &note.id, Some(&note.md), note.mtime).await?;
     Ok(Json(note))
 }
 async fn write(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Value>) -> R<Response> {
     if !valid_id(&id) { return Err(bad("bad note id")); }
+    let _guard = floatnote_sync::lock().await;
     let (d, md, base) = (dir(&app), s(&b, "md"), b["mtime"].as_f64());
-    match blocking(move || write_in(&d, &id, &md, base)).await?.map_err(anyhow::Error::from)? {
-        Ok(m) => { app.emit(json!({"kind": "notes"})); Ok(Json(json!({"mtime": m})).into_response()) }
+    let (md_record, id_write) = (md.clone(), id.clone());
+    match blocking(move || write_in(&d, &id_write, &md, base)).await?.map_err(anyhow::Error::from)? {
+        Ok(m) => {
+            floatnote_sync::record(&app, &id, Some(&md_record), m).await?;
+            Ok(Json(json!({"mtime": m})).into_response())
+        }
         Err(now) => Ok((StatusCode::CONFLICT, Json(json!({"error": "This note changed on another device.", "note": now}))).into_response()),
     }
 }
@@ -61,10 +67,11 @@ struct DeleteQuery { mtime: Option<f64> }
 
 async fn remove(State(app): State<App>, Path(id): Path<String>, Query(query): Query<DeleteQuery>) -> R<Json<Value>> {
     if !valid_id(&id) { return Err(bad("bad note id")); }
-    let d = dir(&app);
-    let removed = blocking(move || delete_in(&d, &id, query.mtime)).await?.map_err(anyhow::Error::from)?;
+    let _guard = floatnote_sync::lock().await;
+    let (d, id_del) = (dir(&app), id.clone());
+    let removed = blocking(move || delete_in(&d, &id_del, query.mtime)).await?.map_err(anyhow::Error::from)?;
     if removed.is_err() { return Err(AppError(StatusCode::CONFLICT, "This note changed on another device.".into())); }
-    app.emit(json!({"kind": "notes"}));
+    floatnote_sync::record(&app, &id, None, 0.0).await?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -74,14 +81,18 @@ async fn trash(State(app): State<App>) -> R<Json<Vec<Summary>>> {
 }
 
 async fn restore(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>> {
+    let _guard = floatnote_sync::lock().await;
     let d = dir(&app);
-    let id = blocking(move || floatnote_core::restore_in(&d, &id)).await?
+    let (d2, id_restore) = (d.clone(), id.clone());
+    let id = blocking(move || floatnote_core::restore_in(&d, &id_restore)).await?
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::InvalidInput => bad(e.to_string()),
             std::io::ErrorKind::NotFound => not_found(),
             _ => AppError::from(anyhow::Error::from(e)),
         })?;
-    app.emit(json!({"kind": "notes"}));
+    let id_read = id.clone();
+    let note = blocking(move || read_in(&d2, &id_read)).await?.map_err(anyhow::Error::from)?;
+    floatnote_sync::record(&app, &note.id, Some(&note.md), note.mtime).await?;
     Ok(Json(json!({"id": id})))
 }
 
@@ -171,6 +182,7 @@ mod tests {
             cache: Default::default(), events: tokio::sync::broadcast::channel(8).0,
             gate: Default::default(), settings: Default::default(), code: Default::default(),
         };
+        app.db.call(|c| crate::db::migrate(c)).await.unwrap();
         assert_eq!(dir(&app), temp.path().join("notes"), "refusing to run against a configured notes directory");
         let router = routes().with_state(app);
         let (status, created) = request(&router, Method::POST, "/api/floatnotes", json!({"md": "# One"})).await;

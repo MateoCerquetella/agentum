@@ -20,6 +20,7 @@ await event.listen("floatnote-window", ({ payload }) => {
   if (trace && payload === "shown") requestAnimationFrame(() => requestAnimationFrame(() => core.invoke("painted")));
 });
 await event.listen("floatnote-preferences", ({ payload }) => editor.hostEvent("preferences", payload));
+await event.listen("floatnote-sync", ({ payload }) => editor.hostEvent("sync", payload));
 document.body.append(editor);
 await editor.whenReady();
 trace = await core.invoke("window_ready");
