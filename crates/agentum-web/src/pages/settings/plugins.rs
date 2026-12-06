@@ -1,9 +1,9 @@
 //! The Plugins page (`/plugins`): Agentum's own apps and the plugins, installed or not
 //! (`PUT /api/plugins/<id> {enabled}`), with each one's settings from its manifest
-//! (`{settings: {key: value}}`) and the settings view a plugin draws itself.
+//! (`{settings: {key: value}}`) and the settings view a plugin draws itself. The same panel
+//! ([`PluginPanel`]) is each plugin's page under Settings → Plugins.
 use agentum_plugin::{Group, Manifest, SettingDef, SettingKind};
 use agentum_ui::prelude::*;
-use std::collections::BTreeMap;
 
 const GROUPS: [(Group, &str); 5] = [
     (Group::Apps, "Apps"),
@@ -13,14 +13,15 @@ const GROUPS: [(Group, &str); 5] = [
     (Group::Looks, "Looks"),
 ];
 
-fn group_label(g: Group) -> &'static str {
+pub fn group_label(g: Group) -> &'static str {
     GROUPS.iter().find(|x| x.0 == g).map(|x| x.1).unwrap_or("")
 }
 
 /// Turn one on or off. Off hides it and stops its work; nothing is deleted (its data and settings
 /// stay), so turning it off offers Undo.
-fn switch(data: RwSignal<Option<BTreeMap<String, Value>>>, m: &'static Manifest, on: bool) {
+fn switch(m: &'static Manifest, on: bool) {
     let id = m.id;
+    let data = crate::plugins::data();
     data.update(|d| {
         if let Some(p) = d.as_mut().and_then(|d| d.get_mut(id)) {
             p["enabled"] = json!(on);
@@ -35,7 +36,7 @@ fn switch(data: RwSignal<Option<BTreeMap<String, Value>>>, m: &'static Manifest,
     spawn_local(async move {
         match api_put::<Value>(&format!("/plugins/{id}"), &json!({"enabled": on})).await {
             Ok(_) if on => toast(format!("{} is on.", m.name)),
-            Ok(_) => agentum_ui::ui::toast_action(format!("{} is off · Undo", m.name), move || switch(data, m, true)),
+            Ok(_) => agentum_ui::ui::toast_action(format!("{} is off · Undo", m.name), move || switch(m, true)),
             Err(e) => toast_bad(e.message),
         }
     });
@@ -46,30 +47,13 @@ fn switch(data: RwSignal<Option<BTreeMap<String, Value>>>, m: &'static Manifest,
 #[component]
 pub fn Plugins() -> impl IntoView {
     // id → {enabled, settings} as the hub has them.
-    let data = RwSignal::new(None::<BTreeMap<String, Value>>);
-    spawn_local(async move {
-        match api_get::<Vec<Value>>("/plugins").await {
-            Ok(v) => data.set(Some(v.into_iter().filter_map(|p| Some((p["id"].as_str()?.to_string(), p))).collect())),
-            Err(e) => toast_bad(e.message),
-        }
-    });
+    let data = crate::plugins::data();
     let all: Vec<&'static Manifest> = crate::plugins::manifests();
     let installed_tab = RwSignal::new(false);
     let q = RwSignal::new(String::new());
     let cat = RwSignal::new(None::<Group>);
     let open = RwSignal::new(None::<&'static Manifest>);
-    let enabled = move |m: &'static Manifest| data.with(|d| d.as_ref().and_then(|d| d.get(m.id)).map(|p| p["enabled"] == true).unwrap_or(m.default_on));
-    // A switch: a click (or Space) inside it must not also open the card's details.
-    let toggle = move |m: &'static Manifest| {
-        view! {
-            <label class="ag-switch pl-switch" title=move || format!("{}: {}", m.name, if enabled(m) { "on" } else { "off" })
-                on:click=move |e| e.stop_propagation() on:keydown=move |e| e.stop_propagation()>
-                <input type="checkbox" role="switch" aria-label=format!("{} on", m.name) prop:checked=move || enabled(m)
-                    on:change=move |e| switch(data, m, event_target_checked(&e))/>
-                <span/>
-            </label>
-        }
-    };
+    let toggle = |m: &'static Manifest| view! { <PluginSwitch m=m/> };
     let shown = move |m: &'static Manifest| {
         let needle = q.get().trim().to_lowercase();
         (!installed_tab.get() || enabled(m))
@@ -152,9 +136,6 @@ pub fn Plugins() -> impl IntoView {
                 }
             }}
             {move || open.get().map(|m| {
-                let on = move || enabled(m);
-                let own = crate::plugins::settings_view(m.id);
-                let has_body = !m.settings.is_empty() || own.is_some();
                 view! {
                     <div class="pl-scrim" on:click=move |_| open.set(None)/>
                     <aside class="pl-detail" role="dialog" aria-label=m.name>
@@ -167,28 +148,7 @@ pub fn Plugins() -> impl IntoView {
                             <button type="button" class="icon-btn" aria-label="Close" on:click=move |_| open.set(None)><Icon name="x" size=16/></button>
                         </div>
                         <p class="pl-detail-desc">{m.description}</p>
-                        <div class="pl-detail-switch">
-                            <div class="grow col" style="gap:2px">
-                                <span class="hi">{move || if on() { "On" } else { "Off" }}</span>
-                                <span class="small subdue">{move || match (on(), m.group == Group::Apps) {
-                                    (true, true) => "In the sidebar, and syncing.",
-                                    (true, false) => "Working in your threads.",
-                                    (false, true) => "Hidden from the sidebar and not syncing. Its data stays.",
-                                    (false, false) => "Not running. Its settings stay.",
-                                }}</span>
-                            </div>
-                            {toggle(m)}
-                        </div>
-                        // Hidden, not dropped, while it's off: the plugin's own view is built once.
-                        {has_body.then(|| view! {
-                            <div class="pl-settings" style=move || if on() { "" } else { "display:none" }>
-                                {m.settings.iter().map(|s| view! { <SettingRow plugin=m.id def=s data=data/> }).collect_view()}
-                                {own.map(|v| view! { <div class="ag-plugin-own">{v}</div> })}
-                            </div>
-                        })}
-                        <Show when=move || !on() && !m.settings.is_empty()>
-                            <p class="small subdue">"Turn it on to set it up."</p>
-                        </Show>
+                        <PluginPanel m=m/>
                     </aside>
                 }
             })}
@@ -196,8 +156,60 @@ pub fn Plugins() -> impl IntoView {
     }
 }
 
+/// Is it on, as the hub says (its default until the hub answers)?
+fn enabled(m: &'static Manifest) -> bool {
+    crate::plugins::data().with(|d| d.as_ref().and_then(|d| d.get(m.id)).map(|p| p["enabled"] == true).unwrap_or(m.default_on))
+}
+
+/// Its on/off switch. A click (or Space) inside it must not also open a card's details.
 #[component]
-fn SettingRow(plugin: &'static str, def: &'static SettingDef, data: RwSignal<Option<BTreeMap<String, Value>>>) -> impl IntoView {
+pub fn PluginSwitch(m: &'static Manifest) -> impl IntoView {
+    view! {
+        <label class="ag-switch pl-switch" title=move || format!("{}: {}", m.name, if enabled(m) { "on" } else { "off" })
+            on:click=move |e| e.stop_propagation() on:keydown=move |e| e.stop_propagation()>
+            <input type="checkbox" role="switch" aria-label=format!("{} on", m.name) prop:checked=move || enabled(m)
+                on:change=move |e| switch(m, event_target_checked(&e))/>
+            <span/>
+        </label>
+    }
+}
+
+/// One plugin's settings: on or off, its manifest's settings and the view it draws itself.
+#[component]
+pub fn PluginPanel(m: &'static Manifest) -> impl IntoView {
+    let on = move || enabled(m);
+    let own = crate::plugins::settings_view(m.id);
+    let has_body = !m.settings.is_empty() || own.is_some();
+    view! {
+        <div class="pl-detail-switch">
+            <div class="grow col" style="gap:2px">
+                <span class="hi">{move || if on() { "On" } else { "Off" }}</span>
+                <span class="small subdue">{move || match (on(), m.group == Group::Apps) {
+                    (true, true) => "In the sidebar, and syncing.",
+                    (true, false) => "Working in your threads.",
+                    (false, true) => "Hidden from the sidebar and not syncing. Its data stays.",
+                    (false, false) => "Not running. Its settings stay.",
+                }}</span>
+            </div>
+            <PluginSwitch m=m/>
+        </div>
+        // Hidden, not dropped, while it's off: the plugin's own view is built once.
+        {has_body.then(|| view! {
+            <div class="pl-settings" style=move || if on() { "" } else { "display:none" }>
+                {m.settings.iter().map(|s| view! { <SettingRow plugin=m.id def=s/> }).collect_view()}
+                {own.map(|v| view! { <div class="ag-plugin-own">{v}</div> })}
+            </div>
+        })}
+        <Show when=move || !on() && has_body>
+            <p class="small subdue">"Turn it on to set it up."</p>
+        </Show>
+        {(!has_body).then(|| view! { <p class="small subdue">"Nothing else to set: it works as it is."</p> })}
+    }
+}
+
+#[component]
+fn SettingRow(plugin: &'static str, def: &'static SettingDef) -> impl IntoView {
+    let data = crate::plugins::data();
     let key = def.key;
     let value = move || {
         data.with(|d| d.as_ref().and_then(|d| d.get(plugin)).map(|p| p["settings"][key].clone()))
@@ -218,7 +230,10 @@ fn SettingRow(plugin: &'static str, def: &'static SettingDef, data: RwSignal<Opt
     };
     let ctl = match def.kind {
         SettingKind::Bool => view! {
-            <input type="checkbox" prop:checked=move || value() == true on:change=move |e| save(json!(event_target_checked(&e)))/>
+            <label class="ag-switch">
+                <input type="checkbox" role="switch" aria-label=def.label prop:checked=move || value() == true on:change=move |e| save(json!(event_target_checked(&e)))/>
+                <span/>
+            </label>
         }.into_any(),
         SettingKind::Number { min, max } => view! {
             <input type="number" step="any" min=min max=max style="width:120px" prop:value=move || value().as_f64().map(|n| n.to_string()).unwrap_or_default()
