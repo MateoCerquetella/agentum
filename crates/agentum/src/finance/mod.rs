@@ -675,9 +675,10 @@ fn one_entry(c: &rusqlite::Connection, id: &str) -> rusqlite::Result<Value> {
 
 /// A transaction ({account_id, date, name, amount, category_id?, notes?}: amount positive is money
 /// out, negative money in) or, with "valuation": true, the account's balance on that day. A
-/// transaction without a category gets one from the rules.
+/// transaction without a category gets one from the rules; one without a name takes its
+/// category's, or "Expense" / "Income".
 async fn create_entry(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
-    let (name, day, amount) = (clean_name(&b)?, req_date(&b)?, req_amount(&b)?);
+    let (name, day, amount) = (clean_name(&b).ok(), req_date(&b)?, req_amount(&b)?);
     let valuation = b["valuation"].as_bool().unwrap_or(false);
     let account = s(&b, "account_id");
     // A payment to a card from an account that isn't in Finance: a card payment, not income.
@@ -691,8 +692,16 @@ async fn create_entry(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Va
             }
             let mut category = opt(&b, "category_id");
             if category.is_none() && !valuation {
-                category = rule_category(&active_rules(c)?, &name, amount, &account);
+                category = rule_category(&active_rules(c)?, name.as_deref().unwrap_or(""), amount, &account);
             }
+            let name = match name {
+                Some(n) => n,
+                None if valuation => "Balance update".into(),
+                None => {
+                    let cat: Option<String> = category.as_deref().and_then(|id| c.query_row("SELECT name FROM fin_categories WHERE id=?1", [id], |r| r.get(0)).ok());
+                    cat.unwrap_or_else(|| if amount < 0 { "Income" } else { "Expense" }.into())
+                }
+            };
             let id = new_id();
             c.execute(
                 "INSERT INTO fin_entries (id, account_id, date, amount, currency, name, notes, kind, category_id, excluded, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,0,?10)",
@@ -710,7 +719,7 @@ async fn create_entry(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Va
 /// Change an entry's date, name, amount, category or notes. A transfer's other side follows its
 /// date and amount (with the opposite sign).
 async fn update_entry(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Value>) -> R<Json<Value>> {
-    let name = if b.get("name").is_some() { Some(clean_name(&b)?) } else { None };
+    let name = clean_name(&b).ok();
     let day = if b.get("date").is_some() { Some(req_date(&b)?) } else { None };
     let amount = if b.get("amount").is_some() { Some(req_amount(&b)?) } else { None };
     let v = app
