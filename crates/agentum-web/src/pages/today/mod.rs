@@ -61,7 +61,6 @@ fn Today() -> impl IntoView {
     let busy = RwSignal::new(false);
     let occ = RwSignal::new(Vec::<Value>::new());
     let todos = RwSignal::new(Vec::<Todo>::new());
-    let replies = RwSignal::new(Vec::<Value>::new());
     let filter = RwSignal::new(None::<Filter>);
     let tick = RwSignal::new(0u32);
     let lang = RwSignal::new("en".to_string());
@@ -141,13 +140,6 @@ fn Today() -> impl IntoView {
             }
         });
     };
-    let load_replies = move || {
-        spawn_local(async move {
-            if let Ok(r) = api_get::<Value>("/mail/reply-zero").await {
-                let _ = replies.try_set(r["to_reply"].as_array().cloned().unwrap_or_default());
-            }
-        });
-    };
     Effect::new(move |_| {
         start.track();
         load_events();
@@ -167,7 +159,6 @@ fn Today() -> impl IntoView {
     load_brief(false);
     pull(false);
     load_todos();
-    load_replies();
     spawn_local(async move {
         if let Ok(cs) = api_get::<Value>("/calendar/calendars").await {
             let cs = cs.as_array().cloned().unwrap_or_default();
@@ -188,7 +179,6 @@ fn Today() -> impl IntoView {
         }
         match k {
             "todos" => load_todos(),
-            "mail" => load_replies(),
             "calendar" => load_events(),
             _ => {}
         }
@@ -201,7 +191,6 @@ fn Today() -> impl IntoView {
         seen.set_value(format!("{}{}", today_str(), evening()));
         load_brief(false);
         load_todos();
-        load_replies();
     };
     let stale = move || seen.get_value() != format!("{}{}", today_str(), evening());
     let vis = move || {
@@ -235,7 +224,6 @@ fn Today() -> impl IntoView {
         load_brief(true);
         pull(true);
         load_todos();
-        load_replies();
     };
     let marks = Memo::new(move |_| {
         let mut m: BTreeMap<String, (usize, usize)> = BTreeMap::new();
@@ -322,7 +310,6 @@ fn Today() -> impl IntoView {
             planner::Counts {
                 ev: events.with(|e| e.iter().filter(|e| !e.done && (!t || mins(&e.end) > nm)).count()),
                 todo: todos.with(|ts| ts.iter().filter(|x| !x.done && due_of(&x.due).is_some_and(|d| d.day == sl || (t && d.day < td))).count()),
-                rep: if t { bv["mail"]["people_waiting"].as_u64().or_else(|| bv["mail"]["to_reply"].as_u64()).map(|n| n as usize).unwrap_or_else(|| replies.with(Vec::len)) } else { 0 },
                 pay: if t { bv["matters"].as_array().map_or(0, |m| m.iter().filter(|x| x["k"] == "pay").count()) } else { 0 },
             }
         });
@@ -406,7 +393,7 @@ fn Today() -> impl IntoView {
                 <div class="td-cols">
                     {plan}
                     <div class="td-side">
-                        <planner::Inbox todos=todos replies=replies today=today.into() c=c acts=acts/>
+                        <planner::Inbox todos=todos today=today.into() c=c acts=acts/>
                         {side}
                     </div>
                 </div>
