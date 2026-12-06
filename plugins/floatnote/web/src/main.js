@@ -136,7 +136,8 @@ function mountEditor(host, bridge) {
   }
 
   // --- saving ----------------------------------------------------------------
-  function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(run(flush), 300); }
+  function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(run(flush), 150); }
+  function flushNow() { clearTimeout(saveTimer); saveTimer = null; run(flush)(); }
   async function flush() {
     clearTimeout(saveTimer);
     saveTimer = null;
@@ -664,6 +665,15 @@ function mountEditor(host, bridge) {
     app.style.opacity = "0";
     run(flush)();
   };
+  const flushOnBlur = () => flushNow();
+  const refreshOnShow = () => {
+    if (document.hidden) { flushNow(); return; }
+    run(refreshList)();
+    run(handlers.refresh)();
+  };
+  window.addEventListener("blur", flushOnBlur);
+  document.addEventListener("visibilitychange", refreshOnShow);
+
   let appearance = "system";
   let darkColors = {};
   const systemScheme = matchMedia("(prefers-color-scheme: dark)");
@@ -722,6 +732,8 @@ function mountEditor(host, bridge) {
       rememberDraft();
       disposed = true;
       window.removeEventListener("pagehide", rememberDraft);
+      window.removeEventListener("blur", flushOnBlur);
+      document.removeEventListener("visibilitychange", refreshOnShow);
       systemScheme.removeEventListener("change", applyScheme);
       clearTimeout(saveTimer);
       clearTimeout(toastTimer);
