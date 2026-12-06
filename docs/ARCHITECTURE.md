@@ -179,4 +179,4 @@ the machine's **127.0.0.1 only**; nothing is opened to the network.
   (no live agent in the project, no open viewer) it is `docker stop`ped; the project's next agent
   starts it again. The person's Stop removes the container (the profile volume stays).
 
-See [Floatnote](FLOATNOTE.md) for its plugin and shared notes folder. Companion desktop apps (Floatnote, Eardrop…) live in [agentum-plugins](https://github.com/MateoCerquetella/agentum-plugins) and sync into the hub. The web build uses Bun 1.4.5 or newer to bundle the shared editor and Binaryen 133 to optimize the WASM.
+See [Floatnote](FLOATNOTE.md) for its plugin and shared notes folder. Optional companion desktop apps (Floatnote, Eardrop…) are installed separately from [Agentum-apps](https://github.com/MateoCerquetella/Agentum-apps) and sync into the hub; the core repo no longer ships them. The web build uses Bun 1.4.5 or newer to bundle the shared editor and Binaryen 133 to optimize the WASM.
