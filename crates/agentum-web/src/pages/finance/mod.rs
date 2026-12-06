@@ -138,7 +138,7 @@ fn Finance() -> impl IntoView {
                 <div class="fin-empty">
                     <Icon name="money" size=28 class="muted"/>
                     <div class="hi">"No accounts yet"</div>
-                    <div class="small subdue">"Bring them over from Sure: run scripts/finance-sure-export.sql against Sure's database and POST the result to /api/finance/import/sure. Every account's balance is checked against Sure's, day by day."</div>
+                    <button class="btn primary" on:click=move |_| adding.set(Some(false))><Icon name="plus" size=14/>"Add an account"</button>
                 </div>
             })}
             <Show when=move || data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
@@ -203,20 +203,6 @@ fn Finance() -> impl IntoView {
                 </div>
                 <NetChart data=data range=range/>
                 <Rates/>
-                {move || data.with(|d| d.as_ref().and_then(|d| (!d["import"].is_null()).then(|| d["import"].clone()))).map(|i| {
-                    let ok = i["ok"] == true;
-                    let off: Vec<String> = i["off"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
-                    view! {
-                        <div class={if ok { "fin-check ok" } else { "fin-check off" }}>
-                            <Icon name={if ok { "check-circle" } else { "alert" }} size=14/>
-                            {if ok {
-                                format!("Imported from Sure: every balance matches ({} accounts, {} daily balances checked).", i["accounts"], money(i["days"].as_i64().unwrap_or(0) * 10_000, "").trim_start_matches('$').trim_end_matches(".00"))
-                            } else {
-                                format!("Imported from Sure, but these don't match Sure yet: {}.", off.join(", "))
-                            }}
-                        </div>
-                    }
-                })}
                 // The balance sheet, as Sure's: each side's mix as one bar, then its groups with their share.
                 {move || {
                     let accts: Vec<Value> = data.with(|d| d.as_ref().and_then(|d| d["accounts"].as_array().cloned()).unwrap_or_default()).into_iter().filter(|a| a["archived"] != true).collect();
