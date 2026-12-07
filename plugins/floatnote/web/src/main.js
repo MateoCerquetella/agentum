@@ -301,7 +301,13 @@ function mountEditor(host, bridge) {
       </li>`;
     }).join("");
     const selEl = palList.querySelector("li.sel");
-    if (selEl) selEl.scrollIntoView({ block: "nearest" });
+    if (selEl) {
+      // Scroll only the list, vertically: scrollIntoView also drags ancestors
+      // sideways, which at a large zoom hides the palette's left edge.
+      const item = selEl.getBoundingClientRect(), box = palList.getBoundingClientRect();
+      if (item.top < box.top) palList.scrollTop -= box.top - item.top;
+      else if (item.bottom > box.bottom) palList.scrollTop += item.bottom - box.bottom;
+    }
   }
 
   function openPalette(mode, cfg) {
