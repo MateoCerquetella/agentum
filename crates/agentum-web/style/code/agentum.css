@@ -30,10 +30,20 @@
 .tool.tool-bad .tool-name { color: var(--negative); }
 .tool-out { margin: 0; padding: 8px; max-height: 360px; overflow: auto; background: var(--sidebar); border-top: 1px solid var(--border); white-space: pre-wrap; font-size: 11.5px; }
 .tool-out.live { max-height: 180px; }
-/* An inner agent or background job: visible even when the turn's tools fold. */
-.job { display: flex; align-items: center; gap: 8px; padding: 5px 9px; border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border)); border-radius: var(--radius); background: color-mix(in srgb, var(--primary) 7%, var(--widget)); font-size: 12px; }
-.job-title { font-weight: 600; color: var(--hi); }
-.job-what { font-size: 11px; }
+/* An inner agent or background job: a work line (above) that names who runs it and how it ended. */
+.job-line .work-head { width: calc(100% + 6px); }
+.job-icon { flex: none; }
+.chev-slot { display: inline-flex; flex: none; }
+.chev-slot.none { visibility: hidden; }
+.job-line.open .work-head .chev { transform: rotate(90deg); }
+.job-who { flex: none; color: var(--hi); font-weight: 500; }
+.job-title { flex: 0 1 auto; min-width: 0; color: var(--text); }
+.job-now { flex: 1 1 0; min-width: 40px; opacity: .8; }
+.job-now::before { content: "· "; }
+.job-meta { flex: none; margin-left: auto; padding-left: 8px; font-variant-numeric: tabular-nums; }
+.job-end { flex: none; font-size: 11.5px; }
+.job-end.failed { color: var(--negative); }
+.job-line.failed .job-who { color: var(--negative); }
 .job.done { opacity: .75; }
 .job.failed { border-color: color-mix(in srgb, var(--negative) 50%, var(--border)); }
 .badge { font-size: 10px; padding: 0 6px; border-radius: 999px; background: var(--hl); color: var(--base); }

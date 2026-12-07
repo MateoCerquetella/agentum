@@ -47,7 +47,7 @@ mod tests {
         assert_eq!(r["req"]["do"], "open");
         let e = Event { seq: 3, ts: 9, kind: EventKind::Delta { item: "m1".into(), text: "hi".into() } };
         assert_eq!(round(&e), json!({"seq": 3, "ts": 9, "k": "delta", "item": "m1", "text": "hi"}));
-        let job = Event { seq: 4, ts: 10, kind: EventKind::Job { job: Job { id: "j1".into(), kind: "subagent".into(), title: "Explore".into(), agent: Some("explore".into()), state: "running".into() } } };
+        let job = Event { seq: 4, ts: 10, kind: EventKind::Job { job: Job { id: "j1".into(), kind: "subagent".into(), title: "Explore".into(), agent: Some("explore".into()), state: "running".into(), now: None, call: None } } };
         assert_eq!(round(&job), json!({"seq": 4, "ts": 10, "k": "job", "id": "j1", "kind": "subagent", "title": "Explore", "agent": "explore", "state": "running"}));
         assert_eq!(round(&AgentKind::ClaudeCode), json!("claude-code"));
         let r = round(&ToAgentd::Req { id: 3, req: Req::Surf(SurfReq::Ensure { project: "/r".into(), idle_hours: None }) });

@@ -31,7 +31,7 @@ start() {
 # The hub creates its tables on the first start; the demo rows go in while it's stopped.
 start && kill "$(cat "$DIR/pid")" && sleep 0.5
 TOKEN=$(openssl rand -hex 32)
-{ echo "DELETE FROM kv WHERE k='mail.state';"; cat scripts/demo.sql; echo "INSERT INTO auth_sessions VALUES ('$TOKEN', 'demo', unixepoch() + 30 * 86400);"; } | sqlite3 -bail "$DB"
+{ echo "DELETE FROM kv WHERE k='mail.state';"; cat scripts/demo.sql; echo "INSERT INTO auth_sessions (token, user, expiry) VALUES ('$TOKEN', 'demo', unixepoch() + 30 * 86400);"; } | sqlite3 -bail "$DB"
 start
 # The mail sync first runs 15 s after the start (then yearly, see AGENTUM_MAIL_INTERVAL): let it find
 # no usable account, then give the accounts their (fake) password so Mail shows them.

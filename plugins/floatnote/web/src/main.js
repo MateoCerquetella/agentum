@@ -35,6 +35,7 @@ function mountEditor(host, bridge) {
   let writing = null;
   let notesDir = "";
   let loginEnabled = false;
+  let syncState = native ? "syncing" : "local";
 
   const editor = makeEditor($("editor"), {
     onUpdate: () => { refreshChromeSoon(); scheduleSave(); },
@@ -99,6 +100,10 @@ function mountEditor(host, bridge) {
       const words = (text.match(/\S+/g) || []).length;
       statusEl.innerHTML = words ? `<span class="k">WORDS</span> ${words}` : "";
     } else statusEl.textContent = "";
+    if (native) {
+      const label = { synced: "SYNCED", syncing: "SYNCING", offline: "OFFLINE", local: "LOCAL", conflict: "CONFLICT" }[syncState];
+      if (label) statusEl.innerHTML += `<span class="sync ${syncState}">${label}</span>`;
+    }
   }
   function refreshChrome() {
     renderTitle();
@@ -295,7 +300,13 @@ function mountEditor(host, bridge) {
       </li>`;
     }).join("");
     const selEl = palList.querySelector("li.sel");
-    if (selEl) selEl.scrollIntoView({ block: "nearest" });
+    if (selEl) {
+      // Scroll only the list, vertically: scrollIntoView also drags ancestors
+      // sideways, which at a large zoom hides the palette's left edge.
+      const item = selEl.getBoundingClientRect(), box = palList.getBoundingClientRect();
+      if (item.top < box.top) palList.scrollTop -= box.top - item.top;
+      else if (item.bottom > box.bottom) palList.scrollTop += item.bottom - box.bottom;
+    }
   }
 
   function openPalette(mode, cfg) {
@@ -627,6 +638,19 @@ function mountEditor(host, bridge) {
         editor.commands.setContent(note.md, { contentType: "markdown", emitUpdate: false });
         lastSaved = editor.getMarkdown();
         refreshChrome();
+      }
+    }
+  };
+  handlers.sync = async (payload) => {
+    syncState = payload?.state || syncState;
+    refreshChromeSoon();
+    if (!payload?.ids?.length) return;
+    await refreshList();
+    if (current && payload.ids.includes(current.id)) {
+      if (!writing && editor.getMarkdown() === lastSaved) {
+        await handlers.refresh();
+      } else {
+        toast("This note changed on another device");
       }
     }
   };

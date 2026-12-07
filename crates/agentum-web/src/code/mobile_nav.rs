@@ -16,11 +16,20 @@ fn rank(t: &ThreadSummary) -> u8 {
     }
 }
 
-/// The current thread plus every visible thread that is active or unread, newest attention first.
+/// Idle threads from the last week are still in the strip: the agent is done and it's your turn.
+const IDLE_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// The current thread plus every visible thread that is active, unread, or idle and waiting on
+/// you (top-level, from the last week), most urgent first.
 fn nav_threads(all: &[ThreadSummary], current: &str, now: i64) -> Vec<ThreadSummary> {
     let mut list: Vec<ThreadSummary> = all
         .iter()
-        .filter(|t| !t.archived && (t.id == current || (t.attention != Attention::Settled && !snoozed(t, now))))
+        .filter(|t| {
+            !t.archived
+                && (t.id == current
+                    || (!snoozed(t, now)
+                        && (t.attention != Attention::Settled || (t.parent.is_none() && now - t.updated_at <= IDLE_WINDOW_MS))))
+        })
         .cloned()
         .collect();
     list.sort_by(|a, b| {
@@ -56,7 +65,7 @@ fn status(t: &ThreadSummary) -> &'static str {
         Attention::NeedsYou => "Needs you",
         Attention::Ready => "Unread",
         Attention::Working => "Working",
-        Attention::Settled => "Idle",
+        Attention::Settled => "Your turn",
     }
 }
 
@@ -69,7 +78,7 @@ struct Gesture {
 }
 
 #[component]
-pub fn MobileThreadNav(id: String, summary: Signal<Option<ThreadSummary>>, at: Where) -> impl IntoView {
+pub fn MobileThreadNav(id: String, summary: Signal<Option<ThreadSummary>>, at: Where, active: Signal<bool>) -> impl IntoView {
     let id_threads = id.clone();
     let threads = Memo::new(move |_| overview().with(|o| o.as_ref().map(|o| nav_threads(&o.threads, &id_threads, now_ms())).unwrap_or_default()));
     let id_current = id.clone();
@@ -86,6 +95,36 @@ pub fn MobileThreadNav(id: String, summary: Signal<Option<ThreadSummary>>, at: W
     let start = RwSignal::new(None::<Gesture>);
     let timer = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
     on_cleanup(move || timer.set_value(None));
+    let nav_ref = NodeRef::<leptos::html::Nav>::new();
+    // This strip's own thread page: every thread opened stays mounted (hidden), so the first
+    // .code-thread in the document is often another one.
+    let page = move || nav_ref.get_untracked().and_then(|n| n.closest(".code-thread").ok().flatten());
+
+    // Pages stay mounted, so leaving one parked it mid-slide (strip pushed aside, arrows off,
+    // page faded) and coming back to it, as a quick back-and-forth does, found it stuck there.
+    // Whenever this page is shown or hidden: back to rest, and slide in if a swipe brought it.
+    Effect::new(move |prev: Option<bool>| {
+        let on = active.get();
+        if prev.is_some_and(|p| p != on) {
+            timer.set_value(None);
+            start.set(None);
+            navigating.set(false);
+            dragging.set(false);
+            leaving.set(None);
+            dx.set(0.0);
+            if let Some(el) = page() {
+                let list = el.class_list();
+                let _ = list.remove_4("thread-out-next", "thread-out-prev", "thread-in-next", "thread-in-prev");
+                if on {
+                    if let Some(dir) = crate::code::store::take_slide() {
+                        let _ = el.dyn_ref::<web_sys::HtmlElement>().map(|h| h.offset_width());
+                        let _ = list.add_1(if dir > 0 { "thread-in-next" } else { "thread-in-prev" });
+                    }
+                }
+            }
+        }
+        on
+    });
 
     let id_move = id.clone();
     let move_dir = Callback::new(move |dir: i32| {
@@ -98,7 +137,7 @@ pub fn MobileThreadNav(id: String, summary: Signal<Option<ThreadSummary>>, at: W
         leaving.set(Some(dir));
         dx.set(if dir > 0 { -150.0 } else { 150.0 });
         timer.set_value(None);
-        if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.query_selector(".code-thread").ok().flatten()) {
+        if let Some(el) = page() {
             let _ = el.class_list().add_1(if dir > 0 { "thread-out-next" } else { "thread-out-prev" });
         }
         let handle = gloo_timers::callback::Timeout::new(160, move || {
@@ -112,10 +151,11 @@ pub fn MobileThreadNav(id: String, summary: Signal<Option<ThreadSummary>>, at: W
     let next = move_dir.clone();
     let key = move_dir.clone();
     let up = move_dir.clone();
+    let touch_up = move_dir.clone();
     let can = Signal::derive(move || threads.get().len() >= 2 && !navigating.get());
 
     view! {
-        <nav class="tg-nav" aria-label="Thread navigation" aria-busy=move || navigating.get().to_string()>
+        <nav node_ref=nav_ref class="tg-nav" aria-label="Thread navigation" aria-busy=move || navigating.get().to_string()>
             <button type="button" class="tg-arrow" title="Previous thread" aria-label="Previous thread"
                 disabled=move || !can.get() on:click=move |_| prev.run(-1)>
                 <Icon name="chevron-left" size=18/>
@@ -136,9 +176,11 @@ pub fn MobileThreadNav(id: String, summary: Signal<Option<ThreadSummary>>, at: W
                         key.run(if e.key() == "ArrowLeft" { -1 } else { 1 });
                     }
                 }
+                // A finger: touch events (below). iOS cancels a touch's pointer events once it
+                // scrolls, so the swipe never ended.
                 on:pointerdown=move |e: web_sys::PointerEvent| {
                     e.stop_propagation();
-                    if !e.is_primary() || e.button() != 0 || navigating.get_untracked() {
+                    if e.pointer_type() == "touch" || !e.is_primary() || e.button() != 0 || navigating.get_untracked() {
                         start.set(None);
                         return;
                     }
@@ -181,6 +223,47 @@ pub fn MobileThreadNav(id: String, summary: Signal<Option<ThreadSummary>>, at: W
                     }
                 }
                 on:pointercancel=move |_| { start.set(None); dragging.set(false); dx.set(0.0); }
+                on:touchstart=move |e: web_sys::TouchEvent| {
+                    e.stop_propagation();
+                    let one = e.touches().length() == 1;
+                    match e.touches().get(0).filter(|_| one && !navigating.get_untracked()) {
+                        Some(t) => {
+                            start.set(Some(Gesture { id: t.identifier(), x: t.client_x(), y: t.client_y(), cancelled: false }));
+                            dragging.set(true);
+                            leaving.set(None);
+                            dx.set(0.0);
+                        }
+                        None => start.set(None),
+                    }
+                }
+                on:touchmove=move |e: web_sys::TouchEvent| {
+                    let Some(g) = start.get_untracked() else { return };
+                    let Some(t) = e.touches().get(0) else { return };
+                    let (x, y) = (t.client_x() - g.x, t.client_y() - g.y);
+                    // Sideways: the strip's, not the page's scroll.
+                    if !g.cancelled && x.abs() > y.abs() && e.cancelable() {
+                        e.prevent_default();
+                    }
+                    let cancelled = g.cancelled || y.abs() > 20;
+                    if cancelled != g.cancelled {
+                        start.set(Some(Gesture { cancelled, ..g }));
+                    }
+                    dx.set(if cancelled { 0.0 } else { x.clamp(-150, 150) as f64 });
+                }
+                on:touchend=move |e: web_sys::TouchEvent| {
+                    let Some(g) = start.get_untracked() else { return };
+                    start.set(None);
+                    dragging.set(false);
+                    let Some(t) = e.changed_touches().get(0) else { dx.set(0.0); return };
+                    let (x, y) = (t.client_x() - g.x, t.client_y() - g.y);
+                    if !g.cancelled && !navigating.get_untracked() && x.abs() >= 56 && x.abs() > y.abs() * 2 {
+                        agentum_ui::ui::haptic("selection");
+                        touch_up.run(if x < 0 { 1 } else { -1 });
+                    } else {
+                        dx.set(0.0);
+                    }
+                }
+                on:touchcancel=move |_| { start.set(None); dragging.set(false); dx.set(0.0); }
                 on:lostpointercapture=move |_| {
                     start.set(None);
                     if leaving.get_untracked().is_none() {

@@ -1,5 +1,5 @@
-//! Today's cards: the assist cards (evening wrap-up, leave by, arriving, plan for today, from your
-//! mail, waiting on you, week ahead; calendar writes ask first), the shape of the day and the
+//! Today's cards: the assist cards (evening wrap-up, leave by, plan for today, from your mail,
+//! week ahead; calendar writes ask first), the shape of the day and the
 //! Tomorrow / Sky / Mail card.
 use super::plan::*;
 use super::Tx;
@@ -89,7 +89,7 @@ fn s(v: &Value, k: &str) -> String {
 }
 
 #[component]
-pub fn AssistCards(a: Signal<Option<Value>>, x: Signal<Option<Value>>, day: String, c: Tx) -> impl IntoView {
+pub fn AssistCards(a: Signal<Option<Value>>, day: String, c: Tx) -> impl IntoView {
     let gone = RwSignal::new(BTreeSet::<String>::new());
     let planned = RwSignal::new(BTreeSet::<String>::new());
     let tomorrow = add_days(&day, 1);
@@ -182,35 +182,6 @@ pub fn AssistCards(a: Signal<Option<Value>>, x: Signal<Option<Value>>, day: Stri
                 .map(|l| li("⇢", "var(--money)", format!("{} {} · {}", t("Leave"), s(l, "leave"), s(l, "title")).into_any(), Some(format!("{} {} {} · ~{} min{}", s(l, "time"), t("at"), s(l, "location"), s(l, "travel"), if l["rain"] == true { format!(" · {}, +10 min", t("rain")) } else { String::new() }).into_any()), None))
                 .collect();
             out.push(card(t("Leave by").into_any(), ().into_any(), 0.25, "", view! { <ul class="td-as">{rows}</ul> }.into_any()));
-        }
-
-        // Arriving: what's on its way, what comes today, what came today.
-        let dl = x.get().map(|x| x["items"].as_array().cloned().unwrap_or_default()).unwrap_or_default();
-        if !dl.is_empty() {
-            let heard = |when: &str| -> String {
-                if when.is_empty() {
-                    return String::new();
-                }
-                let d = ((js_sys::Date::parse(&format!("{day}T12:00")) - js_sys::Date::parse(&format!("{}T12:00", day_of(when)))) / 864e5).round() as i64;
-                if d <= 0 { format!("{} {}", t("today"), when.get(11..16).unwrap_or("")) } else if d == 1 { t("yesterday") } else if lang == "es" { format!("hace {d} días") } else { format!("{d} days ago") }
-            };
-            let coming = dl.iter().filter(|p| p["status"] != "delivered").count();
-            let rows: Vec<AnyView> = dl
-                .iter()
-                .map(|p| {
-                    let st = s(p, "status");
-                    let (ic, tone) = match st.as_str() {
-                        "delivered" => ("✓", "var(--positive)"),
-                        "today" => ("⇣", "var(--money)"),
-                        "ordered" => ("□", "var(--primary)"),
-                        _ => ("▸", "var(--primary)"),
-                    };
-                    let small = [s(p, "subject"), if p["order"].is_string() && !s(p, "order").is_empty() { format!("#{}", s(p, "order")) } else { String::new() }, heard(&s(p, "when"))].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-                    li(ic, tone, view! { {s(p, "from")}" "<span class=format!("td-pill s-{st}")>{s(p, "label")}</span> }.into_any(), Some(small.into_any()), None)
-                })
-                .collect();
-            let right = if coming > 0 { format!("{coming} {}", t(if coming == 1 { "parcel" } else { "parcels" })) } else { t("delivered today") };
-            out.push(card(t("Arriving").into_any(), right.into_any(), 0.27, "", view! { <ul class="td-as">{rows}</ul> }.into_any()));
         }
 
         // Plan for today: to-dos for the free time (from the model, or by due date).
@@ -334,19 +305,6 @@ pub fn AssistCards(a: Signal<Option<Value>>, x: Signal<Option<Value>>, day: Stri
                 })
                 .collect();
             out.push(card(t("From your mail").into_any(), t("add to calendar?").into_any(), 0.35, "", view! { <ul class="td-as">{rows}</ul> }.into_any()));
-        }
-
-        let rep = a["replies"].as_array().cloned().unwrap_or_default();
-        if !rep.is_empty() {
-            let rows: Vec<AnyView> = rep
-                .iter()
-                .map(|p| {
-                    let id = s(p, "id");
-                    let acts = view! { <button type="button" class="go" title=t("Opens the email with a reply drafted by your model, to review and send") on:click=move |_| navigate("mail", Where::Right, &[("msg", &id), ("folder", "INBOX"), ("reply", "1")])>{format!("✨ {}", t("Reply"))}</button> }.into_any();
-                    li("✉", "var(--primary)", s(p, "from").into_any(), Some(format!("{} · {}d", s(p, "subject"), s(p, "days")).into_any()), Some(acts))
-                })
-                .collect();
-            out.push(card(t("Waiting on you").into_any(), t("replies").into_any(), 0.4, "", view! { <ul class="td-as">{rows}</ul> }.into_any()));
         }
 
         let wk = &a["week"];

@@ -16,29 +16,32 @@ pub fn default_widgets() -> Value {
       {"id":"weather-home","type":"weather","title":"Weather","options":{"location":"London, United Kingdom","units":"metric","hour-format":"24h"}},
       {"id":"clock","type":"clock","title":"Clock","options":{"hour-format":"24h","timezones":[{"timezone":"Etc/UTC","label":"UTC"},{"timezone":"America/New_York","label":"New York"},{"timezone":"Europe/London","label":"London"},{"timezone":"Asia/Tokyo","label":"Tokyo"}]}},
       {"id":"brief","type":"brief","title":"Brief","options":{}},
-      {"id":"services","type":"monitor","title":"Services","options":{"sites":[{"title":"GitHub","url":"https://github.com","icon":"si:github"}]}},
+      {"id":"dolar","type":"dolar","title":"Dólar","options":{"casas":["oficial","blue","bolsa","contadoconliqui","tarjeta"]}},
       {"id":"hacker-news","type":"hacker-news","title":"Hacker News","options":{"sort-by":"top","limit":20,"collapse-after":10}},
       {"id":"news","type":"rss","title":"News","options":{"limit":30,"collapse-after":13,"feeds":[{"url":"https://www.ft.com/technology?format=rss","title":"Financial Times"},{"url":"https://feeds.a.dj.com/rss/RSSMarketsMain.xml","title":"Wall Street Journal"}]}},
       {"id":"mail","type":"mail","title":"Mail","options":{}},
-      {"id":"markets-index","type":"markets","title":"Index","options":{"markets":[{"symbol":"SPY","name":"S&P 500"},{"symbol":"DX-Y.NYB","name":"Dollar Index"}]}},
-      {"id":"releases","type":"releases","title":"Software Releases","options":{"repositories":["portainer/portainer","louislam/uptime-kuma","vaultwarden/server","nextcloud/server","pi-hole/pi-hole","glanceapp/glance","NginxProxyManager/nginx-proxy-manager"],"collapse-after":5}},
-      {"id":"markets-crypto","type":"markets","title":"Crypto","options":{"markets":[{"symbol":"BTC-USD","name":"Bitcoin"},{"symbol":"ETH-USD","name":"Ethereum"}]}},
-      {"id":"markets-stocks","type":"markets","title":"Stocks","options":{"sort-by":"absolute-change","markets":[{"symbol":"NVDA","name":"NVIDIA"},{"symbol":"AAPL","name":"Apple"},{"symbol":"MSFT","name":"Microsoft"},{"symbol":"GOOGL","name":"Google"},{"symbol":"AMD","name":"AMD"},{"symbol":"AMZN","name":"Amazon"},{"symbol":"TSLA","name":"Tesla"},{"symbol":"META","name":"Meta"}]}},
-      {"id":"reddit-selfhosted","type":"reddit","title":"r/selfhosted","options":{"subreddit":"selfhosted","collapse-after":8}},
-      {"id":"reddit-homelab","type":"reddit","title":"r/homelab","options":{"subreddit":"homelab","collapse-after":8}},
-      {"id":"homelab-news","type":"rss","title":"Homelab News","options":{"style":"horizontal-cards","limit":15,"collapse-after":3,"feeds":[{"url":"https://www.servethehome.com/feed/","title":"ServeTheHome"},{"url":"https://blog.linuxserver.io/feed","title":"LinuxServer.io"},{"url":"https://blog.cloudflare.com/rss/","title":"Cloudflare Blog"},{"url":"https://selfh.st/feed/","title":"selfh.st"}]}},
+      {"id":"markets-index","type":"markets","title":"Markets","options":{"markets":[{"symbol":"SPY","name":"S&P 500"},{"symbol":"DX-Y.NYB","name":"Dollar Index"},{"symbol":"BTC-USD","name":"Bitcoin"}]}},
       {"id":"lobsters","type":"lobsters","title":"Lobsters","options":{"sort-by":"hot","limit":15,"collapse-after":6}},
       {"id":"todo","type":"todo","title":"To-do","options":{}},
+      {"id":"finance","type":"finance","title":"This month","options":{}},
       {"id":"search","type":"search","title":"Search","options":{"search-engine":"duckduckgo","new-tab":true}}
     ])
 }
 
+/// The widgets the default layout needs, which an older saved list may not have yet.
+const CORE: &[&str] = &["dolar"];
+
+/// The brief across the top, then the calendar and the dollar, the news, and the markets.
 pub fn default_layout() -> Value {
     json!({"pages":[
       {"name":"Dashboard","columns":[
-        {"size":"small","widgets":["calendar","weather-home","clock"]},
-        {"size":"full","widgets":["brief","services","hacker-news","news"]},
-        {"size":"small","widgets":["mail","markets-index","releases"]}]}
+        {"size":"top","widgets":["brief"]},
+        {"size":"small","widgets":["calendar","dolar","todo"]},
+        {"size":"full","widgets":["hacker-news","news"]},
+        {"size":"small","widgets":["markets-index","finance","clock"]}]},
+      {"name":"More","columns":[
+        {"size":"small","widgets":["weather-home","mail"]},
+        {"size":"full","widgets":["lobsters"]}]}
     ]})
 }
 
@@ -59,6 +62,11 @@ pub fn types() -> Value {
       "videos": {"label":"YouTube","fields":[{"key":"channels","kind":"strings","label":"Channel IDs","hint":"Starts with UC"},{"key":"limit","kind":"number","label":"Videos"}]},
       "bookmarks": {"label":"Bookmarks","fields":[{"key":"groups","kind":"items","label":"Groups","fields":[{"key":"title","label":"Group"},{"key":"links","kind":"items","label":"Links","fields":[{"key":"title","label":"Title"},{"key":"url","label":"URL"},{"key":"icon","label":"Icon","hint":"si:<name> from simple-icons.org"}]}]}]},
       "search": {"label":"Search","fields":[{"key":"search-engine","kind":"choice","label":"Engine","options":[["duckduckgo","DuckDuckGo"],["google","Google"],["bing","Bing"],["kagi","Kagi"],["startpage","Startpage"]]}]},
+      "server": {"label":"Server (SSH)","fields":[{"key":"host","label":"Address","hint":"The server's IP or name"},{"key":"port","kind":"number","label":"SSH port"},{"key":"user","label":"User"},{"key":"limit","kind":"number","label":"Monthly allowance (GB)","hint":"Your plan's transfer; empty to just count"},{"key":"count","kind":"choice","label":"The plan counts","options":[["total","In + out"],["out","Out only"],["in","In only"]]},{"key":"reset-day","kind":"number","label":"Resets on day","hint":"Day of the month the allowance starts again (1–31)"},{"key":"interface","label":"Interface","hint":"Default eth0"},{"key":"tunnel","label":"Tunnel interface","hint":"Default wg0"}]},
+      "dolar": {"label":"Dólar (Argentina)","fields":[{"key":"casas","kind":"strings","label":"Dollars","hint":"oficial, blue, bolsa (MEP), contadoconliqui (CCL), tarjeta, cripto, mayorista"}]},
+      "day": {"label":"Today","fields":[]},
+      "waiting": {"label":"Waiting on you","fields":[]},
+      "agents": {"label":"Agents","fields":[]},
       "todo": {"label":"To-do","fields":[]},
       "calendar": {"label":"Calendar","fields":[]},
       "mail": {"label":"Mail numbers","fields":[]},
@@ -69,7 +77,15 @@ pub fn types() -> Value {
 }
 
 async fn widgets_of(app: &App) -> anyhow::Result<Value> {
-    Ok(app.db.kv_get("dash.widgets").await?.unwrap_or_else(default_widgets))
+    let mut all = app.db.kv_get("dash.widgets").await?.unwrap_or_else(default_widgets);
+    if let Some(a) = all.as_array_mut() {
+        for w in default_widgets().as_array().into_iter().flatten().filter(|w| CORE.contains(&w["id"].as_str().unwrap_or(""))) {
+            if !a.iter().any(|x| x["id"] == w["id"]) {
+                a.push(w.clone());
+            }
+        }
+    }
+    Ok(all)
 }
 
 pub async fn get_dashboard(State(app): State<App>) -> R<Json<Value>> {
@@ -116,7 +132,7 @@ pub async fn widget_data(State(app): State<App>, Path(id): Path<String>) -> R<Js
     let o = w["options"].clone();
     let ty = s(&w, "type");
     let key = format!("w:{id}:{}", o);
-    let ttl = Duration::from_secs(match ty.as_str() { "markets" | "watchlist" => 300, "monitor" => 60, "weather" => 900, "releases" | "repository" => 3600, _ => 600 });
+    let ttl = Duration::from_secs(match ty.as_str() { "markets" | "watchlist" => 300, "monitor" => 60, "weather" => 900, "dolar" => 900, "server" => 300, "releases" | "repository" => 3600, _ => 600 });
     let a = app.clone();
     let v = app.cache.get_or(&key, ttl, || async move {
         match ty.as_str() {
@@ -131,6 +147,8 @@ pub async fn widget_data(State(app): State<App>, Path(id): Path<String>) -> R<Js
             "repository" => repository(&a, &o).await,
             "monitor" => monitor(&a, &o).await,
             "videos" => videos(&a, &o).await,
+            "dolar" => dolar(&a, &o).await,
+            "server" => crate::server_stats::data(&a, &o).await,
             _ => Ok(json!({})),
         }
     }).await?;
@@ -257,6 +275,40 @@ pub async fn forecast(app: &App, location: &str, imperial: bool) -> anyhow::Resu
 async fn weather(app: &App, o: &Value) -> anyhow::Result<Value> {
     let loc = s(o, "location");
     forecast(app, if loc.is_empty() { "London, United Kingdom" } else { &loc }, s(o, "units") == "imperial").await
+}
+
+/// Argentina's dollars from dolarapi.com (what each sells for now) with a month of closes from
+/// argentinadatos.com for the sparkline and the change since the day before.
+async fn dolar(app: &App, o: &Value) -> anyhow::Result<Value> {
+    let mut casas: Vec<String> = arr(o, "casas").iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+    if casas.is_empty() {
+        casas = ["oficial", "blue", "bolsa", "contadoconliqui", "tarjeta"].map(String::from).to_vec();
+    }
+    let now = get_json(app, "https://dolarapi.com/v1/dolares").await?;
+    let now = now.as_array().cloned().unwrap_or_default();
+    let rows = join_all(casas.iter().map(|c| {
+        let cur = now.iter().find(|x| s(x, "casa") == *c).cloned();
+        async move {
+            let cur = cur?;
+            let url = format!("https://api.argentinadatos.com/v1/cotizaciones/dolares/{c}");
+            let hist = app.cache.get_or(&format!("dolar-hist:{c}"), Duration::from_secs(3 * 3600), || async move {
+                let all = get_json(app, &url).await?;
+                let a = all.as_array().cloned().unwrap_or_default();
+                Ok(json!(a[a.len().saturating_sub(40)..]))
+            }).await.unwrap_or_default();
+            let hist = hist.as_array().cloned().unwrap_or_default();
+            let sell = cur["venta"].as_f64().unwrap_or(0.0);
+            let day = s(&cur, "fechaActualizacion").chars().take(10).collect::<String>();
+            let prev = hist.iter().rev().find(|h| s(h, "fecha") < day).and_then(|h| h["venta"].as_f64());
+            let change = prev.filter(|p| *p > 0.0).map(|p| (sell - p) / p * 100.0).unwrap_or(0.0);
+            let spark: Vec<f64> = hist.iter().rev().take(30).rev().filter_map(|h| h["venta"].as_f64()).collect();
+            let name = match c.as_str() { "bolsa" => "MEP".to_string(), "contadoconliqui" => "CCL".to_string(), _ => s(&cur, "nombre") };
+            Some(json!({"casa": c, "name": name, "buy": cur["compra"], "sell": sell, "change": change, "spark": spark, "updated": cur["fechaActualizacion"]}))
+        }
+    })).await;
+    let rows: Vec<Value> = rows.into_iter().flatten().collect();
+    let oficial = now.iter().find(|x| s(x, "casa") == "oficial").and_then(|x| x["venta"].as_f64());
+    Ok(json!({"rates": rows, "oficial": oficial}))
 }
 
 async fn fetch_feed(app: &App, url: &str, title: &str) -> anyhow::Result<Vec<Value>> {
@@ -454,6 +506,59 @@ async fn fetch_icon(app: &App, name: &str) -> Option<Vec<u8>> {
     safe.then(|| b.to_vec())
 }
 
+/// GET /api/icons/site/{domain}: a site's favicon (for the stories in Hacker News and Lobsters),
+/// fetched once through DuckDuckGo's icon service and kept in `<data>/icons/site/`. Only bitmap
+/// images (PNG, ICO, GIF, JPEG, WebP) are served; a site without one gets 404 and the page shows a letter.
+pub async fn site_icon(State(app): State<App>, Path(domain): Path<String>) -> axum::response::Response {
+    use axum::http::{header, StatusCode};
+    use axum::response::IntoResponse;
+    let domain = domain.to_ascii_lowercase();
+    if domain.is_empty() || domain.len() > 100 || domain.starts_with('.') || domain.contains("..") || !domain.contains('.')
+        || !domain.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let dir = std::path::Path::new(&app.cfg.data_dir).join("icons").join("site");
+    let file = dir.join(&domain);
+    let img = match tokio::fs::read(&file).await {
+        Ok(b) => b,
+        Err(_) => {
+            let key = format!("site:{domain}");
+            let missed = ICON_MISSES.lock().unwrap().as_ref().and_then(|m| m.get(&key).copied()).is_some_and(|t| t.elapsed() < Duration::from_secs(6 * 3600));
+            let got = if missed { None } else { fetch_site_icon(&app, &domain).await };
+            match got {
+                Some(b) => {
+                    let tmp = dir.join(format!(".{domain}.tmp"));
+                    if tokio::fs::create_dir_all(&dir).await.is_ok() && tokio::fs::write(&tmp, &b).await.is_ok() {
+                        let _ = tokio::fs::rename(&tmp, &file).await;
+                    }
+                    b
+                }
+                None => {
+                    ICON_MISSES.lock().unwrap().get_or_insert_with(Default::default).insert(key, std::time::Instant::now());
+                    return (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, "private, max-age=21600")]).into_response();
+                }
+            }
+        }
+    };
+    let Some(ty) = bitmap_type(&img) else { return StatusCode::NOT_FOUND.into_response() };
+    ([(header::CONTENT_TYPE, ty), (header::CACHE_CONTROL, "private, max-age=604800"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], img).into_response()
+}
+async fn fetch_site_icon(app: &App, domain: &str) -> Option<Vec<u8>> {
+    let r = app.http.get(format!("https://icons.duckduckgo.com/ip3/{domain}.ico")).header("User-Agent", UA).timeout(Duration::from_secs(10)).send().await.ok()?;
+    if !r.status().is_success() { return None; }
+    let b = r.bytes().await.ok()?;
+    (b.len() < 256 * 1024 && bitmap_type(&b).is_some()).then(|| b.to_vec())
+}
+/// The image type of a bitmap by its first bytes, or None for anything else.
+fn bitmap_type(b: &[u8]) -> Option<&'static str> {
+    if b.starts_with(b"\x89PNG") { Some("image/png") }
+    else if b.starts_with(&[0, 0, 1, 0]) { Some("image/x-icon") }
+    else if b.starts_with(b"GIF8") { Some("image/gif") }
+    else if b.starts_with(&[0xff, 0xd8, 0xff]) { Some("image/jpeg") }
+    else if b.len() > 12 && b.starts_with(b"RIFF") && &b[8..12] == b"WEBP" { Some("image/webp") }
+    else { None }
+}
+
 async fn videos(app: &App, o: &Value) -> anyhow::Result<Value> {
     let chans: Vec<String> = arr(o, "channels").iter().filter_map(|x| x.as_str().map(String::from)).collect();
     let all = join_all(chans.iter().map(|c| async move { fetch_feed(app, &format!("https://www.youtube.com/feeds/videos.xml?channel_id={c}"), "").await.unwrap_or_default() })).await;
@@ -467,4 +572,35 @@ pub fn urlencode(x: &str) -> String { url::form_urlencoded::byte_serialize(x.as_
 pub fn strip_tags(h: &str) -> String {
     let re = regex::Regex::new(r"(?s)<[^>]*>").unwrap();
     html_escape::decode_html_entities(&re.replace_all(h, " ")).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn site_icons_are_only_bitmaps() {
+        assert_eq!(bitmap_type(b"\x89PNG\r\n"), Some("image/png"));
+        assert_eq!(bitmap_type(&[0, 0, 1, 0, 1]), Some("image/x-icon"));
+        assert_eq!(bitmap_type(b"<svg onload=alert(1)>"), None);
+        assert_eq!(bitmap_type(b"<html>"), None);
+    }
+
+    #[test]
+    fn default_layout_uses_known_widgets_and_types() {
+        let ids: Vec<String> = default_widgets().as_array().unwrap().iter().map(|w| w["id"].as_str().unwrap().to_string()).collect();
+        for w in default_widgets().as_array().unwrap() {
+            assert!(types().get(w["type"].as_str().unwrap()).is_some(), "unknown type {}", w["type"]);
+        }
+        for p in default_layout()["pages"].as_array().unwrap() {
+            for c in p["columns"].as_array().unwrap() {
+                for id in c["widgets"].as_array().unwrap() {
+                    assert!(ids.iter().any(|x| x == id.as_str().unwrap()), "layout names a missing widget {id}");
+                }
+            }
+        }
+        for id in CORE {
+            assert!(ids.iter().any(|x| x == id), "core widget {id} not in the defaults");
+        }
+    }
 }

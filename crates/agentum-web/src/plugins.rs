@@ -4,6 +4,7 @@ use crate::pages::PageDef;
 use agentum_plugin::web::{RailTab, ThreadCx, WebPlugin};
 use agentum_proto::api::{EventView, ThreadSummary};
 use agentum_ui::prelude::*;
+use std::collections::BTreeMap;
 
 /// The plugins built into this app (their hub parts are in crates/agentum/src/plugins.rs).
 static ALL: &[&dyn WebPlugin] = &[
@@ -23,7 +24,6 @@ static ALL: &[&dyn WebPlugin] = &[
         &agentum_plugin_context::WEB,
         &agentum_plugin_concurrency::WEB,
         &agentum_plugin_notify::WEB,
-        &agentum_plugin_aura::WEB,
         &agentum_plugin_genui::WEB,
         &agentum_plugin_browser::WEB,
         &agentum_plugin_themes::WEB,
@@ -41,19 +41,42 @@ thread_local! {
     /// Plugin ids turned off (from /api/plugins).
     // Until /api/plugins answers, the plugins that are off by default are off.
     static OFF: RwSignal<Vec<String>> = agentum_ui::global(agentum_plugin::APPS.iter().chain(ALL.iter().map(|p| p.manifest())).filter(|m| !m.default_on).map(|m| m.id.to_string()).collect());
+    /// id → `{enabled, settings}` as /api/plugins has them (None until it answers).
+    static DATA: RwSignal<Option<BTreeMap<String, Value>>> = agentum_ui::global(None);
     static LOADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-pub fn off() -> RwSignal<Vec<String>> {
-    let s = OFF.with(|o| *o);
-    if !LOADED.with(|l| l.replace(true)) {
-        spawn_local(async move {
-            if let Ok(v) = api_get::<Value>("/plugins").await {
-                let off: Vec<String> = v.as_array().into_iter().flatten().filter(|p| p["enabled"] == false).filter_map(|p| p["id"].as_str().map(str::to_string)).collect();
-                s.set(off);
-            }
-        });
+fn load() {
+    if LOADED.with(|l| l.replace(true)) {
+        return;
     }
-    s
+    let (off, data) = (OFF.with(|o| *o), DATA.with(|d| *d));
+    spawn_local(async move {
+        if let Ok(v) = api_get::<Vec<Value>>("/plugins").await {
+            off.set(v.iter().filter(|p| p["enabled"] == false).filter_map(|p| p["id"].as_str().map(str::to_string)).collect());
+            data.set(Some(v.into_iter().filter_map(|p| Some((p["id"].as_str()?.to_string(), p))).collect()));
+        }
+    });
+}
+pub fn off() -> RwSignal<Vec<String>> {
+    load();
+    OFF.with(|o| *o)
+}
+/// Every plugin's `{enabled, settings}` (live; None until the hub answers).
+pub fn data() -> RwSignal<Option<BTreeMap<String, Value>>> {
+    load();
+    DATA.with(|d| *d)
+}
+/// A plugin's setting as saved, else its manifest's default (live).
+pub fn setting(id: &str, key: &str) -> Value {
+    data()
+        .with(|d| d.as_ref().and_then(|d| d.get(id)).map(|p| p["settings"][key].clone()))
+        .filter(|v| !v.is_null())
+        .or_else(|| manifests().into_iter().find(|m| m.id == id).and_then(|m| m.settings.iter().find(|s| s.key == key)).and_then(|s| serde_json::from_str(s.default).ok()))
+        .unwrap_or(Value::Null)
+}
+/// Are this agent's accounts shown (Usage's settings; live)?
+pub fn agent_shown(agent: agentum_proto::AgentKind) -> bool {
+    setting("usage", agent.id()) != false
 }
 /// Is this plugin turned on (live)?
 pub fn is_on(id: &'static str) -> bool {

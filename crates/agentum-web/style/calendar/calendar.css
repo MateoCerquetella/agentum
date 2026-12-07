@@ -27,9 +27,10 @@
 .chip.pos { border-color: color-mix(in srgb, var(--positive) 45%, transparent); }
 
 /* Week / day: one scroller, the header row and the hours stick */
-.tg { flex: 1; min-height: 0; overflow: auto; position: relative; --colw: 0px; }
-.tg.week { --colw: 100px; }
-.tg-top, .tg-grid { display: grid; grid-template-columns: 52px repeat(var(--n), minmax(var(--colw), 1fr)); min-width: calc(52px + var(--n) * var(--colw)); }
+/* --cols / --minw come from grid.rs: a day with overlapping events gets a wider column */
+/* overflow-anchor: a block moved by a drag must not drag the scroll position along with it */
+.tg { flex: 1; min-height: 0; overflow: auto; position: relative; overflow-anchor: none; }
+.tg-top, .tg-grid { display: grid; grid-template-columns: var(--cols); min-width: var(--minw); }
 .tg-top { position: sticky; top: 0; z-index: 4; background: var(--bg); border-bottom: 1px solid var(--border); }
 .tg-gut { position: sticky; left: 0; z-index: 3; background: var(--bg); }
 .tg-top .tg-gut { display: flex; align-items: center; justify-content: flex-end; padding-right: 6px; font-size: 10px; }
@@ -51,12 +52,16 @@
   background: color-mix(in srgb, var(--kc) 26%, var(--widget)); border-left: 3px solid var(--kc); color: var(--hi); }
 .tg-ev:hover { background: color-mix(in srgb, var(--kc) 36%, var(--widget)); }
 .tg-ev.short { padding-top: 0; padding-bottom: 0; line-height: 16px; }
-.tg-ev.dragging { z-index: 5; opacity: .85; box-shadow: 0 4px 16px #0006; cursor: grabbing; }
+.tg-ev.dragging { z-index: 5; opacity: .9; box-shadow: 0 6px 18px #0007; cursor: grabbing; transition: transform 60ms ease-out, height 60ms ease-out; }
 .tg-ev.done, .tg-chip.done, .mv-ev.done { opacity: .55; }
 .tg-ev.done .tg-evt, .tg-chip.done, .mv-ev.done, .cal-row.done .ti, .cal-done-t { text-decoration: line-through; }
 .tg-evt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tg-evt b { font-weight: 600; }
 .tg-evs { color: var(--text); opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A tall block has room: let the title and time wrap instead of ending in "…" */
+.tg-ev:not(.short) .tg-evt, .tg-ev:not(.short) .tg-evs { white-space: normal; overflow-wrap: anywhere; }
 .tg-rs { position: absolute; left: 0; right: 0; bottom: 0; height: 6px; cursor: ns-resize; }
+.tg-rs.top { top: 0; bottom: auto; }
 .tg-now { position: absolute; left: 0; right: 0; height: 2px; background: var(--negative); z-index: 3; pointer-events: none; }
 .tg-now::before { content: ''; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 50%; background: var(--negative); }
 .tg-new { position: absolute; left: 2px; right: 2px; z-index: 2; border-radius: 5px; background: color-mix(in srgb, var(--primary) 30%, transparent); border: 1px solid var(--primary); font-size: 10px; padding: 1px 5px; color: var(--hi); pointer-events: none; }

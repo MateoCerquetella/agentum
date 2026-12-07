@@ -35,13 +35,24 @@ const AUTH = join(DIR, 'auth');
 /** Media messages kept so their file can be fetched later (media.mjs); opened on first use. */
 let mediaStore = null;
 const media = () => (mediaStore ??= openMedia(DIR));
-setInterval(() => {
+const pruneMedia = () => {
 	try {
 		media().prune();
 	} catch (e) {
 		console.error('agentum-wa: media prune:', e?.message ?? e);
 	}
-}, 24 * 3_600_000).unref();
+};
+// At start too: a service restarted more often than daily would otherwise never prune.
+pruneMedia();
+setInterval(pruneMedia, 24 * 3_600_000).unref();
+/** Unlinked: the media messages (and the keys to their files) go with the link. */
+const forgetMedia = () => {
+	try {
+		media().clear();
+	} catch (e) {
+		console.error('agentum-wa: media clear:', e?.message ?? e);
+	}
+};
 const logger = P({ level: process.env.AGENTUM_WA_LOG ?? 'warn' });
 
 /** What the hub last said counts: {groups: 'dms'|'pick'|'all', picked: [jid], voice: bool}. */
@@ -372,6 +383,7 @@ async function connect() {
 			if (code === DisconnectReason.loggedOut) {
 				// Unlinked from the phone: forget the keys, wait for "Link WhatsApp" again.
 				await rm(AUTH, { recursive: true, force: true }).catch(() => {});
+				forgetMedia();
 				state = 'idle';
 				me = null;
 				await post({ type: 'status', state: 'logged_out', by: 'phone' });
@@ -738,6 +750,7 @@ createServer(async (req, res) => {
 		sock = null;
 		await s?.logout().catch(() => {});
 		await rm(AUTH, { recursive: true, force: true }).catch(() => {});
+		forgetMedia();
 		state = 'idle';
 		me = null;
 		await post({ type: 'status', state: 'logged_out', by: 'agentum' });

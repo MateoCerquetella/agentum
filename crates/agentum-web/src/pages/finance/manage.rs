@@ -183,7 +183,7 @@ pub fn Rules(meta: RwSignal<Option<Value>>) -> impl IntoView {
     let acct_name = move |id: &str| accounts().into_iter().find(|a| a["id"].as_str() == Some(id)).and_then(|a| a["name"].as_str().map(str::to_string)).unwrap_or_else(|| id.to_string());
     let describe = move |r: &Value| -> (String, String) {
         let cs = conds_of(r);
-        let when = if cs.is_empty() { "Sure's automatic rule (not run here)".to_string() } else {
+        let when = if cs.is_empty() { "Automatic rule (not run here)".to_string() } else {
             cs.iter().map(|c| match c.field.as_str() {
                 "name" => format!("name {} “{}”", c.op, c.value),
                 "amount" => format!("amount {} {}", c.op, c.value),

@@ -76,8 +76,10 @@ fn Shell() -> impl IntoView {
             collapsed.set(false);
         }
     });
-    let drawer_gesture = StoredValue::new_local(None::<(i32, i32)>);
-    let head_start = StoredValue::new_local(None::<(i32, i32)>);
+    // A phone swipe: where it started and in which zone (1 the drawer, 2 the left edge or a
+    // header), and where the finger was last seen.
+    let drawer_gesture = StoredValue::new_local(None::<(i32, i32, u8)>);
+    let last_touch = StoredValue::new_local(None::<(i32, i32)>);
     let palette = crate::palette::shown();
     let side = RwSignal::new(side_of(&left.get_untracked()).unwrap_or_else(|| Side::from_key(&store::get("agentum.side").unwrap_or_default())));
     let brand = RwSignal::new("Agentum".to_string());
@@ -121,15 +123,23 @@ fn Shell() -> impl IntoView {
         nav::refresh();
     };
     // Replace: where the page already is (the first slot showing it), else slot 0. A slot past
-    // the panes open adds one.
+    // the panes open adds one. A phone has one page: anything "beside" replaces it, and the extra
+    // panes of a URL it was opened with go away.
     let open = move |p: &str, at: Where, params: BTreeMap<String, String>| {
         mobile_open.set(false);
+        let one = agentum_ui::narrow();
         let mut pages = pages_now();
         let mut ps = params_now(pages.len());
         let p = p.to_string();
-        let slot = match at.slot() {
-            Some(i) => i as usize,
-            None => pages.iter().position(|x| *x == p).unwrap_or(0),
+        let slot = if one {
+            pages.truncate(1);
+            ps.truncate(1);
+            0
+        } else {
+            match at.slot() {
+                Some(i) => i as usize,
+                None => pages.iter().position(|x| *x == p).unwrap_or(0),
+            }
         };
         if slot < pages.len() {
             pages[slot] = p;
@@ -164,41 +174,90 @@ fn Shell() -> impl IntoView {
         maxed.set(None);
         nav::refresh();
     });
-    // Turned sideways or widened: the drawer is desktop furniture again.
+    // Turned sideways or widened: the drawer is desktop furniture again; on a phone the panes'
+    // maximize has nothing to show.
     agentum_ui::on_window(leptos::ev::resize, move |_| {
         let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
-        if !narrow { mobile_open.set(false); }
-    });
-    // Swipe left across the open drawer to close it (a left swipe, not the browser's back gesture).
-    agentum_ui::on_window(leptos::ev::pointerdown, move |e: web_sys::PointerEvent| {
-        if !e.is_primary() || e.button() != 0 || !mobile_open.get_untracked() {
-            return;
-        }
-        let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
-        if !narrow {
-            return;
-        }
-        let target = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
-        // The haptic overlay is an input on every button; it is part of the control, not a text field.
-        let field = target.as_ref().is_some_and(|t| t.closest("input,textarea,select,[contenteditable]").ok().flatten().is_some_and(|el| !el.has_attribute("data-haptic-overlay")));
-        let in_sidebar = target.as_ref().is_some_and(|t| t.closest(".sidebar").ok().flatten().is_some());
-        if in_sidebar && !field {
-            drawer_gesture.set_value(Some((e.client_x(), e.client_y())));
-        }
-    });
-    agentum_ui::on_window(leptos::ev::pointerup, move |e: web_sys::PointerEvent| {
-        let Some((x0, y0)) = drawer_gesture.get_value() else { return };
-        drawer_gesture.set_value(None);
-        if !e.is_primary() {
-            return;
-        }
-        let (dx, dy) = (e.client_x() - x0, e.client_y() - y0);
-        if dx <= -56 && dx.abs() > dy.abs() * 2 {
-            agentum_ui::ui::haptic("light");
+        if narrow {
+            maxed.set(None);
+        } else {
             mobile_open.set(false);
         }
     });
-    agentum_ui::on_window(leptos::ev::pointercancel, move |_| drawer_gesture.set_value(None));
+    // Swipes on a phone, by touch events: iOS cancels pointer events as soon as it scrolls or a
+    // native control (the haptic switch over every button) takes the drag, so the swipe never
+    // ended. Right from the left edge, or along a page's header, opens the drawer; left across the
+    // open drawer closes it.
+    // A tap anywhere in a message box (not on its buttons) is a tap on its text: the text area is
+    // a line or two tall in a box drawn bigger, so a thumb on the box's edge or its button row's
+    // empty middle landed on nothing and the box seemed dead.
+    let tap_start = StoredValue::new_local(None::<(i32, i32)>);
+    let into_box = |target: Option<web_sys::EventTarget>| {
+        let Some(el) = target.and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()) else { return };
+        if el.closest("button,a,input,select,textarea,label,[role=button],[contenteditable]").ok().flatten().is_some() {
+            return;
+        }
+        let area = el.closest(".cbox, form.composer, .wa-compose-row").ok().flatten().and_then(|b| b.query_selector("textarea:not([hidden])").ok().flatten());
+        if let Some(a) = area.and_then(|a| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(a).ok()) {
+            let _ = a.focus();
+        }
+    };
+    agentum_ui::on_window(leptos::ev::click, move |e| into_box(e.target()));
+    agentum_ui::on_window(leptos::ev::touchstart, move |e: web_sys::TouchEvent| {
+        drawer_gesture.set_value(None);
+        tap_start.set_value(e.touches().get(0).filter(|_| e.touches().length() == 1).map(|t| (t.client_x(), t.client_y())));
+        if e.touches().length() != 1 || !agentum_ui::narrow() {
+            return;
+        }
+        let Some(t) = e.touches().get(0) else { return };
+        let target = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
+        let inside = |sel: &str| target.as_ref().is_some_and(|t| t.closest(sel).ok().flatten().is_some());
+        // A text field's own drag moves the caret or selects text.
+        if inside("textarea,[contenteditable],input:not([data-haptic-overlay]),select") {
+            return;
+        }
+        let (x, y) = (t.client_x(), t.client_y());
+        let zone = if inside(".sidebar") { 1 } else if x <= 28 || inside(".pane-head") { 2 } else { 0 };
+        if zone > 0 {
+            drawer_gesture.set_value(Some((x, y, zone)));
+            last_touch.set_value(Some((x, y)));
+        }
+    });
+    agentum_ui::on_window(leptos::ev::touchmove, move |e: web_sys::TouchEvent| {
+        if drawer_gesture.get_value().is_some()
+            && let Some(t) = e.touches().get(0)
+        {
+            last_touch.set_value(Some((t.client_x(), t.client_y())));
+        }
+    });
+    // `cancelled`: iOS took the touch over (its own edge-back gesture, a native control): only a
+    // close of the open drawer still counts, never an open on top of Safari's back.
+    let swipe_end = move |e: web_sys::TouchEvent, cancelled: bool| {
+        let Some((x0, y0, zone)) = drawer_gesture.get_value() else { return };
+        drawer_gesture.set_value(None);
+        // Where the finger left the glass (or was last seen, when iOS took the touch over).
+        let (x, y) = e.changed_touches().get(0).map(|t| (t.client_x(), t.client_y())).or(last_touch.get_value()).unwrap_or((x0, y0));
+        let (dx, dy) = (x - x0, y - y0);
+        if dx.abs() < 56 || dx.abs() <= dy.abs() * 2 {
+            return;
+        }
+        let open = mobile_open.get_untracked();
+        if (open && zone == 1 && dx < 0) || (!open && !cancelled && zone == 2 && dx > 0) {
+            agentum_ui::ui::haptic("light");
+            mobile_open.set(!open);
+        }
+    };
+    agentum_ui::on_window(leptos::ev::touchend, move |e: web_sys::TouchEvent| {
+        // iOS only opens the keyboard for a focus made inside the touch itself.
+        if let (Some((x0, y0)), Some(t)) = (tap_start.get_value(), e.changed_touches().get(0))
+            && (t.client_x() - x0).abs() + (t.client_y() - y0).abs() < 10
+        {
+            into_box(e.target());
+        }
+        tap_start.set_value(None);
+        swipe_end(e, false)
+    });
+    agentum_ui::on_window(leptos::ev::touchcancel, move |e| swipe_end(e, true));
     let load_settings = move || {
         spawn_local(async move {
             if let Ok(d) = api_get::<Value>("/settings").await {
@@ -475,39 +534,7 @@ fn Shell() -> impl IntoView {
                     else if count() == 3 && slot == 2 { "grid-column:1 / -1".into() }
                     else { String::new() }
                 }>
-                <header class="pane-head"
-                    on:pointerdown=move |e: web_sys::PointerEvent| {
-                        if !e.is_primary() || e.button() != 0 {
-                            return;
-                        }
-                        let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
-                        if !narrow {
-                            return;
-                        }
-                        let target = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
-                        if target.as_ref().is_some_and(|t| t.closest("button,a,input,select,textarea,[contenteditable]").ok().flatten().is_some()) {
-                            head_start.set_value(None);
-                            return;
-                        }
-                        head_start.set_value(Some((e.client_x(), e.client_y())));
-                        if let Some(t) = e.current_target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()) {
-                            let _ = t.set_pointer_capture(e.pointer_id());
-                        }
-                    }
-                    on:pointerup=move |e: web_sys::PointerEvent| {
-                        let Some((x0, y0)) = head_start.get_value() else { return };
-                        head_start.set_value(None);
-                        if !e.is_primary() {
-                            return;
-                        }
-                        let (dx, dy) = (e.client_x() - x0, e.client_y() - y0);
-                        if dx >= 56 && dx > dy.abs() * 2 {
-                            agentum_ui::ui::haptic("light");
-                            mobile_open.set(true);
-                        }
-                    }
-                    on:pointercancel=move |_| head_start.set_value(None)
-                    on:lostpointercapture=move |_| head_start.set_value(None)>
+                <header class="pane-head">
                     <button class="icon-btn mobile-bar" aria-label="Menu" on:click=move |_| mobile_open.set(true)><Icon name="menu"/></button>
                     {(slot == 0).then(|| view! {
                         <Show when=move || hidden.get()>
@@ -520,7 +547,8 @@ fn Shell() -> impl IntoView {
                     {move || ctx.sub.get().map(|s| view! { <span class="pane-sub truncate">{s}</span> })}
                     <span class="grow"/>
                     <div id=nav::tools_id(slot) class="row"/>
-                    <crate::launcher::Launcher ctx=ctx/>
+                    // New pane and Close are the desktop's panes; a phone has one page (zz-mobile.css).
+                    <span class="pane-launch row"><crate::launcher::Launcher ctx=ctx/></span>
                     {move || ctx.actions.get().into_iter().map(|a| {
                         let run = a.run;
                         let on = a.on;
@@ -533,19 +561,19 @@ fn Shell() -> impl IntoView {
                     <Show when=move || !ctx.menu.with(|m| m.is_empty())>
                         <agentum_ui::picker::Menu items=Signal::derive(move || {
                             let mut m = ctx.menu.get();
-                            if count() > 1 {
+                            if count() > 1 && !agentum_ui::narrow() {
                                 m.push(PaneAction::new(if maxed.get_untracked().is_some() { "minimize" } else { "maximize" }, if maxed.get_untracked().is_some() { "Restore" } else { "Maximize" }, move || maxed.update(|x| *x = if x.is_some() { None } else { Some(slot) })));
                             }
                             m
                         }) title="More"/>
                     </Show>
                     <Show when=move || ctx.menu.with(|m| m.is_empty()) && several()>
-                        <button class="icon-btn" title=move || if maxed.get().is_some() { "Restore" } else { "Maximize" }
+                        <button class="icon-btn pane-max" title=move || if maxed.get().is_some() { "Restore" } else { "Maximize" }
                             on:click=move |_| maxed.update(|m| *m = if m.is_some() { None } else { Some(slot) })>
                             <Icon name=Signal::derive(move || if maxed.get().is_some() { "minimize".to_string() } else { "maximize".to_string() })/></button>
                     </Show>
                     <Show when=move || several() || id.get() != "dashboard">
-                        <button class="icon-btn" title="Close" on:click=move |_| close(slot)><Icon name="x"/></button>
+                        <button class="icon-btn pane-close" title="Close" on:click=move |_| close(slot)><Icon name="x"/></button>
                     </Show>
                 </header>
                 <div class="pane-body">{body}</div>
@@ -611,7 +639,7 @@ fn Shell() -> impl IntoView {
                 <div class="side-find">
                     <button class="nav nav-search" title="Go to… (⌘K)" on:click=move |_| palette.set(true)>
                         <Icon name="search"/>
-                        <Show when=move || !collapsed.get()><span>"Go to…"</span><span class="kbd" style="margin-left:auto">"⌘K"</span></Show>
+                        <Show when=move || !collapsed.get()><span>"Go to…"</span><span class="kbd kbd-only" style="margin-left:auto">"⌘K"</span></Show>
                     </button>
                     <button class="side-new" title=move || if side.get() == Side::Work { "New thread · drag to a side of the window" } else { "New private chat" }
                         on:pointerdown=move |e| if side.get_untracked() == Side::Work { agentum_ui::dnd::press(&e, "New thread", "code", &[("thread", "")]) }
@@ -626,7 +654,7 @@ fn Shell() -> impl IntoView {
                 })/>
                 {move || match side.get() {
                     Side::Life => view! { <crate::side::Personal left=left right=right collapsed=collapsed hidden=hidden counts=counts prefs=ui_prefs/> }.into_any(),
-                    Side::Work => view! { <crate::dockside::Dockside collapsed=collapsed mail_open=Signal::derive(move || !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail") || more.with(|m| m.iter().any(|p| p == "mail"))))/> }.into_any(),
+                    Side::Work => view! { <crate::side::PhonePages prefs=ui_prefs counts=counts/><crate::dockside::Dockside collapsed=collapsed mail_open=Signal::derive(move || !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail") || more.with(|m| m.iter().any(|p| p == "mail"))))/> }.into_any(),
                     // (Dockside off: the same component draws a plain list.)
                 }}
                 <div class="grow"/>

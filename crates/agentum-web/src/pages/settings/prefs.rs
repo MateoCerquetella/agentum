@@ -160,24 +160,49 @@ pub fn Security() -> impl IntoView {
     // The passkeys ({"passkeys": [..]}) and what's behind Touch ID ({"pages", "actions", "minutes"}).
     let keys = RwSignal::new(None::<Value>);
     let cfg = RwSignal::new(None::<Value>);
+    // This page always asks for Touch ID (once a passkey exists): None while asking, Some(false) locked.
+    let open = RwSignal::new(None::<bool>);
     let load = move || {
         spawn_local(async move {
-            if let Ok(s) = api_get::<Value>("/auth/passkey/state").await {
-                keys.set(Some(s));
+            match api_get::<Value>("/auth/protect").await {
+                Ok(c) => {
+                    cfg.set(Some(c));
+                    if let Ok(s) = api_get::<Value>("/auth/passkey/state").await {
+                        keys.set(Some(s));
+                    }
+                    open.set(Some(true));
+                }
+                Err(e) if e.status == 403 => open.set(Some(false)),
+                Err(e) => {
+                    toast_bad(e.message);
+                    open.set(Some(true));
+                }
             }
-            cfg.set(api_get::<Value>("/auth/protect").await.ok());
         })
     };
     load();
     let reload = Callback::new(move |_: ()| load());
-    view! {
-        <div class="col sec" style="gap:0">
-            <Status keys cfg reload/>
-            <Passkeys keys reload/>
-            <Protected cfg keys/>
-            <Devices/>
-            <Password/>
-        </div>
+    move || match open.get() {
+        None => ().into_any(),
+        Some(false) => view! {
+            <div class="sec-hero sec-locked">
+                <div class="sec-hero-icon"><Icon name="lock" size=22/></div>
+                <div class="col grow" style="gap:3px">
+                    <span class="sec-hero-title">"Security is locked"</span>
+                    <span class="small subdue">"Confirm it's you to see your passkeys, what's locked and where you're signed in."</span>
+                </div>
+                <button class="btn primary" on:click=move |_| { super::unlock::retry(); open.set(None); load(); }><Icon name="fingerprint" size=14/>"Unlock"</button>
+            </div>
+        }.into_any(),
+        Some(true) => view! {
+            <div class="col sec" style="gap:0">
+                <Status keys cfg reload/>
+                <Passkeys keys reload/>
+                <Protected cfg keys/>
+                <Devices/>
+                <Password/>
+            </div>
+        }.into_any(),
     }
 }
 
@@ -414,8 +439,8 @@ fn Protected(cfg: RwSignal<Option<Value>>, keys: RwSignal<Option<Value>>) -> imp
                 <div class="sec-item">
                     <span class="sec-ico"><Icon name="lock" size=15/></span>
                     <div class="col grow" style="gap:1px">
-                        <span class="hi">"Your password, passkeys and this list"</span>
-                        <span class="small subdue">"So nobody can turn it off without you."</span>
+                        <span class="hi">"This page, your password and passkeys"</span>
+                        <span class="small subdue">"Opening Security and changing any of it. So nobody can turn it off without you."</span>
                     </div>
                     <span class="badge">"Always"</span>
                 </div>

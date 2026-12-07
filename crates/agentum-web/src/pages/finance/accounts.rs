@@ -115,6 +115,29 @@ pub fn AccountPage(id: String, meta: RwSignal<Option<Value>>) -> impl IntoView {
             }
         });
     };
+    let sorting = RwSignal::new(false);
+    let categorize = move || {
+        let body = json!({"account_id": id_s.get_value()});
+        sorting.set(true);
+        spawn_local(async move {
+            match api_post::<Value>("/finance/categorize", &body).await {
+                Ok(v) => {
+                    let n = |k: &str| v[k].as_i64().unwrap_or(0);
+                    let done = n("history") + n("model");
+                    let left = n("left");
+                    toast(match (done, left) {
+                        (0, _) if v["model_set_up"] != true => "No match in your history, and no model to ask: set one up in Settings → Your model.".to_string(),
+                        (0, _) if v["model_answered"] != true => "Your model didn't answer: it may be busy or away. Try again in a bit.".to_string(),
+                        (0, l) => format!("Nothing it could place: {l} left for you."),
+                        (d, 0) => format!("Categorized {d}."),
+                        (d, l) => format!("Categorized {d}; {l} left for you."),
+                    });
+                }
+                Err(e) => toast_bad(e.message),
+            }
+            sorting.set(false);
+        });
+    };
     let set_status = move |on: bool| {
         let id = id_s.get_value();
         spawn_local(async move {
@@ -166,6 +189,11 @@ pub fn AccountPage(id: String, meta: RwSignal<Option<Value>>) -> impl IntoView {
                 </div>
                 <div class="row acct-actions">
                     <button class="btn primary" on:click=move |_| { f_amount.set(String::new()); f_date.set(today()); mode.set(Some("balance")) }><Icon name="edit" size=14/>"Update balance"</button>
+                    {move || (get("uncategorized").as_i64().unwrap_or(0) > 0).then(|| view! {
+                        <button class="btn" title="From how you sorted the same merchants before, then your own model" disabled=move || sorting.get() on:click=move |_| categorize()>
+                            <Icon name="sparkle" size=14/>{move || if sorting.get() { "Categorizing…".to_string() } else { format!("Categorize {}", get("uncategorized").as_i64().unwrap_or(0)) }}
+                        </button>
+                    })}
                     <button class="btn" on:click=move |_| open_edit()>"Edit"</button>
                     <button class="btn" on:click=move |_| set_status(archived())>{move || if archived() { "Restore" } else { "Archive" }}</button>
                     <button class="btn ghost danger" on:click=move |_| delete()>"Delete"</button>
@@ -175,7 +203,7 @@ pub fn AccountPage(id: String, meta: RwSignal<Option<Value>>) -> impl IntoView {
                 Some("balance") => view! {
                     <div class="fin-form">
                         <div class="fin-form-h"><b>"Update balance"</b></div>
-                        <div class="small subdue">{move || if get("valued") == true { "What it's worth on that day: its value changes only this way." } else { "What the account shows on that day. It sets the balance; transactions after it move it from there." }}</div>
+                        <div class="small subdue">{move || if get("valued") == true { "What it's worth on that day. Transfers in or out move it from there; nothing else does." } else { "What the account shows on that day. It sets the balance; transactions after it move it from there." }}</div>
                         <div class="fin-form-grid">
                             <label class="fin-f"><span>"Balance"</span><input inputmode="decimal" placeholder="0.00" prop:value=f_amount on:input=move |e| f_amount.set(event_target_value(&e)) on:keydown=move |e: leptos::ev::KeyboardEvent| if e.key() == "Enter" { save_balance() }/></label>
                             <label class="fin-f"><span>"On"</span><input type="date" prop:value=f_date on:input=move |e| f_date.set(event_target_value(&e))/></label>

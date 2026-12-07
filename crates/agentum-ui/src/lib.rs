@@ -22,6 +22,11 @@ pub mod ws;
 
 pub use icons::Icon;
 
+/// A phone-width screen (the layout's own breakpoint, 760px).
+pub fn narrow() -> bool {
+    web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches())
+}
+
 /// A signal that lives as long as the page (app-wide state kept in a `thread_local!`). A plain
 /// `RwSignal::new` belongs to whatever view is being built and dies with it.
 pub fn global<T: Send + Sync + 'static>(value: T) -> leptos::prelude::RwSignal<T> {
@@ -53,7 +58,7 @@ pub mod prelude {
     pub use crate::picker::{context_menu, Menu, PickItem, Picker};
     pub use crate::ui::{confirm, toast, toast_bad, Modal};
     pub use crate::ws::{on_ws, subscribe};
-    pub use crate::{global, on_window};
+    pub use crate::{global, narrow, on_window};
     pub use leptos::prelude::*;
     pub use leptos::task::spawn_local;
     pub use serde_json::{json, Value};

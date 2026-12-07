@@ -14,6 +14,7 @@ use agentum_ui::prelude::*;
 pub(crate) use review::{day_short, reopen, review_act};
 use review::Review;
 use thread::Conversation;
+use wasm_bindgen::JsCast;
 use waiting::Waiting;
 
 const NOTIFY_KEY: &str = "agentum-whatsapp-notify";
@@ -21,6 +22,71 @@ const NOTIFY_KEY: &str = "agentum-whatsapp-notify";
 pub(crate) fn notify_on() -> bool {
     agentum_ui::store::get(NOTIFY_KEY).as_deref() != Some("off")
 }
+/// The panes' widths you dragged to (this device): the chat list and Info, as `--wa-list` and
+/// `--wa-info` on the page.
+const GRIPS: [(&str, &str); 2] = [("list", "agentum.wa.list"), ("info", "agentum.wa.info")];
+
+/// A drag handle on a pane's edge: the chat list's right edge (`list`) or Info's left edge
+/// (`info`). Drag or arrow keys to resize, double-click to reset; the conversation keeps 360px.
+#[component]
+fn Grip(name: &'static str) -> impl IntoView {
+    let key = GRIPS.iter().find(|g| g.0 == name).map(|g| g.1).unwrap_or_default();
+    let el = NodeRef::<leptos::html::Div>::new();
+    let dragging = RwSignal::new(false);
+    let page = move || el.get_untracked().and_then(|e| e.closest(".wa").ok().flatten()).and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+    let pane = move || el.get_untracked().and_then(|e| e.parent_element());
+    let set = move |w: f64| {
+        let Some(page) = page() else { return };
+        let other = page.query_selector(if name == "list" { ".wa-info" } else { ".wa-list" }).ok().flatten().map(|o| o.get_bounding_client_rect().width()).unwrap_or(0.0);
+        let room = page.get_bounding_client_rect().width() - if page.offset_width() > 1100 { other } else { 0.0 } - 360.0;
+        let lo = if name == "list" { 220.0 } else { 240.0 };
+        let w = w.min(room.min(600.0)).max(lo).round();
+        let _ = page.style().set_property(&format!("--wa-{name}"), &format!("{w}px"));
+        agentum_ui::store::set(key, &w.to_string());
+    };
+    let at = move |x: f64| {
+        let Some(r) = pane().map(|p| p.get_bounding_client_rect()) else { return };
+        set(if name == "list" { x - r.left() } else { r.right() - x });
+    };
+    let body = |on: bool| {
+        if let Some(b) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) {
+            let _ = if on { b.class_list().add_1("wa-resizing") } else { b.class_list().remove_1("wa-resizing") };
+        }
+    };
+    let done = move || {
+        dragging.set(false);
+        body(false);
+    };
+    view! {
+        <div node_ref=el class=move || format!("wa-grip {name}{}", if dragging.get() { " dragging" } else { "" })
+            role="separator" aria-orientation="vertical" tabindex="0"
+            aria-label=if name == "list" { "Resize the chat list" } else { "Resize the info panel" }
+            title="Drag to resize; double-click to reset"
+            on:pointerdown=move |e| {
+                e.prevent_default();
+                if let Some(t) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = t.set_pointer_capture(e.pointer_id()); }
+                dragging.set(true);
+                body(true);
+            }
+            on:pointermove=move |e| if dragging.get_untracked() { at(e.client_x() as f64) }
+            on:pointerup=move |e| {
+                if let Some(t) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = t.release_pointer_capture(e.pointer_id()); }
+                done();
+            }
+            on:pointercancel=move |_| done()
+            on:dblclick=move |_| {
+                if let Some(p) = page() { let _ = p.style().remove_property(&format!("--wa-{name}")); }
+                agentum_ui::store::remove(key);
+            }
+            on:keydown=move |e| {
+                let d = match e.key().as_str() { "ArrowLeft" => -16.0, "ArrowRight" => 16.0, _ => return };
+                e.prevent_default();
+                let Some(w) = pane().map(|p| p.get_bounding_client_rect().width()) else { return };
+                set(w + if name == "list" { d } else { -d });
+            }/>
+    }
+}
+
 fn whatsapp_on_screen() -> bool {
     let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();
     path.trim_start_matches('/').split('/').next() == Some("whatsapp") || agentum_ui::nav::read().get("side").map(String::as_str) == Some("whatsapp")
@@ -49,7 +115,8 @@ pub(crate) fn toast_new(new: &Value) {
 }
 
 pub fn page(_pane: Pane) -> AnyView {
-    view! { <WhatsAppPage/> }.into_any()
+    // The WhatsApp layout follows this box's width (a narrow pane is laid out like a phone).
+    view! { <div class="wa-cq"><WhatsAppPage/></div> }.into_any()
 }
 
 pub(super) fn date_of(ts: i64) -> js_sys::Date {
@@ -188,9 +255,23 @@ fn WhatsAppPage() -> impl IntoView {
     let filter = RwSignal::new("all");
     // What your model found, for the whole page: the To review card, and a count on each chat.
     let review = RwSignal::new(Vec::<Value>::new());
-    // The person beside the chat (recap, to review); open by default on a wide screen.
+    // The person beside the chat (recap, to review); open by default when the pane is wide (not
+    // the window: WhatsApp in a narrow pane on a big screen would cover the chat with it).
     let wide = web_sys::window().and_then(|w| w.inner_width().ok()).and_then(|v| v.as_f64()).unwrap_or(1400.0) >= 1280.0;
     let panel = RwSignal::new(wide);
+    let root = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(el) = root.get() {
+            for (name, key) in GRIPS {
+                if let Some(w) = agentum_ui::store::get(key).filter(|w| w.parse::<f64>().is_ok()) {
+                    let _ = web_sys::HtmlElement::style(&el).set_property(&format!("--wa-{name}"), &format!("{w}px"));
+                }
+            }
+            if el.offset_width() > 0 && el.offset_width() < 1100 {
+                panel.set(false);
+            }
+        }
+    });
     Effect::new(move |_| {
         tick_n.track();
         spawn_local(async move {
@@ -365,7 +446,7 @@ fn WhatsAppPage() -> impl IntoView {
         }
         // The Waiting filter shows its board; otherwise the day's recap.
         None if filter.get() == "waiting" => view! { <main class="wa-main"><Waiting tick=tick_n filter=filter/></main> }.into_any(),
-        None => view! { <main class="wa-main"><Recap day=p_day.get().filter(|d| d.len() == 10).unwrap_or_else(today) tick=tick_n review=review/></main> }.into_any(),
+        None => view! { <main class="wa-main"><Recap day=p_day.get().filter(|d| d.len() == 10).unwrap_or_else(today) tick=tick_n review=review filter=filter/></main> }.into_any(),
     };
     let seg = move |key: &'static str, label: &'static str| {
         let n = move || match key {
@@ -382,7 +463,7 @@ fn WhatsAppPage() -> impl IntoView {
     };
     let has_chat = move || p_chat.get().is_some_and(|c| !c.is_empty());
     view! {
-        <div class=move || format!("wa{}{}", if has_chat() { " has-chat" } else { "" }, if has_chat() && panel.get() { " with-panel" } else { "" })>
+        <div node_ref=root class=move || format!("wa{}{}", if has_chat() { " has-chat" } else { "" }, if has_chat() && panel.get() { " with-panel" } else { "" })>
             <aside class="wa-list">
                 <div class="wa-list-head">
                     <span class="row" style="gap:8px;align-items:center;width:100%">
@@ -414,6 +495,7 @@ fn WhatsAppPage() -> impl IntoView {
                 </div>
                 <div class="wa-filter">{seg("all", "All")}{seg("unread", "Unread")}{seg("waiting", "Waiting")}{seg("review", "To review")}</div>
                 <div class="wa-rows">{list}</div>
+                <Grip name="list"/>
             </aside>
             {right}
         </div>
@@ -461,7 +543,7 @@ fn chat_row(c: Value, on: bool, found: usize) -> AnyView {
 }
 
 #[component]
-fn Recap(day: String, tick: RwSignal<u32>, review: RwSignal<Vec<Value>>) -> impl IntoView {
+fn Recap(day: String, tick: RwSignal<u32>, review: RwSignal<Vec<Value>>, filter: RwSignal<&'static str>) -> impl IntoView {
     let r = RwSignal::new(None::<Value>);
     let d = day.clone();
     Effect::new(move |_| {
@@ -481,28 +563,84 @@ fn Recap(day: String, tick: RwSignal<u32>, review: RwSignal<Vec<Value>>) -> impl
         if people.is_empty() {
             return view! { <div class="muted small">"No WhatsApp this day."</div> }.into_any();
         }
-        let summary = v["summary"].as_str().unwrap_or("").to_string();
-        let note = if v["writing"] == true { "Your model is writing the recap…" } else if v["by_model"] == true { "Written by your model" } else { "Each chat's last message (no model)" };
-        view! {
-            {(!summary.is_empty()).then(|| view! { <p class="wa-say">{summary}</p> })}
-            <div class="wa-people">
-                {people.into_iter().map(|p| {
-                    let id = p["chat"].as_str().unwrap_or("").to_string();
-                    let name = p["name"].as_str().unwrap_or("").to_string();
-                    let id2 = id.clone();
-                    view! {
-                        <button type="button" class="wa-person" on:click=move |_| set_param("chat", Some(id2.as_str()))>
-                            <Avatar chat=id name=name.clone() size=32/>
-                            <span class="wa-person-body">
-                                <span class="wa-row-top"><b>{name}</b>
-                                    {(p["waiting"] == true).then(|| view! { <span class="chip warm">"waiting on you"</span> })}
-                                    <small>{match p["messages"].as_i64().unwrap_or(0) { 1 => "1 message".to_string(), n => format!("{n} messages") }}</small></span>
-                                <span class="wa-line">{p["line"].as_str().unwrap_or("").to_string()}</span>
-                            </span>
-                        </button>
+        // The fixed words in the language your model writes in (Settings).
+        let es = v["lang"] == "es";
+        let t = move |e: &'static str, n: &'static str| if es { e } else { n };
+        let by_model = v["by_model"] == true;
+        let note = if v["writing"] == true { t("Tu modelo está escribiendo el resumen…", "Your model is writing the recap…") } else if by_model { t("Escrito por tu modelo", "Written by your model") } else { t("El último mensaje de cada chat (sin modelo)", "Each chat's last message (no model)") };
+        let row = move |p: Value, small: bool| {
+            let id = p["chat"].as_str().unwrap_or("").to_string();
+            let name = p["name"].as_str().unwrap_or("").to_string();
+            let (id2, id3) = (id.clone(), id.clone());
+            // ✓ on "waiting on you": no answer needed, off the list (as Done on the Waiting board).
+            let clear = move |e: leptos::ev::MouseEvent| {
+                e.stop_propagation();
+                let chat = id3.clone();
+                spawn_local(async move {
+                    match api_post::<Value>("/whatsapp/done", &json!({"chat": chat})).await {
+                        Ok(_) => tick.update(|t| *t += 1),
+                        Err(e) => toast_bad(e.message),
                     }
-                }).collect_view()}
-            </div>
+                });
+            };
+            let n = p["messages"].as_i64().unwrap_or(0);
+            let last = p["last"].as_i64().filter(|l| *l > 0).map(hhmm).unwrap_or_default();
+            view! {
+                <div class=if small { "wa-person small" } else { "wa-person" } role="button" tabindex="0" on:click=move |_| set_param("chat", Some(id2.as_str()))>
+                    <Avatar chat=id name=name.clone() size=if small { 24 } else { 32 }/>
+                    <span class="wa-person-body">
+                        <span class="wa-row-top"><b>{name}</b>
+                            {(p["waiting"] == true).then(|| view! {
+                                <button type="button" class="wa-clear" title=t("No hace falta responder: sacarlo de la lista", "No answer needed: take them off the waiting list") on:click=clear><Icon name="check" size=13/></button>
+                            })}
+                            <small title=format!("{n} {}", t("mensajes", "messages"))>{last}<span class="wa-n">{n}</span></small></span>
+                        <span class="wa-line">{p["line"].as_str().unwrap_or("").to_string()}</span>
+                        {(!small).then(|| view! { <span class="wa-found-row">{p["found"].as_array().cloned().unwrap_or_default().into_iter().map(|f| {
+                            let icon = match f["kind"].as_str() { Some("event") => "📅", Some("promise") => "🤝", _ => "☑️" };
+                            view! { <span class="wa-found-chip">{format!("{icon} {}", f["title"].as_str().unwrap_or(""))}</span> }
+                        }).collect_view()}</span> })}
+                    </span>
+                </div>
+            }
+        };
+        let group = move |title: &'static str, cls: &'static str, ps: Vec<Value>, small: bool| {
+            (!ps.is_empty()).then(|| view! {
+                <section class=format!("card wa-card wa-sect {cls}")>
+                    <div class="wa-h">{title}<span class="wa-h-n">{ps.len()}</span></div>
+                    <div class="wa-people">{ps.into_iter().map(|p| row(p, small)).collect_view()}</div>
+                </section>
+            })
+        };
+        let (waiting, rest): (Vec<Value>, Vec<Value>) = people.into_iter().partition(|p| p["waiting"] == true);
+        // What matters: plans, to-dos and promises found in the day's messages (the To review list).
+        let (matters, talk): (Vec<Value>, Vec<Value>) = rest.into_iter().partition(|p| p["found"].as_array().is_some_and(|a| !a.is_empty()));
+        // Everyone waiting on you (the Waiting list), not only the day's chats.
+        let n_wait = v["waiting"].as_u64().unwrap_or(waiting.len() as u64);
+        let wait_cls = if n_wait > 0 { "wa-stat warm go" } else { "wa-stat go" };
+        let hours: Vec<u32> = v["hours"].as_array().map(|a| a.iter().map(|h| h.as_u64().unwrap_or(0) as u32).collect()).unwrap_or_default();
+        let top = hours.iter().copied().max().unwrap_or(0).max(1);
+        let busiest = hours.iter().enumerate().max_by_key(|(_, n)| **n).map(|(h, _)| h).unwrap_or(0);
+        let now_h = if is_today { js_sys::Date::new_0().get_hours() as usize } else { 24 };
+        view! {
+            <section class="card wa-card wa-today">
+                <div class="wa-stats">
+                    <div class="wa-stat"><b>{v["total"].as_u64().unwrap_or(0)}</b><span>{t("mensajes", "messages")}</span></div>
+                    <div class="wa-stat"><b>{v["chats"].as_u64().unwrap_or(0)}</b><span>{t("chats", "chats")}</span></div>
+                    <button type="button" class=wait_cls title=t("Ver quién te espera", "See who's waiting") on:click=move |_| filter.set("waiting")><b>{n_wait}</b><span>{t("te esperan", "waiting on you")}</span></button>
+                    <div class="wa-stat"><b>{format!("{busiest:02}h")}</b><span>{t("hora pico", "busiest hour")}</span></div>
+                </div>
+                <div class="wa-hours" aria-label=t("Mensajes por hora", "Messages by hour")>
+                    {hours.iter().enumerate().map(|(h, n)| {
+                        let pct = if *n == 0 { 0 } else { (*n * 100 / top).max(6) };
+                        let cls = if h > now_h { "wa-hour later" } else if h == busiest && *n > 0 { "wa-hour peak" } else { "wa-hour" };
+                        view! { <span class=cls title=format!("{h:02}:00 · {n}")><i style=format!("height:{pct}%")></i></span> }
+                    }).collect_view()}
+                </div>
+                <div class="wa-hours-axis"><span>"00"</span><span>"06"</span><span>"12"</span><span>"18"</span><span>"24"</span></div>
+            </section>
+            {group(t("Te esperan", "Waiting on you"), "wait", waiting, false)}
+            {group(t("Lo importante", "What matters"), "", matters, false)}
+            {group(t("El resto", "Everything else"), "talk", talk, true)}
             <div class="small subdue">{note}</div>
         }
         .into_any()
@@ -515,6 +653,6 @@ fn Recap(day: String, tick: RwSignal<u32>, review: RwSignal<Vec<Value>>) -> impl
             <button class="icon-btn" title="The day after" disabled=is_today on:click=move |_| set_param("day", Some(next.as_str()))><Icon name="chevron-right"/></button>
         </div>
         <Review chat=None tick=tick all=review/>
-        <section class="card wa-card">{body}</section>
+        {body}
     }
 }

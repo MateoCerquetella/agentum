@@ -35,7 +35,6 @@ static ALL: &[&dyn HubPlugin] = &[
         &agentum_plugin_context::HUB,
         &agentum_plugin_concurrency::HUB,
         &agentum_plugin_notify::HUB,
-        &agentum_plugin_aura::HUB,
         &agentum_plugin_genui::HUB,
         &agentum_plugin_browser::HUB,
         &agentum_plugin_themes::HUB,

@@ -84,7 +84,13 @@ html[data-theme="studio"] .main.quad > .pane { border-top: 0; }
 @media (max-width: 760px) {
   .sidebar { position: fixed; z-index: 100; left: 0; transform: translateX(-100%); transition: transform .2s; width: 230px; }
   .sidebar.open { transform: none; }
-  .pane + .pane { display: none; }
+  /* One page at a time: later panes and the splitter between them are desktop furniture. The
+     splitter is a sibling, so `:not(:first-of-type)` (not `.pane + .pane`) is what hides them. */
+  .main > .pane:not(:first-of-type) { display: none; }
+  /* The one page left fills the width: the inline split ratio is for two panes. */
+  .main > .pane:first-of-type { flex: 1 1 auto !important; }
+  .main.quad { display: flex; }
+  .splitter { display: none; }
   .mobile-bar { display: flex; }
 }
 .scrim { position: fixed; inset: 0; background: #0006; z-index: 90; }

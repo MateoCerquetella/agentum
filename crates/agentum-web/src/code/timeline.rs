@@ -27,7 +27,8 @@ enum Item {
     Work { seq: u64, tools: Vec<Item> },
     Plan { seq: u64, entries: Vec<PlanEntry> },
     /// An inner agent or background job the thread's agent runs (a subagent, a CI watch…).
-    Job { seq: u64, id: String, kind: String, title: String, agent: Option<String>, state: String },
+    /// `steps`: the call that started it (`call`, first), then the tool calls its sub-agent made.
+    Job { seq: u64, id: String, kind: String, title: String, agent: Option<String>, state: String, steps: Vec<Item>, call: Option<String> },
     Ask { seq: u64, id: String, kind: AskKind, title: String, detail: Option<String>, options: Vec<AskOption>, answer: Option<(String, Option<String>)> },
     /// `steps`: the tool calls in the turn, `failed` of them failing.
     Turn { seq: u64, stop: StopReason, ms: u64, cost: Option<f64>, tokens: u64, steps: usize, failed: usize },
@@ -59,6 +60,10 @@ fn fold(events: &[EventView], known: &[agentum_proto::RateLimit]) -> Vec<Item> {
     let mut out: Vec<Item> = vec![];
     let mut tools: BTreeMap<String, usize> = BTreeMap::new();
     let mut jobs: BTreeMap<String, usize> = BTreeMap::new();
+    // A sub-agent's tool call → its job (the call sits in the job's steps).
+    let mut job_of: BTreeMap<String, String> = BTreeMap::new();
+    // The calls that started a job: shown in the job, not again in the thread.
+    let mut moved: BTreeSet<String> = BTreeSet::new();
     let mut asks: BTreeMap<String, usize> = BTreeMap::new();
     let mut users: BTreeMap<u64, usize> = BTreeMap::new();
     // A card already shown (the same test run or file list) isn't repeated further down.
@@ -86,12 +91,23 @@ fn fold(events: &[EventView], known: &[agentum_proto::RateLimit]) -> Vec<Item> {
             }
             EventKind::Message { text, .. } => out.push(Item::Message { seq, html: e.html.clone().unwrap_or_else(|| format!("<p>{}</p>", esc(text))), ts: e.event.ts, ev: e.clone() }),
             EventKind::Thinking { text, .. } => out.push(Item::Thinking { seq, text: text.clone() }),
-            EventKind::Tool { item, name, kind, title, input } => {
-                tools.insert(item.clone(), out.len());
-                out.push(Item::Tool { seq, item: item.clone(), name: name.clone(), kind: *kind, title: title.clone(), input: input.clone(), done: None, cards: vec![] });
+            EventKind::Tool { item, name, kind, title, input, job } => {
+                let tool = Item::Tool { seq, item: item.clone(), name: name.clone(), kind: *kind, title: title.clone(), input: input.clone(), done: None, cards: vec![] };
+                // A sub-agent's step goes under its card; without one (it never said it started), in the thread.
+                if let Some(Item::Job { steps, .. }) = job.as_ref().and_then(|j| jobs.get(j)).and_then(|i| out.get_mut(*i)) {
+                    steps.push(tool);
+                    job_of.insert(item.clone(), job.clone().unwrap_or_default());
+                } else {
+                    tools.insert(item.clone(), out.len());
+                    out.push(tool);
+                }
             }
             EventKind::ToolDone { item, ok, output, diffs } => {
-                if let Some(Item::Tool { done, kind, cards, .. }) = tools.get(item).and_then(|i| out.get_mut(*i)) {
+                if let Some(Item::Job { steps, .. }) = job_of.get(item).and_then(|j| jobs.get(j)).and_then(|i| out.get_mut(*i)) {
+                    if let Some(Item::Tool { done, .. }) = steps.iter_mut().find(|t| matches!(t, Item::Tool { item: x, .. } if x == item)) {
+                        *done = Some((*ok, output.clone(), diffs.clone()));
+                    }
+                } else if let Some(Item::Tool { done, kind, cards, .. }) = tools.get(item).and_then(|i| out.get_mut(*i)) {
                     *done = Some((*ok, output.clone(), diffs.clone()));
                     // Only commands: a file that was read can look like a test run or a git log.
                     if *kind == ToolKind::Exec {
@@ -130,8 +146,15 @@ fn fold(events: &[EventView], known: &[agentum_proto::RateLimit]) -> Vec<Item> {
                         *at = seq;
                     }
                 } else {
+                    // The Agent call that started it becomes its first step.
+                    let call = job.call.as_ref().and_then(|c| tools.get(c)).and_then(|i| out.get(*i)).cloned();
+                    if let Some(Item::Tool { item, .. }) = &call {
+                        moved.insert(item.clone());
+                        job_of.insert(item.clone(), job.id.clone());
+                    }
+                    let call_id = call.as_ref().and(job.call.clone());
                     jobs.insert(job.id.clone(), out.len());
-                    out.push(Item::Job { seq, id: job.id.clone(), kind: job.kind.clone(), title: job.title.clone(), agent: job.agent.clone(), state: job.state.clone() });
+                    out.push(Item::Job { seq, id: job.id.clone(), kind: job.kind.clone(), title: job.title.clone(), agent: job.agent.clone(), state: job.state.clone(), steps: call.into_iter().collect(), call: call_id });
                 }
             }
             EventKind::Ask { id, kind, title, detail, options, .. } => {
@@ -164,6 +187,9 @@ fn fold(events: &[EventView], known: &[agentum_proto::RateLimit]) -> Vec<Item> {
     // Tool calls in a row become one group; thinking between them stays inside it.
     let mut grouped: Vec<Item> = Vec::with_capacity(out.len());
     for it in out {
+        if matches!(&it, Item::Tool { item, .. } if moved.contains(item)) {
+            continue;
+        }
         match (&it, grouped.last_mut()) {
             (Item::Tool { .. } | Item::Thinking { .. }, Some(Item::Work { tools, .. })) => tools.push(it),
             (Item::Tool { seq, .. }, _) => grouped.push(Item::Work { seq: *seq, tools: vec![it] }),
@@ -493,43 +519,90 @@ fn RichCard(r: Rich) -> impl IntoView {
     }
 }
 
-/// An inner agent or background job: what it is doing, and whether it still runs.
+/// The call that started a sub-agent, as its first step: what it was asked (its prompt), opening to
+/// what it reported (the call's result). The line above already says it runs.
+fn brief(call: &Item) -> Item {
+    let Item::Tool { seq, item, input, done, .. } = call else { return call.clone() };
+    let prompt = input["prompt"].as_str().unwrap_or_default().lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
+    Item::Tool {
+        seq: *seq,
+        item: item.clone(),
+        name: "Brief".into(),
+        kind: ToolKind::Other,
+        title: if prompt.is_empty() { "Brief".into() } else { format!("Brief: {prompt}") },
+        input: Value::Null,
+        done: Some(done.clone().unwrap_or((true, None, vec![]))),
+        cards: vec![],
+    }
+}
+
+/// An inner agent or background job, as one quiet line like a run of tool calls: who, what, what it
+/// is doing now, and how it ended. It opens to its sub-agent's steps (the newest while it runs).
 #[component]
-fn JobCard(item: Item, live: Signal<bool>) -> impl IntoView {
-    let Item::Job { kind, title, agent, state, .. } = item else { return ().into_any() };
-    // The job's last event says it runs; the thread's summary says whether the agent still has it.
-    let (s1, s2) = (state.clone(), state.clone());
-    let running = Signal::derive(move || s1 == "running" && live.get());
-    let cls = Signal::derive(move || match (running.get(), s2.as_str()) {
-        (true, _) => "running",
-        (_, "completed") => "done",
-        (_, "error") => "failed",
-        (_, "cancelled") => "cancelled",
-        _ => "ended",
+fn JobCard(item: Item, live: Signal<Option<agentum_proto::Job>>, items: Memo<Vec<Item>>, thread: String, partial: RwSignal<BTreeMap<String, Partial>>) -> impl IntoView {
+    const TAIL: usize = 5;
+    let Item::Job { id, kind, title, agent, state, call, .. } = item else { return ().into_any() };
+    // Its steps, read from the timeline: the line stays the same element while they come in.
+    let steps = Memo::new(move |_| {
+        items.with(|v| v.iter().find_map(|x| match x {
+            Item::Job { id: j, steps, .. } if *j == id => Some(steps.clone()),
+            _ => None,
+        }))
+        .unwrap_or_default()
     });
-    let icon = if kind == "subagent" { "bot" } else if kind == "shell" { "terminal" } else { "layers" };
-    let what = if kind == "subagent" {
-        agent.as_ref().map(|a| format!("inner agent · {a}")).unwrap_or_else(|| "inner agent".into())
-    } else if kind == "shell" {
-        "background command".into()
-    } else {
-        format!("background {kind}")
+    let thread = StoredValue::new(thread);
+    // The job's last event says it runs; the thread's summary says whether the agent still has it.
+    let running = Signal::derive({ let s = state.clone(); move || s == "running" && live.with(Option::is_some) });
+    let now = Signal::derive(move || live.with(|j| j.as_ref().and_then(|j| j.now.clone())));
+    // The steps its sub-agent took (the call that started it isn't one).
+    let call = StoredValue::new(call);
+    let is_call = move |t: &Item| matches!(t, Item::Tool { item, .. } if call.with_value(|c| c.as_ref() == Some(item)));
+    let n = move || steps.with(|t| t.iter().filter(|t| !is_call(t)).count());
+    let failed = move || steps.with(|t| t.iter().filter(|t| matches!(t, Item::Tool { done: Some((false, ..)), .. })).count());
+    let chosen = RwSignal::new(None::<bool>);
+    // Open by itself once it has taken a step (its brief alone isn't news).
+    let open = move || chosen.get().unwrap_or_else(|| running.get() && n() > 0) && steps.with(|t| !t.is_empty());
+    let hidden = move || if chosen.get() == Some(true) { 0 } else { steps.with(|t| t.len().saturating_sub(TAIL)) };
+    let icon = match kind.as_str() { "subagent" => "bot", "shell" => "terminal", _ => "layers" };
+    let who = match kind.as_str() {
+        "subagent" => agent.clone().unwrap_or_else(|| "Agent".into()),
+        "shell" => "Command".into(),
+        k => k.to_string(),
     };
+    let tip = format!("{} · {title}", match kind.as_str() { "subagent" => "Inner agent", "shell" => "Background command", _ => "Background job" });
+    let ended = match state.as_str() { "completed" => "done", "error" => "failed", "cancelled" => "stopped", _ => "ended" };
     view! {
-        <div class=move || format!("job {}", cls.get())>
-            <Icon name=icon size=13/>
-            <span class="job-title truncate">{title}</span>
-            <span class="job-what truncate grow subdue">{what}</span>
-            {move || running.get().then(|| view! { <span class="spin-dot" aria-label="Running"/> })}
-            {move || (!running.get()).then(|| {
-                let b = match state.as_str() {
-                    "completed" => "done",
-                    "error" => "failed",
-                    "cancelled" => "cancelled",
-                    _ => "ended",
-                };
-                view! { <span class=format!("badge {b}")>{b}</span> }
-            })}
+        <div class="work job-line" class:open=open class:failed=state == "error">
+            <button class="work-head" title=tip aria-expanded=move || open().to_string() on:click=move |_| { let o = open(); chosen.set(Some(!o)) }>
+                <span class="chev-slot" class:none=move || steps.with(Vec::is_empty)><Icon name="chevron-right" size=12 class="chev"/></span>
+                <Icon name=icon size=13 class="job-icon"/>
+                <span class="job-who">{who}</span>
+                <span class="job-title truncate">{title}</span>
+                {move || now.get().map(|x| view! { <span class="job-now truncate">{x}</span> })}
+                <span class="job-meta">
+                    {move || (n() > 0).then(|| format!("{} step{}", n(), if n() == 1 { "" } else { "s" }))}
+                    {move || (failed() > 0).then(|| view! { <span class="neg">{format!(" · {} failed", failed())}</span> })}
+                </span>
+                {move || if running.get() {
+                    view! { <span class="spin-dot" aria-label="Running"/> }.into_any()
+                } else {
+                    view! { <span class=format!("job-end {ended}")>{ended}</span> }.into_any()
+                }}
+            </button>
+            <Show when=open>
+                <div class="work-steps">
+                    <Show when=move || hidden() != 0>
+                        <button class="work-more" on:click=move |_| chosen.set(Some(true))>{move || format!("{} earlier", hidden())}</button>
+                    </Show>
+                    <For each=move || { let h = hidden(); steps.with(|t| t[h.min(t.len())..].iter().map(|x| if is_call(x) { brief(x) } else { x.clone() }).collect::<Vec<_>>()) } key=|i| i.key() let:it>
+                        {
+                            let key = if let Item::Tool { item, .. } = &it { format!("tool:{item}") } else { String::new() };
+                            let live = Signal::derive(move || partial.with(|p| p.get(&key).map(|x| x.text.clone())));
+                            view! { <ToolRow item=it thread=thread.get_value() live=live/> }
+                        }
+                    </For>
+                </div>
+            </Show>
         </div>
     }
     .into_any()
@@ -719,8 +792,8 @@ pub fn Timeline(
                         }.into_any(),
                         it @ Item::Job { .. } => {
                             let jid = if let Item::Job { id, .. } = &it { id.clone() } else { String::new() };
-                            let live = Signal::derive(move || summary.with(|s| s.as_ref().is_some_and(|s| s.jobs.iter().any(|j| j.id == jid))));
-                            view! { <JobCard item=it live=live/> }.into_any()
+                            let live = Signal::derive(move || summary.with(|s| s.as_ref().and_then(|s| s.jobs.iter().find(|j| j.id == jid).cloned())));
+                            view! { <JobCard item=it live=live items=items thread=th.clone() partial=partial/> }.into_any()
                         }
                         it @ Item::Ask { .. } => view! { <AskCard item=it thread=th/> }.into_any(),
                         Item::Turn { stop, ms, cost, tokens, steps, failed, .. } => view! {

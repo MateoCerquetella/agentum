@@ -74,7 +74,6 @@ version = "0.1.0-beta.1"
 dependencies = [
  "aes-gcm",
  "agentum-plugin",
- "agentum-plugin-aura",
  "agentum-plugin-board",
  "agentum-plugin-browser",
  "agentum-plugin-concurrency",
@@ -156,24 +155,6 @@ dependencies = [
  "leptos",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "agentum-plugin-aura"
-version = "0.1.0-beta.1"
-dependencies = [
- "agentum-plugin",
- "agentum-proto",
- "agentum-ui",
- "async-trait",
- "gloo-timers",
- "js-sys",
- "leptos",
- "serde",
- "serde_json",
- "tokio",
- "wasm-bindgen",
- "web-sys",
 ]
 
 [[package]]
@@ -612,7 +593,6 @@ name = "agentum-web"
 version = "0.1.0-beta.1"
 dependencies = [
  "agentum-plugin",
- "agentum-plugin-aura",
  "agentum-plugin-board",
  "agentum-plugin-browser",
  "agentum-plugin-concurrency",

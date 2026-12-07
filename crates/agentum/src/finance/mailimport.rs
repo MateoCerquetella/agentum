@@ -438,6 +438,8 @@ pub async fn run(app: &App) -> anyhow::Result<Vec<Value>> {
     }
     if report.iter().any(|r| r["status"] == "imported") {
         app.emit(json!({"kind": "finance"}));
+        // Rules only catch some lines: the rest get a category from your history or your model.
+        super::autocat::soon(app, None);
     }
     app.db.kv_set("finance.mail_import.checked", &json!(now_ts())).await?;
     Ok(report)

@@ -1,5 +1,6 @@
-//! Settings: the tabs on the left (`?tab=…`, so the palette can open Machines), the
-//! tab's body on the right. With a passkey set up, Settings opens with Touch ID / Face ID (or the
+//! Settings: the tabs on the left (`?tab=…`, so the palette can open Machines), then the Plugins
+//! category (`?tab=plugin.<id>`: one per plugin, its switch and settings), the tab's body on the
+//! right. With a passkey set up, Settings opens with Touch ID / Face ID (or the
 //! password) for 10 minutes, as the hub asks before it changes anything.
 mod accounts;
 mod fields;
@@ -18,7 +19,7 @@ use agentum_ui::prelude::*;
 /// (id, title, what it is).
 const TABS: &[(&str, &str, &str)] = &[
     ("accounts", "Accounts", "Your mail and calendar accounts, and whether they sync."),
-    ("you", "You", "Your name signs emails the Secretary writes; the language is used for Today and the brief."),
+    ("you", "You", "Your name signs emails the Secretary writes; your model writes to you in this language: WhatsApp recaps and summaries, Today, the brief and the journal."),
     ("today", "Today & brief", "When the morning brief, the evening wrap-up and the week ahead arrive."),
     ("calendar", "Calendar", "Where new events go, and which accounts count as work."),
     ("place", "Place & weather", "Weather for the brief, and your time zone."),
@@ -35,6 +36,13 @@ const TABS: &[(&str, &str, &str)] = &[
     ("integrations", "Integrations", "Apps that send things to Agentum: Eardrop's meeting notes and WhatsApp."),
     ("machines", "Machines", "The computers your coding agents run on. Each runs agentd, which connects to this hub."),
 ];
+
+/// The plugins listed under Settings → Plugins (Agentum's own apps have their tabs above), by name.
+fn plugin_tabs() -> Vec<&'static agentum_plugin::Manifest> {
+    let mut v: Vec<_> = crate::plugins::all().iter().map(|p| p.manifest()).collect();
+    v.sort_by_key(|m| m.name.to_lowercase());
+    v
+}
 
 pub fn page(_pane: Pane) -> AnyView {
     // Open to read and change; the few changes behind Touch ID ask when they're made (unlock.rs).
@@ -54,8 +62,8 @@ pub async fn passkey_platform() -> bool {
 /// Add a passkey for this device, unlocking with `password` first when passkeys exist already.
 /// Err("") when the person cancelled.
 pub async fn passkey_add_here(password: &str) -> Result<(), String> {
-    let n = api_get::<Value>("/auth/passkey/state").await.map(|s| s["count"].as_u64().unwrap_or(0)).unwrap_or(0);
-    if n > 0 {
+    let some = api_get::<Value>("/auth/passkey/available").await.map(|v| v["passkeys"] == true).unwrap_or(false);
+    if some {
         passkey::unlock_with_password(password).await?;
     }
     passkey::add(passkey::device_name()).await.map(|_| ())
@@ -115,8 +123,13 @@ fn Body() -> impl IntoView {
     let section_p = use_param("section");
     let tab = Memo::new(move |_| {
         let want = tab_p.get().or_else(|| section_p.get()).unwrap_or_default();
-        TABS.iter().find(|t| t.0 == want).map(|t| t.0).unwrap_or("accounts")
+        if let Some(m) = want.strip_prefix("plugin.").and_then(|id| plugin_tabs().into_iter().find(|m| m.id == id)) {
+            return format!("plugin.{}", m.id);
+        }
+        TABS.iter().find(|t| t.0 == want).map(|t| t.0).unwrap_or("accounts").to_string()
     });
+    let plugin = move || tab.with(|t| t.strip_prefix("plugin.").and_then(|id| plugin_tabs().into_iter().find(|m| m.id == id)));
+    let off = crate::plugins::off();
     let cx = Ctx { d: RwSignal::new(None), env: RwSignal::new(Default::default()), models: RwSignal::new(vec![]) };
     cx.reload();
     let saving = RwSignal::new(false);
@@ -136,23 +149,50 @@ fn Body() -> impl IntoView {
             saving.set(false);
         });
     };
-    let info = move || TABS.iter().find(|t| t.0 == tab.get()).copied().unwrap_or(TABS[0]);
+    // Another tab opens at its top (the body scrolls on its own).
+    let body = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        tab.track();
+        if let Some(b) = body.get_untracked() {
+            b.set_scroll_top(0);
+        }
+    });
+    let info = move || match plugin() {
+        Some(m) => (m.id, m.name, m.description),
+        None => TABS.iter().find(|t| tab.with(|x| t.0 == x)).copied().unwrap_or(TABS[0]),
+    };
     view! {
         <div class="settings">
             <nav class="set-nav" aria-label="Settings">
                 {TABS.iter().map(|(k, t, _)| {
                     let k = *k;
-                    view! { <button class=move || if tab.get() == k { "nav on" } else { "nav" } aria-current=move || (tab.get() == k).then_some("page") on:click=move |_| set_param("tab", Some(k))>{*t}</button> }
+                    view! { <button class=move || if tab.with(|x| x == k) { "nav on" } else { "nav" } aria-current=move || tab.with(|x| x == k).then_some("page") on:click=move |_| set_param("tab", Some(k))>{*t}</button> }
+                }).collect_view()}
+                <div class="set-nav-label">"Plugins"</div>
+                {plugin_tabs().into_iter().map(|m| {
+                    let k = format!("plugin.{}", m.id);
+                    let (k1, k2) = (k.clone(), k.clone());
+                    let is_off = move || off.with(|o| o.iter().any(|x| x == m.id));
+                    view! {
+                        <button class=move || format!("nav{}{}", if tab.with(|x| *x == k1) { " on" } else { "" }, if is_off() { " off" } else { "" })
+                            title=move || if is_off() { format!("{} (off)", m.name) } else { m.name.to_string() }
+                            aria-current=move || tab.with(|x| *x == k2).then_some("page") on:click=move |_| set_param("tab", Some(&k))>
+                            <Icon name=m.icon size=14/><span>{m.name}</span>
+                        </button>
+                    }
                 }).collect_view()}
             </nav>
-            <div class="set-body">
+            <div class="set-body" node_ref=body>
                 <h2>{move || info().1}</h2>
                 <div class="muted small" style="margin-bottom:14px">{move || info().2}</div>
                 {move || {
-                    if cx.d.with(|d| d.is_none()) && !matches!(tab.get(), "machines" | "security" | "memory" | "accounts" | "integrations" | "finance") {
+                    if let Some(m) = plugin() {
+                        return view! { <div class="col set-plugin"><plugins::PluginPanel m=m/></div> }.into_any();
+                    }
+                    if cx.d.with(|d| d.is_none()) && !matches!(tab.get().as_str(), "machines" | "security" | "memory" | "accounts" | "integrations" | "finance") {
                         return view! { <div class="muted small">"Loading…"</div> }.into_any();
                     }
-                    match tab.get() {
+                    match tab.get().as_str() {
                         "accounts" => view! { <accounts::Accounts/> }.into_any(),
                         "memory" => view! { <prefs::Memories/> }.into_any(),
                         "look" => view! { <prefs::Appearance/> }.into_any(),
@@ -162,7 +202,7 @@ fn Body() -> impl IntoView {
                         "integrations" => view! { <integrations::Integrations/> }.into_any(),
                         "finance" => view! { <finance::FinanceMail/> }.into_any(),
                         sec => view! {
-                            <fields::Fields cx=cx section=sec/>
+                            <fields::Fields cx=cx section=TABS.iter().find(|t| t.0 == sec).map(|t| t.0).unwrap_or("accounts")/>
                             {(sec == "voice").then(|| view! { <prefs::VoiceStatus/> })}
                         }.into_any(),
                     }

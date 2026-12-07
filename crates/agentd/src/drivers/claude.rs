@@ -2,7 +2,7 @@
 //! protocol (`--permission-prompt-tool stdio`).
 use super::{Agent, DriverOut, Proc, Session, StartOpts, Tx, permission_options, tool_kind, tool_title, unified_from_hunks};
 use agentum_proto::machine::{AgentAccount, ModelInfo};
-use agentum_proto::{AgentKind, AskKind, AskOption, EventKind, FileDiff, Input, Permission, PlanEntry, RateLimit, StopReason, Usage};
+use agentum_proto::{AgentKind, AskKind, AskOption, EventKind, FileDiff, Input, Job, Permission, PlanEntry, RateLimit, StopReason, Usage};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -58,6 +58,10 @@ pub struct Translator {
     context_window: Option<u64>,
     total_cost: f64,
     warned: HashSet<String>,
+    /// Sub-agents and background commands running now (`task_started` until it ends), by task id.
+    tasks: HashMap<String, Job>,
+    /// A sub-agent's Agent tool call → its task id: its own lines name the call as their parent.
+    parents: HashMap<String, String>,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -105,6 +109,29 @@ impl Translator {
                     }
                 }
                 "compact_boundary" => out.push(Act::Ev(EventKind::Notice { text: "Context compacted".into() })),
+                "task_started" => {
+                    let job = task_job(v);
+                    let call = s(v, "tool_use_id");
+                    if !call.is_empty() {
+                        self.parents.insert(call, job.id.clone());
+                    }
+                    self.tasks.insert(job.id.clone(), job.clone());
+                    out.push(Act::Ev(EventKind::Job { job }));
+                }
+                // "Reading a.txt": what a running sub-agent does now.
+                "task_progress" => {
+                    let now = crate::util::truncate(&s(v, "description"), 200);
+                    if let Some(job) = self.tasks.get_mut(&s(v, "task_id"))
+                        && !now.is_empty()
+                        && job.now.as_deref() != Some(now.as_str())
+                    {
+                        job.now = Some(now);
+                        out.push(Act::Ev(EventKind::Job { job: job.clone() }));
+                    }
+                }
+                // Both say a task ended (`task_updated` first); the first one ends it.
+                "task_updated" => self.end_task(&s(v, "task_id"), &s(&v["patch"], "status"), &mut out),
+                "task_notification" => self.end_task(&s(v, "task_id"), &s(v, "status"), &mut out),
                 _ => {}
             },
             "stream_event" => self.stream_event(v.get("event").unwrap_or(&Value::Null), &mut out),
@@ -139,6 +166,21 @@ impl Translator {
             other => self.warn_once(format!("message type {other:?}")),
         }
         out
+    }
+
+    fn end_task(&mut self, id: &str, status: &str, out: &mut Vec<Act>) {
+        let state = match status {
+            "completed" => "completed",
+            "failed" | "error" => "error",
+            "killed" | "stopped" | "cancelled" => "cancelled",
+            _ => return,
+        };
+        if let Some(mut job) = self.tasks.remove(id) {
+            self.parents.retain(|_, t| t != id);
+            job.state = state.into();
+            job.now = None;
+            out.push(Act::Ev(EventKind::Job { job }));
+        }
     }
 
     fn stream_event(&mut self, e: &Value, out: &mut Vec<Act>) {
@@ -196,6 +238,10 @@ impl Translator {
         if v["error"] == "rate_limit" {
             out.push(Act::QuotaBlocked);
         }
+        let parent = s(v, "parent_tool_use_id");
+        if !parent.is_empty() {
+            return self.sub_assistant(&parent, m, out);
+        }
         let msg = s(m, "id");
         if !msg.is_empty() {
             self.msg_id = msg.clone();
@@ -230,10 +276,26 @@ impl Translator {
                         out.push(Act::Ev(EventKind::Plan { entries: todo_entries(&input) }));
                     }
                     let title = tool_title(&name, &input, &self.cwd);
-                    out.push(Act::Ev(EventKind::Tool { item: id, kind: tool_kind(&name), name, title, input }));
+                    out.push(Act::Ev(EventKind::Tool { item: id, kind: tool_kind(&name), name, title, input, job: None }));
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// A sub-agent's message: its tool calls go to the thread tagged with its job; its text,
+    /// thinking and to-do list stay its own (what it found comes back as the Agent call's result).
+    fn sub_assistant(&mut self, parent: &str, m: &Value, out: &mut Vec<Act>) {
+        let job = self.parents.get(parent).cloned().unwrap_or_else(|| parent.to_string());
+        for b in m.get("content").and_then(|c| c.as_array()).into_iter().flatten() {
+            if !matches!(s(b, "type").as_str(), "tool_use" | "server_tool_use") {
+                continue;
+            }
+            let (id, name) = (s(b, "id"), s(b, "name"));
+            let input = b.get("input").cloned().unwrap_or(Value::Null);
+            self.tools.insert(id.clone(), ToolUse { name: name.clone(), input: input.clone() });
+            let title = tool_title(&name, &input, &self.cwd);
+            out.push(Act::Ev(EventKind::Tool { item: id, kind: tool_kind(&name), name, title, input, job: Some(job.clone()) }));
         }
     }
 
@@ -793,6 +855,25 @@ impl Session for Live {
     }
 }
 
+/// `task_started`: a sub-agent ("local_agent") or a background command ("local_bash").
+fn task_job(v: &Value) -> Job {
+    let kind = match s(v, "task_type").as_str() {
+        "local_agent" | "remote_agent" => "subagent".to_string(),
+        "local_bash" => "shell".to_string(),
+        k => k.strip_prefix("local_").unwrap_or(k).to_string(),
+    };
+    let title = [s(v, "description"), s(v, "prompt")].into_iter().find(|t| !t.trim().is_empty()).unwrap_or_else(|| kind.clone());
+    Job {
+        id: s(v, "task_id"),
+        kind,
+        title: crate::util::truncate(title.lines().next().unwrap_or(""), 200),
+        agent: Some(s(v, "subagent_type")).filter(|a| !a.is_empty()),
+        state: "running".into(),
+        now: None,
+        call: Some(s(v, "tool_use_id")).filter(|c| !c.is_empty()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -809,6 +890,59 @@ mod tests {
             }
         }
         evs
+    }
+
+    #[test]
+    fn subagent_and_background_command_are_jobs() {
+        let evs = run(include_str!("../../tests/fixtures/claude_task.jsonl"));
+        let jobs: Vec<(String, String, Option<String>, Option<String>)> = evs
+            .iter()
+            .filter_map(|e| match e {
+                EventKind::Job { job } => Some((job.kind.clone(), job.state.clone(), job.agent.clone(), job.now.clone())),
+                _ => None,
+            })
+            .collect();
+        let agent = |state: &str, now: Option<&str>| ("subagent".to_string(), state.to_string(), Some("Explore".to_string()), now.map(str::to_string));
+        let shell = |state: &str| ("shell".to_string(), state.to_string(), None, None);
+        // Started, two progress lines, ended once each (task_updated and task_notification both say so).
+        assert_eq!(
+            jobs,
+            vec![
+                agent("running", None),
+                shell("running"),
+                agent("running", Some("Running List all entries in the proj directory recursively")),
+                agent("running", Some("Reading a.txt")),
+                shell("completed"),
+                agent("completed", None),
+            ]
+        );
+        let EventKind::Job { job } = evs.iter().find(|e| matches!(e, EventKind::Job { .. })).unwrap() else { unreachable!() };
+        assert_eq!((job.id.as_str(), job.title.as_str(), job.call.as_deref()), ("adb77528968caf9ec", "List directory and read a.txt", Some("toolu_01T6PxU1LjKmsJUekQkZLGL8")));
+    }
+
+    /// A sub-agent's tool calls name its job; its text and thinking stay out of the thread.
+    fn sub_steps(evs: &[EventKind]) -> (Vec<(String, Option<String>)>, Vec<String>) {
+        let tools = evs.iter().filter_map(|e| if let EventKind::Tool { name, job, .. } = e { Some((name.clone(), job.clone())) } else { None }).collect();
+        let msgs = evs.iter().filter_map(|e| if let EventKind::Message { text, .. } = e { Some(text.clone()) } else { None }).collect();
+        (tools, msgs)
+    }
+
+    #[test]
+    fn subagent_steps_belong_to_its_job() {
+        let evs = run(include_str!("../../tests/fixtures/claude_task.jsonl"));
+        let (tools, msgs) = sub_steps(&evs);
+        let job = Some("adb77528968caf9ec".to_string());
+        assert!(tools.contains(&("Bash".into(), job.clone())) && tools.contains(&("Read".into(), job.clone())), "{tools:?}");
+        assert!(tools.contains(&("Agent".into(), None)), "{tools:?}");
+        // The sub-agent's report ("The directory contains one file…") is not the thread's message.
+        assert!(!msgs.iter().any(|m| m.contains("The directory contains")), "{msgs:?}");
+
+        // Waited for (not in the background): the same.
+        let evs = run(include_str!("../../tests/fixtures/claude_task_fg.jsonl"));
+        let (tools, _) = sub_steps(&evs);
+        let job = Some("a91c63638dd901b0e".to_string());
+        assert_eq!(tools, vec![("Agent".into(), None), ("Bash".into(), job.clone()), ("Read".into(), job)]);
+        assert!(evs.iter().any(|e| matches!(e, EventKind::Job { job } if job.state == "completed")));
     }
 
     #[test]

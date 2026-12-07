@@ -75,14 +75,14 @@ pub fn frameless(w: &Value) -> bool {
     match s(w, "type").as_str() {
         "watchlist" => !matches!(o["layout"].as_str(), Some("list") | Some("tabs")),
         "rss" => o["style"].as_str() == Some("horizontal-cards"),
-        "videos" => true,
+        "videos" | "day" | "waiting" => true,
         _ => false,
     }
 }
 /// The widget's sections carry the headers (a watchlist in sections, as Glance's split column):
-/// its own shows only while editing the layout.
+/// its own shows only while editing the layout. Today and Waiting on you draw their own headings.
 pub fn headless(w: &Value) -> bool {
-    s(w, "type") == "watchlist" && frameless(w)
+    matches!(s(w, "type").as_str(), "day" | "waiting") || (s(w, "type") == "watchlist" && frameless(w))
 }
 
 /// The body of a widget.
@@ -93,6 +93,9 @@ pub fn body(w: &Value) -> AnyView {
         "calendar" => view! { <CalendarW/> }.into_any(),
         "mail" => view! { <MailW/> }.into_any(),
         "brief" => view! { <BriefW/> }.into_any(),
+        "day" => view! { <super::home::DayW/> }.into_any(),
+        "waiting" => view! { <super::home::WaitingW/> }.into_any(),
+        "agents" => view! { <super::home::AgentsW/> }.into_any(),
         "todo" => view! { <TodoW/> }.into_any(),
         "clock" => view! { <ClockW o=o/> }.into_any(),
         "search" => view! { <SearchW o=o/> }.into_any(),
@@ -101,7 +104,7 @@ pub fn body(w: &Value) -> AnyView {
         "finance" => view! { <crate::pages::finance::FinanceW/> }.into_any(),
         t => {
             let t = t.to_string();
-            let every = match t.as_str() { "monitor" => Some(60), "markets" | "watchlist" => Some(300), "weather" => Some(900), _ => None };
+            let every = match t.as_str() { "monitor" => Some(60), "markets" | "watchlist" => Some(300), "weather" | "dolar" => Some(900), "server" => Some(300), _ => None };
             let d = fetch(format!("/widgets/{}/data", js_sys::encode_uri_component(&id)), every);
             let collapse = o["collapse-after"].as_u64().map(|x| x as usize);
             (move || {
@@ -114,6 +117,8 @@ pub fn body(w: &Value) -> AnyView {
                     "weather" => weather(&v, &o).into_any(),
                     "monitor" => monitor(&v).into_any(),
                     "markets" => markets(&arr(&v, "markets")).into_any(),
+                    "dolar" => dolar(&v).into_any(),
+                    "server" => server(&v).into_any(),
                     "watchlist" => watchlist(&v, &o),
                     "repository" => repository(&v).into_any(),
                     "releases" => view! { <Collapse n=collapse items=arr(&v, "items") row=release/> }.into_any(),
@@ -177,13 +182,37 @@ fn story(it: Value) -> AnyView {
     }
     let domain = s(&it, "domain");
     if !domain.is_empty() {
-        meta.push(view! { <a class="dw-domain" href=s(&it, "url") target="_blank" rel="noopener noreferrer">{domain}</a> }.into_any());
+        meta.push(view! { <a class="dw-domain" href=s(&it, "url") target="_blank" rel="noopener noreferrer">{domain.clone()}</a> }.into_any());
+    }
+    // Link sites (Hacker News, Lobsters, Reddit) get the story's site icon; feeds are one site.
+    let host = if domain.is_empty() { host_of(&s(&it, "url")) } else { domain };
+    if it["score"].is_number() && !host.is_empty() {
+        let letter = host.chars().next().unwrap_or('·').to_ascii_uppercase().to_string();
+        let gone = RwSignal::new(false);
+        return view! {
+            <div class="dw-story">
+                <span class="dw-fav" aria-hidden="true">{letter}
+                    <img src=format!("/api/icons/site/{host}") alt="" loading="lazy" class:gone=move || gone.get() on:error=move |_| gone.set(true)/>
+                </span>
+                <div class="dw-story-tx">
+                    <a class="dw-title" href=s(&it, "url") target="_blank" rel="noopener noreferrer">{s(&it, "title")}</a>
+                    {dots(meta)}
+                </div>
+            </div>
+        }
+        .into_any();
     }
     view! {
         <a class="dw-title" href=s(&it, "url") target="_blank" rel="noopener noreferrer">{s(&it, "title")}</a>
         {dots(meta)}
     }
     .into_any()
+}
+/// "news.ycombinator.com" from "https://www.news.ycombinator.com/item?id=1".
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or("");
+    let host = rest.split(['/', '?', '#', ':']).next().unwrap_or("");
+    host.trim_start_matches("www.").to_ascii_lowercase()
 }
 fn release(it: Value) -> AnyView {
     let mut meta: Vec<AnyView> = vec![];
@@ -325,6 +354,131 @@ fn markets(list: &[Value]) -> impl IntoView + use<> {
             }).collect_view()}
         </ul>
     }
+}
+/// Argentina's dollars like the markets: the name, a month's sparkline, what it sells for over
+/// the day's change, and (but for the official one) the gap to it ("brecha").
+fn dolar(v: &Value) -> impl IntoView + use<> {
+    let of = v["oficial"].as_f64().filter(|x| *x > 0.0);
+    let rows = arr(v, "rates");
+    let when = rows.iter().filter_map(|r| r["updated"].as_str()).max().map(|u| u.get(..10).unwrap_or(u).to_string());
+    view! {
+        <ul class="dw-markets dw-dolar">
+            {rows.into_iter().map(|r| {
+                let sell = r["sell"].as_f64().unwrap_or(0.0);
+                let buy = r["buy"].as_f64();
+                let ch = r["change"].as_f64().unwrap_or(0.0);
+                let pts: Vec<f64> = r["spark"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+                let gap = of.filter(|_| s(&r, "casa") != "oficial").map(|o| format!("brecha {:+.0}%", (sell - o) / o * 100.0));
+                let sub = match (buy, gap) {
+                    (_, Some(g)) => g,
+                    (Some(b), None) => format!("buy ${}", price_text(b, Some(0))),
+                    _ => String::new(),
+                };
+                view! {
+                    <li>
+                        <span class="dw-mk-name"><b class="truncate">{s(&r, "name")}</b><small class="truncate">{sub}</small></span>
+                        {(pts.len() > 1).then(|| spark(&pts))}
+                        <span class="dw-mk-num">
+                            <b>{format!("${}", price_text(sell, Some(0)))}</b>
+                            <small class={ if ch > 0.0 { "pos" } else if ch < 0.0 { "neg" } else { "" } }>{format!("{}{:.1}%", if ch >= 0.0 { "+" } else { "" }, ch)}</small>
+                        </span>
+                    </li>
+                }
+            }).collect_view()}
+            {when.map(|w| view! { <li class="dw-dolar-when">"dolarapi.com · "{w}</li> })}
+        </ul>
+    }
+}
+/// Bytes as GB the way VPS plans count them (10^9 bytes).
+fn gb(b: f64) -> String {
+    let g = b / 1e9;
+    if g >= 100.0 { format!("{g:.0} GB") } else if g >= 1.0 { format!("{g:.1} GB") } else { format!("{:.0} MB", g * 1000.0) }
+}
+fn short_date(d: &str) -> String {
+    const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let p: Vec<&str> = d.split('-').collect();
+    match (p.get(1).and_then(|m| m.parse::<usize>().ok()), p.get(2).and_then(|x| x.parse::<u32>().ok())) {
+        (Some(m), Some(day)) if (1..=12).contains(&m) => format!("{} {day}", M[m - 1]),
+        _ => d.to_string(),
+    }
+}
+/// A server over SSH: what's left of the month's transfer (a bar with where the month is heading),
+/// the last 30 days, the tunnel's share, and the machine's uptime, load, memory and disk. Until the
+/// server lets the hub in, the line to add to its authorized_keys.
+fn server(v: &Value) -> AnyView {
+    if let Some(e) = v["error"].as_str() {
+        let setup = s(v, "setup");
+        return view! {
+            <div class="dw-srv-setup">
+                <p class="small">{e.to_string()}</p>
+                {(!setup.is_empty()).then(|| {
+                    let line = setup.clone();
+                    view! {
+                        <p class="small subdue">"Add this line to ~/.ssh/authorized_keys on the server. The key can only read these numbers."</p>
+                        <textarea readonly rows="4" class="dw-srv-key">{setup}</textarea>
+                        <button class="btn" on:click=move |_| { if let Some(w) = web_sys::window() { let _ = w.navigator().clipboard().write_text(&line); toast("Copied."); } }><Icon name="copy" size=12/>" Copy"</button>
+                    }
+                })}
+            </div>
+        }.into_any();
+    }
+    let used = v["used"].as_f64().unwrap_or(0.0);
+    let limit = v["limit"].as_f64();
+    let proj = v["projected"].as_f64().unwrap_or(0.0);
+    let days_left = v["days_left"].as_i64().unwrap_or(0);
+    let next = short_date(&s(v, "next"));
+    let over = limit.is_some_and(|l| proj > l);
+    let daily: Vec<(String, f64, bool)> = arr(v, "daily").iter().map(|d| (s(d, "d"), d["v"].as_f64().unwrap_or(0.0), d["in"].as_bool() == Some(true))).collect();
+    let top = daily.iter().map(|d| d.1).fold(1.0, f64::max);
+    let n = daily.len().max(1) as f64;
+    let bars = daily.iter().enumerate().map(|(i, (d, b, cur))| {
+        let h = (b / top * 100.0).max(if *b > 0.0 { 3.0 } else { 0.0 });
+        view! { <rect x=format!("{:.2}", i as f64 / n * 100.0) y=format!("{:.2}", 100.0 - h) width=format!("{:.2}", 100.0 / n * 0.72) height=format!("{h:.2}") class=if *cur { "cur" } else { "" }><title>{format!("{} · {}", short_date(d), gb(*b))}</title></rect> }
+    }).collect_view();
+    let up = v["uptime"].as_f64().map(|u| {
+        let (d, h, m) = ((u / 86400.0) as u64, (u % 86400.0 / 3600.0) as u64, (u % 3600.0 / 60.0) as u64);
+        if d > 0 { format!("{d}d {h}h") } else if h > 0 { format!("{h}h {m}m") } else { format!("{m}m") }
+    });
+    let load = v["load"].as_array().and_then(|a| a.first()).and_then(|x| x.as_f64());
+    let nproc = v["nproc"].as_f64().unwrap_or(1.0).max(1.0);
+    let pct = |k: &str| v[k].as_f64();
+    let warn = |x: f64, hi: f64| if x >= hi { "warn" } else { "" };
+    let tunnel = v["tunnel"].is_object().then(|| {
+        let t = &v["tunnel"];
+        view! { <div class="dw-srv-sub dw-srv-tun" title=format!("WireGuard ({}), since {}", s(t, "name"), short_date(&s(v, "start")))><span><span class="subdue">"tunnel "</span>{gb(t["today"].as_f64().unwrap_or(0.0))}" today"</span><span>{gb(t["cycle"].as_f64().unwrap_or(0.0))}" cycle"</span></div> }
+    });
+    view! {
+        <div class="dw-srv">
+            {match limit {
+                Some(l) => {
+                    let left = l - used;
+                    let fill = (used / l * 100.0).clamp(0.0, 100.0);
+                    let mark = (proj / l * 100.0).clamp(0.0, 100.0);
+                    view! {
+                        <div class="dw-srv-big"><b class=if left < l * 0.1 { "neg" } else { "" }>{if left >= 0.0 { gb(left) } else { format!("{} over", gb(-left)) }}</b>" left"</div>
+                        <div class="dw-srv-bar" title=format!("{} of {} used", gb(used), gb(l))>
+                            <span class=if over { "fill over" } else { "fill" } style=format!("width:{fill:.1}%")/>
+                            <span class="mark" style=format!("left:{mark:.1}%") title=format!("On pace for {}", gb(proj))/>
+                        </div>
+                        <div class="dw-srv-sub"><span>{gb(used)}" of "{gb(l)}</span><span class=if over { "neg" } else { "" }>"on pace for "{gb(proj)}</span></div>
+                    }.into_any()
+                }
+                None => view! {
+                    <div class="dw-srv-big"><b>{gb(used)}</b>" since "{short_date(&s(v, "start"))}</div>
+                    <div class="dw-srv-sub"><span>"on pace for "{gb(proj)}</span><span class="subdue">"set the allowance in settings"</span></div>
+                }.into_any(),
+            }}
+            <div class="dw-srv-sub subdue"><span>{gb(v["today_used"].as_f64().unwrap_or(0.0))}" today"</span><span>"resets "{next}" · "{days_left}{if days_left == 1 { " day" } else { " days" }}</span></div>
+            <svg class="dw-srv-days" viewBox="0 0 100 100" preserveAspectRatio="none" aria-label="Daily traffic, last 30 days">{bars}</svg>
+            {tunnel}
+            <ul class="dw-srv-health">
+                {up.map(|u| view! { <li>"up "{u}</li> })}
+                {load.map(|x| view! { <li class=warn(x / nproc, 0.9)>"load "{format!("{x:.2}")}</li> })}
+                {pct("mem_pct").map(|x| view! { <li class=warn(x, 90.0)>"mem "{format!("{x:.0}%")}</li> })}
+                {pct("disk_pct").map(|x| view! { <li class=warn(x, 85.0)>"disk "{format!("{x:.0}%")}</li> })}
+            </ul>
+        </div>
+    }.into_any()
 }
 /// A watchlist: its categories as Glance's split column (each its own card), as tabs, or as one list.
 fn watchlist(v: &Value, o: &Value) -> AnyView {
@@ -842,7 +996,7 @@ fn BriefW() -> impl IntoView {
     }
 }
 /// A brief still being written is asked for again in 4 s.
-fn load_brief(b: RwSignal<Option<Result<Value, String>>>) {
+pub(super) fn load_brief(b: RwSignal<Option<Result<Value, String>>>) {
     spawn_local(async move {
         let r = api_get::<Value>("/brief").await.map_err(|e| e.message);
         let pending = r.as_ref().is_ok_and(|v| v["pending"].as_bool() == Some(true));
@@ -897,7 +1051,7 @@ fn ribbon(b: &Value) -> impl IntoView + use<> {
     };
     let hours: Vec<i32> = ((lo + 179) / 180 * 3..).step_by(3).take_while(|h| h * 60 <= hi).collect();
     view! {
-        <div>
+        <div class="bw-day">
             <div class="bw-next">{head}</div>
             <div class="bw-rib" aria-hidden="true">
                 {ev.iter().enumerate().map(|(i, e)| {

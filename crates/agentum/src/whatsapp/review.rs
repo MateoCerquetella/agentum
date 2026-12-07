@@ -8,6 +8,10 @@
 //! gets are also checked here: a promise only from your own message, a to-do only from theirs, an
 //! event only with a real date near the message's. A small model still gets things wrong; that's
 //! why it's a list to review, never automatic.
+//!
+//! It learns from you: what you dismissed is shown to the model as "not like these", a suggestion
+//! like one you dismissed from the same chat isn't made again, and a kind you dismissed twice in a
+//! row from a chat (a trainer moving the session again) stops for that chat (see `Learned`).
 use super::{overlap, pretty_name, shown};
 use crate::{llm, state::App, util::*};
 use axum::{extract::{Path, Query, State}, routing::{get, post}, Json, Router};
@@ -124,6 +128,63 @@ pub fn validate(v: &Value, from_me: bool, sent: NaiveDate, today: NaiveDate) -> 
     out
 }
 
+/// How long a dismissal teaches: after this a muted kind comes back, to be learned again.
+const LEARN_DAYS: i64 = 60;
+
+/// What your choices taught, for one chat: the kinds you keep dismissing there, and examples of
+/// what you dismissed (this chat's first) and added, as `(chat, kind, title, message)`.
+#[derive(Debug, Default)]
+pub struct Learned {
+    muted: Vec<String>,
+    dismissed: Vec<(String, String, String, String)>,
+    kept: Vec<(String, String, String, String)>,
+}
+
+impl Learned {
+    /// Not again: a kind you've stopped for this chat, or what you already dismissed from it.
+    fn unwanted(&self, chat: &str, f: &Found) -> bool {
+        self.muted.iter().any(|k| k == f.kind)
+            || self.dismissed.iter().any(|(c, k, t, _)| c == chat && k == f.kind && (t.to_lowercase() == f.title.to_lowercase() || overlap(t, &f.title)))
+    }
+
+    /// For the model: the user's taste, in a few examples.
+    fn prompt(&self) -> String {
+        let line = |(_, k, t, m): &(String, String, String, String)| format!("- {k} \"{t}\" from \"{}\"", m.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect::<String>());
+        let mut out = String::new();
+        if !self.dismissed.is_empty() {
+            out += &format!("\n\nThe user dismissed these suggestions as not worth it; don't suggest anything like them:\n{}", self.dismissed.iter().map(line).collect::<Vec<_>>().join("\n"));
+        }
+        if !self.kept.is_empty() {
+            out += &format!("\n\nThe user kept these:\n{}", self.kept.iter().map(line).collect::<Vec<_>>().join("\n"));
+        }
+        out
+    }
+}
+
+/// Your choices of the last `LEARN_DAYS` (dismissed; added or done), as of `now`, for `chat`.
+pub fn learned_in(c: &rusqlite::Connection, chat: &str, now: i64) -> rusqlite::Result<Learned> {
+    let mut st = c.prepare(
+        "SELECT chat, kind, title, coalesce(source,''), status FROM wa_items
+         WHERE status IN ('dismissed','added','done') AND created>=?1 ORDER BY created DESC, rowid DESC LIMIT 300",
+    )?;
+    let rows: Vec<(String, String, String, String, String)> =
+        st.query_map([now - LEARN_DAYS * 86400], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?.filter_map(Result::ok).collect();
+    let mut l = Learned::default();
+    // Muted: your last two choices on this kind from this chat were both a dismiss.
+    for kind in ["event", "todo", "promise"] {
+        let last: Vec<&str> = rows.iter().filter(|r| r.0 == chat && r.1 == kind).take(2).map(|r| r.4.as_str()).collect();
+        if last == ["dismissed", "dismissed"] {
+            l.muted.push(kind.into());
+        }
+    }
+    let ex = |r: &(String, String, String, String, String)| (r.0.clone(), r.1.clone(), r.2.clone(), r.3.clone());
+    let gone = |r: &&(String, String, String, String, String)| r.4 == "dismissed";
+    l.dismissed = rows.iter().filter(gone).filter(|r| r.0 == chat).take(5).map(ex).collect();
+    l.dismissed.extend(rows.iter().filter(gone).filter(|r| r.0 != chat).take(8 - l.dismissed.len().min(5)).map(ex));
+    l.kept = rows.iter().filter(|r| r.4 != "dismissed").take(3).map(ex).collect();
+    Ok(l)
+}
+
 fn local(app: &App, ts: i64) -> chrono::DateTime<chrono_tz::Tz> {
     chrono::DateTime::from_timestamp(ts, 0).unwrap_or_default().with_timezone(&app.tz())
 }
@@ -188,6 +249,8 @@ async fn ask(app: &App, chat: &str, ts: i64, from_me: bool, who: &str, text: &st
     let context: Vec<String> = before.iter().rev().map(|(me, w, k, x)| format!("{}: {}", name(*me, w), shown(k, x, ""))).collect();
     let sent = local(app, ts);
     let today = local(app, now_ts());
+    let c = chat.to_string();
+    let learned = app.db.call(move |db| learned_in(db, &c, now_ts())).await.unwrap_or_default();
     let sys = format!(
         "You read one WhatsApp message and pull out only what it plainly says, for the user to review. Today is {}. The message was sent {}. \
 \"You\" is the user. Answer with a JSON object and nothing else: \
@@ -196,18 +259,21 @@ async fn ask(app: &App, chat: &str, ts: i64, from_me: bool, who: &str, text: &st
 \"events\": [{{\"title\": short name, \"date\": \"YYYY-MM-DD\", \"time\": \"HH:MM\" or null, \"end\": \"HH:MM\" or null, \"place\": \"\" or the place}}]}}. \
 Rules: promises only when the message is written by You and commits You to do something for someone (send, pay, call, check, bring, fix…); \
 saying where You'll be, a trip, or what You're up to is not a promise. todos only when the message is written by the other person and asks You for something. \
-events only when the message states or agrees on a day to meet or do something; resolve words like mañana, el sábado or next week against the day the message was sent. \
+events only when the message states or agrees on a day to meet or do something; a goodbye like \"nos vemos el lunes\" or \"see you Monday\", \
+or a regular session (a class, training) moved to another day, is not a new plan. Resolve words like mañana, el sábado or next week against the day the message was sent. \
 Times are 24-hour HH:MM; an evening plan (a dinner, a cena, after work) \"a las 9\" or \"tipo 9\" is 21:00. \
 When the user agrees to a plan (\"el viernes a las 19 estoy ahí\"), that's an event, not a promise. \
 Short titles in the message's language, a few words that make sense alone (\"Mandar la factura a Ana\", not \"mandar algo\"); no notes or explanations in them. \
-Never invent anything; when nothing applies, use empty lists.",
+Never invent anything; when nothing applies, use empty lists.{}",
         today.format("%A %Y-%m-%d"),
-        sent.format("%A %Y-%m-%d %H:%M")
+        sent.format("%A %Y-%m-%d %H:%M"),
+        learned.prompt()
     );
     let replying = if quoted.is_empty() { String::new() } else { format!(", replying to \"{quoted}\"") };
     let user = format!("Earlier lines:\n{}\n\nThe message, by {}{replying}:\n{}", if context.is_empty() { "(none)".to_string() } else { context.join("\n") }, name(from_me, who), text.chars().take(2000).collect::<String>());
     let out = llm::complete(app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": user})], 400, llm::Prio::Bg).await?;
-    Some(super::json_of(&out).map(|v| validate(&v, from_me, sent.date_naive(), today.date_naive())).unwrap_or_default())
+    let found = super::json_of(&out).map(|v| validate(&v, from_me, sent.date_naive(), today.date_naive())).unwrap_or_default();
+    Some(found.into_iter().filter(|f| !learned.unwanted(chat, f)).collect())
 }
 
 /// Keep what's new (not already open for this chat: same kind, same day, same thing).
@@ -582,6 +648,44 @@ mod tests {
         assert_eq!(expire_in(&c, d("2026-12-01"), now).unwrap(), 3);
         let open: Vec<String> = c.prepare("SELECT id FROM wa_items WHERE status='open' ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(open, ["late", "newmsg", "today"]);
+    }
+
+    #[test]
+    fn what_you_dismiss_teaches_it() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(SCHEMA).unwrap();
+        let now = 1_796_100_000;
+        let old = now - (LEARN_DAYS + 1) * 86400;
+        c.execute_batch(&format!(
+            "INSERT INTO wa_items(id,chat,msg_id,kind,title,date,created,source,status) VALUES
+               ('1','isma','m1','event','Reunión con Isma','2026-12-07',{a},'Los vemos el lunes!','dismissed'),
+               ('2','isma','m2','event','Entrenamiento','2026-12-09',{b},'Lo pasamos al miércoles por la lluvia','dismissed'),
+               ('3','isma','m3','todo','Mandar el pago','2026-12-09',{b},'Me pasás el pago?','added'),
+               ('4','ana','m4','event','Cena en lo de Ana','2026-12-05',{b},'cena el sábado?','dismissed'),
+               ('5','ana','m5','event','Cumple de Ana','2026-12-12',{c},'cumple el 12!','added'),
+               ('6','leo','m6','todo','Traer el cargador',NULL,{old},'traete el cargador','dismissed'),
+               ('7','leo','m7','todo','Llevar vino',NULL,{old},'traé vino','dismissed');",
+            a = now - 3000, b = now - 2000, c = now - 1000
+        ))
+        .unwrap();
+        let ev = |t: &str| Found { kind: "event", title: t.into(), date: None, time: None, end: None, place: String::new() };
+        let todo = |t: &str| Found { kind: "todo", title: t.into(), ..ev(t) };
+        // Isma: two plans dismissed in a row, so no more plans from them; to-dos still come.
+        let isma = learned_in(&c, "isma", now).unwrap();
+        assert!(isma.unwanted("isma", &ev("Clase de funcional")));
+        assert!(!isma.unwanted("isma", &todo("Mandar la rutina")));
+        // Ana: one plan dismissed, then one kept; only that same plan isn't suggested again.
+        let ana = learned_in(&c, "ana", now).unwrap();
+        assert!(ana.unwanted("ana", &ev("cena en lo de ana")));
+        assert!(!ana.unwanted("ana", &ev("Asado del domingo")));
+        // Too long ago to count: Leo's to-dos come back.
+        assert!(!learned_in(&c, "leo", now).unwrap().unwanted("leo", &todo("Traer el cargador")));
+        // The model sees the dismissed ones (this chat's first) and what was kept.
+        let p = isma.prompt();
+        assert!(p.find("Entrenamiento").unwrap() < p.find("Cena en lo de Ana").unwrap());
+        assert!(p.contains("\"Reunión con Isma\" from \"Los vemos el lunes!\"") && p.contains("The user kept these:\n- event \"Cumple de Ana\""));
+        assert!(!p.contains("cargador"));
+        assert_eq!(Learned::default().prompt(), "");
     }
 
     #[test]

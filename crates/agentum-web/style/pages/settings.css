@@ -1,12 +1,15 @@
-.settings { display: flex; min-height: 100%; }
-.set-nav { width: 190px; flex: none; border-right: 1px solid var(--border); padding: 12px 8px; display: flex; flex-direction: column; gap: 2px; }
-.set-body { flex: 1; min-width: 0; padding: 16px 22px 90px; max-width: 760px; }
+/* The tabs and the tab's body scroll on their own: a tab picked low in the list opens at the top. */
+.settings { display: flex; height: 100%; }
+.set-nav { width: 190px; flex: none; border-right: 1px solid var(--border); padding: 12px 8px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
+.set-body { flex: 1; min-width: 0; padding: 16px 22px 90px; overflow-y: auto; }
+.set-nav > * { flex: none; }
+.set-body > * { max-width: 716px; }
 .set-body h2 { margin: 0 0 4px; font-weight: 400; color: var(--hi); font-size: 16px; }
 .set-row { display: flex; align-items: flex-start; gap: 14px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .set-label { width: 190px; flex: none; padding-top: 6px; color: var(--text); }
 .set-ctl { flex: 1; min-width: 0; }
 .save-bar { position: sticky; bottom: 0; left: 0; right: 0; display: flex; gap: 8px; align-items: center; padding: 10px 16px; background: var(--hl); border-top: 1px solid var(--border-strong); position: fixed; width: min(520px, 90vw); bottom: 16px; left: 50%; transform: translateX(-50%); border-radius: 10px; border: 1px solid var(--border-strong); z-index: 20; }
-@media (max-width: 760px) { .settings { flex-direction: column; } .set-nav { width: auto; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); } .set-row { flex-direction: column; gap: 6px; } .set-label { width: auto; } }
+@media (max-width: 760px) { .settings { flex-direction: column; height: auto; min-height: 100%; } .set-body { overflow-y: visible; } .set-nav { width: auto; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); } .set-row { flex-direction: column; gap: 6px; } .set-label { width: auto; } }
 
 /* Appearance */
 .set-looks { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
@@ -31,3 +34,9 @@
 .set-icon img { border-radius: 10px; display: block; }
 .set-icon:hover { transform: translateY(-1px); }
 .set-icon.on { border-color: var(--primary); }
+/* Settings → Plugins: a category under the tabs, one row per plugin (dimmed while it's off). */
+.set-nav-label { margin: 14px 8px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--subdue); }
+.set-nav .nav.off { color: var(--subdue); }
+.set-nav .nav svg { flex: none; }
+.set-plugin { gap: 12px; }
+@media (max-width: 760px) { .set-nav-label { margin: 0 4px; align-self: center; } }

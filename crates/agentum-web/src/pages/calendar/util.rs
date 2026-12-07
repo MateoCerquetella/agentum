@@ -214,17 +214,26 @@ pub fn range_for(view: CalView, date: &str, sunday_first: bool) -> Range {
 }
 
 /// Side-by-side lanes for overlapping items: clusters of overlapping items share the width, each
-/// item in the first free lane. Items are (s, e, T); out: (s, e, lane, lanes, T).
-pub fn layout_lanes<T>(mut items: Vec<(i32, i32, T)>) -> Vec<(i32, i32, usize, usize, T)> {
+/// item in the first free lane, then widened over the lanes to its right that are free for its
+/// whole time. Items are (s, e, T); out: (s, e, lane, lanes, span, T).
+pub fn layout_lanes<T>(mut items: Vec<(i32, i32, T)>) -> Vec<(i32, i32, usize, usize, usize, T)> {
     items.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-    let mut out: Vec<(i32, i32, usize, usize, T)> = vec![];
+    let mut out: Vec<(i32, i32, usize, usize, usize, T)> = vec![];
     let mut group_start = 0;
     let mut end = -1;
     let mut lane_ends: Vec<i32> = vec![];
-    let close = |out: &mut Vec<(i32, i32, usize, usize, T)>, from: usize| {
+    let close = |out: &mut Vec<(i32, i32, usize, usize, usize, T)>, from: usize| {
         let n = out[from..].iter().map(|x| x.2 + 1).max().unwrap_or(1).max(1);
-        for x in &mut out[from..] {
+        let spans: Vec<usize> = out[from..]
+            .iter()
+            .map(|x| {
+                let busy = |l: usize| out[from..].iter().any(|y| y.2 == l && y.0 < x.1 && x.0 < y.1);
+                (x.2 + 1..n).take_while(|l| !busy(*l)).count() + 1
+            })
+            .collect();
+        for (x, sp) in out[from..].iter_mut().zip(spans) {
             x.3 = n;
+            x.4 = sp;
         }
     };
     for (s, e, t) in items {
@@ -241,7 +250,7 @@ pub fn layout_lanes<T>(mut items: Vec<(i32, i32, T)>) -> Vec<(i32, i32, usize, u
             }
         };
         lane_ends[l] = e;
-        out.push((s, e, l, 1, t));
+        out.push((s, e, l, 1, 1, t));
         end = end.max(e);
     }
     close(&mut out, group_start);
@@ -371,4 +380,22 @@ pub fn due_str(day: &str, min: Option<i32>) -> String {
     let o = -(dt.get_timezone_offset() as i32);
     let a = o.abs();
     format!("{day}T{}:00{}{:02}:{:02}", hm(m), if o >= 0 { '+' } else { '-' }, a / 60, a % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lanes_widen_into_free_space() {
+        // a long block, a meeting beside it, and a later one that has the right half to itself
+        let out = layout_lanes(vec![(540, 1140, 'c'), (600, 660, 'd'), (600, 660, 'f'), (675, 1260, 'p'), (1080, 1140, 'i')]);
+        let got: Vec<(char, usize, usize, usize)> = out.iter().map(|x| (x.5, x.2, x.3, x.4)).collect();
+        assert_eq!(got, vec![('c', 0, 3, 1), ('d', 1, 3, 1), ('f', 2, 3, 1), ('p', 1, 3, 1), ('i', 2, 3, 1)]);
+        let out = layout_lanes(vec![(540, 600, 'a'), (540, 570, 'b'), (570, 600, 'c'), (600, 660, 'e')]);
+        let got: Vec<(char, usize, usize, usize)> = out.iter().map(|x| (x.5, x.2, x.3, x.4)).collect();
+        assert_eq!(got, vec![('b', 0, 2, 1), ('a', 1, 2, 1), ('c', 0, 2, 1), ('e', 0, 1, 1)]);
+        let out = layout_lanes(vec![(540, 720, 'a'), (540, 600, 'b'), (540, 570, 'c'), (600, 720, 'd')]);
+        let got: Vec<(char, usize, usize, usize)> = out.iter().map(|x| (x.5, x.2, x.3, x.4)).collect();
+        assert_eq!(got, vec![('c', 0, 3, 1), ('b', 1, 3, 1), ('a', 2, 3, 1), ('d', 0, 3, 2)]);
+    }
 }

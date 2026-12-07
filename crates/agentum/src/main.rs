@@ -13,12 +13,15 @@ mod notes;
 mod finance;
 mod floatnote;
 mod floatnote_device;
+mod floatnote_sync;
 mod journal;
 mod meetings;
 mod passkey;
 mod plugins;
 mod push;
+mod retention;
 mod secrets;
+mod server_stats;
 mod settings;
 mod state;
 mod today;
@@ -88,6 +91,9 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
     code::start(&app).await?;
     plugins::keep_existing_on(&app).await;
     plugins::start(&app);
+    if let Err(e) = floatnote_sync::reconcile(&app).await {
+        tracing::warn!("floatnote sync index: {e:#}");
+    }
 
     // The background jobs start one after another, not all at once: a small hub (a Raspberry Pi) has reset
     // within a minute of the hub starting, when mail, calendar, the brief and the journal all began together.
@@ -101,7 +107,8 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
             journal::start(a.clone());
             finance::start(a.clone());
             whatsapp::start(a.clone());
-            wait(30).await; chat::start_prune(a);
+            wait(30).await; chat::start_prune(a.clone());
+            wait(30).await; retention::start(a);
         });
     }
 
@@ -132,6 +139,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         .route("/api/widgets/{id}/data", get(widgets::widget_data))
         .route("/api/chart", get(widgets::chart))
         .route("/api/icons/si/{name}", get(widgets::simple_icon))
+        .route("/api/icons/site/{domain}", get(widgets::site_icon))
         .merge(accounts::routes())
         .merge(notes::routes())
         .merge(floatnote::routes())

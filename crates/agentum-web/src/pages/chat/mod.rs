@@ -1000,6 +1000,7 @@ fn Approval(t: Tool, st: St) -> impl IntoView {
         "mail_send" => "mail",
         "code_task" | "code_reply" | "code_answer" => "bot",
         "whatsapp_send" | "whatsapp_review_act" => "chat",
+        "web_fetch" => "globe",
         _ => "calendar",
     };
     let (ap1, ap2) = (t.approval.clone().unwrap_or_default(), t.approval.clone().unwrap_or_default());
@@ -1038,7 +1039,7 @@ fn Approval(t: Tool, st: St) -> impl IntoView {
             {proposed.then(|| view! {
                 <div class="row" style="justify-content:flex-end">
                     <button class="btn" disabled=move || st.busy.get() on:click=move |_| st.decide(ap1.clone(), false)>"Decline"</button>
-                    <button class="btn primary" disabled=move || st.busy.get() on:click=move |_| st.decide(ap2.clone(), true)>{if matches!(t.name.as_str(), "mail_send" | "whatsapp_send") { "Send" } else { "Approve" }}</button>
+                    <button class="btn primary" disabled=move || st.busy.get() on:click=move |_| st.decide(ap2.clone(), true)>{match t.name.as_str() { "mail_send" | "whatsapp_send" => "Send", "web_fetch" => "Open page", _ => "Approve" }}</button>
                 </div>
             })}
         </div>

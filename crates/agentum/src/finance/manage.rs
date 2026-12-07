@@ -164,6 +164,7 @@ async fn account_detail(State(app): State<App>, Path(id): Path<String>) -> R<Jso
             v["group"] = json!(group(&kind).1);
             v["balance_e4"] = json!(daily.last().map(|x| x.1).unwrap_or(0));
             v["entries"] = json!(flows.len());
+            v["uncategorized"] = json!(c.query_row("SELECT count(*) FROM fin_entries WHERE account_id=?1 AND category_id IS NULL AND kind IN ('standard','one_time') AND transfer_id IS NULL AND excluded=0", [&id], |r| r.get::<_, i64>(0))?);
             v["series"] = json!(series.into_iter().map(|(d, b)| json!([d.to_string(), b])).collect::<Vec<_>>());
             v["months"] = json!(months.into_iter().rev().take(12).map(|(m, (i, o))| json!({"month": m, "in_e4": i, "out_e4": o})).collect::<Vec<_>>());
             Ok(Some(v))

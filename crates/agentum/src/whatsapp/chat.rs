@@ -108,7 +108,10 @@ fn message_json(r: &rusqlite::Row) -> rusqlite::Result<Value> {
         "error": r.get::<_, Option<String>>(11)?, "edited": r.get::<_, i64>(12)? != 0, "reactions": reactions,
         "thumb": r.get::<_, Option<String>>(14)?, "media": media}))
 }
-const MSG_COLS: &str = "id, ts, from_me, sender, sender_name, coalesce(kind,'text'), coalesce(text,''), coalesce(transcript,''), quoted, quoted_id, status, error, edited, reactions, thumb, media";
+/// Who wrote it: the name WhatsApp sent with it (often missing in groups), else your contact's
+/// name for that number, else the number (never a bare @lid id).
+const MSG_COLS: &str = "id, ts, from_me, sender, coalesce(nullif(sender_name,''), (SELECT nullif(ch.name,'') FROM wa_chats ch WHERE ch.id=wa_messages.sender),
+    CASE WHEN sender LIKE '%@s.whatsapp.net' THEN sender END), coalesce(kind,'text'), coalesce(text,''), coalesce(transcript,''), quoted, quoted_id, status, error, edited, reactions, thumb, media";
 
 /// A chat's messages, oldest first: the latest `limit` (60, at most 200), or those before `before`
 /// (older ones as you scroll up). `more`: there are older ones still.
@@ -514,7 +517,7 @@ async fn avatar_api(State(app): State<App>, Query(q): Query<AvatarQ>) -> R<axum:
 /// Fetched files, kept on the hub (1 GB at most, the oldest go first).
 const MEDIA_CAP: u64 = 1024 * 1024 * 1024;
 
-fn media_dir(app: &App) -> std::path::PathBuf {
+pub(super) fn media_dir(app: &App) -> std::path::PathBuf {
     std::path::Path::new(&app.cfg.data_dir).join("wa-media")
 }
 fn media_key(chat: &str, id: &str) -> String {
@@ -821,6 +824,21 @@ mod tests {
         assert_eq!(v.iter().map(|r| r["emoji"].as_str().unwrap()).collect::<Vec<_>>(), ["❤️", "😂"]);
         let d: Vec<Value> = serde_json::from_str(&react_in(&c, "", true, "You", "")).unwrap();
         assert_eq!(d.len(), 1);
+    }
+
+    #[test]
+    fn in_a_group_each_message_says_who_wrote_it() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        super::super::migrate(&c).unwrap();
+        c.execute_batch(
+            "INSERT INTO wa_chats(id, name) VALUES ('549111@s.whatsapp.net','Isma'),('g@g.us','Amigos');
+             INSERT INTO wa_messages(chat,id,ts,from_me,sender,sender_name,text) VALUES
+               ('g@g.us','1',1,0,'549222@s.whatsapp.net','Sol','hola'),('g@g.us','2',2,0,'549111@s.whatsapp.net',NULL,'Se reservó la casa?'),
+               ('g@g.us','3',3,0,'549333@s.whatsapp.net','','jaja'),('g@g.us','4',4,0,'777@lid',NULL,'?');",
+        )
+        .unwrap();
+        let who: Vec<Value> = c.prepare(&format!("SELECT {MSG_COLS} FROM wa_messages ORDER BY ts")).unwrap().query_map([], message_json).unwrap().map(|m| m.unwrap()["who"].clone()).collect();
+        assert_eq!(who, [json!("Sol"), json!("Isma"), json!("+549333"), Value::Null]);
     }
 
     #[test]

@@ -308,7 +308,7 @@ pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>, #[
                     {(!editing).then(|| field(if m == Mode::Transfer { "From" } else { "Account" }, account_select(false).into_any()))}
                     {(m == Mode::Transfer && !editing).then(|| field("To", account_select(true).into_any()))}
                     {field(if m == Mode::Tx { "Description" } else { "Note" }, view! {
-                        <input placeholder=if m == Mode::Transfer { "Transfer (optional)" } else if m == Mode::Balance { "Balance update (optional)" } else { "What was it?" }
+                        <input placeholder=if m == Mode::Transfer { "Transfer (optional)" } else if m == Mode::Balance { "Balance update (optional)" } else { "What was it? (optional)" }
                             prop:value=move || d.with(|f| f.name.clone()) on:input=move |e| { let v = event_target_value(&e); d.update(|f| f.name = v) }
                             on:keydown=move |e: leptos::ev::KeyboardEvent| if e.key() == "Enter" { save() }/>
                     }.into_any())}

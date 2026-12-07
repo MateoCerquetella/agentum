@@ -395,9 +395,9 @@ const WAIT_DAYS: i64 = 7;
 pub fn is_waiting(group: bool, quiet: bool, from_me: bool, last_ts: i64, done_ts: i64, text: &str) -> bool {
     !group && !quiet && !from_me && last_ts > now_ts() - WAIT_DAYS * 86400 && done_ts < last_ts && !is_ack(text)
 }
-/// They asked you something (a question mark), so it goes first.
+/// They asked you something (a question mark, not one inside a link), so it goes first.
 pub fn asks(texts: &[String]) -> bool {
-    texts.iter().any(|t| t.contains('?'))
+    texts.iter().any(|t| t.split_whitespace().any(|w| w.contains('?') && !w.contains("://")))
 }
 
 /// People waiting on you ([`is_waiting`]): those who asked you something first, then newest. Each with their
@@ -575,8 +575,16 @@ async fn control(app: &App, what: &str) -> R<Value> {
     Ok(r.json().await.unwrap_or(json!({"ok": true})))
 }
 
+/// Delete everything Agentum kept of WhatsApp: messages, chats, voice notes waiting, calls, what the
+/// model found and wrote about people and days, photos, and the media fetched. Settings stay.
 async fn delete_all(State(app): State<App>) -> R<Json<Value>> {
-    app.db.call(|c| c.execute_batch("DELETE FROM wa_messages; DELETE FROM wa_chats;")).await?;
+    app.db
+        .call(|c| c.execute_batch(
+            "DELETE FROM wa_messages; DELETE FROM wa_chats; DELETE FROM wa_audio; DELETE FROM wa_calls; DELETE FROM wa_items; DELETE FROM wa_avatars;
+             DELETE FROM kv WHERE k LIKE 'whatsapp.person.%' OR k LIKE 'whatsapp.recap.%';",
+        ))
+        .await?;
+    let _ = tokio::fs::remove_dir_all(chat::media_dir(&app)).await;
     app.emit(json!({"kind": "whatsapp"}));
     Ok(Json(json!({"ok": true})))
 }
@@ -895,7 +903,8 @@ async fn set_business(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Va
     Ok(Json(json!({"ok": true})))
 }
 
-/// A reply your model drafts, for you to edit and send from WhatsApp yourself (wa.me?text=):
+/// A reply your model drafts, for you to edit and send from WhatsApp yourself (wa.me?text=). With
+/// the calendar on, a time it proposes is one you're free at.
 /// {text, open} (`open` is the wa.me link with the text when the number is known).
 async fn draft(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     if !crate::llm::configured(&app) {
@@ -920,14 +929,165 @@ async fn draft(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     }
     let who = pretty_name(&name);
     let talk: Vec<String> = msgs.iter().rev().map(|(ts, me, k, t, tr)| format!("{} {}: {}", when(&app, *ts), if *me { "You" } else { who.as_str() }, shown(k, t, tr))).collect();
+    let now = chrono::Utc::now().with_timezone(&app.tz());
+    let days = if crate::plugins::app_on(&app, "calendar").await { week(&app, now).await } else { None };
+    // A time the user picked from their day (the card under the draft): "YYYY-MM-DDTHH:MM".
+    let at = chrono::NaiveDateTime::parse_from_str(&s(&b, "at"), "%Y-%m-%dT%H:%M").ok();
+    let times: &str = match (&days, at) {
+        (_, Some(_)) => "Give the time the user picked (below), said naturally (\"hoy a las HH\", \"mañana a las HH\", \"el jueves a las HH\"). Never mention the calendar.",
+        (Some(_), None) => "When the chat asks for a time or day (to meet, call, send something), propose one of the times the user is free below, the soonest that fits what they already said (\"a la tarde\", \"a la noche\"), today if one fits. \
+Name it plainly (\"a las HH\", \"mañana a las HH\"). If the user says which time below, use theirs. Never mention the calendar or what's in it.",
+        (None, None) => "Never commit the user to a time (\"ya\", \"ahora\", \"mañana\") they didn't give here or in their own lines: write [cuándo] / [when] for them to fill in.",
+    };
     let sys = format!("You draft the user's next WhatsApp reply to {who}. Write it as the user would: the same language and tone as the user's own lines in this chat (Rioplatense Spanish if they write it), short, no greeting unless they use one. \
-Answer only what's pending; never promise anything new or invent facts, dates or amounts. Never commit the user to a time (\"ya\", \"ahora\", \"mañana\") they didn't give here or in their own lines: write [cuándo] / [when] for them to fill in. If something is unclear, ask about it. Output only the reply text.{}", if hint.is_empty() { String::new() } else { format!(" The user wants to say: {hint}") });
+Answer only what's pending; never promise anything new or invent facts, dates or amounts. {times} If something is unclear, ask about it. Output only the reply text.{}{}",
+        days.as_ref().filter(|_| at.is_none()).map(|d| format!("\n\n{}", week_text(now, d))).unwrap_or_default(),
+        match at {
+            // Last, and alone: a small model follows the final line best.
+            Some(t) => format!("{}\n\nThe reply must give exactly this time: {} ({}).", if hint.is_empty() { String::new() } else { format!("\n\nThe user wants to say: {hint}") }, t.format("%H:%M"), match (t.date() - now.date_naive()).num_days() {
+                0 => "today, hoy".to_string(),
+                1 => "tomorrow, mañana".to_string(),
+                _ => {
+                    use chrono::Datelike;
+                    let es = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"][t.weekday().num_days_from_monday() as usize];
+                    format!("on {} {d}, el {es} {d}; not today", t.format("%A"), d = t.day())
+                }
+            }),
+            None if hint.is_empty() => String::new(),
+            None => format!("\n\nThe user wants to say: {hint}"),
+        });
     let out = crate::llm::complete(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": talk.join("\n")})], 200, crate::llm::Prio::Fg)
         .await
         .ok_or_else(|| bad("Your model didn't answer; try again."))?;
     let text: String = out.trim().trim_matches('"').chars().take(1000).collect();
     let open = phone.map(|p| format!("https://wa.me/{p}?text={}", url::form_urlencoded::byte_serialize(text.as_bytes()).collect::<String>()));
-    Ok(Json(json!({"text": text, "open": open})))
+    // A draft that names a time comes with the user's day, to check it and pick another.
+    let picked = at.map(|t| (t.date(), t.format("%H:%M").to_string())).or_else(|| time_in(&text, now.date_naive()));
+    let day = days.filter(|_| picked.is_some()).map(|d| json!({"days": week_json(now.date_naive(), &d), "date": picked.as_ref().map(|p| p.0.to_string()), "time": picked.map(|p| p.1)}));
+    Ok(Json(json!({"text": text, "open": open, "day": day})))
+}
+
+/// One day of the user's calendar, for a draft that has to pick a time.
+struct Day {
+    date: chrono::NaiveDate,
+    /// What's on, in order: (time ("all day" or "15:00–17:00"), title).
+    on: Vec<(String, String)>,
+    /// When they're free inside their day (from now on): local (from, to).
+    free: Vec<(chrono::NaiveDateTime, chrono::NaiveDateTime)>,
+}
+
+/// The user's next 7 days: what's on and the free stretches, worked out here (a small model can't
+/// subtract times reliably). None when the calendar can't be read.
+async fn week(app: &App, now: chrono::DateTime<chrono_tz::Tz>) -> Option<Vec<Day>> {
+    use chrono::{Duration, NaiveTime, TimeZone, Timelike};
+    let tz = app.tz();
+    let today = now.date_naive();
+    let occ = crate::calendar::occurrences(app, today, today + Duration::days(7)).await.ok()?;
+    let hm = |k: &str, d: &str| NaiveTime::parse_from_str(&app.setting(k), "%H:%M").unwrap_or_else(|_| NaiveTime::parse_from_str(d, "%H:%M").unwrap());
+    let (open, close) = (hm("AGENTUM_DAY_START", "08:00"), hm("AGENTUM_DAY_END", "22:00"));
+    // Soonest from now: half an hour out, on the half hour.
+    let soon = now + Duration::minutes(30);
+    let soon = soon + Duration::minutes(((30 - soon.minute() as i64 % 30) % 30) as i64) - Duration::seconds(soon.second() as i64);
+    let mut out = vec![];
+    for i in 0..7 {
+        let d = today + Duration::days(i);
+        let at = |t: NaiveTime| tz.from_local_datetime(&d.and_time(t)).earliest();
+        let (Some(from), Some(close)) = (at(open), at(close)) else { continue };
+        let mut from = from.max(soon);
+        let on: Vec<_> = occ.iter().filter(|o| o.start.date_naive() <= d && d <= o.end.date_naive() && o.kind != "birthday" && o.end > now).collect();
+        let mut day = Day { date: d, on: vec![], free: vec![] };
+        for o in on.iter().filter(|o| o.all_day) {
+            day.on.push(("all day".into(), o.title.clone()));
+        }
+        let mut timed: Vec<_> = on.iter().filter(|o| !o.all_day).collect();
+        timed.sort_by_key(|o| o.start);
+        for o in &timed {
+            let (a, b) = (o.start.date_naive() == d, o.end.date_naive() == d);
+            day.on.push((format!("{}–{}", if a { o.start.format("%H:%M").to_string() } else { "…".into() }, if b { o.end.format("%H:%M").to_string() } else { "…".into() }), o.title.clone()));
+            if o.start.min(close) - from >= Duration::minutes(30) {
+                day.free.push((from.naive_local(), o.start.min(close).naive_local()));
+            }
+            from = from.max(o.end);
+        }
+        if close - from >= Duration::minutes(30) {
+            day.free.push((from.naive_local(), close.naive_local()));
+        }
+        out.push(day);
+    }
+    Some(out)
+}
+
+/// The times to offer in a free stretch: its start and each hour in it (up to half an hour before it ends).
+fn picks(a: chrono::NaiveDateTime, b: chrono::NaiveDateTime) -> Vec<String> {
+    use chrono::{Duration, Timelike};
+    let mut out = vec![a.format("%H:%M").to_string()];
+    let mut h = a.date().and_hms_opt(a.hour(), 0, 0).unwrap() + Duration::hours(1);
+    while h + Duration::minutes(30) <= b {
+        out.push(h.format("%H:%M").to_string());
+        h += Duration::hours(1);
+    }
+    out
+}
+
+/// For the model: the times the user can do, day by day (it picks one; it never works out gaps).
+fn week_text(now: chrono::DateTime<chrono_tz::Tz>, days: &[Day]) -> String {
+    let mut lines = vec![format!("Now: {}.", now.format("%a %d %b %H:%M")), "Times the user is free (nothing else works):".to_string()];
+    for d in days {
+        let t: Vec<String> = d.free.iter().flat_map(|(a, b)| picks(*a, *b)).collect();
+        lines.push(format!("- {}: {}", d.date.format("%a %d %b"), if t.is_empty() { "busy".to_string() } else { t.join(", ") }));
+    }
+    lines.join("\n")
+}
+
+/// The card's days: [{date, label, rows: [{free, time, title | picks}]}], what's on and the free
+/// stretches in order; a free stretch offers its start and each hour in it to pick.
+fn week_json(today: chrono::NaiveDate, days: &[Day]) -> Value {
+    days.iter()
+        .map(|d| {
+            let mut rows: Vec<(String, Value)> = d.on.iter().map(|(t, w)| (if t == "all day" || t.starts_with('…') { String::new() } else { t.clone() }, json!({"time": t, "title": w}))).collect();
+            for (a, b) in &d.free {
+                rows.push((a.format("%H:%M").to_string(), json!({"free": true, "time": format!("{}–{}", a.format("%H:%M"), b.format("%H:%M")), "picks": picks(*a, *b)})));
+            }
+            rows.sort_by(|x, y| x.0.cmp(&y.0));
+            let label = match (d.date - today).num_days() { 0 => "Today".to_string(), 1 => "Tomorrow".to_string(), _ => d.date.format("%a %-d").to_string() };
+            json!({"date": d.date.to_string(), "label": label, "rows": rows.into_iter().map(|r| r.1).collect::<Vec<_>>()})
+        })
+        .collect()
+}
+
+/// The day and time a draft names ("mañana a las 19", "el jueves 10:30", "at 6pm"): None when it
+/// names no clock time.
+fn time_in(text: &str, today: chrono::NaiveDate) -> Option<(chrono::NaiveDate, String)> {
+    use chrono::{Datelike, Duration};
+    static CLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)(?:\b(?:a las|a la|las|tipo|desde las|at|around)\s+(\d{1,2})(?:[:.](\d{2}))?\b|\b(\d{1,2})[:.](\d{2})\b|\b(\d{1,2})\s*(?:hs|h|pm|am)\b)(\s*pm)?").unwrap()
+    });
+    let c = CLOCK.captures(text)?;
+    let g = |i: usize| c.get(i).map(|m| m.as_str());
+    let mut h: u32 = g(1).or(g(3)).or(g(5))?.parse().ok()?;
+    let m: u32 = g(2).or(g(4)).unwrap_or("0").parse().ok()?;
+    // "a la mañana" is the morning, not tomorrow.
+    let low = text.to_lowercase();
+    let morning = ["a la mañana", "de la mañana", "por la mañana"].iter().any(|w| low.contains(w)) || c.get(0)?.as_str().to_lowercase().contains("am");
+    let low = low.replace("a la mañana", "").replace("de la mañana", "").replace("por la mañana", "");
+    // "a las 6" in a chat is the afternoon; "6pm" too.
+    if (c.get(0)?.as_str().to_lowercase().contains("pm") || ((1..=7).contains(&h) && !morning)) && h < 12 {
+        h += 12;
+    }
+    if h > 23 || m > 59 {
+        return None;
+    }
+    let days = [["lunes", "monday"], ["martes", "tuesday"], ["miércoles", "wednesday"], ["jueves", "thursday"], ["viernes", "friday"], ["sábado", "saturday"], ["domingo", "sunday"]];
+    let date = if low.contains("pasado mañana") {
+        today + Duration::days(2)
+    } else if low.contains("mañana") || low.contains("tomorrow") {
+        today + Duration::days(1)
+    } else if let Some(w) = days.iter().position(|n| n.iter().any(|n| low.contains(n))) {
+        today + Duration::days(((w as i64 - today.weekday().num_days_from_monday() as i64) + 7) % 7)
+    } else {
+        today
+    };
+    Some((date, format!("{h:02}:{m:02}")))
 }
 
 // ---- in the background: voice notes waiting for the speech server, and what's older than you keep
@@ -1079,6 +1239,12 @@ pub async fn prune(app: &App) -> anyhow::Result<()> {
         .call(move |c| {
             let n = c.execute("DELETE FROM wa_messages WHERE ts<?1", [before])?;
             c.execute("DELETE FROM wa_chats WHERE is_group=0 AND id NOT IN (SELECT DISTINCT chat FROM wa_messages)", [])?;
+            // What came from those messages goes with them: calls, the to-dos and plans found in
+            // them, and the day's recaps (whatsapp.recap.<YYYY-MM-DD>).
+            c.execute("DELETE FROM wa_calls WHERE ts<?1", [before])?;
+            c.execute("DELETE FROM wa_items WHERE created<?1", [before])?;
+            let day = chrono::DateTime::from_timestamp(before, 0).map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default();
+            c.execute("DELETE FROM kv WHERE k LIKE 'whatsapp.recap.%' AND substr(k, 16) < ?1", [day])?;
             Ok(n)
         })
         .await?;
@@ -1197,13 +1363,16 @@ fn write_soon<F: std::future::Future<Output = ()> + Send + 'static>(key: String,
         WRITING.lock().unwrap().retain(|k| *k != key);
     });
 }
+/// What your model writes to you in (Settings → Language).
 fn lang(app: &App) -> &'static str {
     if app.lang_es() { "Spanish (Argentina)" } else { "English" }
 }
-/// The model's JSON answer, from the first `{` to the last `}`.
+/// The model's JSON answer, from the first `{` to the last `}`. A small model often stops before
+/// closing it (`{"people": [ … }` and no `]}`): closed here.
 fn json_of(text: &str) -> Option<Value> {
     let (a, b) = (text.find('{')?, text.rfind('}')?);
-    serde_json::from_str(text.get(a..=b)?).ok()
+    let t = text.get(a..=b)?;
+    ["", "}", "]}", "}]}"].iter().find_map(|end| serde_json::from_str(&format!("{t}{end}")).ok())
 }
 fn lines(v: &Value, k: &str, n: usize) -> Vec<String> {
     v[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().chars().take(240).collect::<String>()).filter(|x| !x.is_empty()).take(n).collect()).unwrap_or_default()
@@ -1241,7 +1410,10 @@ async fn chat_api(State(app): State<App>, axum::extract::Query(q): axum::extract
     let mut msgs = msgs;
     msgs.reverse();
     let key = format!("whatsapp.person.{}", q.id);
-    let kept = app.db.kv_get(&key).await.ok().flatten().filter(|k| k["last_ts"].as_i64() == Some(last_ts));
+    // In the language you chose in Settings (what your model writes to you in).
+    let chat_lang = lang(&app);
+    // Kept until a new message comes, or until you switch the language.
+    let kept = app.db.kv_get(&key).await.ok().flatten().filter(|k| k["last_ts"].as_i64() == Some(last_ts) && k["lang"] == chat_lang);
     let writing = kept.is_none() && crate::llm::configured(&app) && !msgs.is_empty();
     if writing {
         let (app2, name2, msgs2) = (app.clone(), pretty_name(&name), msgs.clone());
@@ -1250,14 +1422,14 @@ async fn chat_api(State(app): State<App>, axum::extract::Query(q): axum::extract
             if msgs2.last().is_some_and(|m| m["from_me"] != true) {
                 talk.push(format!("(The last message is {name2}'s and the user hasn't answered it yet.)"));
             }
-            let sys = format!("You help the user keep track of their WhatsApp conversation with {name2}. From the messages (oldest first), write in {}, speaking to the user as \"you\", a JSON object and nothing else: \
+            let sys = format!("You help the user keep track of their WhatsApp conversation with {name2}. From the messages (oldest first), write in {chat_lang}, speaking to the user as \"you\", a JSON object and nothing else: \
 {{\"week\": one or two sentences on what you two are talking about lately, \"agreed\": [plans, dates, places and promises settled, one short line each], \"open\": [what is still pending or unanswered, and by whom]}}. \
-Use only the messages; never invent anything; empty lists are fine. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Something the other person asked for, with no \"You:\" answer after it, is still waiting on the user: say so (\"X asked for …, still waiting on you\"), never that it was done. Requests without an answer from you belong in \"open\", not \"agreed\".", lang(&app2));
+Use only the messages; never invent anything; empty lists are fine. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Something the other person asked for, with no \"You:\" answer after it, is still waiting on the user: say so (\"X asked for …, still waiting on you\"), never that it was done. Requests without an answer from you belong in \"open\", not \"agreed\". Every text in the JSON is in {chat_lang}, even though these instructions are in English.");
             let out = crate::llm::complete_long(&app2, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": talk.join("\n")})], 500, crate::llm::Prio::Bg).await;
             if let Some(v) = out.as_deref().and_then(json_of) {
                 let open = lines(&v, "open", 8);
                 let agreed: Vec<String> = lines(&v, "agreed", 8).into_iter().filter(|a| !open.iter().any(|o| overlap(a, o))).collect();
-                let r = json!({"last_ts": last_ts, "week": v["week"].as_str().unwrap_or("").chars().take(400).collect::<String>(), "agreed": agreed, "open": open});
+                let r = json!({"last_ts": last_ts, "lang": chat_lang, "week": v["week"].as_str().unwrap_or("").chars().take(400).collect::<String>(), "agreed": agreed, "open": open});
                 let _ = app2.db.kv_set(&key, &r).await;
                 app2.emit(json!({"kind": "whatsapp"}));
             }
@@ -1270,15 +1442,20 @@ Use only the messages; never invent anything; empty lists are fine. Lines starti
 struct DayQ {
     day: Option<String>,
 }
-/// The day's WhatsApp: {day, summary, people: [{chat, name, line, waiting, messages}], writing,
-/// by_model}. The people come from what's kept; your model writes the sentence and each line.
+/// The day's WhatsApp: {day, lang, summary, total, chats, waiting (everyone), hours: [24 counts], people: [{chat, name,
+/// line, waiting, found: [{kind, title}], messages, last}], writing, by_model}. The people come from
+/// what's kept; your model writes each line. What matters is what review found in the day's messages
+/// (plans, to-dos, promises you didn't dismiss), not the model's guess: a small model calls all of it
+/// important.
 async fn recap_api(State(app): State<App>, axum::extract::Query(q): axum::extract::Query<DayQ>) -> R<Json<Value>> {
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
     let day = q.day.as_deref().and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).unwrap_or(today);
     let from = crate::journal::day_start(&app, day);
     let chats = day_chats(&app, from, from + 86400).await;
     let waiting: Vec<String> = waiting(&app).await.unwrap_or_default().iter().map(|w| s(w, "chat")).collect();
-    let sig = format!("{:x}", { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); json!(chats).to_string().hash(&mut h); h.finish() });
+    // The language is in it: switching it in Settings writes the day again.
+    let sig = format!("{:x}", { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); (json!(chats).to_string(), lang(&app)).hash(&mut h); h.finish() });
+    let (hours, total, n_chats) = activity(&app, from, from + 86400).await;
     let key = format!("whatsapp.recap.{day}");
     let kept = app.db.kv_get(&key).await.ok().flatten().filter(|k| k["sig"] == json!(sig));
     let by_line: std::collections::HashMap<String, String> = kept
@@ -1286,12 +1463,16 @@ async fn recap_api(State(app): State<App>, axum::extract::Query(q): axum::extrac
         .and_then(|k| k["people"].as_array())
         .map(|a| a.iter().map(|p| (s(p, "name"), s(p, "line"))).collect())
         .unwrap_or_default();
+    let found = found_on(&app, from, from + 86400).await;
     let people: Vec<Value> = chats
         .iter()
         .map(|c| {
             let name = s(c, "name");
             let line = by_line.get(&name).cloned().unwrap_or_else(|| c["lines"].as_array().and_then(|a| a.last()).and_then(|l| l.as_str()).unwrap_or("").to_string());
-            json!({"chat": c["chat"], "name": name, "line": line, "messages": c["messages"], "waiting": waiting.contains(&s(c, "chat"))})
+            // Marked done (or answered) since the model wrote the line: not "still waiting on you" any more.
+            let is_waiting = waiting.contains(&s(c, "chat"));
+            let line = if is_waiting { line } else { not_waiting_line(&line) };
+            json!({"chat": c["chat"], "name": name, "line": line, "messages": c["messages"], "last": c["last"], "waiting": is_waiting, "found": found.get(&s(c, "chat")).cloned().unwrap_or_default()})
         })
         .collect();
     let writing = kept.is_none() && !chats.is_empty() && crate::llm::configured(&app);
@@ -1301,9 +1482,9 @@ async fn recap_api(State(app): State<App>, axum::extract::Query(q): axum::extrac
         let sig2 = sig.clone();
         let not_waiting: Vec<String> = chats.iter().filter(|c| !waiting.contains(&s(c, "chat"))).map(|c| s(c, "name")).collect();
         write_soon(key.clone(), async move {
-            let sys = format!("You write the user's WhatsApp recap of one day. From each chat's lines (\"You:\" is the user), write in {}, speaking to the user as \"you\", a JSON object and nothing else: \
-{{\"people\": [{{\"name\": exactly as given, \"line\": one short line on what was said, decided or asked}}]}}. \
-Use only the lines; never invent anything. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Only a chat with waiting_on_the_user true is waiting on the user: say so there (\"X asked for …, still waiting on you\"), never that it was done; never say it of the others.", lang(&app2));
+            let sys = format!("You write the user's WhatsApp recap of one day. From each chat's lines (\"You:\" is the user), write in {0}, speaking to the user as \"you\", a JSON object and nothing else: \
+{{\"people\": [{{\"name\": exactly as given, \"line\": at most 15 words: what was said, decided or asked}}]}}. \
+Use only the lines; never invent anything. Lines starting with \"You:\" are the user's own messages; every other line was written by the other person. Never say the user did, sent, agreed or promised something unless a \"You:\" line says so. Only a chat with waiting_on_the_user true is waiting on the user: say so there (\"X asked for …, still waiting on you\"), never that it was done; never say it of the others. Every line is in {0}, even though these instructions are in English. Never write \"the user\" or \"el usuario\": leave them out or say \"you\".", lang(&app2));
             let out = crate::llm::complete_long(&app2, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": facts})], 900, crate::llm::Prio::Bg).await;
             if let Some(v) = out.as_deref().and_then(json_of) {
                 let people: Vec<Value> = v["people"].as_array().cloned().unwrap_or_default().iter().map(|p| {
@@ -1319,8 +1500,50 @@ Use only the lines; never invent anything. Lines starting with \"You:\" are the 
         });
     }
     let summary = counted(app.lang_es(), &people);
-    Ok(Json(json!({"day": day.to_string(), "summary": summary, "people": people,
-        "writing": writing, "by_model": kept.is_some()})))
+    Ok(Json(json!({"day": day.to_string(), "lang": if app.lang_es() { "es" } else { "en" }, "summary": summary, "people": people,
+        "hours": hours, "total": total, "chats": n_chats, "waiting": waiting.len(), "writing": writing, "by_model": kept.is_some()})))
+}
+
+/// What review found in the day's messages, by chat (dismissed ones left out).
+async fn found_on(app: &App, from: i64, to: i64) -> std::collections::HashMap<String, Vec<Value>> {
+    let rows: Vec<(String, String, String)> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare("SELECT i.chat, i.kind, i.title FROM wa_items i JOIN wa_messages m ON m.chat=i.chat AND m.id=i.msg_id WHERE m.ts>=?1 AND m.ts<?2 AND i.status<>'dismissed' ORDER BY m.ts")?;
+            let v = st.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await
+        .unwrap_or_default();
+    let mut m: std::collections::HashMap<String, Vec<Value>> = Default::default();
+    for (chat, kind, title) in rows {
+        m.entry(chat).or_default().push(json!({"kind": kind, "title": title}));
+    }
+    m
+}
+
+/// The day's messages by local hour (24 counts), how many in all, and in how many chats (every
+/// chat, not only the 15 the recap shows).
+async fn activity(app: &App, from: i64, to: i64) -> (Vec<u32>, u32, usize) {
+    let rows: Vec<(String, i64)> = app
+        .db
+        .call(move |c| {
+            let mut st = c.prepare("SELECT chat, ts FROM wa_messages WHERE ts>=?1 AND ts<?2")?;
+            let v = st.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await
+        .unwrap_or_default();
+    let tz = app.tz();
+    let mut hours = vec![0u32; 24];
+    for (_, ts) in &rows {
+        if let Some(t) = chrono::DateTime::from_timestamp(*ts, 0) {
+            use chrono::Timelike;
+            hours[t.with_timezone(&tz).hour() as usize] += 1;
+        }
+    }
+    let chats: std::collections::HashSet<&String> = rows.iter().map(|(c, _)| c).collect();
+    (hours, rows.len() as u32, chats.len())
 }
 
 /// The day's top line, counted (a small model gets the who-did-what of a whole day wrong):
@@ -1354,24 +1577,41 @@ pub fn overlap(a: &str, b: &str) -> bool {
     x.intersection(&y).filter(|w| !stop.contains(&w.as_str())).count() >= 2
 }
 
-/// The day's chats with their ids (the Journal's `day` without them): [{chat, name, messages, lines}].
+/// The day's chats with their ids and last message (the Journal's `day` without them): [{chat, name, messages, last, lines}].
 async fn day_chats(app: &App, from: i64, to: i64) -> Vec<Value> {
-    let ids: Vec<(String, String)> = app
+    let ids: Vec<(String, String, i64)> = app
         .db
         .call(move |c| {
-            let mut st = c.prepare("SELECT DISTINCT m.chat, coalesce(ch.name, ch.phone, m.chat) FROM wa_messages m LEFT JOIN wa_chats ch ON ch.id=m.chat WHERE m.ts>=?1 AND m.ts<?2")?;
-            let v = st.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(Result::ok).collect();
+            let mut st = c.prepare("SELECT m.chat, coalesce(ch.name, ch.phone, m.chat), max(m.ts) FROM wa_messages m LEFT JOIN wa_chats ch ON ch.id=m.chat WHERE m.ts>=?1 AND m.ts<?2 GROUP BY m.chat")?;
+            let v = st.query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.filter_map(Result::ok).collect();
             Ok(v)
         })
         .await
         .unwrap_or_default();
-    let by_name: std::collections::HashMap<String, String> = ids.into_iter().map(|(id, n)| (pretty_name(&n), id)).collect();
-    day(app, from, to).await.into_iter().map(|mut c| { c["chat"] = json!(by_name.get(&s(&c, "name")).cloned().unwrap_or_default()); c }).collect()
+    let by_name: std::collections::HashMap<String, (String, i64)> = ids.into_iter().map(|(id, n, last)| (pretty_name(&n), (id, last))).collect();
+    day(app, from, to)
+        .await
+        .into_iter()
+        .map(|mut c| {
+            let (id, last) = by_name.get(&s(&c, "name")).cloned().unwrap_or_default();
+            c["chat"] = json!(id);
+            c["last"] = json!(last);
+            c
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unclosed_json_is_closed() {
+        assert_eq!(json_of("ok {\"people\": [{\"name\": \"Ana\"}]}").unwrap()["people"][0]["name"], "Ana");
+        assert_eq!(json_of("{\n\"people\": [\n{\"name\": \"Ana\", \"line\": \"x\"}\n]").unwrap()["people"][0]["name"], "Ana");
+        assert_eq!(json_of("{\"people\": [{\"name\": \"Ana\"}").unwrap()["people"][0]["name"], "Ana");
+        assert!(json_of("nothing").is_none());
+    }
 
     #[test]
     fn what_counts() {
@@ -1457,5 +1697,29 @@ mod tests {
         for t in ["¿venís el sábado?", "ok, mandame la factura", "can you call me?"] {
             assert!(!is_ack(t), "{t}");
         }
+        assert!(asks(&["¿venís?".into()]) && asks(&["por tu cumple ?".into()]));
+        assert!(!asks(&["https://facebook.com/share/r/1S/?mibextid=wwX".into()]) && !asks(&["dale".into()]));
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::time_in;
+    use chrono::NaiveDate;
+
+    #[test]
+    fn times_in_drafts() {
+        let fri = NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+        let t = |s: &str| time_in(s, fri).map(|(d, t)| format!("{d} {t}"));
+        assert_eq!(t("A las 17:30").as_deref(), Some("2026-12-04 17:30"));
+        assert_eq!(t("Dale, mañana a las 19").as_deref(), Some("2026-12-05 19:00"));
+        assert_eq!(t("a las 6 te escribo").as_deref(), Some("2026-12-04 18:00"));
+        assert_eq!(t("el jueves tipo 10").as_deref(), Some("2026-12-10 10:00"));
+        assert_eq!(t("a la mañana a las 7").as_deref(), Some("2026-12-04 07:00"));
+        assert_eq!(t("at 6pm tomorrow").as_deref(), Some("2026-12-05 18:00"));
+        assert_eq!(t("18hs"), Some("2026-12-04 18:00".into()));
+        assert_eq!(t("te llamo a las 6").as_deref(), Some("2026-12-04 18:00"));
+        assert_eq!(t("Sisi, te aviso"), None);
+        assert_eq!(t("tengo 3 cosas"), None);
     }
 }

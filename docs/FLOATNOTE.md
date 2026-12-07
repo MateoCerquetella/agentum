@@ -2,23 +2,23 @@
 
 Floatnote opens as a floating desktop window or as a quick panel in Agentum. Both
 use the same TipTap editor and Markdown files. The desktop app edits local files
-while offline. Syncthing carries those edits to Agentum when the machines can
-connect again.
+while offline. With a hub connection, Agentum syncs those edits between your
+machines; without one, Syncthing can carry them.
 
 ## Install the desktop app
 
-The desktop app lives in [agentum-plugins](https://github.com/MateoCerquetella/agentum-plugins)
-(`apps/floatnote`), with Agentum's other companion apps. It pins this repo as a submodule for the
+The desktop app is an optional companion app in [Agentum-apps](https://github.com/MateoCerquetella/Agentum-apps)
+(`apps/floatnote`), installed separately from the core, with Eardrop. It pins this repo as a submodule for the
 same notes core (`crates/floatnote-core`) and editor (`plugins/floatnote/web`). On a Mac or an
 x86_64 Linux machine, paste this in a terminal (fish works too). It picks the right build, checks it
 against `SHA256SUMS`, installs it and starts it. Run it again to update:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum-plugins/main/install.sh | sh -s floatnote
+curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/Agentum-apps/main/install.sh | sh -s floatnote
 ```
 
 The same command and a link to the downloads are under **Plugins → Floatnote** in Agentum. Each
-change on agentum-plugins' main publishes a `floatnote-<build>` release (a universal Mac DMG, the Linux
+change on Agentum-apps' main publishes a `floatnote-<build>` release (a universal Mac DMG, the Linux
 AppImage, an Arch package and the shortcut toggle); the script takes the newest. Installing by hand,
 Homebrew and the AUR recipe are described in that repo's `apps/floatnote/README.md`.
 
@@ -59,17 +59,22 @@ and its to-dos also remain available.
 
 ## Use the same notes on both hosts
 
-The desktop app uses `~/Documents/Notes` by default. Point Syncthing at that
-folder and the hub’s existing notes folder. The hub uses `AGENTUM_NOTES_DIR` or
-`<Agentum data directory>/notes`. Keep the Markdown files and the `.deleted`
-directory in the shared folder. Add `.floatnote.lock` and `.floatnote-*.tmp` to
-each Syncthing folder’s ignore list.
+The desktop app uses `~/Documents/Notes` by default; the hub uses
+`AGENTUM_NOTES_DIR` or `<Agentum data directory>/notes`. With a hub connection in
+`device.json`, Floatnote syncs the two through the hub: the local Markdown files
+stay the working copy, and the hub keeps a revision of each note. An edit on one
+computer reaches the other in about a second. Offline edits queue and push when
+the hub is reachable; a note changed on both sides keeps the older draft as its
+own `… conflict …` note and shows the usual keep-mine / use-synced choice.
 
-Save an edit in either surface and wait for Syncthing to deliver the file.
-Reopen the note on the other surface to see it. If a synced version reaches the
-same disk before your save, Floatnote displays a conflict choice and keeps the
-draft while you decide. When two machines save offline before either receives
-the other’s write, Syncthing handles that file conflict.
+Syncthing is no longer needed for notes when the hub is connected. Without a hub
+connection it remains a fallback: point it at the same notes folder, keep the
+Markdown files and `.deleted`, and add `.floatnote.lock` and `.floatnote-*.tmp`
+to its ignore list.
+
+Use one path per folder. When the hub connection is on, pause or remove the
+notes folder in Syncthing: running both on the same files makes two writers and
+produces conflict copies.
 
 ## Device settings and hub connection
 
@@ -80,13 +85,14 @@ under the platform app config directory. On macOS this is
 
 The optional `notes_dir` and `shortcut` keys apply only to that device. Restart
 the app after changing them. On Wayland, change the shortcut in the compositor.
-Set the optional `hub` object to sync pinning, editor zoom, format bar, word count,
-and appearance with Agentum and confirm browser launches.
+Set the optional `hub` object to sync notes, pinning, editor zoom, format bar,
+word count, and appearance with Agentum and confirm browser launches.
 
 Use a random device key of at least 32 characters. Set it as
 `AGENTUM_FLOATNOTE_DEVICE_KEY` in the hub’s protected environment and restart the
 hub. Store the matching key in the local file with owner-only permissions.
-The key grants access to Floatnote preferences and launch acknowledgments.
+The key grants access to Floatnote preferences, launch acknowledgments, and the
+notes sync API.
 Rotate it on the hub to revoke existing standalone connections.
 
 ```json
@@ -102,18 +108,19 @@ Rotate it on the hub to revoke existing standalone connections.
 
 Omit `ca` when the certificate is already trusted by the system. With the
 connection omitted or temporarily unavailable, local notes and cached
-preferences are still available.
+preferences are still available; edits made offline sync when it returns.
 
 ## Verify a candidate
 
-Run the **Floatnote** workflow here for storage tests, and agentum-plugins' for installers. Use the
+Run the **Floatnote** workflow here for storage tests, and Agentum-apps' for installers. Use the
 workflow’s artifacts on the target machines. For each machine, time the
 shortcut from a different focused app to the visible floating window and to the
 first rendered note. Verify warm toggle under 100 ms, warm first paint under
 300 ms and idle CPU at or below 1% on the target Mac and Linux machine.
-On a Mac, `sh apps/floatnote/packaging/macos/measure.sh` (in agentum-plugins) reports both timings and idle CPU
+On a Mac, `sh apps/floatnote/packaging/macos/measure.sh` (in Agentum-apps) reports both timings and idle CPU
 for the installed app. Elsewhere, start the app with `FLOATNOTE_TRACE=1` to log each
 shortcut's `shown` and `painted` milliseconds.
 Also verify the default light and dark palettes,
-the signed-in quick-panel launch with and without the desktop app, two-way
-Syncthing visibility, and conflict recovery with an intentionally stale draft.
+the signed-in quick-panel launch with and without the desktop app, two-way hub
+sync (and Syncthing as the hub-less fallback), and conflict recovery with an
+intentionally stale draft.

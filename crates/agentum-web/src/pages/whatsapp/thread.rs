@@ -20,7 +20,7 @@ const EDIT_SECS: i64 = 15 * 60;
 /// From this many unread messages, the chat offers "What did I miss?".
 const MISSED_MIN: i64 = 8;
 /// How your model can rewrite what you typed.
-const REWRITE: [(&str, &str); 6] = [("shorter", "Shorter"), ("warmer", "Warmer"), ("formal", "More formal"), ("fix", "Fix spelling"), ("english", "In English"), ("spanish", "En español")];
+const REWRITE: [(&str, &str); 4] = [("shorter", "Shorter"), ("warmer", "Warmer"), ("formal", "More formal"), ("fix", "Fix spelling")];
 /// The biggest file sent from here (agentum-wa takes 30 MB).
 const MAX_FILE: f64 = 30.0 * 1024.0 * 1024.0;
 
@@ -178,8 +178,6 @@ struct Ctx {
     lightbox: RwSignal<Option<String>>,
     playing: RwSignal<Option<String>>,
     attach: RwSignal<Option<Attach>>,
-    /// Messages translated by your model (id → the translation; "" while it's working).
-    translated: RwSignal<std::collections::HashMap<String, String>>,
 }
 
 impl Ctx {
@@ -267,30 +265,6 @@ impl Ctx {
             if let Err(e) = api_post::<Value>("/whatsapp/unsend", &json!({"chat": c, "id": id})).await {
                 toast_bad(e.message);
                 tick.update(|t| *t += 1);
-            }
-        });
-    }
-    /// A message in Spanish (or English, when it's Spanish already), by your model; again hides it.
-    fn translate(self, id: String) {
-        if self.translated.with_untracked(|t| t.contains_key(&id)) {
-            self.translated.update(|t| {
-                t.remove(&id);
-            });
-            return;
-        }
-        self.translated.update(|t| {
-            t.insert(id.clone(), String::new());
-        });
-        let (c, tr) = (self.chat.get_value(), self.translated);
-        spawn_local(async move {
-            match api_post::<Value>("/whatsapp/translate", &json!({"chat": c, "id": id})).await {
-                Ok(v) => {
-                    let _ = tr.try_update(|t| t.insert(id, v["text"].as_str().unwrap_or("").to_string()));
-                }
-                Err(e) => {
-                    let _ = tr.try_update(|t| t.remove(&id));
-                    toast_bad(e.message);
-                }
             }
         });
     }
@@ -400,7 +374,6 @@ fn bubble(m: Value, first: bool, group: bool, flashed: bool, picking: bool, play
     let status = m["status"].as_str().map(String::from).unwrap_or_else(|| if mine { "sent".into() } else { String::new() });
     let failed = status == "failed";
     let (text, transcript) = (s("text"), s("transcript"));
-    let translated = m.get("translated").and_then(Value::as_str).map(String::from);
     let shown_media = media_view(&m, &kind, &id, playing, cx);
     // A label only for what isn't shown itself (a location, a contact, a poll…).
     let label = if shown_media.is_some() { None } else { kind_label(&kind) };
@@ -440,7 +413,6 @@ fn bubble(m: Value, first: bool, group: bool, flashed: bool, picking: bool, play
         if sticker { " sticker" } else { "" }
     );
     let (m_reply, m_edit, m_del, id_r, id_p, id_c, text_c, id_f, m_f) = (m.clone(), m.clone(), m.clone(), id.clone(), id.clone(), id.clone(), text.clone(), id.clone(), m.clone());
-    let (id_t, has_words) = (id.clone(), !body.trim().is_empty());
     view! {
         <div class=row_class id=format!("wa-m-{id}")>
             <div class=class style=format!("--meta-w:{}px", 44 + if mine { 20 } else { 0 } + if m["edited"] == true { 42 } else { 0 })>
@@ -452,9 +424,6 @@ fn bubble(m: Value, first: bool, group: bool, flashed: bool, picking: bool, play
                 {shown_media}
                 {label.map(|(e, l)| view! { <span class="wa-b-kind">{e}" "{if kind == "audio" && body.is_empty() { "Voice note (not written out yet)" } else { l }}</span> })}
                 {(!body.is_empty()).then(|| view! { <span class=if kind == "audio" { "wa-b-text said" } else { "wa-b-text" }>{linkify(&body)}</span> })}
-                {translated.map(|t| view! {
-                    <span class="wa-b-tr">{if t.is_empty() { view! { <i>"Translating…"</i> }.into_any() } else { view! { <i>"Translated"</i>{linkify(&t)} }.into_any() }}</span>
-                })}
                 <span class="wa-b-meta">
                     {(m["edited"] == true).then(|| view! { <i>"edited"</i> })}
                     {hhmm(ts)}
@@ -465,7 +434,6 @@ fn bubble(m: Value, first: bool, group: bool, flashed: bool, picking: bool, play
                         <button type="button" title="Reply" on:click=move |_| { cx.editing.set(None); cx.reply_to.set(Some(m_reply.clone())); cx.focus(); }><Icon name="reply" size=14/></button>
                         <button type="button" title="React" on:click=move |_| cx.react_for.update(|r| *r = if r.as_deref() == Some(id_p.as_str()) { None } else { Some(id_p.clone()) })><Icon name="smile" size=14/></button>
                         <button type="button" title="Copy" on:click=move |_| { if let Some(w) = web_sys::window() { let _ = w.navigator().clipboard().write_text(&text_c); toast("Copied."); } }><Icon name="copy" size=14/></button>
-                        {has_words.then(|| view! { <button type="button" title="Translate (your model)" on:click=move |_| cx.translate(id_t.clone())><Icon name="globe" size=14/></button> })}
                         {can_edit.then(|| view! { <button type="button" title="Edit (for 15 minutes after sending)" on:click=move |_| { cx.reply_to.set(None); cx.text.set(m_edit["text"].as_str().unwrap_or("").to_string()); cx.editing.set(Some(m_edit.clone())); cx.focus(); }><Icon name="edit" size=14/></button> })}
                         {mine.then(|| view! { <button type="button" title="Delete for everyone" on:click=move |_| cx.unsend(m_del.clone())><Icon name="trash" size=14/></button> })}
                     </span>
@@ -539,7 +507,6 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
         lightbox: RwSignal::new(None),
         playing: RwSignal::new(None),
         attach: RwSignal::new(None),
-        translated: RwSignal::new(Default::default()),
     };
     on_window(leptos::ev::keydown, move |e| {
         if e.key() == "Escape" {
@@ -821,18 +788,15 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
     let missed_st = RwSignal::new(0u8);
     let missed_text = RwSignal::new(Vec::<String>::new());
     let missed_err = RwSignal::new(None::<String>);
-    // Offered by itself from MISSED_MIN unread; the ✨ in the header asks any time (the latest 30).
-    let missed_open = RwSignal::new(unread_n >= MISSED_MIN);
-    let missed_n = RwSignal::new(unread_n);
+    // Offered by itself from MISSED_MIN unread. The latest messages any time are the recap in
+    // Info (the ✨ opens it), so this is never a second summary of the same lines.
+    let missed_open = unread_n >= MISSED_MIN;
     let catch_up = move || {
         missed_st.set(1);
         missed_err.set(None);
         let c = chat.get_value();
         spawn_local(async move {
-            let n = missed_n.get_untracked();
-            // From the header: the latest messages from anyone; offered: the unread ones.
-            let body = if n > unread_n { json!({"chat": c, "latest": n}) } else { json!({"chat": c, "n": n}) };
-            match api_post::<Value>("/whatsapp/missed", &body).await {
+            match api_post::<Value>("/whatsapp/missed", &json!({"chat": c, "n": unread_n})).await {
                 Ok(v) => {
                     let _ = missed_text.try_set(strs(&v["summary"]));
                     let _ = missed_st.try_set(2);
@@ -964,11 +928,20 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
             let _ = tick.try_update(|n| *n += 1);
         });
     };
-    let draft = move |_| {
+    // A draft that names a time comes with your day (`day`): check it, or pick another time there
+    // and your model writes it again with that one (`at`, "YYYY-MM-DDTHH:MM").
+    let day = RwSignal::new(None::<Value>);
+    let day_sel = RwSignal::new(String::new());
+    let draft_hint = StoredValue::new(String::new());
+    let run_draft = move |at: Option<String>| {
         drafting.set(true);
-        let (c, hint) = (chat.get_value(), cx.text.get_untracked());
+        let c = chat.get_value();
+        if at.is_none() {
+            draft_hint.set_value(cx.text.get_untracked());
+        }
+        let hint = draft_hint.get_value();
         spawn_local(async move {
-            match api_post::<Value>("/whatsapp/draft", &json!({"chat": c, "hint": hint})).await {
+            match api_post::<Value>("/whatsapp/draft", &json!({"chat": c, "hint": hint, "at": at})).await {
                 Ok(v) => {
                     if let Some(t) = v["text"].as_str() {
                         let _ = cx.text.try_set(t.to_string());
@@ -978,12 +951,33 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                             let _ = el.focus();
                         }
                     }
+                    let d = Some(v["day"].clone()).filter(|d| d.is_object());
+                    if let Some(date) = d.as_ref().and_then(|d| d["date"].as_str()) {
+                        let _ = day_sel.try_set(date.to_string());
+                    }
+                    let _ = day.try_set(d);
+                    // The time in the draft, in view.
+                    request_animation_frame(|| {
+                        let el = web_sys::window().and_then(|w| w.document()).and_then(|d| d.query_selector(".wa-cal-picks [aria-pressed=\"true\"], .wa-cal-row.clash").ok().flatten());
+                        if let Some(el) = el {
+                            let o = web_sys::ScrollIntoViewOptions::new();
+                            o.set_block(web_sys::ScrollLogicalPosition::Nearest);
+                            el.scroll_into_view_with_scroll_into_view_options(&o);
+                        }
+                    });
                 }
                 Err(e) => toast_bad(e.message),
             }
             let _ = drafting.try_set(false);
         });
     };
+    let draft = move |_| run_draft(None);
+    // Sent (or the box cleared): the day goes away with it.
+    Effect::new(move |_| {
+        if cx.text.with(|t| t.trim().is_empty()) && !drafting.get_untracked() {
+            day.set(None);
+        }
+    });
     let keydown = move |e: leptos::ev::KeyboardEvent| {
         if e.key() == "Enter" && !e.shift_key() && !e.is_composing() {
             e.prevent_default();
@@ -1029,7 +1023,6 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
             return out;
         }
         let (fu, fl, rf, pl) = (first_unread.get(), cx.flash.get(), cx.react_for.get(), cx.playing.get());
-        let tr = cx.translated.get();
         let group = head.with(|h| h.as_ref().is_some_and(|h| h["group"] == true));
         msgs.with(|v| {
             let mut last_day = String::new();
@@ -1051,10 +1044,7 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                     || i == 0
                     || v.get(i - 1).is_none_or(|p| p["from_me"] != m["from_me"] || p["sender"] != m["sender"] || ts - p["ts"].as_i64().unwrap_or(0) > 300);
                 let flags = (first, group, fl.as_deref() == Some(mid.as_str()), rf.as_deref() == Some(mid.as_str()), pl.as_deref() == Some(mid.as_str()));
-                let mut m = m.clone();
-                if let Some(t) = tr.get(&mid) {
-                    m["translated"] = json!(t);
-                }
+                let m = m.clone();
                 out.push(Row { key: format!("{mid} {:?} {:x}", flags, fingerprint(&m)), what: RowKind::Msg(m, flags) });
             }
         });
@@ -1143,9 +1133,8 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                 </button>
                 <span class="grow"></span>
                 {move || phone().map(|p| view! { <a class="icon-btn" href=format!("https://wa.me/{p}") target="_blank" rel="noopener" title="Open in WhatsApp"><Icon name="link" size=16/></a> })}
-                <button class="icon-btn" title="Sum up the latest messages (your model)" disabled=move || missed_st.get() == 1
-                    on:click=move |_| { missed_n.set(unread_n.max(40)); missed_open.set(true); catch_up(); }>
-                    <Icon name=move || if missed_st.get() == 1 { "loading" } else { "sparkle" } size=17/>
+                <button class="icon-btn" title="Recap of this chat (your model)" aria-pressed=move || panel.get().to_string() on:click=move |_| panel.update(|p| *p = !*p)>
+                    <Icon name="sparkle" size=17/>
                 </button>
                 <button class="icon-btn" title="Search in this chat" aria-pressed=move || searching.get().to_string()
                     on:click=move |_| { searching.update(|s| *s = !*s); if searching.get_untracked() { request_animation_frame(|| { if let Some(i) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id("wa-chat-q")) { let _ = i.dyn_into::<web_sys::HtmlElement>().map(|e| e.focus()); } }); } }>
@@ -1186,16 +1175,16 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                     })}
                 </div>
             })}
-            {move || (missed_open.get() && missed_st.get() != 3).then(|| view! {
+            {move || (missed_open && missed_st.get() != 3 && !panel.get()).then(|| view! {
                 <div class="wa-missed">
                     {move || match missed_st.get() {
                         2 => view! {
                             <div class="wa-missed-body grow">
-                                <b>{move || if missed_n.get() > unread_n { "Lately in this chat" } else { "What you missed" }}</b>
+                                <b>"What you missed"</b>
                                 <ul>{missed_text.get().into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}</ul>
                             </div>
                         }.into_any(),
-                        1 => view! { <span class="grow small muted"><Icon name="loading" size=13/>{move || format!(" Your model is reading the last {} messages…", missed_n.get())}</span> }.into_any(),
+                        1 => view! { <span class="grow small muted"><Icon name="loading" size=13/>{format!(" Your model is reading the last {unread_n} messages…")}</span> }.into_any(),
                         _ => view! {
                             <button type="button" class="wa-missed-ask grow" on:click=move |_| catch_up()>
                                 <Icon name="sparkle" size=14/>
@@ -1226,6 +1215,58 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                         <span class="grow"><b class="truncate">{a.name.clone()}</b><span>{format!("{} · what you write goes as its caption", size_label(a.size))}</span></span>
                         <button type="button" class="icon-btn" title="Remove" on:click=move |_| cx.attach.set(None)><Icon name="x" size=14/></button>
                     </div>
+                })}
+                {move || day.get().map(|d| {
+                    let (pick_date, pick_time) = (d["date"].as_str().unwrap_or("").to_string(), d["time"].as_str().unwrap_or("").to_string());
+                    let days = d["days"].as_array().cloned().unwrap_or_default();
+                    let sel = day_sel.get();
+                    let cur = days.iter().find(|x| x["date"] == sel.as_str()).or(days.first()).cloned().unwrap_or(Value::Null);
+                    let date = cur["date"].as_str().unwrap_or("").to_string();
+                    let here = date == pick_date;
+                    view! {
+                        <div class="wa-cal">
+                            <div class="wa-cal-head">
+                                <Icon name="calendar" size=14/>
+                                <b class="grow">"Your day · pick a time"</b>
+                                <button type="button" class="icon-btn" title="Close" on:click=move |_| day.set(None)><Icon name="x" size=14/></button>
+                            </div>
+                            <div class="wa-cal-tabs">
+                                {days.iter().map(|x| {
+                                    let dt = x["date"].as_str().unwrap_or("").to_string();
+                                    let on = dt == date;
+                                    view! { <button type="button" class="wa-cal-tab" aria-pressed=on.to_string() on:click=move |_| day_sel.set(dt.clone())>{x["label"].as_str().unwrap_or("").to_string()}</button> }
+                                }).collect_view()}
+                            </div>
+                            <div class="wa-cal-rows">
+                                {cur["rows"].as_array().cloned().unwrap_or_default().into_iter().map(|r| {
+                                    let time = r["time"].as_str().unwrap_or("").to_string();
+                                    if r["free"] == true {
+                                        let picks = strs(&r["picks"]);
+                                        let date = date.clone();
+                                        view! {
+                                            <div class="wa-cal-row free">
+                                                <span class="wa-cal-t">{time}</span>
+                                                <span class="wa-cal-picks">{picks.into_iter().map(|p| {
+                                                    let on = here && p == pick_time;
+                                                    let at = format!("{date}T{p}");
+                                                    view! { <button type="button" class="wa-chip" aria-pressed=on.to_string() title="Use this time" disabled=move || drafting.get() on:click=move |_| run_draft(Some(at.clone()))>{p}</button> }
+                                                }).collect_view()}</span>
+                                            </div>
+                                        }.into_any()
+                                    } else {
+                                        // The time in the draft falls on this: say so.
+                                        let clash = here && time.split_once('–').is_some_and(|(a, b)| a <= pick_time.as_str() && pick_time.as_str() < b);
+                                        view! {
+                                            <div class="wa-cal-row" class:clash=clash title=move || if clash { "The time in the draft falls on this" } else { "" }>
+                                                <span class="wa-cal-t">{time}</span>
+                                                <span class="truncate">{r["title"].as_str().unwrap_or("").to_string()}</span>
+                                            </div>
+                                        }.into_any()
+                                    }
+                                }).collect_view()}
+                            </div>
+                        </div>
+                    }
                 })}
                 {move || emoji_open.get().then(|| view! {
                     <div class="wa-emoji">{EMOJI.into_iter().map(|e| view! {
@@ -1383,9 +1424,12 @@ fn Info(id: String, head: RwSignal<Option<Value>>, tick: RwSignal<u32>, review: 
     };
     view! {
         <aside class="wa-info">
+            <super::Grip name="info"/>
             <button type="button" class="icon-btn wa-info-close" title="Close" on:click=move |_| panel.set(false)><Icon name="x" size=16/></button>
-            {body}
-            <Review chat=Some(id.clone()) tick=tick all=review/>
+            <div class="wa-info-in">
+                {body}
+                <Review chat=Some(id.clone()) tick=tick all=review/>
+            </div>
         </aside>
     }
 }

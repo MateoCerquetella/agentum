@@ -556,13 +556,15 @@ fn NewThreadPage() -> impl IntoView {
         })
         .unwrap_or_default()
     };
+    // A phone: the composer sits at the bottom (zz-mobile.css), so its pickers open upwards.
+    let phone = narrow();
     view! {
         <div class="compose-home">
             <div class="compose-col">
                 <div class="cbox" on:dragover=attach::on_dragover on:drop=move |e| attach::on_drop(e, images)>
                     <attach::Thumbs images=images/>
                     {ta.view()}
-                    <textarea node_ref=area class="cbox-text" rows="3" placeholder="Ask anything. / for commands and skills, @ for threads and files. ⏎ to start" prop:value=text
+                    <textarea node_ref=area class="cbox-text" rows="3" placeholder=if narrow() { "Ask anything…" } else { "Ask anything. / for commands and skills, @ for threads and files. ⏎ to start" } prop:value=text
                         on:paste=move |e| attach::on_paste(e, images)
                         on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set("agentum.draft.new", &v); text.set(v); ta.sync() }
                         on:click=move |_| ta.sync() on:keyup=move |e| if e.key().starts_with("Arrow") || e.key() == "Home" || e.key() == "End" { ta.sync() }
@@ -570,21 +572,21 @@ fn NewThreadPage() -> impl IntoView {
                     <div class="cbox-bar">
                         <attach::AttachButton images=images/>
                         <span class="grow"/>
-                        <ModelChip machine=machine.into() agent=agent model=model effort=effort/>
+                        <ModelChip machine=machine.into() agent=agent model=model effort=effort up=phone/>
                         <button class="send-btn" title="Start (⏎)" disabled=move || busy.get() || (text.get().trim().is_empty() && images.with(|v| v.is_empty())) || (project.get().is_empty() && !bare.get()) on:click=move |_| start()>
                             <Icon name="arrow-up" size=16/>
                         </button>
                     </div>
                 </div>
                 <div class="cbox-foot">
-                    <Picker items=project_items on_pick=Callback::new(pick_project) search=true class="pk-quiet" title="Project" placeholder="Search projects"
+                    <Picker up=phone items=project_items on_pick=Callback::new(pick_project) search=true class="pk-quiet" title="Project" placeholder="Search projects"
                         footer=ViewFn::from(move || view! {
                             <input class="pk-search" placeholder="New project: its full path on this machine, ⏎" prop:value=adding on:input=move |e| adding.set(event_target_value(&e))
                                 on:keydown=move |e| if e.key() == "Enter" { e.prevent_default(); e.stop_propagation(); add_project() }/>
                         })>
                         <Icon name=Signal::derive(move || if bare.get() { "server".to_string() } else { "folder".to_string() }) size=13/><span>{move || { let n = project_label(); if n.is_empty() { "Pick a project".to_string() } else { n } }}</span>
                     </Picker>
-                    <Picker items=env_items class="pk-quiet" title="Where it works: the machine, and the project's checkout or a worktree"
+                    <Picker up=phone items=env_items class="pk-quiet" title="Where it works: the machine, and the project's checkout or a worktree"
                         on_pick=Callback::new(move |id: String| if let Some((kind, m)) = id.split_once(':') {
                             if kind == "none" { return; }
                             if !bare.get_untracked() {
@@ -600,7 +602,7 @@ fn NewThreadPage() -> impl IntoView {
                         ().into_any()
                     } else if worktree.get() {
                         view! {
-                            <Picker items=wt_items on_pick=Callback::new(pick_wt) search=true class="pk-quiet" placeholder="Search branches and worktrees"
+                            <Picker up=phone items=wt_items on_pick=Callback::new(pick_wt) search=true class="pk-quiet" placeholder="Search branches and worktrees"
                                 title="A new worktree for this thread, from a branch; or one you already have">
                                 <Icon name="branch" size=13/>
                                 {move || if reuse.get() {
@@ -617,7 +619,7 @@ fn NewThreadPage() -> impl IntoView {
                         view! { <span class="pk-chip pk-quiet pk-static" title="Works in the project's checkout, on its current branch"><Icon name="branch" size=13/><span>{checkout_label}</span></span> }.into_any()
                     }}
                     <span class="grow"/>
-                    <Picker items=perm_items class="pk-quiet" title="What the agent may do without asking"
+                    <Picker up=phone items=perm_items class="pk-quiet" title="What the agent may do without asking"
                         on_pick=Callback::new(move |id: String| if let Some(p) = PERMS.into_iter().find(|p| perm_id(*p) == id) { permission.set(p) })>
                         <Icon name="shield" size=13/><span>{move || perm_label(permission.get())}</span>
                     </Picker>
@@ -832,7 +834,7 @@ fn ThreadPage(id: String, active: Signal<bool>) -> impl IntoView {
             <div class="code-main">
                 <div class="thread-strip">{crate::plugins::thread_header(cx.clone())}</div>
                 <timeline::Timeline events=events partial=partial more_before=more_before loaded=loaded summary=summary at=at_seq on_older=Callback::new(move |_| load_older())/>
-                <mobile_nav::MobileThreadNav id=id.clone() summary=summary at=at/>
+                <mobile_nav::MobileThreadNav id=id.clone() summary=summary at=at active=active/>
                 <Composer id=id.clone() summary=summary/>
             </div>
             {move || rail.get().map(|r| {
@@ -1055,7 +1057,12 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
             <div class="cbox" on:dragover=attach::on_dragover on:drop=move |e| attach::on_drop(e, images)>
                 {ta.view()}
                 <attach::Thumbs images=images/>
-                <textarea node_ref=area class="cbox-text" rows="2" on:paste=move |e| attach::on_paste(e, images) placeholder=move || if busy() { "Queue a message (⏎) · steer the turn (⌥⏎) · stop and send (⌘⇧⏎)" } else { "Reply… / for commands and skills, @ for threads and files" }
+                <textarea node_ref=area class="cbox-text" rows="2" on:paste=move |e| attach::on_paste(e, images) placeholder=move || match (busy(), narrow()) {
+                    (true, true) => "Queue a message…",
+                    (true, false) => "Queue a message (⏎) · steer the turn (⌥⏎) · stop and send (⌘⇧⏎)",
+                    (false, true) => "Reply…",
+                    (false, false) => "Reply… / for commands and skills, @ for threads and files",
+                }
                     prop:value=text
                     on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set(&key, &v); text.set(v); ta.sync() }
                     on:click=move |_| ta.sync() on:keyup=move |e| if e.key().starts_with("Arrow") || e.key() == "Home" || e.key() == "End" { ta.sync() }

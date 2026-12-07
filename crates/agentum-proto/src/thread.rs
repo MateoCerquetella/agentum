@@ -292,7 +292,7 @@ pub struct Event {
 
 /// An inner agent or a background job the thread's agent runs (OpenCode's jobs: a subagent, a
 /// background shell, a code-mode run…). The summary keeps the running ones; the events keep all.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Job {
     pub id: String,
     /// "subagent", "shell", "image", "video", "codemode", as the agent names it.
@@ -305,6 +305,12 @@ pub struct Job {
     /// "running", "completed", "error" or "cancelled".
     #[serde(default)]
     pub state: String,
+    /// What it is doing now ("Reading a.txt"), while it runs and the agent says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
+    /// The tool call that started it (Claude's Agent call): the thread shows it with the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<String>,
 }
 impl Job {
     pub fn running(&self) -> bool {
@@ -327,8 +333,17 @@ pub enum EventKind {
     Message { item: String, text: String },
     ThinkingDelta { item: String, text: String },
     Thinking { item: String, text: String },
-    /// A tool call started.
-    Tool { item: String, name: String, kind: ToolKind, title: String, #[serde(default)] input: Value },
+    /// A tool call started. `job`: the sub-agent (a running [`Job`]'s id) that made it, not the thread's agent.
+    Tool {
+        item: String,
+        name: String,
+        kind: ToolKind,
+        title: String,
+        #[serde(default)]
+        input: Value,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<String>,
+    },
     /// Streaming output of a tool (a command's stdout).
     ToolOutput { item: String, text: String },
     ToolDone {

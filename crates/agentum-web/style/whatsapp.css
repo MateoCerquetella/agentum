@@ -1,10 +1,20 @@
 /* WhatsApp: chats | the conversation | Info (recap, to review). Built on the app's own colours, so
    every theme works; the bubbles and ticks follow WhatsApp's shapes. */
-.wa { display: grid; grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); height: 100%; min-height: 0; }
-.wa.with-panel { grid-template-columns: minmax(260px, 340px) minmax(0, 1fr) minmax(260px, 320px); }
+.wa-cq { height: 100%; min-height: 0; container-type: inline-size; }
+.wa { display: grid; grid-template-columns: var(--wa-list, minmax(260px, 340px)) minmax(0, 1fr); height: 100%; min-height: 0; }
+.wa.with-panel { grid-template-columns: var(--wa-list, minmax(260px, 340px)) minmax(0, 1fr) var(--wa-info, minmax(260px, 320px)); }
+
+/* ---- drag handles on the list's right edge and Info's left edge (double-click resets) */
+.wa-grip { position: absolute; top: 0; bottom: 0; width: 11px; z-index: 5; cursor: col-resize; touch-action: none; }
+.wa-grip.list { right: -6px; }
+.wa-grip.info { left: -6px; }
+.wa-grip::after { content: ""; position: absolute; top: 0; bottom: 0; left: 5px; width: 1px; background: transparent; transition: background .12s, width .12s, left .12s; }
+.wa-grip:hover::after, .wa-grip.dragging::after, .wa-grip:focus-visible::after { left: 4px; width: 3px; border-radius: 2px; background: color-mix(in srgb, var(--primary) 70%, var(--border)); }
+.wa-grip:focus-visible { outline: none; }
+.wa-resizing, .wa-resizing * { cursor: col-resize !important; user-select: none !important; }
 
 /* ---- the chat list */
-.wa-list { border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--sidebar); }
+.wa-list { position: relative; border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; background: var(--sidebar); }
 .wa-list-head { display: flex; flex-direction: column; gap: 8px; padding: 12px 12px 6px; }
 .wa-list-title { align-self: flex-start; border: 0; background: none; padding: 0; font: inherit; font-size: 17px; font-weight: 650; color: var(--hi); cursor: pointer; }
 .wa-link-dot { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 2px 4px; font: inherit; font-size: 11.5px; color: var(--base); cursor: default; }
@@ -65,8 +75,39 @@ html[data-scheme="light"] .wa-av, html[data-theme="studio"]:not([data-scheme="da
 .wa-person-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .wa-person-body .wa-row-top small { color: var(--subdue); font-size: 12px; }
 .wa-person:hover b { color: var(--primary); }
-.wa-person .chip.warm { color: var(--warm); border-color: color-mix(in srgb, var(--warm) 40%, var(--border)); }
 .wa-line { color: var(--text); font-size: 13.5px; }
+.wa-clear { display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--warm) 45%, var(--border)); background: transparent; color: var(--warm); cursor: pointer; padding: 0; }
+.wa-clear:hover { background: var(--positive); border-color: var(--positive); color: #fff; }
+.wa-person.small { padding: 6px 0; align-items: center; }
+.wa-person.small .wa-person-body { flex-direction: row; align-items: baseline; gap: 10px; }
+.wa-person.small .wa-row-top { flex: none; width: 150px; }
+.wa-person.small .wa-row-top small { display: none; }
+.wa-person.small .wa-line { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--subdue); font-size: 13px; }
+.wa-person .wa-row-top small { margin-left: auto; display: inline-flex; gap: 8px; font-variant-numeric: tabular-nums; }
+.wa-n { min-width: 22px; text-align: right; color: var(--subdue); opacity: .7; }
+.wa-n::before { content: "· "; }
+.wa-found-row { display: flex; flex-wrap: wrap; gap: 5px; }
+.wa-found-row:empty { display: none; }
+.wa-found-chip { font-size: 12px; color: var(--text); background: color-mix(in srgb, var(--primary) 10%, transparent); border: 1px solid color-mix(in srgb, var(--primary) 25%, var(--border)); border-radius: 999px; padding: 1px 8px; }
+.wa-sect { text-align: left; }
+.wa-sect .wa-h { text-align: left; margin-top: 0; }
+.wa-sect.wait { border-color: color-mix(in srgb, var(--warm) 35%, var(--border)); }
+.wa-sect.wait .wa-h { color: var(--warm); }
+.wa-h-n { margin-left: 6px; opacity: .7; }
+.wa-today { gap: 12px; }
+.wa-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+.wa-stat { display: flex; flex-direction: column; gap: 2px; text-align: left; }
+button.wa-stat { background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+button.wa-stat:hover span { color: var(--primary); }
+.wa-stat b { font-size: 22px; font-weight: 600; color: var(--hi); font-variant-numeric: tabular-nums; line-height: 1.1; }
+.wa-stat span { font-size: 11.5px; color: var(--subdue); }
+.wa-stat.warm b { color: var(--warm); }
+.wa-hours { display: grid; grid-template-columns: repeat(24, 1fr); gap: 3px; height: 54px; align-items: end; }
+.wa-hour { height: 100%; display: flex; align-items: flex-end; border-radius: 3px; background: color-mix(in srgb, var(--border) 35%, transparent); }
+.wa-hour i { display: block; width: 100%; border-radius: 3px; background: color-mix(in srgb, var(--primary) 55%, transparent); }
+.wa-hour.peak i { background: var(--primary); }
+.wa-hour.later { opacity: .35; }
+.wa-hours-axis { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--subdue); margin-top: -6px; font-variant-numeric: tabular-nums; }
 .wa-h { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--subdue); margin: 6px 0 4px; }
 .wa-ul { margin: 0; padding-left: 18px; font-size: 13px; color: var(--text); display: flex; flex-direction: column; gap: 3px; }
 .wa-quote { font-size: 12px; color: var(--subdue); border-left: 2px solid var(--border-strong); padding-left: 6px; margin-bottom: 2px; overflow-wrap: anywhere; }
@@ -210,14 +251,29 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-compose-bar.file img { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; }
 .wa-compose-bar.file .grow { display: flex; flex-direction: column; min-width: 0; }
 .wa-compose-bar.file b { color: var(--hi); font-weight: 550; }
+.wa-cal { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 10px; border-radius: 10px; background: var(--widget); border: 1px solid var(--border); max-height: 260px; }
+.wa-cal-head { flex: none; display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--hi); }
+.wa-cal-head .icon-btn { width: 24px; height: 24px; }
+.wa-cal-tabs { flex: none; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.wa-cal-tab { flex: none; padding: 3px 10px; border-radius: 12px; border: 1px solid var(--border); background: none; color: var(--base); font: inherit; font-size: 12px; cursor: pointer; }
+.wa-cal-tab[aria-pressed="true"] { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.wa-cal-rows { display: flex; flex-direction: column; gap: 3px; overflow-y: auto; min-height: 0; }
+.wa-cal-row { display: flex; align-items: center; gap: 10px; padding: 4px 8px; border-radius: 6px; font-size: 12.5px; color: var(--base); background: var(--hl); min-width: 0; }
+.wa-cal-row.clash { background: color-mix(in srgb, var(--negative) 18%, transparent); color: var(--hi); }
+.wa-cal-row.free { background: none; border: 1px dashed color-mix(in srgb, var(--positive) 45%, var(--border)); align-items: flex-start; }
+.wa-cal-t { flex: none; width: 104px; white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--base); padding-top: 3px; }
+.wa-cal-row.free .wa-cal-t { color: var(--positive); }
+.wa-cal-picks { display: flex; flex-wrap: wrap; gap: 4px; }
+.wa-cal-picks .wa-chip { padding: 2px 9px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.wa-cal-picks .wa-chip[aria-pressed="true"] { border-color: var(--positive); background: color-mix(in srgb, var(--positive) 22%, var(--widget)); color: var(--hi); }
 .wa-emoji { display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 2px; padding: 6px; border-radius: 10px; background: var(--widget); border: 1px solid var(--border); max-height: 160px; overflow-y: auto; }
 .wa-emoji button { height: 34px; border: 0; border-radius: 8px; background: none; font-size: 20px; cursor: pointer; }
 .wa-emoji button:hover { background: var(--hl); }
 
 /* ---- Info, beside the chat */
-.wa-info { border-left: 1px solid var(--border); overflow-y: auto; min-height: 0; padding: 18px 16px 40px; display: flex; flex-direction: column; gap: 14px; background: var(--sidebar); }
-.wa-info { position: relative; }
-.wa-info-close { position: absolute; top: 10px; right: 10px; display: none; }
+.wa-info { position: relative; border-left: 1px solid var(--border); min-height: 0; min-width: 0; display: flex; background: var(--sidebar); }
+.wa-info-in { flex: 1; min-width: 0; overflow-y: auto; padding: 18px 16px 40px; display: flex; flex-direction: column; gap: 14px; }
+.wa-info-close { position: absolute; top: 10px; right: 10px; display: none; z-index: 1; }
 .wa-info-who { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; padding-bottom: 6px; }
 .wa-info-who b { color: var(--hi); font-size: 16px; }
 .wa-info-who small { color: var(--subdue); }
@@ -230,14 +286,16 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-info .wa-review-head .small { display: none; }
 .wa-info .wa-more { padding-left: 76px; }
 
-@media (max-width: 1100px) {
-  .wa.with-panel { grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); }
-  .wa-info { position: absolute; right: 0; top: 0; bottom: 0; width: min(340px, 92vw); z-index: 20; box-shadow: -8px 0 24px rgb(0 0 0 / .3); }
+/* By the pane's width, not the window's: a narrow pane on a wide screen is a phone layout too. */
+@container (max-width: 1100px) {
+  .wa.with-panel { grid-template-columns: var(--wa-list, minmax(240px, 300px)) minmax(0, 1fr); }
+  .wa-info { position: absolute; right: 0; top: 0; bottom: 0; width: min(var(--wa-info, 340px), 92%); z-index: 20; box-shadow: -8px 0 24px rgb(0 0 0 / .3); }
   .wa-info-close { display: inline-grid; }
   .wa { position: relative; }
 }
-@media (max-width: 760px) {
+@container (max-width: 760px) {
   .wa, .wa.with-panel { grid-template-columns: 1fr; }
+  .wa-grip { display: none; }
   .wa.has-chat .wa-list { display: none; }
   .wa:not(.has-chat) .wa-list { border-right: 0; }
   .wa:not(.has-chat) .wa-main { display: none; }
@@ -272,7 +330,7 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-edit { grid-column: 1 / 3; display: flex; flex-direction: column; gap: 6px; }
 .wa-edit .row { gap: 6px; flex-wrap: wrap; }
 .wa-edit input { font: inherit; font-size: 13.5px; padding: 6px 8px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--bg); color: var(--text); min-width: 0; }
-@media (max-width: 760px) {
+@container (max-width: 760px) {
   .wa-item { grid-template-columns: 80px minmax(0, 1fr); }
   .wa-acts { grid-column: 2; flex-wrap: wrap; }
   .wa-edit { grid-column: 1 / -1; }
@@ -285,7 +343,7 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-link:hover { color: var(--hi); background: var(--hl); }
 .wa-more { align-self: flex-start; border: 0; background: none; padding: 8px 0 2px 92px; font: inherit; font-size: 12.5px; color: var(--primary); cursor: pointer; }
 .wa-more:hover { text-decoration: underline; }
-@media (max-width: 760px) { .wa-more { padding-left: 0; } }
+@container (max-width: 760px) { .wa-more { padding-left: 0; } }
 /* A new chat by number, under the list's header. */
 .wa-new { display: flex; gap: 6px; }
 .wa-new input { flex: 1; min-width: 0; font: inherit; font-size: 13.5px; padding: 6px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--widget); color: var(--text); outline: none; }
@@ -313,8 +371,6 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-missed-ask:hover { color: var(--positive); }
 .wa-missed-body ul { margin: 4px 0 0; padding-left: 18px; }
 .wa-missed-body li { margin: 2px 0; line-height: 1.4; }
-.wa-b-tr { display: block; margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--border); white-space: pre-wrap; }
-.wa-b-tr i { display: block; font-size: 11px; opacity: .65; }
 .wa-draft { color: var(--positive); font-weight: 600; }
 /* The chat list paints only the rows on screen. */
 .wa-row { content-visibility: auto; contain-intrinsic-size: auto 64px; }

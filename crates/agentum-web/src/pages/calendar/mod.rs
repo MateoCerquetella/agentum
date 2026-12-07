@@ -1,7 +1,8 @@
 //! Calendar: month, week, day and a list over /api/calendar (kind colours, done marks, the
-//! right-click menu, ✨ Summarize, the assistant's plan in today's column). Every write asks
-//! first: the event dialog reviews before it saves, and drags, menu moves and done marks confirm
-//! what, when and which calendar. To-dos meet the calendar here: a panel beside it, to-dos on the
+//! right-click menu, ✨ Summarize, the assistant's plan in today's column). Writes ask first: the
+//! event dialog reviews before it saves, and menu moves and done marks confirm what, when and
+//! which calendar. A drag on the grid is the exception, as in the Mac's Calendar: it moves at
+//! once and the toast has Undo (a repeating event still asks). To-dos meet the calendar here: a panel beside it, to-dos on the
 //! grid and in the month, drag one to a time to block it out.
 mod ask;
 mod dialog;
@@ -188,6 +189,44 @@ impl Cx {
                     self.load();
                 }
                 Err(e) => toast_bad(e.message),
+            }
+        });
+    }
+    /// A drag landed: move it now (the block stays where it was dropped), Undo on the toast. A
+    /// repeating event asks, as only this one of the series moves.
+    pub fn drag_to(self, o: Occ, start: String, end: String) {
+        if o.recurring {
+            return self.move_to(o, start, end);
+        }
+        let back = (o.start.get(..19).unwrap_or(&o.start).to_string(), o.end.get(..19).unwrap_or(&o.end).to_string());
+        self.put_times(o, start, end, Some(back));
+    }
+    /// PUT new times, showing them first; with `undo` (the old times) the toast offers to go back.
+    fn put_times(self, o: Occ, start: String, end: String, undo: Option<(String, String)>) {
+        self.events.update(|l| {
+            for x in l.iter_mut().flatten().filter(|x| x.id == o.id) {
+                x.start = start.clone();
+                x.end = end.clone();
+            }
+        });
+        spawn_local(async move {
+            let body = json!({"dtstart": start, "dtend": end, "all_day": o.all_day});
+            match api_put::<Value>(&format!("/calendar/events/{}", enc(&o.id)), &body).await {
+                Ok(_) => {
+                    match undo {
+                        Some((s0, e0)) => {
+                            let o2 = o.clone();
+                            agentum_ui::ui::toast_action(format!("{} → {} · Undo", o.title, when_text(&start, &end, o.all_day)), move || self.put_times(o2.clone(), s0.clone(), e0.clone(), None));
+                        }
+                        None => toast(format!("{} moved back", o.title)),
+                    }
+                    self.load();
+                    self.load_plan();
+                }
+                Err(e) => {
+                    toast_bad(e.message);
+                    self.load();
+                }
             }
         });
     }
@@ -393,6 +432,7 @@ fn CalendarPage(pane: Pane) -> impl IntoView {
     let range = Memo::new(move |_| range_for(view.get(), &date.get(), sunday.get().unwrap_or(false)));
     let events = RwSignal::new(None::<Vec<Occ>>);
     let done = Memo::new(move |_| events.with(|l| l.iter().flatten().filter(|o| o.done == Some(true)).map(done_key).collect::<HashSet<_>>()));
+    let loaded = Memo::new(move |_| events.with(|e| e.is_some()));
     let cx = Cx {
         date,
         range,
@@ -663,7 +703,7 @@ fn CalendarPage(pane: Pane) -> impl IntoView {
                 </button>
                 <button class="btn primary" on:click=new_btn><Icon name="plus" size=14/>" New"</button>
                 <form class="cal-quick" on:submit=move |e| { e.prevent_default(); quick_add() }>
-                    <input placeholder=move || if parsing.get() { "Reading it…" } else { "Quick add: lunch with Ana tomorrow 1pm" } prop:value=move || quick.get()
+                    <input placeholder=move || if parsing.get() { "Reading it…" } else if narrow { "Add: lunch Friday 1pm" } else { "Quick add: lunch with Ana tomorrow 1pm" } prop:value=move || quick.get()
                         disabled=move || parsing.get() on:input=move |e| quick.set(event_target_value(&e)) aria-label="Quick add"/>
                 </form>
             </div>
@@ -674,8 +714,9 @@ fn CalendarPage(pane: Pane) -> impl IntoView {
             <div class="cal-main">
                 <div class="cal-view">
                     {move || {
-                        let loaded = cx.events.with(|e| e.is_some());
-                        if !loaded {
+                        // Only the first load swaps "Loading…" for the view: a reload (after a
+                        // drag, a sync) updates the view in place, it doesn't rebuild it.
+                        if !loaded.get() {
                             return view! { <div class="empty">"Loading…"</div> }.into_any();
                         }
                         let r = range.get();

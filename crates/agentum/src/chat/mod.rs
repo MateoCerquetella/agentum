@@ -420,7 +420,7 @@ async fn run_turn(app: &App, session: Option<String>, mut msgs: Vec<Value>, mut 
                 i += 1;
                 continue;
             }
-            if tools::needs_approval(&name) {
+            if tools::needs_approval(&name) && !(name == "web_fetch" && tools::user_gave(&msgs, &s(&args, "url"))) {
                 let args = tools::preview(app, &name, &args).await;
                 // Nothing to approve when it can't be done as asked (an unknown or ambiguous person):
                 // the model hears why and can ask the user.
@@ -453,7 +453,7 @@ async fn run_turn(app: &App, session: Option<String>, mut msgs: Vec<Value>, mut 
         if round == MAX_ROUNDS - 1 { let _ = tx.send(json!({"type": "delta", "text": "\n\n(Stopped after several tool steps.)"})).await; }
     }
     // Receipts: say plainly when the reply claims a change no tool confirmed.
-    let wrote = events.iter().any(|e| tools::needs_approval(&s(e, "name")) && e["status"] == "completed" || matches!(s(e, "name").as_str(), "todo_add" | "todo_done" | "note_add" | "memory_add" | "memory_forget") && e["status"] == "completed");
+    let wrote = events.iter().any(|e| tools::needs_approval(&s(e, "name")) && s(e, "name") != "web_fetch" && e["status"] == "completed" || matches!(s(e, "name").as_str(), "todo_add" | "todo_done" | "note_add" | "memory_add" | "memory_forget") && e["status"] == "completed");
     if CLAIM.is_match(&text) && !wrote {
         let note = "\n\n> agentum: no change was confirmed by a tool in this reply.";
         text.push_str(note);
