@@ -5,8 +5,8 @@ platform=${1:?expected browser or native}
 out=${2:?expected absolute output directory}
 mkdir -p "$out"
 if [[ "$platform" == webkit ]]; then
-    bun build src/webkit.js --loader .html:text --minify --outfile "$out/floatnote.js"
-    cp src/native.html "$out/index.html"
+    bun build src/webkit.js --loader .html:text --minify --format=iife --outfile "$out/floatnote.js"
+    sed 's/ type="module"//' src/native.html > "$out/index.html"
     cp src/style.css "$out/floatnote.css"
 elif [[ "$platform" == browser ]]; then
     scratch=$(mktemp -d)
