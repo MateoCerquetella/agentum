@@ -4,7 +4,11 @@ cd "$(dirname "$0")"
 platform=${1:?expected browser or native}
 out=${2:?expected absolute output directory}
 mkdir -p "$out"
-if [[ "$platform" == browser ]]; then
+if [[ "$platform" == webkit ]]; then
+    bun build src/webkit.js --loader .html:text --minify --outfile "$out/floatnote.js"
+    cp src/native.html "$out/index.html"
+    cp src/style.css "$out/floatnote.css"
+elif [[ "$platform" == browser ]]; then
     scratch=$(mktemp -d)
     trap 'rm -rf "$scratch"' EXIT
     hash() { sha256sum "$1" | cut -c1-10; }

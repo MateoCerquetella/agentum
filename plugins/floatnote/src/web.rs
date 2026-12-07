@@ -4,11 +4,11 @@ use agentum_ui::prelude::*;
 pub struct Plugin;
 pub static WEB: Plugin = Plugin;
 
-/// The installer (MateoCerquetella/Agentum-apps): it finds the newest floatnote-* release (CI publishes one per change on
+/// The installer (MateoCerquetella/Agentum-apps): it finds the newest mote-* release (CI publishes one per change on
 /// main there) and installs the right file from it.
-const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/Agentum-apps/main/install.sh | sh -s floatnote";
-/// Every Floatnote build, newest first, with its files.
-const DOWNLOADS: &str = "https://github.com/MateoCerquetella/Agentum-apps/releases?q=floatnote&expanded=true";
+const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/Agentum-apps/main/install.sh | sh -s mote";
+/// Every Mote build, newest first, with its files.
+const DOWNLOADS: &str = "https://github.com/MateoCerquetella/Agentum-apps/releases?q=mote&expanded=true";
 
 impl WebPlugin for Plugin {
     fn manifest(&self) -> &'static agentum_plugin::Manifest {
@@ -16,7 +16,7 @@ impl WebPlugin for Plugin {
     }
 
     fn nav(&self) -> Option<NavEntry> {
-        Some(NavEntry { path: "floatnote", title: "Floatnote", icon: "notes", view: panel })
+        Some(NavEntry { path: "floatnote", title: "Mote", icon: "notes", view: panel })
     }
 
     fn settings(&self) -> Option<AnyView> {
@@ -27,7 +27,7 @@ impl WebPlugin for Plugin {
 pub fn panel() -> AnyView {
     let note = use_param("note");
     view! { <agentum-floatnote-panel attr:note=move || note.get().unwrap_or_default()>
-        <p role="status">"Loading Floatnote…"</p>
+        <p role="status">"Loading Mote…"</p>
     </agentum-floatnote-panel> }.into_any()
 }
 
@@ -38,8 +38,8 @@ fn DesktopApp() -> impl IntoView {
     let command = INSTALL;
     let os = agentum_ui::ui::device_os();
     let file = match os {
-        "mac" => "Agentum-Floatnote-macos-universal.dmg",
-        "linux" => "the AppImage, or the .pkg.tar.zst on Arch",
+        "mac" => "Mote-macos-universal.dmg",
+        "linux" => "Mote-linux-x86_64.tar.gz",
         _ => "the file for your system",
     };
     view! {
@@ -59,9 +59,9 @@ fn DesktopApp() -> impl IntoView {
                 }><Icon name="copy" size=13/>"Copy"</button>
             </div>
             <a class="fn-file" href=DOWNLOADS target="_blank" rel="noopener">
-                <Icon name="download" size=13/>"Or download it: the newest Floatnote build, "{file}
+                <Icon name="download" size=13/>"Or download it: the newest Mote build, "{file}
             </a>
-            <div class="small subdue">"Mac shortcut: Cmd+Shift+'. Linux: Ctrl+Shift+' (on Hyprland, bind agentum-floatnote-toggle)."</div>
+            <div class="small subdue">"Mac shortcut: Cmd+Shift+'. Linux: Ctrl+Shift+' (on Hyprland, bind mote-toggle)."</div>
         </div>
     }
 }
