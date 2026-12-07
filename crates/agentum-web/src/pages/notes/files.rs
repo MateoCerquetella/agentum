@@ -195,7 +195,7 @@ pub fn Files(q: Signal<String>) -> impl IntoView {
         view! {
             <section class="nf-library" aria-label="Synced Markdown notes" aria-busy=move || opening.get().to_string()>
                 <header class="nf-library-head">
-                    <div><h1>"Notebook"</h1><p><Icon name="refresh" size=13/>" Floatnote · Syncthing"</p></div>
+                    <div><h1>"Notebook"</h1><p><Icon name="refresh" size=13/>" Mote · Agentum hub"</p></div>
                     <button type="button" class="btn primary" disabled=move || opening.get() on:click=move |_| open_note(None)><Icon name="plus" size=16/>" New note"</button>
                 </header>
                 <Show when=move || !err.get().is_empty()>
@@ -209,7 +209,7 @@ pub fn Files(q: Signal<String>) -> impl IntoView {
                         view! {
                             <div class="nf-list-head"><h2>{if query.is_empty() { "Recent notes" } else { "Search results" }}</h2><span>{format!("{count} {}", if count == 1 { "note" } else { "notes" })}</span></div>
                             {if shown.is_empty() {
-                                view! { <div class="nf-library-state">{if query.is_empty() { "Start a note here, or add one in floatnote and it will appear after sync." } else { "No notes match your search." }}</div> }.into_any()
+                                view! { <div class="nf-library-state">{if query.is_empty() { "Start a note here, or add one in Mote and it will appear after sync." } else { "No notes match your search." }}</div> }.into_any()
                             } else {
                                 view! { <div class="nf-grid">{shown.iter().enumerate().map(|(i, n)| card(n, &query, query.is_empty() && i == 0, pick)).collect_view()}</div> }.into_any()
                             }}
@@ -317,7 +317,7 @@ fn Editor(note: Value, latest: Signal<Option<f64>>, on_close: Callback<()>) -> i
     };
     let remove = move |_| {
         spawn_local(async move {
-            if !confirm("Delete this note?", "It goes to Recently Deleted in floatnote and is kept for 30 days.", "Delete", true).await {
+            if !confirm("Delete this note?", "It goes to Recently Deleted in Mote and is kept for 30 days.", "Delete", true).await {
                 return;
             }
             timer.set_value(None);
