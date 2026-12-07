@@ -136,7 +136,8 @@ function mountEditor(host, bridge) {
   }
 
   // --- saving ----------------------------------------------------------------
-  function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(run(flush), 300); }
+  function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(run(flush), 150); }
+  function flushNow() { clearTimeout(saveTimer); saveTimer = null; run(flush)(); }
   async function flush() {
     clearTimeout(saveTimer);
     saveTimer = null;
@@ -398,11 +399,11 @@ function mountEditor(host, bridge) {
       { label: "Actual Size", kbd: "Ctrl 0", run: () => setZoom(1) },
       ...(native ? [
         { label: "Open Notes Folder", sub: notesDir, run: () => call("openFolder") },
-        { label: "Quit Floatnote", run: async () => { if (await flush()) await call("quit"); } },
+        { label: "Quit Mote", run: async () => { if (await flush()) await call("quit"); } },
         { label: loginEnabled ? "Disable Start at Login" : "Start at Login", run: async () => {
           await call(loginEnabled ? "disableAutostart" : "enableAutostart");
           loginEnabled = !loginEnabled;
-          toast(loginEnabled ? "Floatnote will start at login." : "Start at login disabled.");
+          toast(loginEnabled ? "Mote will start at login." : "Start at login disabled.");
         } },
       ] : []),
       { label: "Close Window", kbd: "Esc", run: hideWindow },
@@ -670,6 +671,15 @@ function mountEditor(host, bridge) {
     app.style.opacity = "0";
     run(flush)();
   };
+  const flushOnBlur = () => flushNow();
+  const refreshOnShow = () => {
+    if (document.hidden) { flushNow(); return; }
+    run(refreshList)();
+    run(handlers.refresh)();
+  };
+  window.addEventListener("blur", flushOnBlur);
+  document.addEventListener("visibilitychange", refreshOnShow);
+
   let appearance = "system";
   let darkColors = {};
   const systemScheme = matchMedia("(prefers-color-scheme: dark)");
@@ -728,6 +738,8 @@ function mountEditor(host, bridge) {
       rememberDraft();
       disposed = true;
       window.removeEventListener("pagehide", rememberDraft);
+      window.removeEventListener("blur", flushOnBlur);
+      document.removeEventListener("visibilitychange", refreshOnShow);
       systemScheme.removeEventListener("change", applyScheme);
       clearTimeout(saveTimer);
       clearTimeout(toastTimer);
