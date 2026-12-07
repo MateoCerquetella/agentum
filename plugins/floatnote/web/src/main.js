@@ -399,11 +399,11 @@ function mountEditor(host, bridge) {
       { label: "Actual Size", kbd: "Ctrl 0", run: () => setZoom(1) },
       ...(native ? [
         { label: "Open Notes Folder", sub: notesDir, run: () => call("openFolder") },
-        { label: "Quit Floatnote", run: async () => { if (await flush()) await call("quit"); } },
+        { label: "Quit Mote", run: async () => { if (await flush()) await call("quit"); } },
         { label: loginEnabled ? "Disable Start at Login" : "Start at Login", run: async () => {
           await call(loginEnabled ? "disableAutostart" : "enableAutostart");
           loginEnabled = !loginEnabled;
-          toast(loginEnabled ? "Floatnote will start at login." : "Start at login disabled.");
+          toast(loginEnabled ? "Mote will start at login." : "Start at login disabled.");
         } },
       ] : []),
       { label: "Close Window", kbd: "Esc", run: hideWindow },
