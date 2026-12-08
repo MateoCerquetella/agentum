@@ -484,7 +484,7 @@ fn Board() -> impl IntoView {
                     }
                 }>
                 <header class="bd-head">
-                    <span class="bd-glyph" aria-hidden="true"/>
+                    <span class="bd-glyph" aria-hidden="true">{(col == Column::Working).then(|| view! { <Icon name="loading" size=13/> })}</span>
                     <span class="bd-name">{col.title()}</span>
                     <span class="bd-count">{move || count(col)}</span>
                     <span class="grow"/>

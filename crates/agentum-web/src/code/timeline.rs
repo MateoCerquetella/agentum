@@ -322,7 +322,7 @@ fn ToolRow(item: Item, thread: String, live: Signal<Option<String>>) -> impl Int
                 <span class="tool-name">{head}</span>
                 <span class="tool-arg truncate grow subdue">{summary}</span>
                 {(kind == ToolKind::Task).then(|| view! { <span class="badge">"inner agent"</span> })}
-                {done.is_none().then(|| view! { <span class="spin-dot" aria-label="Running"/> })}
+                {done.is_none().then(|| view! { <span class="spin-dot" aria-label="Running"><Icon name="loading" size=13/></span> })}
                 {has_diff.then(|| view! { <span class="badge">"diff"</span> })}
             </button>
             <Show when=move || open.get() || (has_diff && agentum_ui::store::flag("agentum.diffs.open"))>
@@ -418,7 +418,7 @@ fn WorkGroup(seq: u64, items: Memo<Vec<Item>>, thread: String, partial: RwSignal
                 <span>{move || { let (n, _) = summary(); format!("{} · {n} step{}", if running.get() { "Working" } else { "Worked" }, if n == 1 { "" } else { "s" }) }}</span>
                 <span class="work-what truncate">{move || format!("· {}", summary().1)}</span>
                 {move || (failed() > 0).then(|| view! { <span class="neg">{format!("· {} failed", failed())}</span> })}
-                <Show when=move || running.get()><span class="spin-dot" aria-label="Running"/></Show>
+                <Show when=move || running.get()><span class="spin-dot" aria-label="Running"><Icon name="loading" size=13/></span></Show>
             </button>
             <Show when=open>
                 <div class="work-steps">
@@ -583,7 +583,7 @@ fn JobCard(item: Item, live: Signal<Option<agentum_proto::Job>>, items: Memo<Vec
                     {move || (failed() > 0).then(|| view! { <span class="neg">{format!(" · {} failed", failed())}</span> })}
                 </span>
                 {move || if running.get() {
-                    view! { <span class="spin-dot" aria-label="Running"/> }.into_any()
+                    view! { <span class="spin-dot" aria-label="Running"><Icon name="loading" size=13/></span> }.into_any()
                 } else {
                     view! { <span class=format!("job-end {ended}")>{ended}</span> }.into_any()
                 }}
@@ -695,7 +695,7 @@ fn JobFocus(job: String, items: Memo<Vec<Item>>, summary: Signal<Option<ThreadSu
                                 <div class="job-focus-title">{title}</div>
                             </div>
                             {if running {
-                                view! { <span class="job-focus-state"><span class="spin-dot"/>{move || live.with(|j| j.as_ref().and_then(|j| j.now.clone())).unwrap_or_else(|| "Working".into())}</span> }.into_any()
+                                view! { <span class="job-focus-state"><span class="spin-dot" aria-label="Running"><Icon name="loading" size=13/></span>{move || live.with(|j| j.as_ref().and_then(|j| j.now.clone())).unwrap_or_else(|| "Working".into())}</span> }.into_any()
                             } else {
                                 view! { <span class=format!("job-focus-state {}", if state == "error" { "neg" } else { "" })>{ended}</span> }.into_any()
                             }}
@@ -924,7 +924,7 @@ pub fn Timeline(
                 }
             }).collect_view()}
             <Show when=move || summary.with(|s| s.as_ref().is_some_and(|s| s.state.busy() || !s.jobs.is_empty())) && partial.with(|p| p.is_empty())>
-                <div class="small subdue working-line"><span class="spin-dot"/>" Working…"</div>
+                <div class="small subdue working-line"><span class="spin-dot" aria-label="Running"><Icon name="loading" size=13/></span>" Working…"</div>
             </Show>
         </div>
     }

@@ -180,7 +180,7 @@ button.dk-init:hover, button.dk-init[aria-expanded="true"] { transform: scale(1.
 .dk-sub-title { font-size: 12px; color: var(--text); }
 .dk-sub:hover .dk-sub-title { color: var(--hi); }
 .dk-sub-now { font-size: 10.5px; color: var(--subdue); }
-.dk-sub-run { flex: none; width: 7px; height: 7px; border-color: var(--dk-working); border-top-color: transparent; }
+.dk-sub-run { color: var(--dk-working); }
 .dk-sub-more { position: relative; padding: 2px 6px 4px; font-size: 10.5px; color: var(--subdue); }
 .dk-right { flex: none; width: 64px; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 .dk-status { font-size: 11px; color: var(--subdue); white-space: nowrap; font-variant-numeric: tabular-nums; }
