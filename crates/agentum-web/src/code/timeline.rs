@@ -542,6 +542,7 @@ fn brief(call: &Item) -> Item {
 fn JobCard(item: Item, live: Signal<Option<agentum_proto::Job>>, items: Memo<Vec<Item>>, thread: String, partial: RwSignal<BTreeMap<String, Partial>>) -> impl IntoView {
     const TAIL: usize = 5;
     let Item::Job { id, kind, title, agent, state, call, .. } = item else { return ().into_any() };
+    let job_id = id.clone();
     // Its steps, read from the timeline: the line stays the same element while they come in.
     let steps = Memo::new(move |_| {
         items.with(|v| v.iter().find_map(|x| match x {
@@ -564,15 +565,13 @@ fn JobCard(item: Item, live: Signal<Option<agentum_proto::Job>>, items: Memo<Vec
     let open = move || chosen.get().unwrap_or_else(|| running.get() && n() > 0) && steps.with(|t| !t.is_empty());
     let hidden = move || if chosen.get() == Some(true) { 0 } else { steps.with(|t| t.len().saturating_sub(TAIL)) };
     let icon = match kind.as_str() { "subagent" => "bot", "shell" => "terminal", _ => "layers" };
-    let who = match kind.as_str() {
-        "subagent" => agent.clone().unwrap_or_else(|| "Agent".into()),
-        "shell" => "Command".into(),
-        k => k.to_string(),
-    };
+    let who = job_who(&kind, agent.as_deref());
+    let enter = { let (th, jid, at) = (thread.get_value(), job_id, here()); move |_| navigate("code", at, &[("thread", &th), ("job", &jid)]) };
     let tip = format!("{} · {title}", match kind.as_str() { "subagent" => "Inner agent", "shell" => "Background command", _ => "Background job" });
     let ended = match state.as_str() { "completed" => "done", "error" => "failed", "cancelled" => "stopped", _ => "ended" };
     view! {
         <div class="work job-line" class:open=open class:failed=state == "error">
+            <div class="job-headrow">
             <button class="work-head" title=tip aria-expanded=move || open().to_string() on:click=move |_| { let o = open(); chosen.set(Some(!o)) }>
                 <span class="chev-slot" class:none=move || steps.with(Vec::is_empty)><Icon name="chevron-right" size=12 class="chev"/></span>
                 <Icon name=icon size=13 class="job-icon"/>
@@ -589,6 +588,8 @@ fn JobCard(item: Item, live: Signal<Option<agentum_proto::Job>>, items: Memo<Vec
                     view! { <span class=format!("job-end {ended}")>{ended}</span> }.into_any()
                 }}
             </button>
+            <button class="icon-btn job-open" title="Open this agent: everything it was asked, did and reported" aria-label="Open this agent" on:click=enter><Icon name="maximize" size=13/></button>
+            </div>
             <Show when=open>
                 <div class="work-steps">
                     <Show when=move || hidden() != 0>
@@ -645,6 +646,91 @@ fn AskCard(item: Item, thread: String) -> impl IntoView {
     }.into_any()
 }
 
+/// Who runs a job, for people: "General purpose", "Explore", "Background command".
+pub(crate) fn job_who(kind: &str, agent: Option<&str>) -> String {
+    match kind {
+        "subagent" => agent.filter(|a| !a.is_empty()).map(|a| {
+            let a = a.replace(['-', '_'], " ");
+            let mut c = a.chars();
+            c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+        }).unwrap_or_else(|| "Agent".into()),
+        "shell" => "Background command".into(),
+        k => { let mut c = k.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default() }
+    }
+}
+
+/// One inner agent on its own (`?job=<id>`): what it was asked, every step it took, and what it
+/// reported, with the way back to the thread.
+#[component]
+fn JobFocus(job: String, items: Memo<Vec<Item>>, summary: Signal<Option<ThreadSummary>>, partial: RwSignal<BTreeMap<String, Partial>>) -> impl IntoView {
+    let thread = move || summary.with(|s| s.as_ref().map(|s| s.id.clone()).unwrap_or_default());
+    let at = here();
+    let back = move |_| navigate("code", at, &[("thread", &thread()), ("job", "")]);
+    let jid = job.clone();
+    let found = Memo::new(move |_| items.with(|v| v.iter().find(|x| matches!(x, Item::Job { id, .. } if *id == jid)).cloned()));
+    let jid = job.clone();
+    let live = Signal::derive(move || summary.with(|s| s.as_ref().and_then(|s| s.jobs.iter().find(|j| j.id == jid).cloned())));
+    view! {
+        <div class="job-focus">
+            <div class="job-focus-bar">
+                <button class="btn small" on:click=back><Icon name="chevron-left" size=13/>{move || summary.with(|s| s.as_ref().map(|s| if s.title.is_empty() { "Thread".to_string() } else { s.title.clone() }).unwrap_or_else(|| "Thread".into()))}</button>
+            </div>
+            {move || match found.get() {
+                None => view! { <div class="empty">"This agent isn't in the loaded part of the thread."</div> }.into_any(),
+                Some(Item::Job { kind, title, agent, state, steps, call, .. }) => {
+                    let icon = match kind.as_str() { "subagent" => "bot", "shell" => "terminal", _ => "layers" };
+                    let running = state == "running" && live.with(Option::is_some);
+                    let ended = match state.as_str() { "completed" => "Done", "error" => "Failed", "cancelled" => "Stopped", _ => "Ended" };
+                    let the_call = steps.iter().find(|t| matches!(t, Item::Tool { item, .. } if Some(item) == call.as_ref())).cloned();
+                    let asked = the_call.as_ref().and_then(|c| if let Item::Tool { input, .. } = c { input["prompt"].as_str().map(str::to_string) } else { None }).filter(|p| !p.trim().is_empty());
+                    let report = the_call.as_ref().and_then(|c| if let Item::Tool { done: Some((_, out, _)), .. } = c { out.clone() } else { None }).filter(|o| !o.trim().is_empty());
+                    let work: Vec<Item> = steps.into_iter().filter(|t| !matches!(t, Item::Tool { item, .. } if Some(item) == call.as_ref())).collect();
+                    let n = work.len();
+                    let th = thread();
+                    view! {
+                        <div class="job-focus-head" class:failed=state == "error">
+                            <Icon name=icon size=16 class="job-icon"/>
+                            <div class="job-focus-names">
+                                <div class="job-focus-who">{job_who(&kind, agent.as_deref())}</div>
+                                <div class="job-focus-title">{title}</div>
+                            </div>
+                            {if running {
+                                view! { <span class="job-focus-state"><span class="spin-dot"/>{move || live.with(|j| j.as_ref().and_then(|j| j.now.clone())).unwrap_or_else(|| "Working".into())}</span> }.into_any()
+                            } else {
+                                view! { <span class=format!("job-focus-state {}", if state == "error" { "neg" } else { "" })>{ended}</span> }.into_any()
+                            }}
+                        </div>
+                        {asked.map(|a| view! {
+                            <section class="job-focus-sec">
+                                <h4>"Asked"</h4>
+                                <div class="job-focus-text">{crate::pages::chat::md::markdown(&a, false, None)}</div>
+                            </section>
+                        })}
+                        <section class="job-focus-sec">
+                            <h4>{format!("{n} step{}", if n == 1 { "" } else { "s" })}</h4>
+                            {(n == 0).then(|| view! { <div class="small subdue">{if running { "No steps yet." } else { "It took no steps." }}</div> })}
+                            <div class="work-steps">
+                                {work.into_iter().map(|it| {
+                                    let key = if let Item::Tool { item, .. } = &it { format!("tool:{item}") } else { String::new() };
+                                    let live = Signal::derive(move || partial.with(|p| p.get(&key).map(|x| x.text.clone())));
+                                    view! { <ToolRow item=it thread=th.clone() live=live/> }
+                                }).collect_view()}
+                            </div>
+                        </section>
+                        {report.map(|r| view! {
+                            <section class="job-focus-sec">
+                                <h4>"Reported"</h4>
+                                <div class="job-focus-text">{crate::pages::chat::md::markdown(&r, false, None)}</div>
+                            </section>
+                        })}
+                    }.into_any()
+                }
+                Some(_) => ().into_any(),
+            }}
+        </div>
+    }
+}
+
 #[component]
 pub fn Timeline(
     events: RwSignal<Vec<EventView>>,
@@ -653,8 +739,11 @@ pub fn Timeline(
     loaded: RwSignal<bool>,
     summary: Signal<Option<ThreadSummary>>,
     at: Signal<Option<String>>,
+    /// `?job=<id>`: show that inner agent alone.
+    job: Signal<Option<String>>,
     on_older: Callback<()>,
 ) -> impl IntoView {
+    let job = Memo::new(move |_| job.get().filter(|j| !j.is_empty()));
     // The account of the thread's machine: its limits say which window a refused turn hit.
     let ov = crate::code::store::overview();
     let known = Memo::new(move |_| {
@@ -698,7 +787,12 @@ pub fn Timeline(
         }
     };
     view! {
-        <div class="timeline" node_ref=scroller on:scroll=on_scroll style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
+        {move || job.get().map(|j| view! {
+            <div class="timeline" style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
+                <JobFocus job=j items=items summary=summary partial=partial/>
+            </div>
+        })}
+        <div class="timeline" node_ref=scroller on:scroll=on_scroll style:display=move || if job.get().is_some() { "none" } else { "" } style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
             <Show when=move || more_before.get()>
                 <button class="btn small" style="margin:0 auto 8px;display:block" on:click=move |_| on_older.run(())>"Earlier"</button>
             </Show>
