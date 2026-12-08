@@ -71,7 +71,7 @@ browser ──HTTP + one WebSocket──▶ agentum   the hub: axum + SQLite; se
 - **The web app**: Leptos in the browser (WebAssembly), installable as a home-screen
   app with push notifications.
 
-More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (the crates, the protocol, the plugin API).
+The crates: [AGENTS.md](AGENTS.md). The architecture rules are tests (`crates/agentum-plugin/tests/workspace_rules.rs`).
 
 ## Try it
 

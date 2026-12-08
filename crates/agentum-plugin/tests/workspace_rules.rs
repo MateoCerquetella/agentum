@@ -1,4 +1,4 @@
-//! Workspace rules that used to live as prose in docs/ARCHITECTURE.md and agent memory.
+//! Workspace rules that used to be prose in docs/ARCHITECTURE.md and agent memory (both deleted).
 //! Each test names the rule; a failure message says how to fix it.
 
 use serde_json::Value;
