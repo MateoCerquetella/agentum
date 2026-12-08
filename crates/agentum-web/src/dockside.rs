@@ -366,13 +366,19 @@ fn menu_for(t: &ThreadSummary) -> Vec<PaneAction> {
 }
 
 fn open_thread(e: &leptos::ev::MouseEvent, id: &str) {
-    navigate("code", if e.meta_key() || e.ctrl_key() || e.alt_key() { Where::Right } else { Where::Replace }, &[("thread", id)]);
+    open_at(e, id, "")
 }
 
-/// The row link under a pointer event, and its thread.
-fn hit_thread(e: &leptos::ev::PointerEvent) -> Option<String> {
+/// A thread, or with `job` one of its sub-agents (the thread focused on it).
+fn open_at(e: &leptos::ev::MouseEvent, id: &str, job: &str) {
+    navigate("code", if e.meta_key() || e.ctrl_key() || e.alt_key() { Where::Right } else { Where::Replace }, &[("thread", id), ("job", job)]);
+}
+
+/// The row link under a pointer event: its thread, and its sub-agent on a sub-agent row.
+fn hit_thread(e: &leptos::ev::PointerEvent) -> Option<(String, String)> {
     use wasm_bindgen::JsCast;
-    e.target()?.dyn_into::<web_sys::Element>().ok()?.closest("a.dk-hit[data-thread]").ok()??.get_attribute("data-thread")
+    let a = e.target()?.dyn_into::<web_sys::Element>().ok()?.closest("a.dk-hit[data-thread]").ok()??;
+    Some((a.get_attribute("data-thread")?, a.get_attribute("data-job").unwrap_or_default()))
 }
 
 /// A row's link only handles the keyboard (Enter). A mouse click on a row is caught by the list
@@ -451,14 +457,13 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>) -> 
                         <StatusMark mark=mark id=id.clone()/>
                     </div>
                 </div>
-                // Full width, under both columns: the lines need the room.
-                {(!jobs.is_empty()).then(|| view! { <Jobs jobs=jobs.clone()/> })}
                 // Not while dragging: it would sit over the left pane's drop zone.
                 {move || (hover.get() && !agentum_ui::dnd::dragging().get()).then(|| {
                     let views = crate::plugins::thread_hover(&t_hover);
                     (!views.is_empty()).then(|| view! { <div class="hover-card">{views}</div> })
                 })}
             </div>
+            {(!jobs.is_empty()).then(|| view! { <Jobs thread=id.clone() jobs=jobs.clone()/> })}
             {has_kids.then(|| view! {
                 <Show when=move || kids_open.get()>
                     <ul class="dk-kids">{kids.clone().into_iter().map(|k| view! { <Slim t=k on=on/> }).collect_view()}</ul>
@@ -468,32 +473,34 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>) -> 
     }
 }
 
-/// The thread's running sub-agents and background commands, one line each: who, and what it is
-/// doing now (its title until the agent says).
+/// The thread's running sub-agents and background commands, nested under it like Dockside's child
+/// agents: what each was asked, who runs it and what it does now. A row opens the thread on it.
 #[component]
-fn Jobs(jobs: Vec<agentum_proto::Job>) -> impl IntoView {
-    const SHOWN: usize = 3;
+fn Jobs(thread: String, jobs: Vec<agentum_proto::Job>) -> impl IntoView {
+    const SHOWN: usize = 4;
     let more = jobs.len().saturating_sub(SHOWN);
     view! {
-        <div class="dk-jobs">
+        <ul class="dk-subs" aria-label="Running inner agents">
             {jobs.into_iter().take(SHOWN).map(|j| {
                 let icon = match j.kind.as_str() { "subagent" => "bot", "shell" => "terminal", _ => "layers" };
-                let who = match j.kind.as_str() {
-                    "subagent" => j.agent.clone().unwrap_or_else(|| "agent".into()),
-                    "shell" => "command".into(),
-                    k => k.to_string(),
-                };
-                let what = j.now.clone().unwrap_or_else(|| j.title.clone());
+                let who = crate::code::job_who(&j.kind, j.agent.as_deref());
+                let sub = match &j.now { Some(now) => format!("{who} · {now}"), None => who.clone() };
+                let (th, jid) = (thread.clone(), j.id.clone());
                 view! {
-                    <div class="dk-job">
-                        <Icon name=icon size=11/>
-                        <span class="dk-job-who">{who}</span>
-                        <span class="dk-job-now">{what}</span>
-                    </div>
+                    <li class="dk-sub">
+                        <a class="dk-hit" href=format!("/code?thread={th}&job={jid}") data-thread=th.clone() data-job=jid.clone() aria-label=format!("{who}: {}", j.title) draggable="false"
+                            on:click=move |e: leptos::ev::MouseEvent| { e.prevent_default(); if e.detail() == 0 { open_at(&e, &th, &jid) } }/>
+                        <Icon name=icon size=12 class="dk-sub-icon"/>
+                        <span class="dk-sub-body">
+                            <span class="dk-sub-title" title=j.title.clone()>{j.title.clone()}</span>
+                            <span class="dk-sub-now">{sub}</span>
+                        </span>
+                        <span class="spin-dot dk-sub-run" aria-label="Running"/>
+                    </li>
                 }
             }).collect_view()}
-            {(more > 0).then(|| view! { <div class="dk-job dk-job-more">{format!("+{more} more")}</div> })}
-        </div>
+            {(more > 0).then(|| view! { <li class="dk-sub-more">{format!("+{more} more")}</li> })}
+        </ul>
     }
 }
 
@@ -715,7 +722,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
             }
         }
     });
-    let press = StoredValue::new(None::<(String, i32, i32)>);
+    let press = StoredValue::new(None::<((String, String), i32, i32)>);
     let mail_folded = crate::pages::mail::side::folded();
     let dock_on = move || crate::plugins::is_on("dockside");
     let list = move || {
@@ -769,14 +776,14 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                         if e.button() == 0 {
                             held.set(true)
                         }
-                        press.set_value((e.button() == 0).then(|| hit_thread(&e).map(|id| (id, e.client_x(), e.client_y()))).flatten())
+                        press.set_value((e.button() == 0).then(|| hit_thread(&e).map(|hit| (hit, e.client_x(), e.client_y()))).flatten())
                     }
                     on:pointerup=move |e| {
                         // A press and release on the same row, without dragging, opens it.
-                        if let Some((id, x, y)) = press.get_value() {
+                        if let Some((hit, x, y)) = press.get_value() {
                             press.set_value(None);
-                            if e.button() == 0 && !agentum_ui::dnd::dragging().get_untracked() && hit_thread(&e).as_deref() == Some(id.as_str()) && (e.client_x() - x).abs() + (e.client_y() - y).abs() < 6 {
-                                open_thread(&e, &id)
+                            if e.button() == 0 && !agentum_ui::dnd::dragging().get_untracked() && hit_thread(&e).as_ref() == Some(&hit) && (e.client_x() - x).abs() + (e.client_y() - y).abs() < 6 {
+                                open_at(&e, &hit.0, &hit.1)
                             }
                         }
                     }

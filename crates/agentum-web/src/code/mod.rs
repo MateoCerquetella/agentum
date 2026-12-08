@@ -7,6 +7,7 @@ pub mod rich;
 pub use agentum_ui::marks;
 pub mod store;
 mod timeline;
+pub(crate) use timeline::job_who;
 mod typeahead;
 
 use crate::pages::Pane;
@@ -666,6 +667,7 @@ fn ThreadPage(id: String, active: Signal<bool>) -> impl IntoView {
     let loaded = RwSignal::new(false);
     let rail = RwSignal::new(agentum_ui::store::get("agentum.rail").filter(|r| !r.is_empty()));
     let at_seq = use_param("at");
+    let job_param = use_param("job");
 
     let load = {
         let id = id.clone();
@@ -833,7 +835,7 @@ fn ThreadPage(id: String, active: Signal<bool>) -> impl IntoView {
         <div class=format!("code-thread{enter}")>
             <div class="code-main">
                 <div class="thread-strip">{crate::plugins::thread_header(cx.clone())}</div>
-                <timeline::Timeline events=events partial=partial more_before=more_before loaded=loaded summary=summary at=at_seq on_older=Callback::new(move |_| load_older())/>
+                <timeline::Timeline events=events partial=partial more_before=more_before loaded=loaded summary=summary at=at_seq job=job_param on_older=Callback::new(move |_| load_older())/>
                 <mobile_nav::MobileThreadNav id=id.clone() summary=summary at=at active=active/>
                 <Composer id=id.clone() summary=summary/>
             </div>
