@@ -187,7 +187,7 @@ fn new_drags_use_dnd_press_not_native_drag() {
         "Use agentum_ui::dnd::press for drags, not native draggable=\"true\".",
         counts,
         &[
-            ("crates/agentum-web/src/dockside.rs", 2),
+            ("crates/agentum-web/src/dockside.rs", 1),
             ("crates/agentum-web/src/pages/calendar/grid.rs", 2),
             ("crates/agentum-web/src/pages/calendar/lists.rs", 1),
             ("crates/agentum-web/src/pages/calendar/todos.rs", 1),
