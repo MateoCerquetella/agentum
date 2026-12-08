@@ -139,7 +139,7 @@ notes on people and days.
 |---|---|---|
 | `notes` | Notes and to-dos | Until you delete them |
 | `note_sync` | Floatnote sync revisions: note id, revision, mtime, content hash, deleted | With its note |
-| `meetings` | Meetings from Eardrop: summary, notes, **full transcript** | Until you delete them |
+| `meetings` | Meetings from Eardrop: summary, notes, **full transcript**; for synced ones, where each take's audio is on your sync server (no audio here) | Until you delete them; a synced one while it's on the sync server |
 | `users` | Your user name and password hash (bcrypt) | Until you delete it |
 | `auth_sessions` | Signed-in devices: a hash of the session, device (user agent), IP, last use | Ends 30 days after last use, and then goes; or when you sign that device out |
 | `kv` | Settings and small state: your settings (name, places, servers), mail rules and state, passkeys (public keys), push subscriptions, the day's journal (`journal.<day>`), the morning brief, WhatsApp settings and the model's notes on people and days (`whatsapp.person.*`, `whatsapp.recap.*`), dashboard layout | Journal kept (it's your diary); WhatsApp recaps as messages; the rest replaced as it changes |
@@ -186,6 +186,14 @@ and files or diffs the web app asks for. Of `.env` files it sends key names only
 
 Chats you leave out are dropped before anything is stored or sent to the hub.
 
+### Eardrop sync server (`/var/lib/eardrop-sync`, if you run one)
+
+Every computer's Eardrop syncs to it: notes, summaries, **full transcripts**, folders, clients,
+summary prompts and **each take's audio** (Opus and FLAC files), until you delete them in Eardrop
+(a deleted note stays as a tombstone so other computers learn of it). One account, its password
+hash, and the hub's superuser. The hub reads it and streams audio from it to your browser; nothing
+of it leaves your machines.
+
 ### Your browser
 
 | Where | What | How long |
@@ -215,7 +223,8 @@ database: the encryption doesn't protect a backup.
 - **Your password**: bcrypt. **Sessions**: only a SHA-256 of the cookie is stored.
   **Passkeys**: public keys only. **Machines**: a SHA-256 of their token.
 - **In plain text**: the hub's environment file (`/etc/agentum.env` or `<data>/.env`: OAuth
-  client secret, WhatsApp, widget and Floatnote keys, `GITHUB_TOKEN`), the Eardrop token
+  client secret, WhatsApp, widget and Floatnote keys, `GITHUB_TOKEN`, the Eardrop sync server's
+  superuser password), the Eardrop token
   (`kv`), each project's `.env`, Floatnote's `device.json`. Keep those files readable by their
   owner only.
 

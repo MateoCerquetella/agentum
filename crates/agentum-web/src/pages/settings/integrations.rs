@@ -26,7 +26,8 @@ pub fn Integrations() -> impl IntoView {
     }
 }
 
-/// Eardrop: install it, then connect it (a token for /hooks/eardrop).
+/// Eardrop: install it, then connect it: through your sync server (every computer, audio included)
+/// when the hub has one, or by webhook (a token for /hooks/eardrop).
 #[component]
 pub fn EardropCard() -> impl IntoView {
     let info = RwSignal::new(None::<Value>);
@@ -64,29 +65,65 @@ pub fn EardropCard() -> impl IntoView {
                 <div class="small subdue">"Install or update it on a Mac or Linux computer: paste this in a terminal there."</div>
                 <div class="row ag-cmd"><code class="grow">{EARDROP_INSTALL}</code><button class="btn" on:click=move |_| copy(EARDROP_INSTALL)><Icon name="copy" size=13/>"Copy"</button></div>
                 <a class="small" href=EARDROP_DOWNLOADS target="_blank" rel="noopener">"Or download it (a Mac DMG for Apple Silicon and Intel, a Linux AppImage)"</a>
+                {move || info.get().map(|v| {
+                    let sync = v["sync"].clone();
+                    if !sync["configured"].as_bool().unwrap_or(false) {
+                        return ().into_any();
+                    }
+                    let server = format!("{origin}/eardrop");
+                    let s2 = server.clone();
+                    let state = match (sync["ok_at"].as_i64(), sync["error_at"].as_i64()) {
+                        (_, Some(e)) if sync["ok_at"].as_i64().is_none_or(|o| e > o) => view! {
+                            <span class="small" style="color:var(--destructive)">{format!("Can't reach it: {}", sync["error"].as_str().unwrap_or(""))}</span>
+                        }.into_any(),
+                        (Some(o), _) => view! { <span class="small subdue">{format!("Connected · checked {} ago", ago(o))}</span> }.into_any(),
+                        _ => view! { <span class="small subdue">"Starting…"</span> }.into_any(),
+                    };
+                    view! {
+                        <div class="col" style="gap:6px;border-top:1px solid var(--border);padding-top:10px">
+                            <div class="row"><Icon name="refresh" size=14/><b class="grow">"Sync between your computers"</b>{state}</div>
+                            <div class="small">"Your notes, summaries, transcripts and audio sync through your own server: every computer's Eardrop gets them, and so does Meetings here. In Eardrop on each computer: Settings → General → Sync, set the server below and sign in (the first computer signs up; the account is the only one). Then make a workspace there and press Move my Personal notes here (their audio follows); new notes go to the workspace you're in."</div>
+                            <div class="row ag-cmd"><code class="grow">{server}</code><button class="btn" on:click=move |_| copy(&s2)><Icon name="copy" size=13/>"Copy"</button></div>
+                        </div>
+                    }.into_any()
+                })}
                 {move || match info.get() {
                     None => view! { <div class="muted small">"Loading…"</div> }.into_any(),
-                    Some(v) => match v["token"].as_str().map(str::to_string) {
-                        None => view! {
-                            <div class="row"><button class="btn primary" on:click=move |_| make(false)><Icon name="link" size=13/>"Connect Eardrop"</button></div>
-                        }.into_any(),
-                        Some(tok) => {
-                            let url = format!("{origin}{}", v["path"].as_str().unwrap_or("/hooks/eardrop"));
-                            let header = format!("Bearer {tok}");
-                            let (u2, h2) = (url.clone(), header.clone());
-                            view! {
-                                <div class="small">"In Eardrop: Settings → General → Integrations: turn on Send notes to a webhook and Send each note by itself, paste the URL and the header, and Save. A note's ⋯ menu → Send to webhook… sends one again."</div>
-                                <div class="col" style="gap:6px">
-                                    <div class="small subdue">"URL"</div>
-                                    <div class="row ag-cmd"><code class="grow">{url}</code><button class="btn" on:click=move |_| copy(&u2)><Icon name="copy" size=13/>"Copy"</button></div>
-                                    <div class="small subdue">"Header: Authorization"</div>
-                                    <div class="row ag-cmd"><code class="grow">{header}</code><button class="btn" on:click=move |_| copy(&h2)><Icon name="copy" size=13/>"Copy"</button></div>
-                                </div>
-                                <div class="row"><button class="btn ghost small danger" on:click=move |_| make(true)>"New token"</button></div>
-                            }.into_any()
-                        }
-                    },
+                    Some(v) if v["sync"]["configured"].as_bool().unwrap_or(false) => view! {
+                        <details class="small">
+                            <summary class="subdue">"Or send notes by webhook (without syncing)"</summary>
+                            <WebhookSetup v=v make=Callback::new(move |again| make(again))/>
+                        </details>
+                    }.into_any(),
+                    Some(v) => view! { <WebhookSetup v=v make=Callback::new(move |again| make(again))/> }.into_any(),
                 }}
             </div>
     }
 }
+
+/// The webhook way: a token for /hooks/eardrop, pasted into Eardrop's Integrations.
+#[component]
+fn WebhookSetup(v: Value, make: Callback<bool>) -> impl IntoView {
+    let origin = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
+    match v["token"].as_str().map(str::to_string) {
+        None => view! {
+            <div class="row"><button class="btn primary" on:click=move |_| make.run(false)><Icon name="link" size=13/>"Connect Eardrop"</button></div>
+        }.into_any(),
+        Some(tok) => {
+            let url = format!("{origin}{}", v["path"].as_str().unwrap_or("/hooks/eardrop"));
+            let header = format!("Bearer {tok}");
+            let (u2, h2) = (url.clone(), header.clone());
+            view! {
+                <div class="small">"In Eardrop: Settings → General → Integrations: turn on Send notes to a webhook and Send each note by itself, paste the URL and the header, and Save. A note's ⋯ menu → Send to webhook… sends one again."</div>
+                <div class="col" style="gap:6px">
+                    <div class="small subdue">"URL"</div>
+                    <div class="row ag-cmd"><code class="grow">{url}</code><button class="btn" on:click=move |_| copy(&u2)><Icon name="copy" size=13/>"Copy"</button></div>
+                    <div class="small subdue">"Header: Authorization"</div>
+                    <div class="row ag-cmd"><code class="grow">{header}</code><button class="btn" on:click=move |_| copy(&h2)><Icon name="copy" size=13/>"Copy"</button></div>
+                </div>
+                <div class="row"><button class="btn ghost small danger" on:click=move |_| make.run(true)>"New token"</button></div>
+            }.into_any()
+        }
+    }
+}
+

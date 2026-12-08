@@ -47,7 +47,7 @@ fn strs(v: &Value) -> Vec<String> {
 }
 
 /// A meeting's summary as the draft of a new thread (the person edits it before sending).
-fn start_coding(m: &Value, day: &str) {
+pub(crate) fn start_coding(m: &Value, day: &str) {
     let brief = format!(
         "From the meeting “{}” ({day}):\n\n{}\n\nDo the action items above that belong to this project. Ask me first about anything unclear.",
         m["title"].as_str().unwrap_or("meeting"),
