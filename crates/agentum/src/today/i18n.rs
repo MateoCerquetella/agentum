@@ -10,6 +10,18 @@ impl Lang {
     pub fn code(self) -> &'static str { match self { Lang::En => "en", Lang::Es => "es" } }
     /// For prompts: "Write in English".
     pub fn name(self) -> &'static str { match self { Lang::En => "English", Lang::Es => "Spanish" } }
+    /// The last line of a prompt, in the language itself: small models follow it where they
+    /// skip "Write in Spanish" at the top of an English prompt.
+    pub fn rule(self) -> &'static str { match self { Lang::En => "Answer in English only.", Lang::Es => "Respondé solo en español, nunca en inglés." } }
+    /// Whether the model's text is in this language (more of its own little words than the
+    /// other's); text in the wrong one is thrown away rather than shown.
+    pub fn fits(self, text: &str) -> bool {
+        const EN: &[&str] = &["the", "and", "you", "your", "is", "are", "for", "with", "to", "of", "on", "next", "week", "plan", "it", "be", "have", "this", "today", "tomorrow"];
+        const ES: &[&str] = &["el", "la", "los", "las", "y", "que", "de", "en", "tu", "tus", "para", "con", "por", "un", "una", "es", "hoy", "mañana", "semana", "del"];
+        let words: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
+        let (en, es) = (words.iter().filter(|w| EN.contains(&w.as_str())).count(), words.iter().filter(|w| ES.contains(&w.as_str())).count());
+        match self { Lang::Es => es >= en, Lang::En => en >= es }
+    }
 }
 
 const DOW_EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -88,6 +100,19 @@ pub fn dow_long(l: Lang, d: NaiveDate) -> &'static str { let i = d.weekday().num
 pub fn month(l: Lang, d: NaiveDate) -> &'static str { let i = d.month0() as usize; if l == Lang::Es { MONTH_ES[i] } else { MONTH_EN[i] } }
 pub fn mon(l: Lang, d: NaiveDate) -> &'static str { let i = d.month0() as usize; if l == Lang::Es { MON_ES[i] } else { &MONTH_EN[i][..3] } }
 /// Monday 16 November / lunes 16 de noviembre
+#[cfg(test)]
+mod lang_tests {
+    use super::Lang;
+    #[test]
+    fn fits() {
+        let en = "Next week is heavy on Mar 8 (Inmaculada Concepción) and Mar 15 (payments). Plan gifts for birthdays.";
+        let es = "Mañana a las 10:00 vas a San Miguel con seis cosas, así que descansá y preparate.";
+        assert!(!Lang::Es.fits(en) && Lang::En.fits(en));
+        assert!(Lang::Es.fits(es) && !Lang::En.fits(es));
+        assert!(Lang::Es.fits("Daily Sync") && Lang::Es.fits(""));
+    }
+}
+
 pub fn long_date(l: Lang, d: NaiveDate) -> String {
     if l == Lang::Es { format!("{} {} de {}", dow_long(l, d), d.day(), month(l, d)) } else { format!("{} {} {}", dow_long(l, d), d.day(), month(l, d)) }
 }

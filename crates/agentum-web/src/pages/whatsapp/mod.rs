@@ -11,7 +11,7 @@ use super::Pane;
 use agentum_proto::api::WsOut;
 use agentum_ui::nav::{PaneAction, Where};
 use agentum_ui::prelude::*;
-pub(crate) use review::{day_short, reopen, review_act};
+pub(crate) use review::day_short;
 use review::Review;
 use thread::Conversation;
 use wasm_bindgen::JsCast;

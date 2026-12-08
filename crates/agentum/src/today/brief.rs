@@ -322,10 +322,11 @@ async fn write(app: &App, b: &mut Value) -> (String, bool) {
         "timed_today": b["timed"].as_array().map(|a| a.iter().map(|e| json!({"time": e["time"], "end": e["end"], "title": e["title"], "kind": e["kind"],
             "over": m(&super::s(e, "end")) <= t_now, "done": e["done"].as_bool().unwrap_or(false)})).collect::<Vec<_>>()).unwrap_or_default(),
         "tomorrow": b["tomorrow"]});
-    let sys = format!("Write in {}: ONE short sentence, at most 20 words, plain text, speaking to the reader as \"you\", about {} Events marked over already happened. Use only the facts given; never invent anything. A list of the details is shown right below, so don't repeat it item by item. Event titles may be in another language; keep them as they are.",
-        Lang::of(app).name(), focus(b["part"].as_str().unwrap_or("morning")));
+    let sys = format!("Write in {}: ONE short sentence, at most 20 words, plain text, speaking to the reader as \"you\", about {} Events marked over already happened. Use only the facts given; never invent anything. A list of the details is shown right below, so don't repeat it item by item. Event titles may be in another language; keep them as they are.\n{}",
+        Lang::of(app).name(), focus(b["part"].as_str().unwrap_or("morning")), Lang::of(app).rule());
     let out = llm::complete(app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": facts.to_string()})], 120, llm::Prio::Bg).await;
     let text = crate::calendar::clean_model_text(&out.unwrap_or_default(), 700);
+    let text = if Lang::of(app).fits(&text) { text } else { String::new() };
     if text.chars().count() > 15 { b["model_note"] = json!(""); return (text, true); }
     b["model_note"] = json!(if llm::configured(app) { "your model didn't answer" } else { "your model isn't set up" });
     (String::new(), false)

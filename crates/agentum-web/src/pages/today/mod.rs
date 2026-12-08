@@ -366,15 +366,9 @@ fn Today() -> impl IntoView {
     let plan = move || {
         tick.track();
         let (td, sl) = (today.get(), sel.get());
-        let shape = if is_t.get() { b.with(|bv| bv.as_ref().map(|bv| cards::shape_chips(bv, c)).unwrap_or_default()) } else { vec![] };
-        planner::day_plan(sl, td, events.get(), all_day.get(), todos.get(), shape, filter.get(), c, acts, set_events, on_calendar)
-    };
-    let side = move || {
-        tick.track();
-        if !is_t.get() {
-            return None;
-        }
-        b.with(|bv| bv.as_ref().map(|bv| cards::side_card(bv, c)))
+        // Today's all-day items (holidays, birthdays) are in "what matters" already.
+        let all_day = if is_t.get() { vec![] } else { all_day.get() };
+        planner::day_plan(sl, td, events.get(), all_day, todos.get(), filter.get(), c, acts, set_events, on_calendar)
     };
     let main = move || {
         view! {
@@ -394,7 +388,6 @@ fn Today() -> impl IntoView {
                     {plan}
                     <div class="td-side">
                         <planner::Inbox todos=todos today=today.into() c=c acts=acts/>
-                        {side}
                     </div>
                 </div>
             </main>
