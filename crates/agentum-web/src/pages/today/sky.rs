@@ -243,7 +243,7 @@ impl Engine {
         self.rows = (self.h / self.ch).ceil() as i64;
         self.horizon = self.rows - 2;
         self.stars = (0..((self.cols * self.rows) as f64 * 0.035) as usize)
-            .map(|_| ((rnd() * self.cols as f64) as i64, (rnd() * (self.horizon - 3).max(1) as f64) as i64, rnd() * 6.28, rnd()))
+            .map(|_| ((rnd() * self.cols as f64) as i64, (rnd() * (self.horizon - 3).max(1) as f64) as i64, rnd() * std::f64::consts::TAU, rnd()))
             .collect();
         self.city.clear();
         if self.scene == "city" {

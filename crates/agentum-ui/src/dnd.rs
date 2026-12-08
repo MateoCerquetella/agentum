@@ -53,18 +53,6 @@ pub struct Open {
     pub params: BTreeMap<String, String>,
 }
 
-/// Call from `on:dragstart`.
-pub fn start(e: &web_sys::DragEvent, page: &str, params: &[(&str, &str)]) {
-    let o = Open { page: page.to_string(), params: params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
-    if let Some(dt) = e.data_transfer() {
-        let _ = dt.set_data(MIME, &serde_json::to_string(&o).unwrap_or_default());
-        dt.set_effect_allowed("copyMove");
-    }
-    CARRIED.with(|c| *c.borrow_mut() = Some(o));
-    // Not during dragstart itself: Chrome cancels a drag whose source gets covered right away.
-    gloo_timers::callback::Timeout::new(0, || dragging().set(true)).forget();
-}
-
 /// Read a drop: its data, else what the drag started with (call before [`end`]).
 pub fn read(e: &web_sys::DragEvent) -> Option<Open> {
     let s = e.data_transfer().and_then(|dt| dt.get_data(MIME).ok()).unwrap_or_default();

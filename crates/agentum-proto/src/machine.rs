@@ -352,3 +352,19 @@ pub struct SurfInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used: Option<Ms>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A secret's value never reaches a log line: neither Debug nor Display shows it.
+    #[test]
+    fn secrets_req_never_prints_the_value() {
+        let r = Req::Secrets(SecretsReq::Set { dir: "/p".into(), key: "API_KEY".into(), value: "s3cr3t-value".into() });
+        let Req::Secrets(s) = &r else { unreachable!() };
+        for out in [format!("{r:?}"), format!("{s:?}"), format!("{s}"), format!("{s:#?}")] {
+            assert!(!out.contains("s3cr3t-value"), "{out}");
+            assert!(out.contains("API_KEY"), "{out}");
+        }
+    }
+}

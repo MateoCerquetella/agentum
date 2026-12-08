@@ -3,6 +3,7 @@
 //! The block is evaluated again whenever its `$state` changes. The DOM is rebuilt only when the
 //! layout changes ([`lang::shape`]: containers, their children, inputs); otherwise each leaf
 //! (a Metric, a Chart…) redraws itself from its own memo and inputs keep their focus mid-drag.
+use crate::icon_name;
 use crate::lang::{self, Node, State, Val};
 use agentum_plugin::web::WebPlugin;
 use agentum_plugin::Manifest;
@@ -446,45 +447,6 @@ fn image_src(raw: &str) -> Option<String> {
 
 fn tone_cls(base: &str, n: &Node, i: usize) -> String {
     format!("{base} tone-{}", n.tone(i))
-}
-
-fn icon_name(lucide: &str) -> &'static str {
-    match lucide.to_lowercase().replace(['-', '_'], "").as_str() {
-        "check" | "checkcircle" | "circlecheck" => "check",
-        "x" | "xcircle" | "close" => "x",
-        "plus" => "plus",
-        "edit" | "pencil" => "edit",
-        "copy" => "copy",
-        "trash" | "trash2" => "trash",
-        "download" => "download",
-        "externallink" | "link" => "link",
-        "play" | "zap" => "bolt",
-        "rotateccw" | "refresh" | "refreshcw" => "refresh",
-        "search" => "search",
-        "settings" => "settings",
-        "gitbranch" | "gitmerge" => "branch",
-        "gitpullrequest" => "pr",
-        "code" => "code",
-        "terminal" => "terminal",
-        "filetext" | "file" => "file",
-        "folder" => "folder",
-        "clock" => "clock",
-        "calendar" => "calendar",
-        "mail" | "sent" => "mail",
-        "lock" => "lock",
-        "star" => "star",
-        "pin" => "pin",
-        "eye" => "eye",
-        "alerttriangle" | "bug" | "alert" => "alert",
-        "info" | "help" => "help",
-        "globe" | "cloud" => "globe",
-        "layers" => "layers",
-        "puzzle" => "puzzle",
-        "laptop" | "smartphone" | "server" => "server",
-        "user" => "user",
-        "bot" => "bot",
-        _ => "dot",
-    }
 }
 
 fn leaf(g: G, n: &Node) -> AnyView {

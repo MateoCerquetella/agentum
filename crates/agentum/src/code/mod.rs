@@ -1136,11 +1136,17 @@ struct CallBody {
 }
 /// A machine request from the web app (files, git, terminals): the same as plugins use.
 async fn call(State(app): State<App>, Json(b): Json<CallBody>) -> R<Json<Value>> {
-    if let Req::Fs(FsReq::Write { .. }) | Req::Fs(FsReq::Read { .. }) | Req::Fs(FsReq::List { .. }) | Req::Fs(FsReq::Find { .. }) | Req::Git(_) | Req::Term(_) = &b.req {
+    if web_callable(&b.req) {
         machine_call(&app, &b.machine, b.req).await.map(Json).map_err(|e| AppError(StatusCode::BAD_GATEWAY, e))
     } else {
         Err(bad("only files, git and terminals through /api/code/call"))
     }
+}
+
+/// What the web app may send a machine directly: files, git and terminals. Everything else
+/// (secrets, agent control…) goes through its own route with its own checks.
+fn web_callable(req: &Req) -> bool {
+    matches!(req, Req::Fs(FsReq::Write { .. }) | Req::Fs(FsReq::Read { .. }) | Req::Fs(FsReq::List { .. }) | Req::Fs(FsReq::Find { .. }) | Req::Git(_) | Req::Term(_))
 }
 
 #[allow(dead_code)]
@@ -1150,6 +1156,16 @@ fn _unused(_: SendMode) {}
 mod tests {
     use super::*;
     use agentum_proto::RateLimit;
+
+    #[test]
+    fn web_calls_reach_only_files_git_and_terminals() {
+        assert!(web_callable(&Req::Fs(FsReq::Read { path: "/p/a".into() })));
+        assert!(web_callable(&Req::Git(GitReq::Status { cwd: "/p".into() })));
+        assert!(!web_callable(&Req::Secrets(agentum_proto::machine::SecretsReq::Keys { dir: "/p".into() })));
+        assert!(!web_callable(&Req::Fs(FsReq::Image { path: "/p/a.png".into(), cwd: "/p".into() })));
+        assert!(!web_callable(&Req::AddProject { path: "/".into() }));
+        assert!(!web_callable(&Req::Stop { thread: "t".into() }));
+    }
 
     #[test]
     fn reads_mentions() {
