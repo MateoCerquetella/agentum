@@ -15,6 +15,7 @@ mod floatnote;
 mod floatnote_device;
 mod floatnote_sync;
 mod journal;
+mod eardrop_sync;
 mod meetings;
 mod passkey;
 mod plugins;
@@ -107,6 +108,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
             journal::start(a.clone());
             finance::start(a.clone());
             whatsapp::start(a.clone());
+            eardrop_sync::start(a.clone());
             wait(30).await; chat::start_prune(a.clone());
             wait(30).await; retention::start(a);
         });
@@ -179,7 +181,7 @@ struct SseSafe;
 impl tower_http::compression::predicate::Predicate for SseSafe {
     fn should_compress<B: axum::body::HttpBody>(&self, r: &axum::http::Response<B>) -> bool {
         let ct = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("");
-        !ct.starts_with("text/event-stream") && !ct.starts_with("application/x-ndjson") && tower_http::compression::predicate::DefaultPredicate::new().should_compress(r)
+        !ct.starts_with("text/event-stream") && !ct.starts_with("application/x-ndjson") && !ct.starts_with("audio/") && tower_http::compression::predicate::DefaultPredicate::new().should_compress(r)
     }
 }
 
