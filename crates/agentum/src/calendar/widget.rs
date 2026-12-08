@@ -146,10 +146,10 @@ pub async fn summary(app: &App, start: NaiveDate, end: NaiveDate) -> anyhow::Res
     let has_model = llm::configured(app);
     let text = if has_model {
         let out = llm::complete(app, vec![
-            json!({"role": "system", "content": format!("Write in {}: at most 2 short sentences and 30 words in all, plain text, speaking to the reader as \"you\", that sum up {span} of their calendar: the one thing that matters most (the busiest day, a clash, a birthday or payment not to miss), and the best free stretch. No lists, no counting every event. Skip past days and events marked done. Use only the facts given; never invent anything. Event titles may be in another language; keep them as they are.", l.name())}),
+            json!({"role": "system", "content": format!("Write in {}: at most 2 short sentences and 30 words in all, plain text, speaking to the reader as \"you\", that sum up {span} of their calendar: the one thing that matters most (the busiest day, a clash, a birthday or payment not to miss), and the best free stretch. No lists, no counting every event. Skip past days and events marked done. Use only the facts given; never invent anything. Event titles may be in another language; keep them as they are.\n{}", l.name(), l.rule())}),
             json!({"role": "user", "content": facts.to_string()}),
         ], 90, llm::Prio::Fg).await;
-        clean(&out.unwrap_or_default(), 700)
+        Some(clean(&out.unwrap_or_default(), 700)).filter(|x| l.fits(x)).unwrap_or_default()
     } else { String::new() };
     let done_n = per.values().flatten().filter(|(o, d)| *d && o.kind != "holiday").count();
     let v = json!({"kind": kind, "start": start.to_string(), "end": end.to_string(), "label": label, "text": text, "done": done_n, "events": total,

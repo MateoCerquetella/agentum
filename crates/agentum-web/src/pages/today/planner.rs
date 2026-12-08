@@ -215,7 +215,7 @@ impl En {
 /// Your day: events and to-dos in one list, morning / afternoon / evening, free time between, the
 /// now row, overdue to-dos first, then anytime ones.
 #[allow(clippy::too_many_arguments)]
-pub fn day_plan(day: String, today: String, events: Vec<Ev>, all_day: Vec<String>, todos: Vec<Todo>, shape: Vec<(&'static str, String)>, filter: Option<Filter>, c: Tx, acts: TodoActs, set_events: Callback<Vec<Ev>>, on_calendar: Callback<()>) -> AnyView {
+pub fn day_plan(day: String, today: String, events: Vec<Ev>, all_day: Vec<String>, todos: Vec<Todo>, filter: Option<Filter>, c: Tx, acts: TodoActs, set_events: Callback<Vec<Ev>>, on_calendar: Callback<()>) -> AnyView {
     let is_t = day == today;
     let nm = now_min();
     let next = add_days(&day, 1);
@@ -323,7 +323,8 @@ pub fn day_plan(day: String, today: String, events: Vec<Ev>, all_day: Vec<String
     let mut anytime: Vec<Todo> = if show_td { due_on.iter().filter(|t| due_of(&t.due).is_some_and(|d| d.min.is_none())).cloned().collect() } else { vec![] };
     anytime.sort_by_key(|t| t.done);
 
-    let (over, rest): (Vec<En>, Vec<En>) = if is_t && evening() { timed.into_iter().partition(|x| x.en() <= nm) } else { (vec![], timed) };
+    // In the evening what's over is gone (the wrap-up lists what got done).
+    let rest: Vec<En> = if is_t && evening() { timed.into_iter().filter(|x| x.en() > nm).collect() } else { timed };
     let mut items: Vec<AnyView> = vec![];
     let (mut part, mut prev_end, mut now_done, mut soon_done) = (String::new(), None::<i32>, !is_t, false);
     let now_row = |c: Tx| view! { <div class="td-nowr">{format!("{} {}", c.t("now"), hm(nm))}</div> }.into_any();
@@ -360,21 +361,11 @@ pub fn day_plan(day: String, today: String, events: Vec<Ev>, all_day: Vec<String
     if !now_done && rest_n > 0 {
         items.push(now_row(c));
     }
-    let over_n = over.len();
-    let over_rows: Vec<AnyView> = over
-        .into_iter()
-        .map(|x| match x {
-            En::Ev(e, s, _) => ev_row(e, s, true, false, false),
-            En::Td(t, ..) => todo_row(t),
-        })
-        .collect();
     let nothing = rest_n == 0 && anytime.is_empty() && overdue.is_empty();
     let body = view! {
-        {is_t.then(|| view! { <div class="td-shape">{shape.into_iter().map(|(k, t)| view! { <span class=k>{t}</span> }).collect_view()}</div> })}
         {(!all_day.is_empty() && show_ev).then(|| view! { <div class="td-allday">{all_day.into_iter().map(|t| view! { <span>{t}</span> }).collect_view()}</div> })}
         <div class="td-ag">
             {(!overdue.is_empty() && show_td).then(|| view! { <div class="td-part late">{format!("{} · {}", c.t("Overdue"), overdue.len())}</div>{overdue.iter().cloned().map(todo_row).collect_view()} })}
-            {(over_n > 0).then(|| view! { <details class="td-earlier"><summary>{format!("{over_n} {}", c.t("earlier today"))}</summary>{over_rows}</details> })}
             {items}
             {(!anytime.is_empty()).then(|| view! { <div class="td-part">{c.t("Anytime")}</div>{anytime.into_iter().map(todo_row).collect_view()} })}
             {nothing.then(|| view! { <div class="td-gap">{if is_t { c.t("Nothing else today") } else { c.t("Nothing planned yet") }}</div> })}
@@ -490,185 +481,6 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, today: Signal<String>, c: Tx, acts: Tod
         v.truncate(8);
         v
     };
-    // WhatsApp: people waiting on your reply (read only; Reply opens the chat in WhatsApp).
-    let wa = RwSignal::new(Vec::<Value>::new());
-    let wa_review = RwSignal::new(Vec::<Value>::new());
-    let wa_calls = RwSignal::new(Vec::<Value>::new());
-    let load_wa = move || {
-        // WhatsApp turned off on the Plugins page: nothing from it here.
-        if crate::plugins::app_off("whatsapp") {
-            return;
-        }
-        spawn_local(async move {
-            if let Ok(v) = api_get::<Vec<Value>>("/whatsapp/waiting").await {
-                let _ = wa.try_set(v);
-            }
-            if let Ok(v) = api_get::<Vec<Value>>("/whatsapp/review").await {
-                let _ = wa_review.try_set(v);
-            }
-            if let Ok(v) = api_get::<Vec<Value>>("/whatsapp/calls").await {
-                let _ = wa_calls.try_set(v);
-            }
-        })
-    };
-    load_wa();
-    subscribe(&["app"]);
-    on_ws(move |m| {
-        if let agentum_proto::api::WsOut::App { payload } = m {
-            if payload["kind"] == "whatsapp" {
-                load_wa();
-            }
-        }
-    });
-    let wa_rows = move || wa.with(|w| w.iter().take(6).cloned().collect::<Vec<_>>());
-    let wa_view = move || {
-        let ws = wa_rows();
-        let review = wa_review.get();
-        let more = review.len().saturating_sub(3);
-        let calls = wa_calls.get();
-        (!ws.is_empty() || !review.is_empty() || !calls.is_empty()).then(|| view! {
-            <div class="td-sub3">{c.t("From WhatsApp")}</div>
-            {calls.into_iter().map(|k| {
-                let s = |key: &str| k[key].as_str().unwrap_or("").to_string();
-                let id = s("id");
-                let back = k["phone"].as_str().map(|p| format!("https://wa.me/{p}"));
-                let small = format!("{} · {}", c.t(if s("status") == "reject" { "declined call" } else if k["video"] == true { "missed video call" } else { "missed call" }), ago(k["ts"].as_i64().unwrap_or(0)));
-                view! {
-                    <div class="td-ib">
-                        <Icon name="alarm" size=14 class="warm"/>
-                        <span class="ti">{s("name")}<small>{small}</small></span>
-                        <span class="td-ib-acts">
-                            {back.map(|href| view! { <a class="td-ib-go" href=href target="_blank" rel="noopener" title=c.t("Call back in WhatsApp")>{c.t("Call back")}</a> })}
-                            <button type="button" class="td-ib-go" on:click=move |_| { let id = id.clone(); spawn_local(async move {
-                                match api_post::<Value>(&format!("/whatsapp/calls/{id}/done"), &json!({})).await { Ok(_) => load_wa(), Err(e) => toast_bad(e.message) }
-                            }) }>{c.t("Done")}</button>
-                        </span>
-                    </div>
-                }
-            }).collect_view()}
-            {ws.into_iter().map(|w| {
-                let s = |k: &str| w[k].as_str().unwrap_or("").to_string();
-                let chat = s("chat");
-                let link = w["phone"].as_str().map(|p| format!("https://wa.me/{p}"));
-                let small = format!("{} · {}", s("text"), if w["days"].as_i64().unwrap_or(0) > 0 { format!("{}d", w["days"]) } else { c.t("today") });
-                view! {
-                    <div class="td-ib">
-                        <Icon name="send" size=14 class="muted"/>
-                        {match link {
-                            Some(href) => view! { <a class="ti" href=href target="_blank" rel="noopener" title=c.t("Reply in WhatsApp")>{s("name")}<small>{small}</small></a> }.into_any(),
-                            None => view! { <span class="ti">{s("name")}<small>{small}</small></span> }.into_any(),
-                        }}
-                        <button type="button" class="td-ib-go" title=c.t("Not waiting: take it off the list") on:click=move |_| {
-                            let chat = chat.clone();
-                            spawn_local(async move {
-                                match api_post::<Value>("/whatsapp/done", &json!({"chat": chat})).await {
-                                    Ok(_) => load_wa(),
-                                    Err(e) => toast_bad(e.message),
-                                }
-                            })
-                        }>{c.t("Done")}</button>
-                    </div>
-                }
-            }).collect_view()}
-            // What your model found in your chats, the first three: add or dismiss here, the rest
-            // (and editing one first) on the WhatsApp page.
-            {review.into_iter().take(3).map(|i| {
-                let s = |k: &str| i[k].as_str().unwrap_or("").to_string();
-                let (id, kind, chat, name) = (s("id"), s("kind"), s("chat"), s("name"));
-                let icon = match kind.as_str() { "event" => "calendar", "todo" => "check", _ => "star" };
-                let who = match kind.as_str() {
-                    "todo" => format!("{name} {}", c.t("asks you")),
-                    "promise" => format!("{} {name}", c.t("You promised")),
-                    _ => name,
-                };
-                let when = [i["date"].as_str().map(|d| c.t(&crate::pages::whatsapp::day_short(d).0)), i["time"].as_str().map(str::to_string)].into_iter().flatten().collect::<Vec<_>>().join(" ");
-                let small = [who, when].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
-                let act = move |action: &'static str| {
-                    let id = id.clone();
-                    let (added, undo) = (c.t(if kind == "event" { "Added to your calendar." } else { "Added to your to-dos." }), c.t("Dismissed · Undo"));
-                    wa_review.update(|v| v.retain(|x| x["id"] != id.as_str()));
-                    spawn_local(async move {
-                        match crate::pages::whatsapp::review_act(&id, json!({"action": action})).await {
-                            Ok(()) if action == "add" => toast(added),
-                            Ok(()) => agentum_ui::ui::toast_action(undo, move || crate::pages::whatsapp::reopen(id.clone())),
-                            Err(e) => {
-                                toast_bad(e);
-                                load_wa();
-                            }
-                        }
-                    })
-                };
-                let act2 = act.clone();
-                view! {
-                    <div class="td-ib">
-                        <Icon name=icon size=14 class="muted"/>
-                        <button type="button" class="ti" title=c.t("Open the chat") on:click=move |_| navigate("whatsapp", Where::Replace, &[("chat", chat.as_str())])>
-                            {s("title")}<small>{small}</small>
-                        </button>
-                        <span class="td-ib-acts">
-                            <button type="button" class="td-ib-go" on:click=move |_| act("add")>{c.t("Add")}</button>
-                            <button type="button" class="td-ib-go" on:click=move |_| act2("dismiss")>{c.t("Dismiss")}</button>
-                        </span>
-                    </div>
-                }
-            }).collect_view()}
-            {(more > 0).then(|| view! {
-                <div class="td-ib">
-                    <Icon name="check-circle" size=14 class="muted"/>
-                    <button type="button" class="ti" on:click=move |_| navigate("whatsapp", Where::Replace, &[])>{format!("{more} {}", c.t("more to review in WhatsApp"))}</button>
-                </div>
-            })}
-        })
-    };
-    // Finance: what your model found in your mail, asked as yes/no questions.
-    let money = RwSignal::new(Vec::<Value>::new());
-    let load_money = move || spawn_local(async move {
-        if let Ok(v) = api_get::<Value>("/finance/mail").await {
-            let qs = v["finds"].as_array().cloned().unwrap_or_default().into_iter().filter(|f| f["status"] == "new").take(5).collect();
-            let _ = money.try_set(qs);
-        }
-    });
-    load_money();
-    on_ws(move |m| {
-        if let agentum_proto::api::WsOut::App { payload } = m {
-            if payload["kind"] == "finance" {
-                load_money();
-            }
-        }
-    });
-    let answer = move |id: String, what: &'static str| spawn_local(async move {
-        match api_post::<Value>(&format!("/finance/mail/finds/{id}/{what}"), &json!({})).await {
-            Ok(v) if v["status"] == "review" => toast_bad(v["detail"].as_str().unwrap_or("It doesn't add up").to_string()),
-            Ok(_) => {}
-            Err(e) => toast_bad(e.message),
-        }
-        load_money();
-    });
-    let money_view = move || {
-        let qs = money.get();
-        (!qs.is_empty()).then(|| view! {
-            <div class="td-sub3">{c.t("Money from your mail")}</div>
-            {qs.into_iter().map(|q| {
-                let id = q["id"].as_str().unwrap_or("").to_string();
-                let (yes, no) = (id.clone(), id.clone());
-                // Without an account it can't be added from here: Finance asks which one.
-                let known = q["account_id"].as_str().is_some() || q["kind"] == "bill";
-                let small = format!("{} · {}", q["sender"].as_str().unwrap_or(""), q["subject"].as_str().unwrap_or(""));
-                view! {
-                    <div class="td-ib money">
-                        <Icon name="money" size=14 class="muted"/>
-                        <span class="ti">{q["question"].as_str().unwrap_or("").to_string()}<small>{small}</small></span>
-                        {if known {
-                            view! { <button type="button" class="td-ib-go" on:click=move |_| answer(yes.clone(), "add")>{c.t("Yes")}</button> }.into_any()
-                        } else {
-                            view! { <button type="button" class="td-ib-go" on:click=move |_| navigate("finance", Where::Replace, &[("tab", "mail")])>{c.t("Pick")}</button> }.into_any()
-                        }}
-                        <button type="button" class="td-ib-go" on:click=move |_| answer(no.clone(), "dismiss")>{c.t("No")}</button>
-                    </div>
-                }
-            }).collect_view()}
-        })
-    };
     let agents_view = move || {
         let ts = agents();
         (!ts.is_empty()).then(|| view! {
@@ -710,29 +522,27 @@ pub fn Inbox(todos: RwSignal<Vec<Todo>>, today: Signal<String>, c: Tx, acts: Tod
                     }
                 }
             }>
-            <h2><span>{move || c.t("Inbox")}</span><span>{move || { let k = none().len() + agents().len() + wa_rows().len(); if k > 0 { k.to_string() } else { String::new() } }}</span></h2>
+            <h2><span>{move || c.t("Inbox")}</span><span>{move || { let k = none().len() + agents().len(); if k > 0 { k.to_string() } else { String::new() } }}</span></h2>
             {agents_view}
-            {wa_view}
-            {money_view}
             <QuickAdd day=None c=c acts=acts/>
-            <div class="td-sub3">{move || c.t("No date")}</div>
+            // To-dos without a date, only when there are some.
             {move || {
                 let ns = none();
-                if ns.is_empty() {
-                    return view! { <div class="td-empty small">{c.t("Inbox zero.")}</div> }.into_any();
-                }
-                ns.into_iter().map(|t| {
-                    let (t1, t2) = (t.clone(), t.clone());
-                    view! {
-                        <div class="td-ib" draggable="true" on:dragstart=drag_start(t.id.clone())>
-                            <button type="button" class="td-ring" aria-pressed="false" title=c.t("Mark done") aria-label=format!("{}: {}", c.t("Mark done"), t.title) on:click=move |_| acts.done(&t1)/>
-                            <span class="ti">{t.title.clone()}{(!t.label.is_empty()).then(|| view! { <small>{format!("#{}", t.label)}</small> })}</span>
-                            <button type="button" class="td-ib-go" on:click=move |_| acts.due(&t2, &today.get_untracked(), None) title=c.t("Do it today")>{c.t("Today")}</button>
-                        </div>
-                    }
-                }).collect_view().into_any()
+                (!ns.is_empty()).then(|| view! {
+                    <div class="td-sub3">{c.t("No date")}</div>
+                    {ns.into_iter().map(|t| {
+                        let (t1, t2) = (t.clone(), t.clone());
+                        view! {
+                            <div class="td-ib" draggable="true" on:dragstart=drag_start(t.id.clone())>
+                                <button type="button" class="td-ring" aria-pressed="false" title=c.t("Mark done") aria-label=format!("{}: {}", c.t("Mark done"), t.title) on:click=move |_| acts.done(&t1)/>
+                                <span class="ti">{t.title.clone()}{(!t.label.is_empty()).then(|| view! { <small>{format!("#{}", t.label)}</small> })}</span>
+                                <button type="button" class="td-ib-go" on:click=move |_| acts.due(&t2, &today.get_untracked(), None) title=c.t("Do it today")>{c.t("Today")}</button>
+                            </div>
+                        }
+                    }).collect_view()}
+                    <p class="td-tip">{c.t("Drag a to-do onto a day above to plan it.")}</p>
+                })
             }}
-            <p class="td-tip">{move || c.t("Drag a to-do onto a day above to plan it.")}</p>
         </section>
     }
 }

@@ -64,8 +64,16 @@ async fn ask(app: &App, kind: &str, facts: &Value, system: &str, max_tokens: u32
     let key: String = format!("{kind}:{facts}").chars().take(2000).collect();
     let k2 = key.clone();
     let hit = with_state(app, |st| (st["model"][&k2].as_object().filter(|h| crate::util::now_ts() - (h["t"].as_f64().unwrap_or(0.0) as i64) < 6 * 3600).and_then(|h| h["a"].as_str().map(String::from)), false)).await;
-    if hit.is_some() { return hit; }
+    let l = Lang::of(app);
+    // An answer kept from before the language check (or a language change) isn't reused.
+    if let Some(h) = hit.filter(|h| l.fits(h)) { return Some(h); }
+    let system = format!("{system}\n{}", l.rule());
     let out = llm::complete(app, vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": facts.to_string()})], max_tokens, llm::Prio::Bg).await?;
+    // JSON answers (the gaps) carry text in their "why"s: checked the same way.
+    if !l.fits(&out) {
+        tracing::info!("assist {kind}: the model answered in another language, dropped");
+        return None;
+    }
     let a = out.clone();
     with_state(app, |st| { st["model"][&key] = json!({"a": a, "t": crate::util::now_ts()}); ((), true) }).await;
     Some(out)
@@ -290,8 +298,8 @@ async fn week(app: &App) -> Value {
     let busy: Vec<Value> = days.iter().filter(|d| d["n"].as_i64().unwrap_or(0) >= 4 || d["hours"].as_f64().unwrap_or(0.0) >= 5.0).map(|d| d["date"].clone()).collect();
     let up = brief::upcoming(l, today, &items);
     let me = owner(app);
-    let facts = json!({"days": days.iter().map(|d| json!({"dow": d["dow"], "day": d["day"], "n": d["n"], "hours": d["hours"], "first": d["first"], "all_day": d["all_day"]})).collect::<Vec<_>>(),
-        "coming_up": up.iter().map(|u| json!({"kind": u["kind"], "when": u["when"],
+    let facts = json!({"days": days.iter().map(|d| json!({"date": d["date"], "dow": d["dow"], "day": d["day"], "n": d["n"], "hours": d["hours"], "first": d["first"], "all_day": d["all_day"]})).collect::<Vec<_>>(),
+        "coming_up": up.iter().map(|u| json!({"kind": u["kind"], "date": u["date"],
             "title": if u["kind"] == "birthday" && !me.is_empty() && s(u, "title").to_lowercase().contains(&me) { L::t0(l, "own_birthday") } else { s(u, "title") }})).collect::<Vec<_>>()});
     let sys = format!("Write in {}, plain text, speaking to the reader as \"you\", at most 35 words: how next week looks (which days are heavy or light) and what to plan now: gifts for birthdays, trips for long weekends, payments, prep for heavy days. For the reader's own birthday, no gift: maybe plan something for themselves. Use only the facts. Titles may be in another language; keep them as they are.", lang_name(app));
     let line = crate::calendar::clean_model_text(&ask(app, "week", &facts, &sys, 120).await.unwrap_or_default(), 400);
@@ -310,13 +318,10 @@ pub async fn get(app: &App, fresh: bool) -> Value {
     let b = brief::get(app).await;
     let (open, done_today) = todos(app).await;
     let t = now(app);
-    let wd = week_day(app);
-    let dow = t.weekday().num_days_from_monday();
     let v = json!({"ts": crate::util::now_ts(), "part": brief::part(t.hour()), "todos": open.iter().take(20).collect::<Vec<_>>(),
         "gaps": gaps(app, &b, &open).await, "leave": leave(app, &b).await, "reminders": reminders(app).await,
         "replies": b["mail"].get("waiting").cloned().unwrap_or(json!([])),
-        "wrapup": if t.hour() >= 18 || t.hour() < 4 { wrapup(app, &b, &open, &done_today).await } else { Value::Null },
-        "week": if [(wd + 6) % 7, wd, (wd + 1) % 7].contains(&dow) { week(app).await } else { Value::Null }});
+        "wrapup": if t.hour() >= 18 || t.hour() < 4 { wrapup(app, &b, &open, &done_today).await } else { Value::Null }});
     *CACHE.lock().await = Some((crate::util::now_ts(), v.clone()));
     v
 }
