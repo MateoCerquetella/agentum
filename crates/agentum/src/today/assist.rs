@@ -258,13 +258,8 @@ async fn wrapup(app: &App, b: &Value, open: &[Value], done_today: &[Value]) -> V
     let tw = brief::tomorrow_weather(app).await;
     let first = b["tomorrow"]["first"].clone();
     let count = b["tomorrow"]["count"].as_i64().unwrap_or(0);
-    let facts = json!({"done_today": done.iter().take(10).collect::<Vec<_>>(), "not_done_due_today_or_before": slipped.iter().take(8).map(|x| x["title"].clone()).collect::<Vec<_>>(),
-        "tomorrow_first": if first.is_object() { json!({"time": first["time"], "title": first["title"], "location": first["location"]}) } else { Value::Null },
-        "tomorrow_count": count, "tomorrow_weather": tw});
-    let sys = format!("Write in {}, plain text, speaking to the reader as \"you\": ONE thing to prepare tonight for tomorrow, at most 18 words, concrete (pack, charge, print, lay out clothes, set an alarm, umbrella...). Base it only on the facts. Titles may be in another language; keep them as they are.", lang_name(app));
-    let from_model = crate::calendar::clean_model_text(&ask(app, "wrapup", &facts, &sys, 80).await.unwrap_or_default(), 200);
-    let line = if !from_model.is_empty() { from_model.clone() }
-        else if let Some(p) = tw.as_ref().and_then(|w| w["rain"].as_i64()).filter(|p| *p >= 50) { L::t(l, "wrap_umbrella", &[("p", &p.to_string())]) }
+    // Fixed rules only: the model's tip said things like "take an umbrella, 8% rain".
+    let line = if let Some(p) = tw.as_ref().and_then(|w| w["rain"].as_i64()).filter(|p| *p >= 50) { L::t(l, "wrap_umbrella", &[("p", &p.to_string())]) }
         else if first.is_object() { L::t(l, "wrap_first", &[("t", &s(&first, "time")), ("title", &s(&first, "title"))]) }
         else { L::t0(l, "wrap_easy") };
     // each thing once: an errand that's both an event and a to-do is asked about, not "done"
@@ -276,7 +271,7 @@ async fn wrapup(app: &App, b: &Value, open: &[Value], done_today: &[Value]) -> V
     done.retain(|x| !pending.contains(&key(x)));
     done.truncate(10);
     json!({"done": done, "check": check.into_iter().take(8).collect::<Vec<_>>(), "slipped": slipped.into_iter().take(8).collect::<Vec<_>>(),
-        "tomorrow": first, "tomorrow_count": count, "weather": tw, "prepare": line, "by_model": !from_model.is_empty()})
+        "tomorrow": first, "tomorrow_count": count, "weather": tw, "prepare": line, "by_model": false})
 }
 
 fn owner(app: &App) -> String {
