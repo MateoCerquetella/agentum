@@ -1653,6 +1653,51 @@ mod tests {
         assert_eq!(n("range(5).length"), 5.0);
     }
 
+    /// Every helper and list method the instructions name evaluates (one example each).
+    #[test]
+    fn instructions_helpers_evaluate() {
+        const EXAMPLES: &[(&str, &str, &str)] = &[
+            ("round", "round(2.345, 2)", "2.35"),
+            ("fmt", "fmt(1234.5)", "1,234.5"),
+            ("sum", "sum([1, 2, 3.5])", "6.5"),
+            ("avg", "avg([2, 4, 9])", "5"),
+            ("min", "min([4, 2, 8])", "2"),
+            ("max", "max(4, 2, 8)", "8"),
+            ("abs", "abs(-3)", "3"),
+            ("pct", "pct(1, 4)", "25"),
+            ("range", "range(3).join()", "0,1,2"),
+            ("keys", "keys({a: 1, b: 2}).join()", "a,b"),
+            ("values", "values({a: 1, b: 2}).join()", "1,2"),
+            ("entries", "entries({a: 1}).map(e => e[0] + e[1]).join()", "a1"),
+            ("map", "[1, 2, 3].map(x => x * 2).join()", "2,4,6"),
+            ("filter", "[1, 2, 3, 4].filter(x => x % 2 == 0).join()", "2,4"),
+            ("find", "[{n: 1}, {n: 5}].find(r => r.n > 2).n", "5"),
+            ("reduce", "[1, 2, 3].reduce((a, b) => a + b, 0)", "6"),
+            ("sort", "[3, 1, 2].sort().join()", "1,2,3"),
+            ("slice", "[1, 2, 3, 4].slice(1, 3).join() + \"|\" + [1, 2, 3].slice(-2).join()", "2,3|2,3"),
+            ("join", "[\"a\", \"b\"].join(\" · \")", "a · b"),
+            ("length", "[1, 2, 3].length", "3"),
+        ];
+        let text = crate::INSTRUCTIONS;
+        // "… .map/.filter/….length; helpers round(x, d), fmt(x, d) (…), sum, …, entries. Components …"
+        let methods = text.split(".map/").nth(1).map(|r| format!("map/{}", r.split([';', ' ']).next().unwrap())).expect("the .map/… list");
+        let methods = methods.split('/').map(|m| m.trim_start_matches('.'));
+        let helpers = text.split("helpers ").nth(1).and_then(|r| r.split(". ").next()).expect("the helpers list");
+        let mut depth = 0;
+        let helpers: String = helpers.chars().filter(|&c| {
+            depth += (c == '(') as i32 - (c == ')') as i32;
+            depth == 0 && c != ')'
+        }).collect();
+        let names: Vec<&str> = methods.chain(helpers.split(',').map(str::trim)).collect();
+        assert!(names.len() >= 18, "{names:?}");
+        for name in names {
+            assert!(EXAMPLES.iter().any(|e| e.0 == name), "the instructions name {name:?}: add an example here");
+        }
+        for (name, src, want) in EXAMPLES {
+            assert_eq!(s(src), *want, "{name}: {src}");
+        }
+    }
+
     #[test]
     fn statements_state_and_continuation() {
         let p = Program::parse("$seats = 10\n$plan = \"Pro\"\nprice = $plan == \"Pro\" ? 29 : 12\nCard(\"Estimate\", [\n  Slider($seats, 1, 50, label: \"Seats\"),\n  Metric(\"Total\", \"$\" + fmt(price * $seats))\n])");

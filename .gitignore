@@ -7,3 +7,4 @@
 /plugins/floatnote/web/node_modules/
 /plugins/floatnote/web/dist/
 /.env
+/.claude/worktrees/

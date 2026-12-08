@@ -4,9 +4,7 @@ use agentum_ui::prelude::*;
 pub struct Plugin;
 pub static WEB: Plugin = Plugin;
 
-/// The installer (MateoCerquetella/Agentum-apps): it finds the newest mote-* release (CI publishes one per change on
-/// main there) and installs the right file from it.
-const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/Agentum-apps/main/install.sh | sh -s mote";
+use crate::INSTALL;
 /// Every Mote build, newest first, with its files.
 const DOWNLOADS: &str = "https://github.com/MateoCerquetella/Agentum-apps/releases?q=mote&expanded=true";
 

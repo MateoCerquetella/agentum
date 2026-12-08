@@ -68,15 +68,15 @@ browser ──HTTP + one WebSocket──▶ agentum   the hub: axum + SQLite; se
 - **`agentum`**, the hub: one binary with the web app embedded. It keeps your data in SQLite.
 - **`agentd`**, on every machine that should run agents: it connects out to the hub, so the
   machines need no open ports.
-- **The web app**: Leptos in the browser (about 1.2 MB compressed), installable as a home-screen
+- **The web app**: Leptos in the browser (WebAssembly), installable as a home-screen
   app with push notifications.
 
-More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (the crates, the protocol, the plugin API).
+The crates: [AGENTS.md](AGENTS.md). The architecture rules are tests (`crates/agentum-plugin/tests/workspace_rules.rs`).
 
 ## Try it
 
-With the Rust toolchain, the `wasm32-unknown-unknown` target, `wasm-bindgen-cli` and `wasm-opt`
-installed (see [Build](#build)):
+With the Rust toolchain, the `wasm32-unknown-unknown` target, `wasm-bindgen-cli`, `wasm-opt`,
+Bun 1.4.5+ and brotli installed (see [Build](#build)):
 
 ```sh
 scripts/build-web.sh && cargo build -p agentum
@@ -91,17 +91,18 @@ It starts on a fresh temp directory, reaches no mail server, and prints the addr
 ```sh
 rustup target add wasm32-unknown-unknown x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 cargo install wasm-bindgen-cli --version <the wasm-bindgen version in Cargo.lock>
-# plus wasm-opt (binaryen), brotli, cargo-zigbuild and zig
+# plus wasm-opt (binaryen), brotli, Bun 1.4.5+, cargo-zigbuild and zig
+scripts/check.sh       # what CI runs: tests, clippy, the wasm check
 deploy/build.sh        # dist/agentum-<arch>, dist/agentd-<arch>
 deploy/install-hub.sh  # install the hub from origin/main (refuses a build without the live commit)
 ```
 
-Every change goes to `main`, and every install comes from it. New threads branch from `origin/main`.
+Every change goes to `main`, and every install comes from it.
 
 ## Run
 
 1. **The hub**: install `deploy/agentum.service` (or run `agentum` with `AGENTUM_DATA` and
-   `AGENTUM_BIND`) behind a TLS proxy. The two WebSocket locations the proxy needs are in
+   `AGENTUM_BIND`) behind a TLS proxy. The WebSocket locations the proxy needs are in
    `deploy/nginx-locations.conf`.
 2. **Each machine**: Settings → Machines → Add machine shows a one-time command,
    `agentd install --hub wss://<hub>/agentd --token <token> --name <machine>`. It installs a

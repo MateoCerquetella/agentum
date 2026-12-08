@@ -9,6 +9,8 @@ cd "$(dirname "$0")/.."
 PORT=${1:?port}
 DIR=$HOME/.cache/agentum-dev/hub-$PORT
 mkdir -p "$DIR/data" && chmod 700 "$HOME/.cache/agentum-dev"
+SNAP=$HOME/.cache/agentum-dev/data
+[ -f "$DIR/data/agentum.db" ] || [ -f "$SNAP/agentum.db" ] || { echo "dev-hub: no neutered snapshot in $SNAP: use scripts/demo.sh (made-up data) instead" >&2; exit 1; }
 [ -f "$DIR/data/agentum.db" ] || { cp "$HOME/.cache/agentum-dev/data/agentum.db" "$HOME/.cache/agentum-dev/data/.app_key" "$DIR/data/"; }
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/.cache/agentum-target} CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 [ "${2:-}" = "--no-web" ] || scripts/build-web.sh > "$DIR/web-build.log" 2>&1 || { tail -30 "$DIR/web-build.log"; exit 1; }

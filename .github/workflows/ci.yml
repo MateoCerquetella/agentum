@@ -1,0 +1,50 @@
+name: CI
+
+# The whole workspace: the rules that used to be prose in docs/ live here as tests
+# (crates/agentum-plugin/tests/workspace_rules.rs and each crate's own). Same as scripts/check.sh.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Every change goes to main: GitHub's default branch is still `beta`, and PRs opened against it
+  # never reached main (#561, #606, #608).
+  base-is-main:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          if [ "${{ github.base_ref }}" != "main" ]; then
+            echo "::error::This PR targets ${{ github.base_ref }}. Open it against main: gh pr create --base main"
+            exit 1
+          fi
+
+  rust:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - run: rustup show
+      # The hub embeds the web app's assets; its tests need the Floatnote editor built.
+      - run: bun install --frozen-lockfile
+        working-directory: plugins/floatnote/web
+      - run: plugins/floatnote/web/build.sh browser "$PWD/crates/agentum-web/dist/assets"
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked
+      - run: cargo check --locked -p agentum-web --target wasm32-unknown-unknown
+
+  whatsapp-sidecar:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: sidecars/whatsapp
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: npm ci --no-audit --no-fund --allow-git=all
+      - run: node --test

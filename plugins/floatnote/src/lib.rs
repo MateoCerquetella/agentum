@@ -16,6 +16,10 @@ pub static MANIFEST: Manifest = Manifest {
     }],
 };
 
+/// The installer (MateoCerquetella/Agentum-apps): it finds the newest mote-* release (CI publishes one per change on
+/// main there) and installs the right file from it.
+pub const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/Agentum-apps/main/install.sh | sh -s mote";
+
 #[cfg(feature = "hub")]
 pub mod hub;
 #[cfg(feature = "hub")]
@@ -24,3 +28,13 @@ pub use hub::HUB;
 pub mod web;
 #[cfg(feature = "web")]
 pub use web::WEB;
+
+#[cfg(test)]
+mod tests {
+    /// The install command the Plugins page shows is the one docs/FLOATNOTE.md gives.
+    #[test]
+    fn docs_give_the_same_install_command() {
+        let doc = include_str!("../../../docs/FLOATNOTE.md");
+        assert!(doc.contains(super::INSTALL), "docs/FLOATNOTE.md doesn't give the INSTALL command:\n{}", super::INSTALL);
+    }
+}

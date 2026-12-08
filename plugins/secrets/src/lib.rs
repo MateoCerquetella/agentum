@@ -31,3 +31,12 @@ pub use hub::PLUGIN as HUB;
 mod web;
 #[cfg(feature = "web")]
 pub use web::PLUGIN as WEB;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn instructions_fit_the_budget() {
+        let n = super::instructions("").len();
+        assert!(n <= 450, "the Secrets instructions are {n} bytes (budget 450): they ride every agent turn");
+    }
+}
