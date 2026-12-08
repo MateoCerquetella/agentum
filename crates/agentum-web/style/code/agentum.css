@@ -77,7 +77,10 @@ pre.diff .diff-file { color: var(--hi); font-weight: 600; }
 .ask-card.done { border-color: var(--border); background: var(--widget); opacity: .8; }
 .ask-detail { margin: 0; white-space: pre-wrap; font-size: 12px; max-height: 240px; overflow: auto; background: var(--sidebar); padding: 6px 8px; border-radius: var(--radius); }
 .turn-foot { text-align: center; padding: 2px 0 6px; border-bottom: 1px dashed var(--border); }
-.spin-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--warm, #f5c88a); border-top-color: transparent; animation: agentum-spin .8s linear infinite; }
+/* Running: the sidebar's working mark (gold rays, turning), not a ring. */
+.spin-dot { display: inline-grid; place-items: center; flex: none; width: 14px; height: 14px; vertical-align: -2px; color: #d99b00; animation: agentum-spin 1s linear infinite; }
+.spin-dot svg { stroke-width: 2.5; }
+@media (prefers-reduced-motion: reduce) { .spin-dot { animation: none; } }
 @keyframes agentum-spin { to { transform: rotate(360deg); } }
 .flash { animation: agentum-flash 1.6s ease-out; }
 @keyframes agentum-flash { from { background: color-mix(in srgb, var(--primary) 30%, transparent); } to { background: transparent; } }

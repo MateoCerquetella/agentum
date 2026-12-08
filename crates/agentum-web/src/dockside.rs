@@ -495,7 +495,7 @@ fn Jobs(thread: String, jobs: Vec<agentum_proto::Job>) -> impl IntoView {
                             <span class="dk-sub-title" title=j.title.clone()>{j.title.clone()}</span>
                             <span class="dk-sub-now">{sub}</span>
                         </span>
-                        <span class="spin-dot dk-sub-run" aria-label="Running"/>
+                        <span class="spin-dot dk-sub-run" aria-label="Running"><Icon name="loading" size=13/></span>
                     </li>
                 }
             }).collect_view()}

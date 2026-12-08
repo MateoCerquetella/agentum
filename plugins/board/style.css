@@ -14,7 +14,9 @@
 .bd-glyph { width: 11px; height: 11px; border-radius: 50%; flex: none; border: 1.5px solid var(--subdue); }
 .bd-lane.bd-ideas .bd-glyph { border-style: dashed; }
 .bd-lane.bd-needs .bd-glyph { border-color: var(--warm); background: var(--warm); }
-.bd-lane.bd-working .bd-glyph { border: 2px solid var(--primary); border-right-color: transparent; animation: bd-spin .9s linear infinite; }
+/* Working: the sidebar's gold rays, turning. */
+.bd-lane.bd-working .bd-glyph { width: 14px; height: 14px; border: 0; display: inline-grid; place-items: center; color: #d99b00; animation: bd-spin 1s linear infinite; }
+.bd-lane.bd-working .bd-glyph svg { stroke-width: 2.5; }
 .bd-lane.bd-review .bd-glyph { border-color: var(--primary); background: conic-gradient(var(--primary) 0 75%, transparent 0); background-clip: content-box; padding: 1.5px; }
 .bd-lane.bd-done .bd-glyph { border-color: var(--positive); background: var(--positive); }
 @keyframes bd-spin { to { transform: rotate(360deg); } }
