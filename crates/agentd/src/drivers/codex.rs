@@ -468,7 +468,7 @@ async fn connect(bin: &PathBuf, cwd: &PathBuf, env: &[(String, String)], out: Tx
     cmd.arg("app-server").current_dir(cwd).envs(env.iter().map(|(k, v)| (k, v)));
     let (proc, child, stdout) = Proc::spawn(cmd, "codex")?;
     let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-    let (p2, o2, writer) = (pending.clone(), out.clone(), proc.writer.clone());
+    let (p2, o2, writer) = (super::FailOnExit(pending.clone()), out.clone(), proc.writer.clone());
     super::read_lines(stdout, child, proc.stderr.clone(), out, move |v| {
         let method = v.get("method").and_then(|m| m.as_str()).map(str::to_string);
         let id = v.get("id").cloned();
@@ -479,7 +479,7 @@ async fn connect(bin: &PathBuf, cwd: &PathBuf, env: &[(String, String)], out: Tx
                     None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
                 };
                 if let Some(id) = id.as_u64()
-                    && let Some(w) = p2.lock().unwrap().remove(&id)
+                    && let Some(w) = p2.0.lock().unwrap().remove(&id)
                 {
                     let _ = w.send(res);
                 }
@@ -920,5 +920,33 @@ mod tests {
         assert_eq!(d.id, "gpt-6.2-sol");
         assert!(d.efforts.contains(&"high".to_string()));
         assert_eq!(d.default_effort.as_deref(), Some("low"));
+    }
+
+    /// A fake `codex app-server` (tests/fake/codex) for one session in a throwaway directory.
+    async fn fake_session(dir: &str) -> (Box<dyn Session>, tokio::sync::mpsc::UnboundedReceiver<DriverOut>, PathBuf) {
+        let cwd = std::env::temp_dir().join(format!("agentd-codex-{dir}-{}", std::process::id()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake/codex");
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let opts = StartOpts { thread: "t".into(), bin, cwd: cwd.clone(), model: None, effort: None, permission: Permission::Full, resume: None, instructions: None, env: vec![] };
+        (CodexAgent.start(opts, tx).await.unwrap(), rx, cwd)
+    }
+
+    #[tokio::test]
+    async fn a_call_fails_at_once_when_codex_dies() {
+        let (mut s, mut rx, cwd) = fake_session("dies").await;
+        let t0 = std::time::Instant::now();
+        let e = s.send(&Input::text("exit now")).await.unwrap_err().to_string();
+        assert!(t0.elapsed() < Duration::from_secs(10), "waited {:?}", t0.elapsed());
+        assert_eq!(e, "codex exited during turn/start: boom");
+        let mut exited = None;
+        while let Some(o) = rx.recv().await {
+            if let DriverOut::Exited(e) = o {
+                exited = Some(e);
+                break;
+            }
+        }
+        assert_eq!(exited, Some(Some("boom".to_string())));
+        let _ = std::fs::remove_dir_all(cwd);
     }
 }

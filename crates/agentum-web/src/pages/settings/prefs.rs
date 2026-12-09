@@ -68,6 +68,8 @@ pub fn SidebarPrefs(cx: Ctx) -> impl IntoView {
     let brand = RwSignal::new(cx.d.with_untracked(|d| d.as_ref().and_then(|d| d["brand"].as_str().map(str::to_string))).unwrap_or_else(|| "Agentum".into()));
     let ui = move || cx.d.with(|d| d.as_ref().map(|d| d["ui"].clone()).unwrap_or(json!({})));
     let ha = RwSignal::new(cx.d.with_untracked(|d| d.as_ref().and_then(|d| d["ui"]["ha_url"].as_str().map(str::to_string))).unwrap_or_default());
+    let ha_token = RwSignal::new(String::new());
+    let has_token = move || cx.d.with(|d| d.as_ref().is_some_and(|d| d["ha_token"] == true));
     let order = RwSignal::new(Vec::<&'static str>::new());
     Effect::new(move |_| order.set(crate::side::pages_in_order(&ui())));
     let shift = move |i: usize, by: isize| {
@@ -112,6 +114,21 @@ pub fn SidebarPrefs(cx: Ctx) -> impl IntoView {
             }
         });
     };
+    // Write-only: the hub never shows it back, only whether one is set.
+    let save_token = move |t: String| {
+        spawn_local(async move {
+            match api_put::<Value>("/settings/ha-token", &json!({"token": t.trim()})).await {
+                Ok(_) => {
+                    toast(if t.trim().is_empty() { "Removed. Home Assistant will ask you to sign in." } else { "Saved. Home signs you in to Home Assistant." });
+                    ha_token.set(String::new());
+                    if let Ok(x) = api_get::<Value>("/settings").await {
+                        cx.d.set(Some(x));
+                    }
+                }
+                Err(e) => toast_bad(e.message),
+            }
+        });
+    };
     view! {
         <div class="col" style="gap:0">
             <div class="set-row">
@@ -147,6 +164,17 @@ pub fn SidebarPrefs(cx: Ctx) -> impl IntoView {
                 <div class="set-ctl row">
                     <input class="grow" placeholder="https://home.example.lan" prop:value=ha on:input=move |e| ha.set(event_target_value(&e))/>
                     <button class="btn" on:click=save_ha>"Save"</button>
+                </div>
+            </div>
+            <div class="set-row">
+                <div class="set-label">"Home Assistant sign-in"<div class="small subdue">"so Home doesn't ask you to sign in again"</div></div>
+                <div class="set-ctl col" style="gap:6px">
+                    <div class="row">
+                        <input class="grow" type="password" autocomplete="off" placeholder=move || if has_token() { "Saved: paste a new one to replace it" } else { "A long-lived access token" } prop:value=ha_token on:input=move |e| ha_token.set(event_target_value(&e))/>
+                        <button class="btn" disabled=move || ha_token.with(|t| t.trim().is_empty()) on:click=move |_| save_token(ha_token.get_untracked())>"Save"</button>
+                        <Show when=has_token><button class="btn" on:click=move |_| save_token(String::new())>"Remove"</button></Show>
+                    </div>
+                    <span class="small subdue">"Make one in Home Assistant: your profile → Security → Long-lived access tokens."</span>
                 </div>
             </div>
         </div>

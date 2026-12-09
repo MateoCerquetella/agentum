@@ -429,11 +429,17 @@ async fn recurring(State(app): State<App>) -> R<Json<Value>> {
                 .filter_map(|(id, n, d, a, acc, cat)| Some((id, n, date(&d)?, a, acc, cat)))
                 .collect();
             let gone: std::collections::BTreeSet<String> = c.prepare("SELECT key FROM fin_recurring_dismissed")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
-            let names: BTreeMap<String, String> = c.prepare("SELECT id, name FROM fin_accounts")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+            let names: BTreeMap<String, (String, String)> = c.prepare("SELECT id, name, currency FROM fin_accounts")?.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<Result<_, _>>()?;
+            let fx = super::fx::Fx::load(c)?;
             let mut list = find_recurring(&rows, today);
             list.retain(|r| !gone.contains(r["key"].as_str().unwrap_or("")));
             for r in &mut list {
-                r["account"] = json!(names.get(r["account_id"].as_str().unwrap_or("")));
+                let acct = names.get(r["account_id"].as_str().unwrap_or(""));
+                r["account"] = json!(acct.map(|a| &a.0));
+                // The page shows amounts and totals in the base currency.
+                if let Some((_, cur)) = acct {
+                    r["amount_e4"] = json!(fx.to_base(r["amount_e4"].as_i64().unwrap_or(0), cur));
+                }
             }
             let due_30: i64 = list.iter().filter(|r| r["income"] == false && r["days"].as_i64().unwrap_or(99) <= 30).map(|r| r["amount_e4"].as_i64().unwrap_or(0)).sum();
             let monthly = |inc: bool| -> i64 {

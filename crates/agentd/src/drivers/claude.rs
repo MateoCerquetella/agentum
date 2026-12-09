@@ -774,7 +774,7 @@ async fn spawn(opts: &StartOpts, out: Tx) -> anyhow::Result<(Live, Value)> {
     let (proc, child, stdout) = Proc::spawn(command(opts), "claude")?;
     let tr = Arc::new(Mutex::new(Translator::new(&opts.cwd.to_string_lossy(), opts.permission)));
     let waiters: Waiters = Arc::new(Mutex::new(HashMap::new()));
-    let (t2, w2, o2) = (tr.clone(), waiters.clone(), out.clone());
+    let (t2, w2, o2) = (tr.clone(), super::FailOnExit(waiters.clone()), out.clone());
     let writer = proc.writer.clone();
     super::read_lines(stdout, child, proc.stderr.clone(), out.clone(), move |v| {
         let acts = t2.lock().unwrap().line(&v);
@@ -790,7 +790,7 @@ async fn spawn(opts: &StartOpts, out: Tx) -> anyhow::Result<(Live, Value)> {
                     let _ = writer.send(v.to_string());
                 }
                 Act::Control(id, ok, body) => {
-                    if let Some(w) = w2.lock().unwrap().remove(&id) {
+                    if let Some(w) = w2.0.lock().unwrap().remove(&id) {
                         let _ = w.send((ok, body));
                     }
                 }
@@ -1268,6 +1268,18 @@ mod usage_tests {
         assert_eq!(t.line(&reply)[0], Act::QuotaBlocked);
         let ok = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 1796238600, "rateLimitType": "five_hour"}});
         assert!(!t.line(&ok).contains(&Act::QuotaBlocked));
+    }
+
+    #[tokio::test]
+    async fn a_claude_that_wont_start_says_why_at_once() {
+        let cwd = std::env::temp_dir();
+        let bin = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake/claude");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let opts = StartOpts { thread: "t".into(), bin, cwd, model: None, effort: None, permission: Permission::Ask, resume: None, instructions: None, env: vec![("FAKE_CLAUDE_EXIT".into(), "1".into())] };
+        let t0 = std::time::Instant::now();
+        let e = ClaudeAgent.start(opts, tx).await.err().expect("it can't start").to_string();
+        assert!(t0.elapsed() < Duration::from_secs(10), "waited {:?}", t0.elapsed());
+        assert_eq!(e, "claude exited while starting: error: unknown option '--frobnicate'");
     }
 }
 

@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+# A stand-in for the `docker` CLI, for the tests of the projects' browsers (surf.rs). Run it
+# through a symlink: its state lives next to the link (containers.json, images, volumes), and
+# each call is logged there (docker.log, one JSON list of arguments per line). Files there change
+# what it does:
+#   info-remote   `docker info` names another machine
+#   info-down     the daemon isn't reachable
+#   start-fail    `docker start` fails
+#   alloc-fail    the next N `docker create`s (N: the file's number) find their port taken
+import json
+import os
+import sys
+
+state = os.path.dirname(os.path.abspath(sys.argv[0]))
+args = sys.argv[1:]
+with open(os.path.join(state, "docker.log"), "a") as f:
+    f.write(json.dumps(args) + "\n")
+
+
+def path(name):
+    return os.path.join(state, name)
+
+
+def load():
+    try:
+        with open(path("containers.json")) as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def save(c):
+    with open(path("containers.json"), "w") as f:
+        json.dump(c, f)
+
+
+def fail(msg):
+    sys.stderr.write(msg + "\n")
+    sys.exit(1)
+
+
+def listed(kind):
+    try:
+        with open(path(kind)) as f:
+            return f.read().split()
+    except FileNotFoundError:
+        return []
+
+
+def add(kind, name):
+    with open(path(kind), "a") as f:
+        f.write(name + "\n")
+
+
+cmd = args[0] if args else ""
+cs = load()
+if cmd == "info":
+    if os.path.exists(path("info-down")):
+        fail("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
+    if os.path.exists(path("info-remote")):
+        print("otherhost")
+    else:
+        with open("/proc/sys/kernel/hostname") as f:
+            print(f.read().strip().upper())
+elif cmd == "ps":
+    for name, c in cs.items():
+        print("\t".join([name, c["state"], c.get("status", ""), c["project"], str(c["api"]), str(c["cdp"])]))
+elif cmd == "image":
+    if args[2] not in listed("images"):
+        fail("Error: No such image: " + args[2])
+elif cmd == "pull":
+    add("images", args[1])
+elif cmd == "volume":
+    if args[2] not in listed("volumes"):
+        fail("Error: no such volume: " + args[2])
+elif cmd == "run":
+    pass
+elif cmd == "create":
+    n = int(open(path("alloc-fail")).read() or "0") if os.path.exists(path("alloc-fail")) else 0
+    labels = dict(a.split("=", 1) for a in args if a.startswith("agentum.surf."))
+    if n > 0:
+        with open(path("alloc-fail"), "w") as f:
+            f.write(str(n - 1))
+        fail("Error response from daemon: Bind for 127.0.0.1:%s failed: port is already allocated" % labels["agentum.surf.api"])
+    name = args[args.index("--name") + 1]
+    cs[name] = {"state": "created", "project": labels["agentum.surf.project"], "api": int(labels["agentum.surf.api"]), "cdp": int(labels["agentum.surf.cdp"])}
+    save(cs)
+    vol = next(a for a in args if a.endswith(":/profiles")).split(":")[0]
+    if vol not in listed("volumes"):
+        add("volumes", vol)
+elif cmd == "cp":
+    src, dst = args[1], args[2]
+    with open(os.path.join(src, "managed/agentum-cas.json")) as f:
+        with open(path("cas-" + dst.split(":")[0] + ".json"), "w") as out:
+            out.write(f.read())
+elif cmd == "start":
+    if os.path.exists(path("start-fail")):
+        fail("Error response from daemon: driver failed programming external connectivity: address already in use")
+    if args[1] not in cs:
+        fail("Error: No such container: " + args[1])
+    cs[args[1]]["state"] = "running"
+    cs[args[1]]["status"] = "Up 1 second"
+    save(cs)
+elif cmd == "stop":
+    name = args[-1]
+    if name in cs:
+        cs[name]["state"] = "exited"
+        cs[name]["status"] = "Exited (0)"
+        save(cs)
+elif cmd == "rm":
+    cs.pop(args[-1], None)
+    save(cs)
+else:
+    fail("fake docker: unknown command " + cmd)

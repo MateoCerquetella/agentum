@@ -100,8 +100,29 @@ pub fn routes() -> Router<App> {
         .merge(chat::routes())
 }
 
-fn token() -> Option<String> {
-    std::env::var("AGENTUM_WA_TOKEN").ok().filter(|t| t.len() >= 24)
+/// The shared secret with agentum-wa (AGENTUM_WA_TOKEN, from the environment: Settings never
+/// stores it), when it's long enough to mean anything.
+fn token(app: &App) -> Option<String> {
+    Some(app.setting("AGENTUM_WA_TOKEN")).filter(|t| t.len() >= 24)
+}
+/// agentum-wa's control port (AGENTUM_WA_URL), without a trailing slash.
+fn service_url(app: &App) -> String {
+    let u = app.setting("AGENTUM_WA_URL");
+    if u.is_empty() { "http://127.0.0.1:7011".into() } else { u.trim_end_matches('/').to_string() }
+}
+
+/// Set while a background pass (voice notes, review) runs, so only one runs at a time; cleared
+/// when the pass ends, however it ends.
+pub(crate) struct Busy(&'static std::sync::atomic::AtomicBool);
+impl Busy {
+    pub(crate) fn take(flag: &'static std::sync::atomic::AtomicBool) -> Option<Busy> {
+        (!flag.swap(true, std::sync::atomic::Ordering::SeqCst)).then_some(Busy(flag))
+    }
+}
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
@@ -169,7 +190,7 @@ pub fn shown(kind: &str, text: &str, transcript: &str) -> String {
 }
 
 async fn hook(State(app): State<App>, h: HeaderMap, Json(b): Json<Value>) -> R<Json<Value>> {
-    let want = token().ok_or_else(|| AppError(axum::http::StatusCode::UNAUTHORIZED, "AGENTUM_WA_TOKEN isn't set on the hub".into()))?;
+    let want = token(&app).ok_or_else(|| AppError(axum::http::StatusCode::UNAUTHORIZED, "AGENTUM_WA_TOKEN isn't set on the hub".into()))?;
     let got = h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
     if !same(got, &want) {
         return Err(AppError(axum::http::StatusCode::UNAUTHORIZED, "unauthorized".into()));
@@ -473,9 +494,8 @@ async fn done(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
 /// agentum-wa's own /status (state, how late messages arrive, the watchdog), or nothing when it
 /// doesn't answer in 2 s.
 async fn service_status(app: &App) -> Option<Value> {
-    let tok = token()?;
-    let base = std::env::var("AGENTUM_WA_URL").unwrap_or_else(|_| "http://127.0.0.1:7011".into());
-    let r = app.http.get(format!("{}/status", base.trim_end_matches('/'))).bearer_auth(tok).timeout(std::time::Duration::from_secs(2)).send().await.ok()?;
+    let tok = token(app)?;
+    let r = app.http.get(format!("{}/status", service_url(app))).bearer_auth(tok).timeout(std::time::Duration::from_secs(2)).send().await.ok()?;
     r.json().await.ok()
 }
 
@@ -500,7 +520,7 @@ async fn unread_api(State(app): State<App>) -> R<Json<Value>> {
 /// For the WhatsApp page's dot: {state, last (newest message kept), lag, last_event}.
 async fn link_api(State(app): State<App>) -> R<Json<Value>> {
     let svc = service_status(&app).await;
-    let state = svc.as_ref().and_then(|v| v["state"].as_str().map(String::from)).unwrap_or_else(|| if token().is_some() { "down".into() } else { "off".into() });
+    let state = svc.as_ref().and_then(|v| v["state"].as_str().map(String::from)).unwrap_or_else(|| if token(&app).is_some() { "down".into() } else { "off".into() });
     let last: Option<i64> = app.db.call(|c| c.query_row("SELECT max(ts) FROM wa_messages", [], |r| r.get(0))).await?;
     Ok(Json(json!({"state": state, "last": last, "lag": svc.as_ref().map(|v| v["lag"].clone()), "last_event": svc.as_ref().map(|v| v["last_event"].clone()),
         "watchdog": svc.as_ref().map(|v| v["watchdog"].clone()), "late": svc.as_ref().map(|v| v["late"].clone())})))
@@ -531,7 +551,7 @@ async fn overview(State(app): State<App>) -> R<Json<Value>> {
         .await?;
     // How well it keeps up (agentum-wa's own numbers): delivery delay, late batches today.
     let sync = service_status(&app).await.map(|v| json!({"lag": v["lag"], "late": v["late"], "last_event": v["last_event"], "watchdog": v["watchdog"]}));
-    Ok(Json(json!({"token_set": token().is_some(), "state": link["state"], "qr_svg": qr_svg, "me": me, "chats": chats, "messages": msgs, "last": last,
+    Ok(Json(json!({"token_set": token(&app).is_some(), "state": link["state"], "qr_svg": qr_svg, "me": me, "chats": chats, "messages": msgs, "last": last,
         "groups": groups, "config": config(&app).await, "sync": sync})))
 }
 
@@ -556,11 +576,10 @@ async fn set_config(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Valu
 
 /// Link (shows a QR) or Unlink, through the service's control port.
 async fn control(app: &App, what: &str) -> R<Value> {
-    let tok = token().ok_or_else(|| bad("WhatsApp isn't installed on the hub (AGENTUM_WA_TOKEN isn't set)."))?;
-    let base = std::env::var("AGENTUM_WA_URL").unwrap_or_else(|_| "http://127.0.0.1:7011".into());
+    let tok = token(app).ok_or_else(|| bad("WhatsApp isn't installed on the hub (AGENTUM_WA_TOKEN isn't set)."))?;
     let r = app
         .http
-        .post(format!("{}/{what}", base.trim_end_matches('/')))
+        .post(format!("{}/{what}", service_url(app)))
         .bearer_auth(tok)
         .timeout(std::time::Duration::from_secs(15))
         .send()
@@ -1121,9 +1140,7 @@ pub fn start(app: App) {
 /// fails waits for the next round; after 3 days (or 30 tries) its audio is dropped.
 pub async fn transcribe_pending(app: &App) {
     static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
+    let Some(_busy) = Busy::take(&BUSY) else { return };
     let old = now_ts() - 3 * 86400;
     let _ = app.db.call(move |c| c.execute("DELETE FROM wa_audio WHERE ts<?1 OR tries>=30", [old])).await;
     let rows: Vec<(String, String, String)> = app
@@ -1163,7 +1180,6 @@ pub async fn transcribe_pending(app: &App) {
         }
     }
     backfill_voice(app).await;
-    BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Voice notes that never came with their audio (yours, and theirs from before the link caught up):
@@ -1600,6 +1616,11 @@ async fn day_chats(app: &App, from: i64, to: i64) -> Vec<Value> {
         })
         .collect()
 }
+
+#[cfg(test)]
+mod testkit;
+#[cfg(test)]
+mod hub_tests;
 
 #[cfg(test)]
 mod tests {

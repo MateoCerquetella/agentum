@@ -1,8 +1,8 @@
-//! Mail › Inbox: one filter row (the folders are in the app's sidebar, side.rs), the select bar (only
-//! while something is picked) and the list: one list, newest first, or (Grouped) Pinned / Important /
+//! Mail › Inbox: one bar (search, Unread, and a Filter menu for the mailbox, account, kind and
+//! layout; the folders are also in the app's sidebar, side.rs) that turns into the actions bar
+//! while emails are picked, and the list: one list, newest first, or (Grouped) Pinned / Important /
 //! Updates / Newsletters when nothing narrows it. Also the row (one conversation) and the two-click confirm button the tabs share.
 use super::lib::*;
-use super::side::BOXES;
 use super::{use_mail, Filter, List, Reading, UNREAD_KEY, VIEW_KEY};
 use agentum_ui::prelude::*;
 use agentum_ui::store;
@@ -73,6 +73,8 @@ fn group_of(t: &Thread, reply: &HashSet<String>) -> usize {
         3
     }
 }
+/// The Filter menu's mailboxes (Unread is its own button).
+const MAILBOXES: [(&str, &str); 4] = [("inbox", "Inbox"), ("archive", "Archive"), ("sent", "Sent"), ("junk", "Junk")];
 const BULK: [(&str, &str, &str); 5] = [("archive", "archive", "Archive"), ("mark_read", "check", "Read"), ("mark_unread", "circle", "Unread"), ("star", "star", "Star"), ("spam", "spam", "Spam")];
 
 #[component]
@@ -99,8 +101,6 @@ pub fn Inbox(msgs: List, f: RwSignal<Filter>, set_f: Callback<Filter>, with_nav:
         })
     });
     let grouped = move || view_grouped.get() && f.with(|x| x.folder == "inbox" && x.cat.is_empty() && x.tag.is_empty() && x.q.is_empty());
-    // The Grouped layout is picked (it applies to the inbox only).
-    let g_on = move || view_grouped.get() && f.with(|x| x.folder == "inbox");
     let groups = Memo::new(move |_| {
         if !grouped() {
             return None;
@@ -146,75 +146,115 @@ pub fn Inbox(msgs: List, f: RwSignal<Filter>, set_f: Callback<Filter>, with_nav:
         g(&mut x);
         set_f.run(x);
     };
+    // The Filter menu: mailbox and account (unless the sidebar shows them), kind, and layout.
+    let filter_items = Signal::derive(move || {
+        let x = f.get();
+        let grouped_on = view_grouped.get();
+        let it = |id: String, label: &str, group: &str, on: bool| PickItem { id, label: label.into(), group: group.into(), on, keep_open: true, ..Default::default() };
+        let mut v = Vec::new();
+        if !with_nav.get() {
+            v.extend(MAILBOXES.iter().map(|(k, l)| it(format!("f:{k}"), l, "Mailbox", x.folder == *k)));
+            let accts = c.accounts();
+            if accts.len() > 1 {
+                v.push(it("a:".into(), "All accounts", "Account", x.account.is_empty()));
+                v.extend(accts.iter().map(|a| PickItem { sub: a.from.clone(), ..it(format!("a:{}", a.id), &a.name, "Account", x.account == a.id) }));
+            }
+        }
+        v.push(it("c:".into(), "Every kind", "Kind", x.cat.is_empty()));
+        v.extend(CAT.iter().map(|(k, l)| it(format!("c:{k}"), l, "Kind", x.cat == *k)));
+        if x.folder == "inbox" {
+            v.push(it("v:list".into(), "Newest first", "Layout", !grouped_on));
+            v.push(it("v:grouped".into(), "Grouped by importance", "Layout", grouped_on));
+        }
+        v
+    });
+    let pick_filter = Callback::new(move |id: String| {
+        let Some((k, v)) = id.split_once(':') else { return };
+        let v = v.to_string();
+        match k {
+            "f" => set_f.run(Filter { folder: v, ..f.get_untracked() }),
+            "a" => set_f.run(Filter { account: v, ..f.get_untracked() }),
+            "c" => set_f.run(Filter { cat: v, tag: String::new(), ..f.get_untracked() }),
+            _ => {
+                let g = v == "grouped";
+                view_grouped.set(g);
+                store::set(VIEW_KEY, if g { "grouped" } else { "list" });
+            }
+        }
+    });
+    // What narrows the list beyond the inbox, as chips to clear: (label, what clearing does).
+    let active = move || -> Vec<(String, fn(&mut Filter))> {
+        let x = f.get();
+        let mut v: Vec<(String, fn(&mut Filter))> = Vec::new();
+        if !with_nav.get() {
+            if x.folder != "inbox" {
+                let l = MAILBOXES.iter().find(|(k, _)| *k == x.folder).map(|(_, l)| l.to_string()).unwrap_or_else(|| x.folder.clone());
+                v.push((l, |x| x.folder = "inbox".into()));
+            }
+            if !x.account.is_empty() {
+                let l = c.accounts().into_iter().find(|a| a.id == x.account).map(|a| a.name).unwrap_or_else(|| x.account.clone());
+                v.push((l, |x| x.account.clear()));
+            }
+        }
+        if !x.cat.is_empty() {
+            v.push((cat(&x.cat), |x| x.cat.clear()));
+        }
+        if !x.tag.is_empty() {
+            v.push((format!("#{}", x.tag), |x| x.tag.clear()));
+        }
+        v
+    };
+    let toggle_unread = move |_| {
+        let u = !f.with_untracked(|x| x.unread);
+        store::set(UNREAD_KEY, if u { "1" } else { "0" });
+        set_f.run(Filter { unread: u, ..f.get_untracked() });
+    };
     view! {
         <div class=move || format!("ml-inbox{}{}", if loading.get() { " loading" } else { "" }, if c.sel.with(|s| !s.is_empty()) { " has-sel" } else { "" })>
-            // One row: mailbox, account, what to show, search. Actions appear once something is picked.
-            <div class="ml-bar">
-                <Show when=move || !with_nav.get()>
-                    <select class="pick-field pick-inline" aria-label="Mailbox" on:change=move |e| {
-                        let v = event_target_value(&e);
-                        let unread = v == "unread";
-                        if v == "inbox" || unread { store::set(UNREAD_KEY, if unread { "1" } else { "0" }); }
-                        set_f.run(Filter { folder: if unread { "inbox".into() } else { v }, unread, ..f.get_untracked() })
-                    }>
-                        {BOXES.iter().map(|(k, u, l, _)| {
-                            let (k, u, l) = (*k, *u, *l);
-                            let v = if u { "unread" } else { k };
-                            view! { <option value=v prop:selected=move || f.with(|x| x.folder == k && x.unread == u)>{move || {
-                                let n = if u { unread_n() } else { 0 };
-                                if n > 0 { format!("{l} ({n})") } else { l.to_string() }
-                            }}</option> }
-                        }).collect_view()}
-                    </select>
-                    <Show when=move || { c.accounts().len() > 1 }>
-                        <AccountSelect value=Signal::derive(move || f.with(|x| x.account.clone())) on_change=Callback::new(move |v| { let mut x = f.get_untracked(); x.account = v; set_f.run(x) })/>
-                    </Show>
-                </Show>
-                <select class="pick-field pick-inline" aria-label="Show" on:change=move |e| {
-                    let v = event_target_value(&e);
-                    if v.is_empty() || v == "grouped" {
-                        let g = v == "grouped";
-                        view_grouped.set(g);
-                        store::set(VIEW_KEY, if g { "grouped" } else { "list" });
-                        set(|x| { x.cat.clear(); x.tag.clear(); });
-                    } else {
-                        set_f.run(Filter { cat: v, tag: String::new(), ..f.get_untracked() })
-                    }
-                }>
-                    <option value="" prop:selected=move || f.with(|x| x.cat.is_empty()) && !g_on()>"All mail"</option>
-                    <Show when=move || f.with(|x| x.folder == "inbox")>
-                        <option value="grouped" prop:selected=move || f.with(|x| x.cat.is_empty()) && g_on()>"Grouped"</option>
-                    </Show>
-                    <optgroup label="Only">
-                        {CAT.iter().map(|(k, l)| { let k = *k; view! { <option value=k prop:selected=move || f.with(|x| x.cat == k)>{*l}</option> } }).collect_view()}
-                    </optgroup>
-                </select>
-                <input type="search" class="ml-search grow" placeholder=if narrow() { "Search mail…" } else { "Search sender or subject (/)" } prop:value=q on:input=move |e| search(event_target_value(&e))/>
-                <Show when=move || !f.with(|x| x.tag.is_empty())>
-                    <button type="button" class="ml-chip ml-tag-chip" aria-pressed="true" title="Clear the tag filter" on:click=move |_| set(|x| x.tag.clear())>
-                        <Icon name="tag" size=12/>{move || f.with(|x| x.tag.clone())}<Icon name="x" size=11/>
+            // One bar: search, Unread and Filter; while emails are picked, their actions instead.
+            <Show when=move || c.sel.with(|s| !s.is_empty()) fallback=move || view! {
+                <div class="ml-bar">
+                    <label class="ml-searchbox grow">
+                        <Icon name="search" size=14/>
+                        <input type="search" class="ml-search" placeholder=if narrow() { "Search mail" } else { "Search mail (/)" } prop:value=q on:input=move |e| search(event_target_value(&e))/>
+                    </label>
+                    <button type="button" class="ml-pill" title="Only unread mail (Mail opens on what you pick here)" aria-pressed=move || f.with(|x| x.unread).to_string() on:click=toggle_unread>
+                        "Unread"{move || { let n = unread_n(); (n > 0).then(|| view! { <b>{n}</b> }) }}
                     </button>
-                </Show>
-            </div>
-            <Show when=move || c.sel.with(|s| !s.is_empty())>
-                <div class="ml-selbar">
+                    <Picker items=filter_items on_pick=pick_filter right=true class="ml-pill ml-filter" title="Filter: mailbox, account, kind, layout">
+                        <Icon name="filter" size=14/><span class="ml-filter-l">"Filter"</span>
+                        {move || { let n = active().len(); (n > 0).then(|| view! { <b>{n}</b> }) }}
+                    </Picker>
+                </div>
+            }>
+                <div class="ml-bar ml-selbar">
                     <label class="row" title="Select all">
                         <input type="checkbox" prop:checked=move || { let n = all.with(Vec::len); n > 0 && picked().len() == n }
                             on:change=move |e| c.sel.set(if event_target_checked(&e) { all.with(|a| a.iter().map(|t| t.key.clone()).collect()) } else { BTreeSet::new() })/>
-                        {move || format!(" {} selected", picked().len())}
+                        <span>{move || format!("{} selected", picked().len())}</span>
                     </label>
                     <span class="grow"/>
                     {BULK.iter().map(|(k, ic, l)| { let k = *k; view! {
-                        <button type="button" class="btn ghost" title=*l aria-label=*l on:click=move |_| bulk(k)>
-                            <Icon name=*ic size=14 class=if *ic == "circle" { "fill" } else { "" }/><span class="ml-selbar-l">{*l}</span>
+                        <button type="button" class="icon-btn" title=*l aria-label=*l on:click=move |_| bulk(k)>
+                            <Icon name=*ic size=15 class=if *ic == "circle" { "fill" } else { "" }/>
                         </button>
                     }}).collect_view()}
-                    <Confirm class="btn ghost" title="Delete" ask=Signal::derive(move || format!("Delete {}?", picked().len())) on_confirm=Callback::new(move |_| bulk("delete"))>
-                        <Icon name="trash" size=14/><span class="ml-selbar-l">"Delete"</span>
+                    <Confirm class="icon-btn" title="Delete" ask=Signal::derive(move || format!("Delete {}?", picked().len())) on_confirm=Callback::new(move |_| bulk("delete"))>
+                        <Icon name="trash" size=15/>
                     </Confirm>
-                    <button type="button" class="icon-btn" title="Clear the selection" aria-label="Clear the selection" on:click=move |_| c.sel.set(BTreeSet::new())><Icon name="x" size=14/></button>
+                    <button type="button" class="icon-btn" title="Done" aria-label="Clear the selection" on:click=move |_| c.sel.set(BTreeSet::new())><Icon name="x" size=15/></button>
                 </div>
             </Show>
+            {move || {
+                let v = active();
+                (!v.is_empty()).then(|| view! {
+                    <div class="ml-active">
+                        {v.into_iter().map(|(l, clear)| view! {
+                            <button type="button" class="ml-chip" aria-pressed="true" title="Clear this filter" on:click=move |_| set(clear)>{l}<Icon name="x" size=11/></button>
+                        }).collect_view()}
+                    </div>
+                })
+            }}
             {move || {
                 if !error.get().is_empty() && msgs.with(Option::is_none) {
                     return view! { <div class="empty err">{error.get()}</div> }.into_any();

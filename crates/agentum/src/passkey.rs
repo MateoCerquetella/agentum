@@ -113,7 +113,7 @@ fn what_locks(p: &Value, method: &Method, path: &str) -> Option<Value> {
     let action = write
         && (path == "/api/auth/password" || path == "/api/auth/protect" || under(path, "/api/auth/passkey/register") || (method == Method::DELETE && path.starts_with("/api/auth/passkey/"))
             || (on("machines") && ((method == Method::POST && path == "/api/code/machines") || (method == Method::DELETE && under(path, "/api/code/machines"))))
-            || (on("accounts") && (under(path, "/api/accounts") || under(path, "/api/github") || path == "/api/journal/config" || path == "/api/meetings/eardrop/token" || path == "/api/whatsapp/logout" || path == "/api/whatsapp/delete"))
+            || (on("accounts") && (under(path, "/api/accounts") || under(path, "/api/github") || path == "/api/journal/config" || path == "/api/meetings/eardrop/token" || path == "/api/settings/ha-token" || path == "/api/whatsapp/logout" || path == "/api/whatsapp/delete"))
             || (on("plugins") && method == Method::PUT && under(path, "/api/plugins"))
             || (on("send_mail") && path == "/api/mail/send")
             || (on("send_whatsapp") && matches!(path, "/api/whatsapp/send" | "/api/whatsapp/send_media" | "/api/whatsapp/edit" | "/api/whatsapp/unsend"))
@@ -353,6 +353,8 @@ mod tests {
         assert_eq!(what_locks(&all, &w, "/api/finance/entries"), Some(json!({})));
         assert_eq!(what_locks(&all, &g, "/api/finance/entries"), None); // reading isn't a change
         assert_eq!(what_locks(&all, &w, "/api/whatsapp/unsend"), Some(json!({})));
+        assert_eq!(what_locks(&all, &Method::PUT, "/api/settings/ha-token"), Some(json!({})));
+        assert_eq!(what_locks(&all, &g, "/api/settings/ha-token"), None); // the Home page reads it
     }
     use p256::ecdsa::{signature::Signer, SigningKey};
     #[test]

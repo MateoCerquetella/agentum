@@ -74,8 +74,10 @@ fn foreign(c: &rusqlite::Connection, base: &str) -> rusqlite::Result<Vec<String>
 }
 
 /// The peso rate from dolarapi.com: the "venta" of the chosen dollar, as pesos per dollar.
+/// AGENTUM_FINANCE_RATES_URL points it at another server with the same API (the tests' fake one).
 async fn fetch_ars(app: &App, source: &str) -> anyhow::Result<f64> {
-    let v: Value = app.http.get(format!("https://dolarapi.com/v1/dolares/{source}")).header("User-Agent", "agentum-finance").timeout(std::time::Duration::from_secs(15)).send().await?.json().await?;
+    let api = Some(app.setting("AGENTUM_FINANCE_RATES_URL")).filter(|u| !u.is_empty()).unwrap_or_else(|| "https://dolarapi.com".into());
+    let v: Value = app.http.get(format!("{}/v1/dolares/{source}", api.trim_end_matches('/'))).header("User-Agent", "agentum-finance").timeout(std::time::Duration::from_secs(15)).send().await?.json().await?;
     v["venta"].as_f64().filter(|x| *x > 0.0).ok_or_else(|| anyhow::anyhow!("no rate in dolarapi's answer"))
 }
 

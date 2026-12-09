@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+# A stand-in for `cursor-agent acp` (the Agent Client Protocol: JSON-RPC 2.0, a line per message)
+# and `cursor-agent status|about --format json`, for agentd's tests. Each request it gets is
+# logged to $FAKE_CURSOR_LOG as {"method", "params"}, each answer to its own requests as
+# {"answer", "result"}. $FAKE_CURSOR_OPTIONS: sessions have `configOptions` (else the older
+# `modes` and `models`). Per prompt, by the first word of its text:
+#   "ask…"     a command behind session/request_permission
+#   "plan…"    cursor/create_plan
+#   "question…" cursor/ask_question
+#   "slow…"    a turn that stays open until session/cancel
+#   "todo…"    todos, a plan, a subagent and an edit with its diff
+#   "refuse…"  the model refuses
+#   "error…"   the prompt fails
+#   "exit…"    the process dies (exit 3, "boom" on stderr)
+#   else       a thought and a short reply, with the context used
+# Session "gone" can't be loaded; setting a model "exit" kills the process, "bad" is refused.
+import json
+import os
+import sys
+
+LOG = os.environ.get("FAKE_CURSOR_LOG")
+OPTIONS = bool(os.environ.get("FAKE_CURSOR_OPTIONS"))
+args = sys.argv[1:]
+
+if args == ["--version"]:
+    print("2026.11.20-fake")
+    sys.exit(0)
+if args[:1] in (["status"], ["about"]):
+    home = os.environ.get("HOME", "")
+    if args[0] == "about":
+        print(json.dumps({"subscriptionTier": "pro"}))
+    elif os.path.exists(os.path.join(home, ".cursor-signed-out")):
+        print(json.dumps({"isAuthenticated": False}))
+    else:
+        print(json.dumps({"isAuthenticated": True, "userInfo": {"userId": 42, "email": "me@example.com"}}))
+    sys.exit(0)
+
+
+def log(obj):
+    if LOG:
+        with open(LOG, "a") as f:
+            f.write(json.dumps(obj) + "\n")
+
+
+def say(obj):
+    obj["jsonrpc"] = "2.0"
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+
+SID = "cur-1"
+mode, model = "agent", "auto"
+
+
+def session():
+    if OPTIONS:
+        return {"configOptions": [
+            {"id": "mode", "currentValue": mode, "options": [{"value": "agent", "name": "Agent"}, {"value": "plan", "name": "Plan"}]},
+            {"id": "model", "currentValue": model, "options": [{"value": "auto", "name": "Auto"}, {"value": "fast[context=300k]", "name": "Fast"}]},
+        ]}
+    return {"modes": {"currentModeId": mode}, "models": {"currentModelId": model, "availableModels": [{"modelId": "auto", "name": "Auto"}, {"modelId": "fast[context=300k]", "name": "Fast"}]}}
+
+
+def update(u):
+    say({"method": "session/update", "params": {"sessionId": SID, "update": u}})
+
+
+def chunk(text, thought=False):
+    update({"sessionUpdate": "agent_thought_chunk" if thought else "agent_message_chunk", "content": {"type": "text", "text": text}})
+
+
+def die():
+    sys.stderr.write("boom\n")
+    sys.stderr.flush()
+    sys.exit(3)
+
+
+prompt = None  # the open prompt's request id
+asked = {}  # our request id -> what it was
+n = 0
+
+
+def end(reason="end_turn"):
+    global prompt
+    say({"id": prompt, "result": {"stopReason": reason}})
+    prompt = None
+
+
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    m = json.loads(line)
+    method, rid, p = m.get("method"), m.get("id"), m.get("params") or {}
+    if method is None:
+        log({"answer": rid, "result": m.get("result"), "error": m.get("error")})
+        what = asked.pop(rid, None)
+        outcome = (m.get("result") or {}).get("outcome") or {}
+        if what == "permission":
+            ok = outcome.get("optionId", "").startswith("allow")
+            update({"sessionUpdate": "tool_call_update", "toolCallId": "tc-%d" % n, "status": "completed" if ok else "failed", "content": [{"type": "content", "content": {"type": "text", "text": "touched" if ok else "refused"}}]})
+            chunk("ran it" if ok else "skipped it")
+            end()
+        elif what in ("plan", "question"):
+            chunk("%s: %s" % (what, outcome.get("outcome")))
+            end()
+        continue
+    log({"method": method, "params": p})
+    if method == "initialize":
+        say({"id": rid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": True}}}})
+    elif method == "session/new":
+        say({"id": rid, "result": dict(session(), sessionId=SID)})
+    elif method == "session/load":
+        if p.get("sessionId") == "gone":
+            say({"id": rid, "error": {"code": -32000, "message": "Session not found"}})
+            continue
+        SID = p["sessionId"]
+        # The conversation so far, replayed (the thread has it already).
+        update({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "earlier"}})
+        chunk("an earlier reply")
+        say({"id": rid, "result": session()})
+    elif method in ("session/set_mode", "session/set_model", "session/set_config_option"):
+        value = p.get("modeId") or p.get("modelId") or p.get("value")
+        if value == "exit":
+            die()
+        if value == "bad":
+            say({"id": rid, "error": {"code": -32602, "message": "Invalid params", "data": {"message": "unknown model bad"}}})
+            continue
+        if method == "session/set_mode" or p.get("configId") == "mode":
+            mode = value
+        else:
+            model = value
+        say({"id": rid, "result": {}})
+    elif method == "session/prompt":
+        prompt = rid
+        n += 1
+        text = next((b["text"] for b in p["prompt"] if b.get("type") == "text"), "")
+        word = (text.split() or [""])[0]
+        if word.startswith("ask"):
+            update({"sessionUpdate": "tool_call", "toolCallId": "tc-%d" % n, "kind": "execute", "title": "`touch x`", "rawInput": {"command": "touch x"}, "status": "pending"})
+            qid = "perm-%d" % n
+            asked[qid] = "permission"
+            say({"id": qid, "method": "session/request_permission", "params": {"sessionId": SID, "toolCall": {"toolCallId": "tc-%d" % n, "kind": "execute", "rawInput": {"command": "touch x"}}, "options": [{"optionId": "allow-once", "kind": "allow_once", "name": "Allow"}, {"optionId": "allow-always", "kind": "allow_always", "name": "Always"}, {"optionId": "reject-once", "kind": "reject_once", "name": "Reject"}]}})
+        elif word.startswith("plan"):
+            qid = "plan-%d" % n
+            asked[qid] = "plan"
+            say({"id": qid, "method": "cursor/create_plan", "params": {"name": "Refactor", "overview": "Split the module.", "todos": [{"id": "1", "content": "split it", "status": "pending"}]}})
+        elif word.startswith("question"):
+            qid = "q-%d" % n
+            asked[qid] = "question"
+            say({"id": qid, "method": "cursor/ask_question", "params": {"title": "Pick one", "questions": [{"id": "which", "prompt": "Which file?", "options": [{"id": "a", "label": "a.rs"}, {"id": "b", "label": "b.rs"}]}]}})
+        elif word.startswith("slow"):
+            chunk("working")
+        elif word.startswith("todo"):
+            say({"id": "todo-%d" % n, "method": "cursor/update_todos", "params": {"todos": [{"id": "t1", "content": "first", "status": "in_progress"}, {"id": "t2", "content": "second", "status": "pending"}]}})
+            update({"sessionUpdate": "plan", "entries": [{"content": "first", "status": "completed"}, {"content": "second", "status": "in_progress"}]})
+            say({"id": "task-%d" % n, "method": "cursor/task", "params": {"toolCallId": "task-1", "description": "Look around"}})
+            update({"sessionUpdate": "tool_call", "toolCallId": "ed-1", "kind": "edit", "title": "", "locations": [{"path": os.getcwd() + "/a.txt"}], "rawInput": {"path": "a.txt"}})
+            update({"sessionUpdate": "tool_call_update", "toolCallId": "ed-1", "status": "completed", "content": [{"type": "diff", "path": "a.txt", "oldText": "a", "newText": "b"}]})
+            chunk("edited")
+            end()
+        elif word.startswith("refuse"):
+            end("refusal")
+        elif word.startswith("error"):
+            say({"id": rid, "error": {"code": -32603, "message": "Internal error", "data": {"message": "model overloaded"}}})
+            prompt = None
+        elif word.startswith("exit"):
+            die()
+        else:
+            chunk("thinking", thought=True)
+            chunk("o")
+            chunk("k")
+            update({"sessionUpdate": "usage_update", "used": 1000, "size": 200000})
+            end()
+    elif method == "session/cancel":
+        if prompt is not None:
+            end("cancelled")
+    elif rid is not None:
+        say({"id": rid, "error": {"code": -32601, "message": "Method not found"}})

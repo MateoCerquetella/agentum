@@ -398,42 +398,10 @@ pub async fn run(app: &App) -> anyhow::Result<Vec<Value>> {
             continue;
         }
         for (idx, name, bytes) in pdfs {
-            let parsed = match pdf_text(app, &bytes).await {
-                Ok(t) => parse(&t),
-                Err(e) => {
-                    record(app, &key, idx, None, "error", &e.to_string()).await?;
-                    report.push(json!({"msg": key, "status": "error", "detail": e.to_string()}));
-                    continue;
-                }
-            };
-            let Some(st) = parsed else {
-                record(app, &key, idx, None, "not_a_statement", "not a Visa or Mastercard statement ICBC's way").await?;
-                continue;
-            };
-            // The PDF goes with the statement.
-            let sid = new_id();
-            let rel = format!("{sid}.pdf");
-            let dir = std::path::Path::new(&app.cfg.data_dir).join("finance").join("statements");
-            tokio::fs::create_dir_all(&dir).await?;
-            tokio::fs::write(dir.join(&rel), &bytes).await?;
-            let (st2, sid2, rel2, fname) = (st.clone(), sid.clone(), rel.clone(), name.clone());
-            let outcome = app.db.call(move |c| apply(c, &st2, &sid2, Some((&fname, &rel2)), today)).await?;
-            let (status, detail) = match &outcome {
-                Outcome::Imported { card, added, skipped, total, due } => {
-                    let _ = crate::push::send_all(app, json!({
-                        "title": format!("{card} statement: {} ARS", fmt_money(*total)),
-                        "body": format!("Due {}. {added} lines added to Finance{}.", due.format("%d %b"), if *skipped > 0 { format!(", {skipped} already there") } else { String::new() }),
-                        "tag": format!("agentum-statement-{}", st.card), "url": "/finance?tab=cards"})).await;
-                    ("imported", format!("{card}: {added} lines added, {skipped} already there"))
-                }
-                Outcome::Already => ("already", "this statement is already in Finance".to_string()),
-                Outcome::Review(why) => ("review", why.clone()),
-            };
-            if !matches!(outcome, Outcome::Imported { .. }) {
-                let _ = tokio::fs::remove_file(dir.join(&rel)).await;
+            let text = pdf_text(app, &bytes).await;
+            if let Some(r) = import_pdf(app, &key, idx, &name, &bytes, text, today).await? {
+                report.push(r);
             }
-            record(app, &key, idx, Some(&st), status, &detail).await?;
-            report.push(json!({"msg": key, "card": st.card, "closing": st.closing.to_string(), "status": status, "detail": detail}));
         }
     }
     if report.iter().any(|r| r["status"] == "imported") {
@@ -443,6 +411,46 @@ pub async fn run(app: &App) -> anyhow::Result<Vec<Value>> {
     }
     app.db.kv_set("finance.mail_import.checked", &json!(now_ts())).await?;
     Ok(report)
+}
+
+/// One PDF of a statement mail, from its text: the statement and its lines come in when they add
+/// up, the PDF kept with it; what happened is recorded. The report's line (None: not a statement).
+pub(super) async fn import_pdf(app: &App, key: &str, idx: usize, name: &str, bytes: &[u8], text: anyhow::Result<String>, today: NaiveDate) -> anyhow::Result<Option<Value>> {
+    let parsed = match text {
+        Ok(t) => parse(&t),
+        Err(e) => {
+            record(app, key, idx, None, "error", &e.to_string()).await?;
+            return Ok(Some(json!({"msg": key, "status": "error", "detail": e.to_string()})));
+        }
+    };
+    let Some(st) = parsed else {
+        record(app, key, idx, None, "not_a_statement", "not a Visa or Mastercard statement ICBC's way").await?;
+        return Ok(None);
+    };
+    // The PDF goes with the statement.
+    let sid = new_id();
+    let rel = format!("{sid}.pdf");
+    let dir = std::path::Path::new(&app.cfg.data_dir).join("finance").join("statements");
+    tokio::fs::create_dir_all(&dir).await?;
+    tokio::fs::write(dir.join(&rel), bytes).await?;
+    let (st2, sid2, rel2, fname) = (st.clone(), sid.clone(), rel.clone(), name.to_string());
+    let outcome = app.db.call(move |c| apply(c, &st2, &sid2, Some((&fname, &rel2)), today)).await?;
+    let (status, detail) = match &outcome {
+        Outcome::Imported { card, added, skipped, total, due } => {
+            let _ = crate::push::send_all(app, json!({
+                "title": format!("{card} statement: {} ARS", fmt_money(*total)),
+                "body": format!("Due {}. {added} lines added to Finance{}.", due.format("%d %b"), if *skipped > 0 { format!(", {skipped} already there") } else { String::new() }),
+                "tag": format!("agentum-statement-{}", st.card), "url": "/finance?tab=cards"})).await;
+            ("imported", format!("{card}: {added} lines added, {skipped} already there"))
+        }
+        Outcome::Already => ("already", "this statement is already in Finance".to_string()),
+        Outcome::Review(why) => ("review", why.clone()),
+    };
+    if !matches!(outcome, Outcome::Imported { .. }) {
+        let _ = tokio::fs::remove_file(dir.join(&rel)).await;
+    }
+    record(app, key, idx, Some(&st), status, &detail).await?;
+    Ok(Some(json!({"msg": key, "card": st.card, "closing": st.closing.to_string(), "status": status, "detail": detail})))
 }
 
 async fn record(app: &App, key: &str, idx: usize, st: Option<&Statement>, status: &str, detail: &str) -> anyhow::Result<()> {

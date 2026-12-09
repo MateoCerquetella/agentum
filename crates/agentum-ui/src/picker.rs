@@ -37,6 +37,9 @@ pub fn Picker(
     /// Open upwards (a chip at the bottom of the screen).
     #[prop(optional)]
     up: bool,
+    /// Line the popover up with the chip's right edge (a chip at the end of a row).
+    #[prop(optional)]
+    right: bool,
     #[prop(optional, into)] title: String,
     #[prop(optional, into)] placeholder: Option<String>,
     /// Extra rows at the end of the popover (an "Add…" form).
@@ -103,7 +106,7 @@ pub fn Picker(
                 <Icon name="chevron" size=12 class="pk-chev"/>
             </button>
             <Show when=move || open.get()>
-                <div class=if up { "pk-pop up" } else { "pk-pop" } role="listbox">
+                <div class=format!("pk-pop{}{}", if up { " up" } else { "" }, if right { " right" } else { "" }) role="listbox">
                     {search.then(|| view! { <input class="pk-search" node_ref=input placeholder=ph.clone() prop:value=q on:input=move |e| { q.set(event_target_value(&e)); sel.set(0) }/> })}
                     <div class="pk-list">
                         {move || {

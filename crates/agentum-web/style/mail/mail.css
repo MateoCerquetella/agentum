@@ -46,13 +46,23 @@
 .ml-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--acct, var(--subdue)); }
 
 /* Filter bar, chips, select bar */
-.ml-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
-.ml-bar select, .ml-bar input { max-width: 100%; }
 .account-select { display: inline-flex; min-width: 0; max-width: 100%; }
 .account-select .pick-field { width: auto; max-width: 100%; }
-.ml-bar .ml-search { min-width: 160px; }
-.ml-mid .ml-search, .ml-narrow .ml-search { order: -1; flex-basis: 100%; }
-.ml-mid .ml-bar select, .ml-narrow .ml-bar select, .ml-mid .ml-bar .account-select, .ml-narrow .ml-bar .account-select { flex: 1 1 140px; min-width: 0; }
+/* The inbox bar: search, Unread, Filter; the picked emails' actions take its place. */
+.ml-bar { display: flex; align-items: center; gap: 6px; min-height: 34px; margin-bottom: 8px; }
+.ml-searchbox { display: flex; align-items: center; gap: 7px; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--widget); color: var(--subdue); cursor: text; }
+.ml-searchbox:focus-within { border-color: var(--primary); }
+.ml-searchbox .ml-search { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; box-shadow: none; background: transparent; color: var(--hi); font: inherit; }
+.ml-bar .ml-pill { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 11px; border: 1px solid var(--border); border-radius: var(--radius); background: transparent; color: var(--base); font-size: 13px; white-space: nowrap; }
+.ml-bar .ml-pill:hover { color: var(--hi); background: var(--hl); }
+.ml-pill[aria-pressed=true] { border-color: var(--primary); color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); }
+.ml-pill b { min-width: 18px; padding: 0 5px; border-radius: 99px; background: var(--hl); color: var(--hi); font-size: 11px; font-weight: 600; text-align: center; line-height: 18px; }
+.ml-pill[aria-pressed=true] b { background: var(--primary); color: var(--widget); }
+.ml-filter .pk-chev { display: none; }
+.ml-narrow .ml-filter-l { display: none; }
+.ml-selbar { padding: 0 4px 0 10px; border: 1px solid var(--primary); border-radius: var(--radius); background: color-mix(in srgb, var(--primary) 6%, transparent); }
+.ml-selbar label { gap: 8px; font-size: 13px; color: var(--hi); }
+.ml-active { display: flex; flex-wrap: wrap; gap: 4px; margin: -2px 0 8px; }
 .ml-seg { display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 .ml-seg button { background: transparent; border: 0; padding: 4px 9px; color: var(--base); white-space: nowrap; }
 .ml-seg button + button { border-left: 1px solid var(--border); }
@@ -61,10 +71,6 @@
 .ml-chip:hover { color: var(--hi); }
 .ml-chip[aria-pressed=true] { border-color: var(--primary); color: var(--primary); }
 .ml-chip b { font-weight: 400; }
-.ml-selbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; padding: 3px 6px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 12px; }
-.ml-selbar .btn { padding: 3px 7px; }
-.ml-selbar label { gap: 6px; margin-right: 4px; }
-.ml-narrow .ml-selbar-l { display: none; }
 @media (max-width: 760px) {
   .ml-seg { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .ml-chip, .ml-seg button { flex: none; }
