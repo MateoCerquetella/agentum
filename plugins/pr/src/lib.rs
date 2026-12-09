@@ -95,5 +95,9 @@ mod tests {
         let failed = json!({"number": 3, "statusCheckRollup": [{"state": "ERROR"}, {"status": "QUEUED"}]});
         assert_eq!(badge(&failed)["checks"], "fail");
         assert_eq!(badge(&json!({"number": 4, "statusCheckRollup": []}))["checks"], "none");
+        assert_eq!(badge(&json!({"statusCheckRollup": [{"state": "SUCCESS"}, {"status": "COMPLETED", "conclusion": "NEUTRAL"}]}))["checks"], "pass");
+        for (c, want) in [(json!({"state": "PENDING"}), "pending"), (json!({"state": "EXPECTED"}), "pending"), (json!({"status": "COMPLETED"}), "pending"), (json!({"status": "COMPLETED", "conclusion": "TIMED_OUT"}), "fail")] {
+            assert_eq!(check_state(&c), want, "{c}");
+        }
     }
 }

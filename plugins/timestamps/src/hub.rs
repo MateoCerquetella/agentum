@@ -25,3 +25,26 @@ impl HubPlugin for Plugin {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentum_plugin::testing::{event, thread, FakeCtx};
+    use agentum_proto::{EventKind, StopReason};
+
+    #[tokio::test]
+    async fn costs_by_each_turns_last_message() {
+        let fake = FakeCtx::new(&crate::MANIFEST);
+        let cx = fake.ctx();
+        let mut t = thread("t_1", "m", "/p");
+        t.last_seq = 6;
+        fake.add_thread(t);
+        let msg = |seq| event(seq, seq as i64, EventKind::Message { item: "m".into(), text: "x".into() });
+        let done = |seq, cost| event(seq, seq as i64, EventKind::TurnDone { turn: 1, stop: StopReason::End, usage: None, cost_usd: cost, duration_ms: 0 });
+        fake.add_events("t_1", [msg(1), msg(2), done(3, Some(0.25)), event(4, 4, EventKind::TurnStarted { turn: 2 }), msg(5), done(6, None)]);
+        assert_eq!(PLUGIN.rpc(&cx, "costs", json!({})).await, Err("which thread?".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "costs", json!({"thread": "t_9"})).await, Err("no such thread".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "nope", json!({})).await, Err("no method nope".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "costs", json!({"thread": "t_1"})).await, Ok(json!({"2": 0.25})));
+    }
+}

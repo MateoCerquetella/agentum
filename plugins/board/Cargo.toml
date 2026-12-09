@@ -20,3 +20,7 @@ leptos = { workspace = true, optional = true }
 agentum-ui = { workspace = true, optional = true }
 web-sys = { workspace = true, optional = true, features = ["DragEvent", "DataTransfer", "Node"] }
 wasm-bindgen = { workspace = true, optional = true }
+
+[dev-dependencies]
+agentum-plugin = { workspace = true, features = ["testing"] }
+tokio = { workspace = true }

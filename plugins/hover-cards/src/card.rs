@@ -121,5 +121,9 @@ mod tests {
         assert_eq!(state_line(ThreadState::Interrupted, &c, 1_000, 31_000).1, "Stopped 30s ago");
         assert_eq!(span(3 * 86_400_000), "3d");
         assert_eq!(clip("a  b\nc", 3), "a b…");
+        let c = Card { state_at: Some(1_000), turn_done: Some(11_000), ..Default::default() };
+        assert_eq!(state_line(ThreadState::Starting, &c, 0, 71_000), ("working", "Starting".to_string()));
+        assert_eq!(state_line(ThreadState::Waiting, &c, 0, 71_000), ("asks", "Waiting on you for 1m".to_string()));
+        assert_eq!(state_line(ThreadState::Error, &c, 0, 71_000), ("error", "Failed 1m ago".to_string()));
     }
 }

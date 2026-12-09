@@ -155,6 +155,7 @@ dependencies = [
  "leptos",
  "serde",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -311,6 +312,7 @@ dependencies = [
  "async-trait",
  "leptos",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -470,6 +472,7 @@ dependencies = [
  "async-trait",
  "leptos",
  "serde_json",
+ "tokio",
  "web-sys",
 ]
 

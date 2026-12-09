@@ -71,3 +71,86 @@ impl HubPlugin for Plugin {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentum_plugin::testing::{event, thread, FakeCtx, Notice};
+
+    fn done(stop: StopReason, duration_ms: u64) -> Event {
+        event(2, 2, EventKind::TurnDone { turn: 1, stop, usage: None, cost_usd: None, duration_ms })
+    }
+    fn ask(kind: AskKind) -> Event {
+        event(1, 1, EventKind::Ask { id: "a".into(), kind, title: "Run cargo test?".into(), detail: None, input: Value::Null, options: vec![] })
+    }
+    fn notice(kind: &str, status: &str, title: &str, body: &str) -> Notice {
+        Notice { kind: kind.into(), status: status.into(), title: title.into(), body: body.into(), url: "/code?thread=t_1".into() }
+    }
+
+    #[test]
+    fn durations_read_short() {
+        assert_eq!(took(42_900), "42s");
+        assert_eq!(took(125_000), "2m 05s");
+        assert_eq!(took(3_780_000), "1h 03m");
+        let mut t = thread("t_1", "m", "/p");
+        assert_eq!(name(&t), "A thread");
+        t.title = "x".repeat(100);
+        assert_eq!(name(&t).len(), 80);
+    }
+
+    #[tokio::test]
+    async fn asks_and_ends_are_notified() {
+        let fake = FakeCtx::new(&crate::MANIFEST);
+        let cx = fake.ctx();
+        let mut t = thread("t_1", "m", "/p");
+        t.title = "Fix the parser".into();
+        t.preview = "All tests pass.".into();
+        PLUGIN.on_event(&cx, &t, &ask(AskKind::Permission)).await;
+        PLUGIN.on_event(&cx, &t, &ask(AskKind::Question)).await;
+        PLUGIN.on_event(&cx, &t, &done(StopReason::End, 125_000)).await;
+        PLUGIN.on_event(&cx, &t, &done(StopReason::Error, 500)).await;
+        // Not for a turn you stopped, nor for anything else.
+        PLUGIN.on_event(&cx, &t, &done(StopReason::Interrupted, 500)).await;
+        PLUGIN.on_event(&cx, &t, &event(3, 3, EventKind::Notice { text: "x".into() })).await;
+        assert_eq!(
+            fake.notices(),
+            [
+                notice("ask", "Asks permission", "Fix the parser", "Run cargo test?"),
+                notice("ask", "Has a question", "Fix the parser", "Run cargo test?"),
+                notice("done", "Done · 2m 05s", "Fix the parser", "All tests pass."),
+                notice("failed", "Failed", "Fix the parser", "All tests pass."),
+            ]
+        );
+        let sounds: Vec<Value> = fake.published().iter().map(|p| p["sound"].clone()).collect();
+        assert_eq!(sounds, [json!("ask"), json!("ask"), json!("done"), json!("failed")]);
+        assert_eq!(fake.published()[0]["thread"], "t_1");
+    }
+
+    #[tokio::test]
+    async fn settings_and_quiet_hours_hold_them_back() {
+        let fake = FakeCtx::new(&crate::MANIFEST);
+        let cx = fake.ctx();
+        let t = thread("t_1", "m", "/p");
+        fake.set_setting("on_ask", json!(false));
+        fake.set_setting("on_done", json!(false));
+        PLUGIN.on_event(&cx, &t, &ask(AskKind::Question)).await;
+        PLUGIN.on_event(&cx, &t, &done(StopReason::End, 0)).await;
+        assert!(fake.notices().is_empty());
+
+        fake.set_setting("on_done", json!(true));
+        // Quiet from a minute ago to two minutes from now.
+        let now = chrono::Local::now();
+        let m = now.hour() * 60 + now.minute();
+        let at = |m: u32| format!("{:02}:{:02}", m % 1440 / 60, m % 60);
+        fake.set_setting("quiet_from", json!(at(m + 1439)));
+        fake.set_setting("quiet_to", json!(at(m + 2)));
+        PLUGIN.on_event(&cx, &t, &done(StopReason::End, 0)).await;
+        assert!(fake.notices().is_empty() && fake.published().is_empty());
+        // The test notification still goes out, and says it's quiet.
+        assert_eq!(PLUGIN.rpc(&cx, "test", json!({})).await, Ok(json!({"ok": true, "quiet": true})));
+        assert_eq!(fake.notices()[0].title, "A test from Agentum");
+        fake.set_setting("quiet_from", json!(""));
+        assert_eq!(PLUGIN.rpc(&cx, "test", json!({})).await, Ok(json!({"ok": true, "quiet": false})));
+        assert_eq!(PLUGIN.rpc(&cx, "nope", json!({})).await, Err("no method nope".into()));
+    }
+}

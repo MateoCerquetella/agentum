@@ -104,6 +104,7 @@ mod tests {
         assert_eq!(render("a\nB\nc", &hl), "<i>a</i>\nB\n<i>c</i>\n");
         assert_eq!(render("", &[]), "\n");
         assert_eq!(render("c", &hl), "<i>c</i>\n");
+        assert_eq!(esc("a && b <c> \"d\""), "a &amp;&amp; b &lt;c&gt; \"d\"");
     }
 
     #[test]

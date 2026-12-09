@@ -45,3 +45,13 @@ mod web {
 }
 #[cfg(feature = "web")]
 pub use web::PLUGIN as WEB;
+
+#[cfg(all(test, feature = "hub"))]
+mod tests {
+    use agentum_plugin::hub::HubPlugin;
+
+    #[test]
+    fn the_hub_part_is_this_plugin() {
+        assert!(std::ptr::eq(super::HUB.manifest(), &super::MANIFEST));
+    }
+}

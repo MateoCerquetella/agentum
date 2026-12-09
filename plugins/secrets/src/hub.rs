@@ -39,3 +39,36 @@ impl HubPlugin for Plugin {
         Some(super::instructions(&t.cwd))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentum_plugin::testing::{thread, FakeCtx};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn calls_go_to_the_threads_own_directory() {
+        let fake = FakeCtx::new(&crate::MANIFEST);
+        let cx = fake.ctx();
+        let mut t = thread("t_1", "m", "/p");
+        t.cwd = "/p/.worktrees/x".into();
+        fake.add_thread(t.clone());
+        fake.on_machine(|m, req| Ok(json!({"machine": m, "req": req})));
+        assert_eq!(PLUGIN.rpc(&cx, "keys", json!({})).await, Err("thread?".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "keys", json!({"thread": "t_9"})).await, Err("no such thread".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "nope", json!({"thread": "t_1"})).await, Err("no method nope".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "set", json!({"thread": "t_1", "key": "1X"})).await, Err("\"1X\" isn't a variable name (letters, digits and _, not starting with a digit)".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "set", json!({"thread": "t_1", "key": "API_KEY"})).await, Err("value?".into()));
+        assert!(fake.calls().is_empty());
+
+        // A path from the browser is ignored: the thread's cwd is used.
+        let keys = PLUGIN.rpc(&cx, "keys", json!({"thread": "t_1", "dir": "/etc"})).await.unwrap();
+        assert_eq!(keys["machine"], "m");
+        assert_eq!(keys["req"]["dir"], "/p/.worktrees/x");
+        let set = PLUGIN.rpc(&cx, "set", json!({"thread": "t_1", "key": " API_KEY ", "value": "s3cret"})).await.unwrap();
+        assert_eq!((set["req"]["key"].clone(), set["req"]["value"].clone()), (json!("API_KEY"), json!("s3cret")));
+        let del = PLUGIN.rpc(&cx, "delete", json!({"thread": "t_1", "key": "API_KEY"})).await.unwrap();
+        assert_eq!(del["req"]["key"], "API_KEY");
+        assert!(PLUGIN.instructions(&cx, &t).await.unwrap().contains("/p/.worktrees/x/.env"));
+    }
+}

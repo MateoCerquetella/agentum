@@ -73,3 +73,26 @@ pub use hub::PLUGIN as HUB;
 mod web;
 #[cfg(feature = "web")]
 pub use web::PLUGIN as WEB;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn agents_are_shown_unless_switched_off() {
+        let s = json!({"codex": false, "cursor": true});
+        assert!(!agent_shown(&s, "codex"));
+        assert!(agent_shown(&s, "cursor") && agent_shown(&s, "claude-code") && agent_shown(&json!(null), "codex"));
+        assert!(MANIFEST.settings.iter().all(|d| d.default == "true"));
+    }
+
+    #[test]
+    fn stats_add_up() {
+        let mut a = Stat { input: 1, output: 2, cache_read: 3, cache_write: 4, cost: 0.5, turns: 1 };
+        assert_eq!(a.tokens(), 10);
+        a.merge(&Stat { input: 10, output: 20, cache_read: 30, cache_write: 40, cost: 0.25, turns: 2 });
+        assert_eq!(a, Stat { input: 11, output: 22, cache_read: 33, cache_write: 44, cost: 0.75, turns: 3 });
+        assert_eq!(serde_json::from_value::<Stat>(json!({"input": 5})).unwrap(), Stat { input: 5, ..Default::default() });
+    }
+}

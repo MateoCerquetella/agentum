@@ -1790,4 +1790,198 @@ mod tests {
         assert_eq!(st["x"], Val::Null);
         assert_eq!(errs.len(), 1);
     }
+
+    /// The message of the first error `src` draws.
+    fn err(src: &str) -> String {
+        let p = Program::parse(src);
+        let r = p.roots(&p.initial_state().0);
+        let e = r.iter().find_map(|v| match v {
+            Val::Node(n) if n.name == "Error" => Some(n.str(0, "message")),
+            _ => None,
+        });
+        e.unwrap_or_else(|| panic!("{src}: no error in {r:?}"))
+    }
+
+    #[test]
+    fn values_as_text_and_json() {
+        assert_eq!(s("[null, true, 1.5, \"a\", [2, 3]].join(\"|\")"), "|true|1.5|a|2,3");
+        assert_eq!(s("String({a: [1, \"x\", null], b: {c: true}})"), "{\"a\":[1,\"x\",null],\"b\":{\"c\":true}}");
+        assert_eq!(s("json(\"q\\\"\")"), "\"q\\\"\"");
+        assert_eq!(s("JSON.stringify([1, {k: \"v\"}])"), "[1,{\"k\":\"v\"}]");
+        assert_eq!(s("String(Text(\"x\"))"), "Text");
+        assert_eq!(s("String(x => x)"), "function");
+        assert_eq!(s("String(NaN) + \" \" + Infinity + \" \" + -Infinity"), "NaN Infinity -Infinity");
+        assert_eq!(s("fmt(Infinity)"), "Infinity");
+        assert_eq!(s("fmt(\"n/a\")"), "n/a");
+        assert_eq!(s("(1e21).toString()"), "1000000000000000000000");
+        assert_eq!(s("(1234567).toLocaleString()"), "1,234,567");
+        assert_eq!(s("(5).toString()"), "5");
+    }
+
+    #[test]
+    fn truth_numbers_and_equality() {
+        for (src, want) in [("null", false), ("\"\"", false), ("\"0\"", true), ("NaN", false), ("[]", true), ("{}", true), ("Text(\"x\")", true), ("x => 1", true)] {
+            assert_eq!(eval1(&format!("Boolean({src})")), Val::Bool(want), "{src}");
+        }
+        assert_eq!(n("Number(true) + Number(\" 1,200 \")"), 1201.0);
+        assert!(n("Number(\"abc\")").is_nan());
+        assert!(n("Number([1])").is_nan());
+        assert_eq!(eval1("{a: 1, b: 2} == {b: 2, a: 1}"), Val::Bool(true));
+        assert_eq!(eval1("{a: 1} == {a: 2}"), Val::Bool(false));
+        assert_eq!(eval1("{a: 1} == {a: 1, b: 2}"), Val::Bool(false));
+        assert_eq!(eval1("f = x => x\nf == f"), Val::Bool(true));
+        assert_eq!(eval1("(x => x) == (x => x)"), Val::Bool(false));
+        assert_eq!(eval1("Text(\"a\") == Text(\"a\")"), Val::Bool(true));
+        assert_eq!(eval1("t = Text(\"a\")\nt == t"), Val::Bool(true));
+        assert_eq!(eval1("1 == \"x\""), Val::Bool(false));
+        assert_eq!(eval1("null != 0"), Val::Bool(true));
+        assert_eq!(eval1("1 !== 1"), Val::Bool(false));
+        assert_eq!(eval1("2 >= 3"), Val::Bool(false));
+        assert_eq!(eval1("NaN < 1"), Val::Bool(false));
+        assert_eq!(n("7 / 2"), 3.5);
+        assert_eq!(n("+\"4\""), 4.0);
+        assert_eq!(n("null + 1"), 1.0);
+        assert_eq!(s("[1] + [2]"), "12");
+    }
+
+    #[test]
+    fn helper_functions() {
+        assert_eq!(n("floor(2.7) + ceil(2.1) + sqrt(16) + pow(2, 3)"), 2.0 + 3.0 + 4.0 + 8.0);
+        assert_eq!(n("clamp(15, 0, 10) + clamp(-5, 0, 10)"), 10.0);
+        assert_eq!(n("mean([1, 2, 3])"), 2.0);
+        assert_eq!(eval1("avg([])"), Val::Null);
+        assert_eq!(eval1("min([])"), Val::Null);
+        assert_eq!(n("pct(3, 0)"), 0.0);
+        assert_eq!(s("entries([\"a\", \"b\"]).map(e => e[0] + e[1]).join()"), "0a,1b");
+        assert_eq!(n("entries(5).length + keys([1]).length"), 0.0);
+        assert_eq!(s("values([1, 2]).join()"), "1,2");
+        assert_eq!(n("len([1, 2]) + count(\"abc\")"), 5.0);
+        assert_eq!(n("first([4, 5]) + last([4, 5])"), 9.0);
+        assert_eq!(eval1("first([])"), Val::Null);
+        assert_eq!(s("join([1, 2])"), "1, 2");
+        assert_eq!(s("join([1, 2], \"+\")"), "1+2");
+        assert_eq!(s("upper(\"ab\") + lower(\"CD\")"), "ABcd");
+        assert_eq!(s("range(2, 10, 3).join()"), "2,5,8");
+        assert_eq!(s("range(3, 0, -1).join()"), "3,2,1");
+        assert_eq!(err("range(0, 5, 0)"), "line 1: range: the step can't be 0");
+        assert_eq!(err("nope(1)"), "line 1: there's no function nope()");
+        assert!(err("Load(\"x.csv\")").starts_with("Load(…) reads files"));
+        assert_eq!(err("abs(\"x\")"), "line 1: abs needs numbers, got a text");
+    }
+
+    #[test]
+    fn globals() {
+        assert_eq!(n("Math.PI"), std::f64::consts::PI);
+        assert_eq!(n("Math.E"), std::f64::consts::E);
+        assert_eq!(n("Number.MAX_SAFE_INTEGER"), 9007199254740991.0);
+        assert_eq!(err("Math.TAU"), "line 1: Math isn't defined");
+        // A name the block binds hides the global.
+        assert_eq!(n("Math = {PI: 3}\nMath.PI"), 3.0);
+        for (src, want) in [
+            ("Math.floor(2.7)", 2.0),
+            ("Math.ceil(2.1)", 3.0),
+            ("Math.trunc(-2.7)", -2.0),
+            ("Math.abs(-2)", 2.0),
+            ("Math.sqrt(9)", 3.0),
+            ("Math.sign(-4)", -1.0),
+            ("Math.log(1)", 0.0),
+            ("Math.log10(1000)", 3.0),
+            ("Math.exp(0)", 1.0),
+            ("Math.pow(2, 10)", 1024.0),
+            ("Math.min(3, 1, 2)", 1.0),
+            ("Math.min()", f64::INFINITY),
+            ("Math.max()", f64::NEG_INFINITY),
+            ("Number.parseInt(\"42.9\")", 42.0),
+            ("Number.parseFloat(\"42.5\")", 42.5),
+        ] {
+            assert_eq!(n(src), want, "{src}");
+        }
+        assert_eq!(s("Object.values({a: 1, b: 2}).join() + Object.keys(3).length + Object.values(3).length + Object.entries(3).length"), "1,2000");
+        assert_eq!(s("Object.entries({a: 1}).map(e => e[0] + e[1]).join()"), "a1");
+        assert_eq!(eval1("Number.isFinite(1) && !Number.isFinite(Infinity) && !Number.isFinite(\"x\")"), Val::Bool(true));
+        assert_eq!(eval1("Array.isArray([]) && !Array.isArray(\"x\")"), Val::Bool(true));
+        assert_eq!(s("Array.from(\"abc\").join(\"-\") + Array.from([1, 2]).join() + Array.from(3).length"), "a-b-c1,20");
+        assert_eq!(err("Math.nope(1)"), "line 1: there's no Math.nope()");
+    }
+
+    #[test]
+    fn list_methods() {
+        assert_eq!(n("[5, 6, 7].findIndex(x => x == 6)"), 1.0);
+        assert_eq!(n("[5, 6].findIndex(x => x > 9)"), -1.0);
+        assert_eq!(eval1("[5, 6].find(x => x > 9)"), Val::Null);
+        assert_eq!(eval1("[1, 2].some(x => x > 1)"), Val::Bool(true));
+        assert_eq!(eval1("[1, 2].some(x => x > 5)"), Val::Bool(false));
+        assert_eq!(eval1("[1, 2].every(x => x > 0)"), Val::Bool(true));
+        assert_eq!(eval1("[1, 2].every(x => x > 1)"), Val::Bool(false));
+        assert_eq!(n("[1, 2, 3].reduce((a, b) => a * b)"), 6.0);
+        assert_eq!(err("[].reduce((a, b) => a + b)"), "line 1: reduce of an empty list needs a starting value");
+        assert_eq!(s("[\"b\", 2, \"a\"].sort().join()"), "2,a,b");
+        assert_eq!(eval1("[1, 2].includes(2) && ![1, 2].includes(3)"), Val::Bool(true));
+        assert_eq!(n("[\"a\", \"b\"].indexOf(\"b\") + [\"a\"].indexOf(\"z\")"), 0.0);
+        assert_eq!(s("[1, 2, 3].reverse().join()"), "3,2,1");
+        assert_eq!(s("[1].concat([2, 3], 4).join()"), "1,2,3,4");
+        assert_eq!(s("[[1, 2], 3, [4]].flat().join()"), "1,2,3,4");
+        assert_eq!(eval1("[1].forEach(x => x)"), Val::Null);
+        assert_eq!(err("[1].push(2)"), "line 1: lists have no .push()");
+        assert_eq!(err("[3, 1].sort((a, b) => \"x\")"), "line 1: sort needs numbers, got a text");
+    }
+
+    #[test]
+    fn text_and_number_methods() {
+        assert_eq!(s("\"AbC\".toLowerCase() + \"|\" + \"  x \".trim() + \"|\""), "abc|x|");
+        assert_eq!(s("\"abc\".split(\"\").join(\"-\")"), "a-b-c");
+        assert_eq!(eval1("\"hello\".includes(\"ell\") && \"hello\".startsWith(\"he\") && \"hello\".endsWith(\"lo\")"), Val::Bool(true));
+        assert_eq!(n("\"héllo\".indexOf(\"l\") + \"x\".indexOf(\"z\")"), 1.0);
+        assert_eq!(s("\"a-b-c\".replace(\"-\", \"+\") + \" \" + \"a-b-c\".replaceAll(\"-\", \"+\")"), "a+b-c a+b+c");
+        assert_eq!(s("\"hello\".slice(1, 3) + \"hello\".substring(-3) + \"hello\".slice(4, 2)"), "elllo");
+        assert_eq!(s("\"7\".padEnd(3, \"ab\") + \"|\" + \"7\".padStart(3)"), "7ab|  7");
+        assert_eq!(s("\"abc\".charAt(1) + \"abc\".at(-1) + \"abc\".at(9)"), "bc");
+        assert_eq!(s("\"abc\".toString()"), "abc");
+        assert_eq!(s("\"abc\"[1] + \"abc\"[-1]"), "bc");
+        assert_eq!(s("\"abc\"[2]"), "c");
+        assert_eq!(err("\"x\".nope()"), "line 1: texts have no .nope()");
+        assert_eq!(err("(1).nope()"), "line 1: numbers have no .nope()");
+        assert_eq!(err("{}.keys()"), "line 1: an object has no .keys()");
+        assert_eq!(err("null.x()"), "line 1: can't call .x() on null");
+    }
+
+    #[test]
+    fn members_indexes_and_spreads() {
+        assert_eq!(n("\"héllo\".length"), 5.0);
+        assert_eq!(s("Text(\"x\", tone: \"good\").tone"), "good");
+        assert_eq!(eval1("Text(\"x\").missing"), Val::Null);
+        assert_eq!(eval1("(5).length"), Val::Null);
+        assert_eq!(n("{\"1\": 7}[1]"), 7.0);
+        assert_eq!(n("{1: 8}[\"1\"]"), 8.0);
+        assert_eq!(eval1("[1][true]"), Val::Null);
+        assert_eq!(eval1("[1][0.5]"), Val::Null);
+        assert_eq!(s("[...null, 1].join()"), "1");
+        assert_eq!(n("{...null, a: 1}.a"), 1.0);
+        assert_eq!(n("max(...[1, 5], 3)"), 5.0);
+        assert_eq!(err("[...1]"), "line 1: ...spread needs a list, got a number");
+        assert_eq!(err("{...[1]}"), "line 1: ...spread in an object needs an object, got a list");
+        assert_eq!(err("x = ...[1]\nx"), "line 1: unexpected '...'");
+        assert_eq!(n("1; 2; 3 + 4"), 7.0);
+    }
+
+    #[test]
+    fn lexing_details() {
+        assert_eq!(s("\"a\\nb\\tc\\rd\\0\".length"), "8");
+        assert_eq!(s("`a\\`b`"), "a`b");
+        assert_eq!(s("`${ {a: 1}.a }`"), "1");
+        assert_eq!(s("`${\"}\"}`"), "}");
+        assert_eq!(s("`${\"\\\"\"}`"), "\"");
+        assert_eq!(s("`line\nbreak ${1 +\n1}`"), "line\nbreak 2");
+        assert_eq!(err("`${1 2}`"), "line 1: unexpected 2 in ${…}");
+        assert_eq!(err("`${(}`"), "line 1: the line ends too soon");
+        assert_eq!(err("{[1]: 2}"), "line 1: expected a key in the object but found '['");
+        // The parser names what it found.
+        assert_eq!(err("{\"k\" 1}"), "line 1: expected '}' but found 1");
+        assert!(err("(1 \"s\")").ends_with("found \"s\""), "{}", err("(1 \"s\")"));
+        assert!(err("(1 `t`)").ends_with("found a `template`"));
+        assert!(err("(1 $s)").ends_with("found $s"));
+        // Arrow parameters that aren't.
+        assert_eq!(err("(a, b)"), "line 1: expected ')' but found ','");
+        assert_eq!(err("(a, 1) => a"), "line 1: expected ')' but found ','");
+    }
 }

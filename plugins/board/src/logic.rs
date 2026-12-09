@@ -245,6 +245,8 @@ mod tests {
         assert!(update(&mut l, p).is_err());
         assert_eq!(l[0].text, "");
         assert!(update(&mut l, Patch { id: "gone".into(), ..Default::default() }).is_err());
+        let p = Patch { id: "a".into(), agent: Some(Some(AgentKind::Codex)), ..Default::default() };
+        assert_eq!(update(&mut l, p).unwrap().agent, Some(AgentKind::Codex));
         // What the web part sends reads back the same.
         let p = Patch { id: "a".into(), project: Some(None), agent: Some(Some(AgentKind::Cursor)), ..Default::default() };
         let back: Patch = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
@@ -322,5 +324,7 @@ mod tests {
         assert_eq!((column(&archived, now), column(&side, now)), (None, None));
         assert!(can_drop(Column::Ideas, Column::Working) && can_drop(Column::Review, Column::Done));
         assert!(!can_drop(Column::Working, Column::Done) && !can_drop(Column::Ideas, Column::Done));
+        let named: Vec<(&str, &str)> = Column::ALL.iter().map(|c| (c.id(), c.title())).collect();
+        assert_eq!(named, [("ideas", "Ideas"), ("needs", "Needs you"), ("working", "Working"), ("review", "Review"), ("done", "Done")]);
     }
 }

@@ -11,3 +11,13 @@ impl HubPlugin for Plugin {
         &super::MANIFEST
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hub_part_is_this_plugin() {
+        assert!(std::ptr::eq(PLUGIN.manifest(), &crate::MANIFEST));
+    }
+}

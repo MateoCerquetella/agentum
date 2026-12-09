@@ -8,6 +8,8 @@ license.workspace = true
 [features]
 hub = ["dep:async-trait"]
 web = ["dep:leptos"]
+# FakeCtx, a HubCtx for plugins' tests (as a dev-dependency).
+testing = ["hub"]
 
 [dependencies]
 agentum-proto.workspace = true
@@ -15,3 +17,6 @@ serde.workspace = true
 serde_json.workspace = true
 async-trait = { workspace = true, optional = true }
 leptos = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
