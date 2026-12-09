@@ -133,6 +133,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         .route("/api/settings/project-order", axum::routing::put(settings::project_order))
         .route("/api/settings/geocode", get(settings::geocode))
         .route("/api/settings/test-model", post(settings::test_model))
+        .route("/api/settings/ha-token", get(settings::ha_token).put(settings::set_ha_token))
         .route("/api/dashboard", get(widgets::get_dashboard))
         .route("/api/dashboard/layout", put(widgets::put_layout))
         .route("/api/dashboard/layout/reset", post(widgets::reset_layout))
