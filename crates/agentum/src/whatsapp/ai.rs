@@ -453,3 +453,155 @@ mod tests {
         assert!(!plain("mati sW'4_NxA") && !plain("mi mail es ana@x.com") && !plain("el codigo es 483920"));
     }
 }
+
+/// The page's model routes against a fake model. Chats and messages are made up; their ids are
+/// this module's own (answers are kept process-wide by chat and message).
+#[cfg(test)]
+mod route_tests {
+    use super::super::testkit::*;
+    use crate::state::App;
+    use crate::util::*;
+    use serde_json::json;
+
+    const ANA: &str = "5491100000021@s.whatsapp.net";
+    const BOB: &str = "5491100000022@s.whatsapp.net";
+    const GROUP: &str = "120363000000021@g.us";
+
+    /// (chat, name, [(id, ts, from_me, sender_name, kind, text)]).
+    async fn chat(app: &App, chat: &str, name: &str, msgs: &[(&str, i64, bool, &str, &str, &str)]) {
+        exec(app, &format!("INSERT INTO wa_chats(id, name) VALUES ('{chat}', '{name}')")).await;
+        for (id, ts, me, who, kind, text) in msgs {
+            exec(app, &format!(
+                "INSERT INTO wa_messages(chat, id, ts, from_me, sender, sender_name, kind, text) VALUES ('{chat}', '{id}', {ts}, {}, {}, {}, '{kind}', '{text}')",
+                *me as i64,
+                if *me { "NULL".to_string() } else { format!("'{chat}-{who}'") },
+                if who.is_empty() { "NULL".to_string() } else { format!("'{who}'") }
+            ))
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn replies_to_tap_sound_like_you_and_never_repeat_the_chat() {
+        let (app, _t) = app().await;
+        assert!(s(&post_json(&app, "/api/whatsapp/replies", json!({"chat": ANA})).await.1, "error").contains("needs your model"));
+        let llm = model(&app, |sys, user| {
+            if sys.contains("to the group") {
+                "yo llevo hielo\njaja si, yo voy".into()
+            } else if user.contains("Your last answer copied") {
+                "nada, tranqui\nmirando una peli".into()
+            } else if user.contains("just wrote: \"¿qué hacés?\"") {
+                "¿qué hacés?".into()
+            } else {
+                format!("1. You: ¡Sí, voy a la cena!\n2. \"¿Venís mañana a la cena?\"\n3. Ana: Llevo algo? Decime qué.\n4. dale de una\n5. {}", "muy largo ".repeat(12))
+            }
+        })
+        .await;
+        assert_eq!(post_json(&app, "/api/whatsapp/replies", json!({"chat": "nope@s.whatsapp.net"})).await.0, 404);
+        let now = now_ts();
+        // How you write, from your answers elsewhere: lowercase, no accents, no ¿, short.
+        chat(&app, BOB, "Bob", &[("ai-b1", 1000, false, "Bob", "text", "¿cómo andás?"), ("ai-b2", 1010, true, "", "text", "bien bien vos"),
+            ("ai-b3", 2000, false, "Bob", "text", "¿vamos al cine?"), ("ai-b4", 2010, true, "", "text", "dale de una"),
+            ("ai-b5", 3000, false, "Bob", "text", "pasame el link"), ("ai-b6", 3010, true, "", "text", "mira https://example.com/x")]).await;
+        chat(&app, ANA, "Ana", &[("ai-a1", now - 120, false, "", "text", "¿Venís mañana a la cena?"), ("ai-a2", now - 60, false, "", "text", "avisame")]).await;
+        let (st, v) = post_json(&app, "/api/whatsapp/replies", json!({"chat": ANA})).await;
+        assert_eq!(st, 200);
+        // Labels, quotes and list marks gone; in your style; what repeats the chat or your examples,
+        // or is longer than you ever write, dropped.
+        assert_eq!(v, json!({"replies": ["si, voy a la cena!", "llevo algo? Decime que"]}));
+        let sent = last(&llm, "/api/chat");
+        let (sys, user) = (s(&sent["messages"][0], "content"), s(&sent["messages"][1], "content"));
+        assert!(sys.contains("- \"¿cómo andás?\" → \"bien bien vos\"") && sys.contains("- \"¿vamos al cine?\" → \"dale de una\"") && !sys.contains("example.com"), "{sys}");
+        assert!(sys.contains("as short (about 12 characters)"), "{sys}");
+        assert!(user.contains("] Ana: ¿Venís mañana a la cena? / avisame\n") && user.contains("Ana just wrote: \"¿Venís mañana a la cena? / avisame\""), "{user}");
+        // Opening the chat again: the same ideas, without asking the model.
+        let n = llm.lock().unwrap().len();
+        assert_eq!(post_json(&app, "/api/whatsapp/replies", json!({"chat": ANA})).await.1["replies"].as_array().unwrap().len(), 2);
+        assert_eq!(llm.lock().unwrap().len(), n);
+        // Nothing to answer: your message last, a voice note not written out yet, an ok.
+        exec(&app, &format!("INSERT INTO wa_messages(chat, id, ts, from_me, kind, text) VALUES ('{ANA}', 'ai-a3', {}, 1, 'text', 'voy!')", now - 30)).await;
+        assert_eq!(post_json(&app, "/api/whatsapp/replies", json!({"chat": ANA})).await.1, json!({"replies": []}));
+        exec(&app, &format!("INSERT INTO wa_messages(chat, id, ts, from_me, kind, text) VALUES ('{ANA}', 'ai-a4', {}, 0, 'audio', '')", now - 20)).await;
+        assert_eq!(post_json(&app, "/api/whatsapp/replies", json!({"chat": ANA})).await.1, json!({"replies": []}));
+        let ok = "5491100000026@s.whatsapp.net";
+        chat(&app, ok, "Oki", &[("ai-o1", now - 60, false, "", "text", "ok gracias 👍")]).await;
+        assert_eq!(post_json(&app, "/api/whatsapp/replies", json!({"chat": ok})).await.1, json!({"replies": []}));
+        assert_eq!(llm.lock().unwrap().len(), n);
+        // A model that only copies the chat is asked once more.
+        let eve = "5491100000023@s.whatsapp.net";
+        chat(&app, eve, "Eve", &[("ai-e1", now - 60, false, "", "text", "¿qué hacés?")]).await;
+        let (_, v) = post_json(&app, "/api/whatsapp/replies", json!({"chat": eve})).await;
+        assert_eq!(v, json!({"replies": ["nada, tranqui", "mirando una peli"]}));
+        assert_eq!(llm.lock().unwrap().len(), n + 2);
+        // In a group, who said each line.
+        chat(&app, GROUP, "Asado", &[("ai-g1", now - 60, false, "Sol", "text", "¿quién trae hielo?")]).await;
+        let (_, v) = post_json(&app, "/api/whatsapp/replies", json!({"chat": GROUP})).await;
+        assert_eq!(v, json!({"replies": ["yo llevo hielo", "jaja si, yo voy"]}));
+        assert!(s(&last(&llm, "/api/chat")["messages"][1], "content").contains("] Sol: ¿quién trae hielo?"));
+    }
+
+    #[tokio::test]
+    async fn no_answer_from_the_model_is_said_plainly() {
+        let (app, _t) = app().await;
+        model(&app, |_, _| String::new()).await;
+        let fede = "5491100000024@s.whatsapp.net";
+        chat(&app, fede, "Fede", &[("ai-f1", now_ts() - 60, false, "", "text", "¿me llamás?"), ("ai-f2", now_ts() - 50, false, "", "text", "es urgente")]).await;
+        for (url, body) in [("/api/whatsapp/replies", json!({"chat": fede})), ("/api/whatsapp/missed", json!({"chat": fede})), ("/api/whatsapp/rewrite", json!({"text": "hola", "how": "fix"}))] {
+            let (st, v) = post_json(&app, url, body).await;
+            assert_eq!((st.as_u16(), s(&v, "error")), (400, "Your model didn't answer; try again.".to_string()), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn what_you_missed_in_a_busy_chat() {
+        let (app, _t) = app().await;
+        assert!(s(&post_json(&app, "/api/whatsapp/missed", json!({"chat": GROUP})).await.1, "error").contains("needs your model"));
+        let llm = model(&app, |_, user| {
+            if user.contains("chau") {
+                "-\n*".into()
+            } else {
+                "- Sol propone asado el sábado\n* Sol propone asado el sábado!\n\n• Leo pregunta quién lleva hielo\n- Mateo confirmó".into()
+            }
+        })
+        .await;
+        app.db.kv_set("whatsapp.me", &json!({"name": "Mateo"})).await.unwrap();
+        let g = "120363000000022@g.us";
+        chat(&app, g, "Amigos", &[("ai-m1", 1000, false, "Sol", "text", "hola"), ("ai-m2", 2000, false, "Sol", "text", "¿asado el sábado?"),
+            ("ai-m3", 2100, true, "", "text", "dale"), ("ai-m4", 3000, false, "Leo", "text", "¿quién lleva hielo?"), ("ai-m5", 4000, false, "Sol", "text", "yo llevo carne")]).await;
+        // Since the 3rd-last message from them.
+        let (st, v) = post_json(&app, "/api/whatsapp/missed", json!({"chat": g, "n": 3})).await;
+        assert_eq!(st, 200);
+        assert_eq!(v, json!({"summary": ["Sol propone asado el sábado", "Leo pregunta quién lleva hielo", "Mateo confirmó"], "messages": 4, "since": 2000}));
+        let sys = s(&last(&llm, "/api/chat")["messages"][0], "content");
+        assert!(sys.starts_with("The user hasn't read these 4 messages in the WhatsApp group Amigos.") && sys.contains("(the user is \"You\", named Mateo)") && sys.contains("Write in English."), "{sys}");
+        // Asked again: kept.
+        let n = llm.lock().unwrap().len();
+        assert_eq!(post_json(&app, "/api/whatsapp/missed", json!({"chat": g, "n": 3})).await.1["messages"], 4);
+        assert_eq!(llm.lock().unwrap().len(), n);
+        // Too little, or nothing usable back.
+        let solo = "5491100000025@s.whatsapp.net";
+        chat(&app, solo, "Solo", &[("ai-s1", 1000, false, "", "text", "hola")]).await;
+        assert_eq!(s(&post_json(&app, "/api/whatsapp/missed", json!({"chat": solo})).await.1, "error"), "There's too little to sum up here.");
+        exec(&app, &format!("INSERT INTO wa_messages(chat, id, ts, from_me, kind, text) VALUES ('{solo}', 'ai-s2', 1100, 0, 'text', 'chau')")).await;
+        let (_, v) = post_json(&app, "/api/whatsapp/missed", json!({"chat": solo})).await;
+        assert_eq!(s(&v, "error"), "Your model didn't answer; try again.");
+        assert!(s(&last(&llm, "/api/chat")["messages"][0], "content").contains("their WhatsApp chat with Solo"));
+        assert_eq!(post_json(&app, "/api/whatsapp/missed", json!({"chat": "nope@s.whatsapp.net"})).await.0, 404);
+    }
+
+    #[tokio::test]
+    async fn what_you_typed_rewritten() {
+        let (app, _t) = app().await;
+        assert_eq!(post_json(&app, "/api/whatsapp/rewrite", json!({"text": "hola", "how": "fix"})).await.0, 400);
+        let llm = model(&app, |sys, user| if user == "nada" { "\"\"".into() } else { format!("\"{}\"", if sys.contains("shorter") { "Hola" } else { "Hola, ¿cómo estás?" }) }).await;
+        assert_eq!(s(&post_json(&app, "/api/whatsapp/rewrite", json!({"text": "  ", "how": "fix"})).await.1, "error"), "Write something first.");
+        assert_eq!(s(&post_json(&app, "/api/whatsapp/rewrite", json!({"text": "hola", "how": "louder"})).await.1, "error"), "How should it change?");
+        for (how, says) in [("shorter", "Make it shorter"), ("warmer", "warmer and friendlier"), ("formal", "more formal"), ("fix", "Only fix spelling")] {
+            let (st, v) = post_json(&app, "/api/whatsapp/rewrite", json!({"text": "hola como estas", "how": how})).await;
+            assert_eq!((st.as_u16(), s(&v, "text")), (200, if how == "shorter" { "Hola" } else { "Hola, ¿cómo estás?" }.to_string()));
+            assert!(s(&last(&llm, "/api/chat")["messages"][0], "content").contains(says), "{how}");
+            assert_eq!(s(&last(&llm, "/api/chat")["messages"][1], "content"), "hola como estas");
+        }
+        assert_eq!(s(&post_json(&app, "/api/whatsapp/rewrite", json!({"text": "nada", "how": "fix"})).await.1, "error"), "Your model didn't answer; try again.");
+    }
+}
