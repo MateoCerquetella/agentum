@@ -3,7 +3,8 @@
 # tests. `cargo test` alone skips most crates (default-members), so this always passes --workspace.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cargo test --workspace --locked
+# The tests, under coverage when cargo-llvm-cov is installed (as CI runs them), else plain.
+if cargo llvm-cov --version >/dev/null 2>&1; then scripts/coverage.sh --check; else cargo test --workspace --locked; fi
 # Only deny-level lints fail for now (the workspace has ~300 style warnings); tighten later.
 cargo clippy --workspace --all-targets --locked
 cargo check --locked -p agentum-web --target wasm32-unknown-unknown

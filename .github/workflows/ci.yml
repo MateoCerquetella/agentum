@@ -35,7 +35,11 @@ jobs:
       - run: bun install --frozen-lockfile
         working-directory: plugins/floatnote/web
       - run: plugins/floatnote/web/build.sh browser "$PWD/crates/agentum-web/dist/assets"
-      - run: cargo test --workspace --locked
+      - uses: taiki-e/install-action@41049aa56687c35e0afa74eed4f09cec4f9afabf # v2.85.2
+        with:
+          tool: cargo-llvm-cov@0.9.4
+      # The workspace's tests, under coverage: fails if backend coverage drops under scripts/coverage-floor.
+      - run: scripts/coverage.sh --check
       - run: cargo clippy --workspace --all-targets --locked
       - run: cargo check --locked -p agentum-web --target wasm32-unknown-unknown
 
