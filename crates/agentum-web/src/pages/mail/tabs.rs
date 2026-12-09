@@ -90,7 +90,7 @@ pub fn ReplyZero() -> impl IntoView {
                         <h3>"To reply "<span class="subdue">{n}</span></h3>
                         <p class="subdue small">"People who wrote to you directly and haven't had an answer."</p>
                         {(n > 0).then(|| view! {
-                            <div class="ml-selbar">
+                            <div class="ml-bar">
                                 <label class="row"><input type="checkbox" prop:checked=move || picked().len() == n on:change=move |e| c.sel.set(if event_target_checked(&e) { tr2.iter().map(Msg::key).collect() } else { BTreeSet::new() })/>" All"</label>
                                 <span class="subdue grow">{move || { let p = picked().len(); if p > 0 { format!("{p} selected") } else { "Select to dismiss".into() } }}</span>
                                 <button type="button" class="btn ghost" disabled=move || picked().is_empty() title="Mark the selected as done: they leave To reply (the emails stay in your inbox)" on:click=move |_| dismiss(picked())><Icon name="check" size=14/>"Dismiss"</button>
