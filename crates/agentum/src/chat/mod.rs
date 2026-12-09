@@ -363,9 +363,7 @@ async fn run_turn(app: &App, session: Option<String>, mut msgs: Vec<Value>, mut 
                     if let Some(tc) = v["message"]["tool_calls"].as_array() { calls.extend(tc.iter().cloned()); }
                     if let Some(c) = v["message"]["content"].as_str() {
                         // Some models still emit <think> blocks; keep them out of the reply.
-                        let mut c = c.to_string();
-                        if c.contains("<think>") { in_think = true; c = c.split("<think>").next().unwrap_or("").to_string(); }
-                        if in_think { if let Some(i) = c.find("</think>") { in_think = false; c = c[i + 8..].to_string(); } else { continue; } }
+                        let c = without_think(c, &mut in_think);
                         if !c.is_empty() {
                             round_text.push_str(&c);
                             let _ = tx.send(json!({"type": "delta", "text": c})).await;
@@ -475,6 +473,22 @@ fn asks_to_act(msg: &str) -> bool {
         regex::Regex::new(r"(?i)\b(mand[aá](le|les|me)?|envi[aá](le|les|me)?|escrib[ií](le|les)|respond[eé](le|les)?|contest[aá](le|les)?|avis[aá](le|les)|decile|decil[eé]s|agend[aá](me|lo|la)?|agreg[aá](me|lo|la|las|los)?|a[ñn]ad[ií](lo|la)?|anot[aá](me|lo|la)?|descart[aá](lo|la)?|borr[aá](lo|la)?|cancel[aá](lo|la)?|movel[oa]|pas[aá](lo|la) (al|a)|record[aá]me|cre[aá](me)? (un|una|el|la)|marc[aá](lo|la)|send (\w+ )?(a|an) (whatsapp|message|mail|email|text|note)|send (it|this|that|the \w+) to|text (him|her|them)|message (him|her|them)|reply to|write to|tell \w+ (that|to)|add (it|this|that|the|a|an)\b|schedule|remind me|dismiss|delete|book|move (it|the)|mark (it|as))").unwrap()
     });
     ACT.is_match(msg)
+}
+
+/// A streamed piece of the reply without its <think> blocks. A block can open and close within a
+/// piece or across pieces (`in_think` carries over); the words around it are kept.
+fn without_think(c: &str, in_think: &mut bool) -> String {
+    let (mut out, mut rest) = (String::new(), c);
+    loop {
+        let tag = if *in_think { "</think>" } else { "<think>" };
+        let Some(i) = rest.find(tag) else {
+            if !*in_think { out.push_str(rest); }
+            return out;
+        };
+        if !*in_think { out.push_str(&rest[..i]); }
+        *in_think = !*in_think;
+        rest = &rest[i + tag.len()..];
+    }
 }
 
 /// When a reply ends in the same block of 1–4 lines said 4 times in a row: the reply up to the
@@ -612,6 +626,24 @@ mod loop_tests {
         assert!(looping("{\n{\n}\n}\n}\n}\n}\n").is_none());
         assert!(looping("Sí, enviado a Robert.\nSí, enviado a Robert.\nSí, enviado a Robert.\n").is_none());
         assert_eq!(looping("Hola.\n\nEstoy buscando el chat ahora.\nEstoy buscando el chat ahora.\nEstoy buscando el chat ahora.\nEstoy buscando el chat ahora.\n").unwrap(), "Hola.\n\nEstoy buscando el chat ahora.");
+    }
+}
+
+#[cfg(test)]
+mod think_tests {
+    use super::without_think;
+
+    #[test]
+    fn think_blocks_stay_out_and_the_words_around_them_stay_in() {
+        let mut t = false;
+        let got: Vec<String> = ["<think>plan</think>Visible", " answer <think>more", "still hidden", "hidden</think> end", "<think>", "x", "</think>", "!"]
+            .iter().map(|c| without_think(c, &mut t)).collect();
+        assert_eq!(got.concat(), "Visible answer  end!");
+        assert!(!t);
+        let mut t = false;
+        assert_eq!(without_think("a<think>b</think>c<think>d</think>e", &mut t), "ace");
+        assert_eq!(without_think("open <think>never closed", &mut t), "open ");
+        assert!(t);
     }
 }
 
