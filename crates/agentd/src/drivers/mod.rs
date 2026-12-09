@@ -345,5 +345,90 @@ mod tests {
     fn data_urls() {
         let (m, d) = image_base64("data:image/jpeg;base64,AAAA").unwrap();
         assert_eq!((m.as_str(), d.as_str()), ("image/jpeg", "AAAA"));
+        assert_eq!(image_base64("data:image/png;base64"), None, "no payload");
+    }
+
+    #[test]
+    fn image_files() {
+        let dir = std::env::temp_dir().join(format!("agentd-images-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, media) in [("a.JPG", "image/jpeg"), ("b.jpeg", "image/jpeg"), ("c.gif", "image/gif"), ("d.webp", "image/webp"), ("e.png", "image/png"), ("f", "image/png")] {
+            let p = dir.join(name);
+            std::fs::write(&p, b"img").unwrap();
+            assert_eq!(image_base64(p.to_str().unwrap()), Some((media.to_string(), "aW1n".to_string())), "{name}");
+        }
+        assert_eq!(image_base64(dir.join("missing.png").to_str().unwrap()), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn more_titles() {
+        assert_eq!(tool_title("WebFetch", &json!({"url": "https://example.com/x"}), ""), "https://example.com/x");
+        assert_eq!(tool_title("WebSearch", &json!({"query": "rust"}), ""), "rust");
+        assert_eq!(tool_title("Glob", &json!({"path": "/r/src"}), "/r"), "src");
+        assert_eq!(tool_title("Task", &json!({"prompt": "look\naround"}), ""), "look");
+        assert_eq!(tool_title("Skill", &json!({"skill": "pdf"}), ""), "pdf");
+        assert_eq!(tool_title("Mystery", &json!({}), ""), "Mystery");
+        assert_eq!(unified_from_hunks("a", &[]), None);
+        let t = Mutex::new(VecDeque::from(["", "1", "2", " ", "3", "4", "5", "6", "7"].map(String::from)));
+        assert_eq!(tail_text(&t), "2\n3\n4\n5\n6\n7", "the last six lines that say something");
+    }
+
+    /// `sh -c script` as an agent: what `read_lines` hands on, and how it reports the exit.
+    async fn run_sh(script: &str) -> (Vec<serde_json::Value>, Option<String>) {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg(script);
+        let (proc, child, stdout) = Proc::spawn(cmd, "sh").unwrap();
+        assert!(proc.pid.is_some());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        read_lines(stdout, child, proc.stderr.clone(), tx, move |v| s2.lock().unwrap().push(v));
+        let exited = match tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await.unwrap() {
+            Some(DriverOut::Exited(e)) => e,
+            other => panic!("{other:?}"),
+        };
+        let v = seen.lock().unwrap().clone();
+        (v, exited)
+    }
+
+    #[tokio::test]
+    async fn lines_and_exits() {
+        // JSON lines are handed on; blank and other lines aren't.
+        let (v, exited) = run_sh("echo '{\"a\":1}'; echo; echo 'not json'; echo '{\"b\":2}'").await;
+        assert_eq!(v, vec![json!({"a": 1}), json!({"b": 2})]);
+        assert_eq!(exited, None);
+        // A failure: the end of what it said on stderr (the last 30 lines are kept, 6 shown).
+        let (_, exited) = run_sh("for i in $(seq 40); do echo line$i >&2; done; exit 3").await;
+        assert_eq!(exited.as_deref(), Some("line35\nline36\nline37\nline38\nline39\nline40"));
+        let (_, exited) = run_sh("exit 4").await;
+        assert_eq!(exited.as_deref(), Some("the agent exited (exit status: 4)"));
+    }
+
+    #[tokio::test]
+    async fn writing_to_an_agent_and_ending_it() {
+        // `cat` answers what it's written; killing it ends its group.
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("cat; echo done >&2");
+        let (proc, child, stdout) = Proc::spawn(cmd, "cat").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s2 = seen.clone();
+        read_lines(stdout, child, proc.stderr.clone(), tx, move |v| s2.lock().unwrap().push(v));
+        proc.write(&json!({"hello": "agent"})).unwrap();
+        let t0 = std::time::Instant::now();
+        while seen.lock().unwrap().is_empty() {
+            assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(seen.lock().unwrap()[0], json!({"hello": "agent"}));
+        proc.kill();
+        match tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await.unwrap() {
+            Some(DriverOut::Exited(Some(e))) => assert!(e.contains("signal: 15"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(Proc::spawn(Command::new("/nonexistent/agent"), "ghost").err().unwrap().to_string().starts_with("starting ghost: "));
+        assert_eq!(Agents::new(5).get(AgentKind::Cursor).kind(), AgentKind::Cursor);
+        assert_eq!(Agents::new(5).get(AgentKind::Opencode).kind(), AgentKind::Opencode);
     }
 }

@@ -1,0 +1,15 @@
+#!/bin/sh
+# A stand-in for GitHub's `gh` (pull requests of the current repo), for agentd's tests. Logs its
+# arguments to $HOME/gh.log. In a directory with `.no-pr` there is no pull request; with
+# `.gh-down` GitHub fails.
+echo "$*" >> "$HOME/gh.log"
+if [ -e .gh-down ]; then echo "HTTP 502: Bad Gateway (https://api.github.com/graphql)" >&2; exit 1; fi
+case "$1 $2" in
+  "pr view")
+    if [ -e .no-pr ]; then echo 'no pull requests found for branch "main"' >&2; exit 1; fi
+    echo '{"number":7,"title":"Fix it","state":"OPEN","url":"https://github.com/o/r/pull/7","isDraft":false,"headRefName":"feat"}' ;;
+  "pr merge")
+    echo "Merged pull request #7 ($3)" ;;
+  *)
+    echo "unknown command" >&2; exit 1 ;;
+esac

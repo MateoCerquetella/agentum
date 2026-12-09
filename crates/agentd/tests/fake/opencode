@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+# A stand-in for `opencode serve` (its v2 HTTP API and the `/api/event` stream), for agentd's
+# tests. Every request is logged to $FAKE_OPENCODE_LOG as {"method", "path", "body"}. `--version`
+# says 2.4.1 (1.9.0 when $HOME/.opencode-old exists). Per prompt, by the first word of its text:
+#   "ask…"   a shell command behind a permission (a "reject" reply fails with HTTP 500)
+#   "form…"  a question (a form with a choice and a note)
+#   "slow…"  a turn that runs until /interrupt
+#   "job…"   a subagent (a job of a child session) and a todo list
+#   "fail…"  the turn fails
+#   "die…"   the server exits
+#   else     a thought and a short reply, with usage
+# A prompt with "delivery": "steer" adds a message to the running turn. The "plan" agent doesn't
+# exist; session "gone" doesn't either; model "bad/x" is refused.
+import base64
+import json
+import os
+import queue
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+args = sys.argv[1:]
+if args == ["--version"]:
+    print("1.9.0" if os.path.exists(os.path.join(os.environ.get("HOME", ""), ".opencode-old")) else "2.4.1")
+    sys.exit(0)
+if args[:1] != ["serve"]:
+    sys.exit(2)
+port = int(args[args.index("--port") + 1])
+AUTH = "Basic " + base64.b64encode(("opencode:" + os.environ["OPENCODE_SERVER_PASSWORD"]).encode()).decode()
+LOG = os.environ.get("FAKE_OPENCODE_LOG")
+lock = threading.Lock()
+streams = []  # one queue per event stream
+sessions = {}  # id -> {"slow": bool}
+waiting = {}  # permission or form id -> what to do once replied
+count = [0]
+
+
+def log(obj):
+    if LOG:
+        with lock, open(LOG, "a") as f:
+            f.write(json.dumps(obj) + "\n")
+
+
+def emit(sid, ty, data=None):
+    d = dict(data or {})
+    d.setdefault("sessionID", sid)
+    ev = {"type": ty, "created": int(time.time() * 1000), "data": d}
+    with lock:
+        for q in streams:
+            q.put(ev)
+
+
+def text(sid, msg, t):
+    emit(sid, "session.text.delta", {"assistantMessageID": msg, "ordinal": 0, "delta": t})
+    emit(sid, "session.text.ended", {"assistantMessageID": msg, "ordinal": 0, "text": t})
+
+
+def usage(sid, inp, out, cost):
+    emit(sid, "session.step.ended", {"tokens": {"input": inp, "output": out, "cache": {"read": 0, "write": 0}}})
+    emit(sid, "session.usage.updated", {"cost": cost, "tokens": {"input": inp, "output": out, "reasoning": 0, "cache": {"read": 0, "write": 0}}})
+
+
+def turn(sid, words):
+    # Nothing is said before agentd listens.
+    for _ in range(100):
+        if streams:
+            break
+        time.sleep(0.05)
+    count[0] += 1
+    n = count[0]
+    msg = "msg_%d" % n
+    word = (words.split() or [""])[0]
+    emit(sid, "session.execution.started")
+    if word.startswith("ask"):
+        tool = "tool_%d" % n
+        emit(sid, "session.tool.input.started", {"id": tool, "name": "bash"})
+        emit(sid, "session.tool.called", {"id": tool, "input": {"command": "touch x"}})
+        pid = "per_%d" % n
+        waiting[pid] = ("permission", sid, tool, msg)
+        emit(sid, "permission.asked", {"id": pid, "action": "bash", "resources": ["touch x"], "source": {"id": tool}, "metadata": {"files": [{"file": "x", "patch": "+x"}]}})
+    elif word.startswith("form"):
+        fid = "frm_%d" % n
+        waiting[fid] = ("form", sid, None, msg)
+        emit(sid, "form.created", {"form": {"id": fid, "sessionID": sid, "title": "Pick", "fields": [{"key": "choice", "type": "select", "title": "Which one?", "options": [{"value": "a", "label": "A"}, {"value": "b", "label": "B"}]}, {"key": "note", "type": "string", "title": "Note"}]}})
+    elif word.startswith("slow"):
+        sessions[sid]["slow"] = True
+        emit(sid, "session.text.delta", {"assistantMessageID": msg, "ordinal": 0, "delta": "working"})
+    elif word.startswith("job"):
+        child = "ses_child_%d" % n
+        emit(child, "session.created", {"sessionID": child, "parentID": sid})
+        emit(sid, "experimental.job.updated", {"info": {"id": "job_%d" % n, "kind": "task", "title": "Explore", "agent": "explore", "sessionID": sid, "childSessionID": child, "status": "running"}})
+        emit(child, "session.text.delta", {"assistantMessageID": "child", "ordinal": 0, "delta": "not for the thread"})
+        emit(child, "experimental.job.updated", {"info": {"id": "job_%d_inner" % n, "kind": "shell", "command": "sleep 1", "sessionID": child, "status": "running"}})
+        emit(sid, "session.tool.input.started", {"id": "todo_%d" % n, "name": "todowrite"})
+        emit(sid, "session.tool.called", {"id": "todo_%d" % n, "input": {"todos": [{"content": "look", "status": "in_progress"}, {"content": "fix", "status": "pending"}]}})
+        emit(sid, "session.tool.success", {"id": "todo_%d" % n, "content": []})
+        emit(sid, "session.tool.input.started", {"id": "w_%d" % n, "name": "write"})
+        emit(sid, "session.tool.called", {"id": "w_%d" % n, "input": {"filePath": "notes.txt", "content": "hi"}})
+        emit(sid, "session.tool.success", {"id": "w_%d" % n, "content": [{"type": "text", "text": "Wrote notes.txt"}]})
+        emit(sid, "session.retry.scheduled", {"attempt": 2, "error": {"message": "rate limited"}})
+        emit(sid, "session.compaction.ended")
+        emit(child, "experimental.job.updated", {"info": {"id": "job_%d_inner" % n, "kind": "shell", "command": "sleep 1", "sessionID": child, "status": "completed"}})
+        emit(sid, "experimental.job.updated", {"info": {"id": "job_%d" % n, "kind": "task", "title": "Explore", "sessionID": sid, "status": "completed"}})
+        text(sid, msg, "explored")
+        emit(sid, "session.execution.succeeded")
+    elif word.startswith("fail"):
+        emit(sid, "session.tool.input.started", {"id": "t_%d" % n, "name": "read"})
+        emit(sid, "session.tool.called", {"id": "t_%d" % n, "input": {"filePath": "missing.txt"}})
+        emit(sid, "session.tool.failed", {"id": "t_%d" % n, "error": {"message": "no such file"}})
+        emit(sid, "session.execution.failed", {"error": {"message": "provider down"}})
+    elif word.startswith("die"):
+        time.sleep(0.2)
+        os._exit(1)
+    else:
+        emit(sid, "session.reasoning.delta", {"assistantMessageID": msg, "ordinal": 1, "delta": "hmm"})
+        emit(sid, "session.reasoning.ended", {"assistantMessageID": msg, "ordinal": 1, "text": "hmm"})
+        text(sid, msg, "ok")
+        usage(sid, 100 * n, 10 * n, 0.01 * n)
+        emit(sid, "session.renamed", {"title": "Fake session"})
+        emit(sid, "session.execution.succeeded")
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def reply(self, code, obj):
+        b = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def handle_any(self, method):
+        if self.headers.get("Authorization") != AUTH:
+            return self.reply(401, {"error": "unauthorized"})
+        n = int(self.headers.get("Content-Length") or 0)
+        body = json.loads(self.rfile.read(n)) if n else None
+        path = self.path
+        log({"method": method, "path": path, "body": body})
+        parts = path.split("?")[0].strip("/").split("/")
+        if path == "/api/info":
+            return self.reply(200, {"version": "2.4.1"})
+        if path == "/api/event":
+            q = queue.Queue()
+            with lock:
+                streams.append(q)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            try:
+                while True:
+                    ev = q.get()
+                    self.wfile.write(("data: " + json.dumps(ev) + "\n\n").encode())
+                    self.wfile.flush()
+            except OSError:
+                with lock:
+                    streams.remove(q)
+            return
+        if parts[:2] == ["api", "model"]:
+            if parts[2:] == ["default"]:
+                return self.reply(200, {"data": {"providerID": "opencode", "modelID": "big-pickle"}})
+            return self.reply(200, {"data": [
+                {"providerID": "opencode", "modelID": "big-pickle", "name": "Big Pickle", "limit": {"context": 200000}, "variants": [{"id": "high"}]},
+                {"providerID": "anthropic", "id": "claude-x", "name": "Claude X"},
+                {"providerID": "openai", "id": "off", "enabled": False},
+            ]})
+        if parts == ["api", "session"] and method == "POST":
+            if body.get("agent") == "plan":
+                return self.reply(400, {"error": "no agent plan"})
+            sid = "ses_%d" % (len(sessions) + 1)
+            sessions[sid] = {"slow": False}
+            return self.reply(200, {"data": {"id": sid}})
+        if parts[:2] == ["api", "experimental"]:
+            return self.reply(200, {})
+        if parts[:2] != ["api", "session"] or len(parts) < 3:
+            return self.reply(404, {"error": "not found"})
+        sid = parts[2]
+        if sid not in sessions:
+            if sid == "gone":
+                return self.reply(404, {"error": "session not found"})
+            sessions[sid] = {"slow": False}
+        rest = parts[3:]
+        if not rest:
+            return self.reply(200, {"data": {"id": sid, "model": {"id": "big-pickle", "providerID": "opencode"}}})
+        if rest == ["prompt"]:
+            if body.get("delivery") == "steer":
+                self.reply(200, {})
+                text(sid, "steer", "steered: " + body["text"])
+                return
+            self.reply(200, {})
+            threading.Thread(target=turn, args=(sid, body["text"]), daemon=True).start()
+            return
+        if rest == ["interrupt"]:
+            self.reply(200, {})
+            if sessions[sid]["slow"]:
+                sessions[sid]["slow"] = False
+                emit(sid, "session.execution.interrupted")
+            return
+        if rest == ["model"]:
+            if body["model"]["providerID"] == "bad":
+                return self.reply(400, {"error": "unknown model"})
+            return self.reply(200, {})
+        if rest[0] in ("permission", "form") and rest[-1] == "reply":
+            qid = rest[1]
+            if body.get("decision") == "reject":
+                return self.reply(500, {"error": "storage error"})
+            what = waiting.pop(qid, None)
+            self.reply(200, {})
+            if not what:
+                return
+            kind, sid, tool, msg = what
+            if kind == "permission":
+                emit(sid, "permission.replied", {"requestID": qid, "reply": body["decision"]})
+                emit(sid, "session.tool.success", {"id": tool, "content": [{"type": "text", "text": "touched"}]})
+                text(sid, msg, "ran it")
+            else:
+                emit(sid, "form.replied", {"formID": qid})
+                text(sid, msg, "chose " + json.dumps(body["answer"], sort_keys=True))
+            emit(sid, "session.execution.succeeded")
+            return
+        return self.reply(404, {"error": "not found"})
+
+    def do_GET(self):
+        self.handle_any("GET")
+
+    def do_POST(self):
+        self.handle_any("POST")
+
+    def do_PUT(self):
+        self.handle_any("PUT")
+
+
+ThreadingHTTPServer.daemon_threads = True
+ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
