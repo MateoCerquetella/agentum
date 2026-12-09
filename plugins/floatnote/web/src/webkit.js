@@ -32,7 +32,7 @@ import { createSync } from "./sync.js";
   function call(command, args) {
     const result = post(command, args);
     if (sync && ["write", "create", "delete", "restore"].includes(command)) {
-      result.then(() => sync.kick(), () => {});
+      result.then(() => sync.poke(), () => {});
     }
     return result;
   }
