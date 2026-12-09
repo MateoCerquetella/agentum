@@ -51,8 +51,8 @@ html, body { overscroll-behavior: none; }
   .set-body { padding: 14px 16px calc(90px + var(--sab)); }
 
   /* Rows of tabs or chips scroll sideways instead of spilling over the edge. */
-  .ml-chips, .ml-selbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-  .ml-chips > *, .ml-selbar > * { flex: none; }
+  .ml-selbar { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .ml-selbar > * { flex: none; }
 
   /* Pop-ups fit the screen. */
   .pick-pop, .ucard-pop { max-width: calc(100vw - 16px); }
