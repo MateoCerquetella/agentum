@@ -705,3 +705,16 @@ fn an_old_database_gets_the_new_columns_and_loses_album_headers() {
         assert_eq!(n, 1, "{col}");
     }
 }
+
+#[test]
+fn what_a_message_without_words_shows_and_the_days_line_in_spanish() {
+    let kinds = ["image", "video", "document", "sticker", "location", "contact", "event", "poll"].map(|k| shown(k, " ", ""));
+    assert_eq!(kinds, ["📷 photo", "🎬 video", "📄 document", "sticker", "📍 location", "👤 contact", "📅 event", "📊 poll"]);
+    assert_eq!(shown("text", &"a".repeat(400), "").chars().count(), 300);
+    let p = [json!({"name": "Ana", "waiting": true}), json!({"name": "Leo", "waiting": true})];
+    assert_eq!(counted(true, &p), "2 chats · 2 esperan tu respuesta: Ana, Leo");
+    assert_eq!(counted(true, &p[..1]), "1 chat · 1 espera tu respuesta: Ana");
+    let fri = chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
+    assert_eq!(time_in("pasado mañana a las 10", fri), Some((fri + chrono::Duration::days(2), "10:00".to_string())));
+    assert_eq!(time_in("a las 25", fri), None);
+}
