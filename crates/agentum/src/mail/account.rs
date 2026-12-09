@@ -172,4 +172,57 @@ mod tests {
         let m = my_addresses(&[a], &["Old@Hotmail.com".into()]);
         for x in ["ana@icloud.com", "ana@me.com", "ana@mac.com", "old@hotmail.com"] { assert!(m.contains(x), "{x}"); }
     }
+
+    use crate::mail::{imap, testkit::{self, Imap}};
+
+    #[tokio::test]
+    async fn accounts_from_the_table() {
+        let t = testkit::app().await;
+        testkit::add_account(&t, "a", 1993, 1465).await;
+        t.db.call(|c| c.execute("INSERT INTO email_accounts (id,name,enabled,imap_host,imap_user,imap_password,imap_port,smtp_port,smtp_security) VALUES ('b','Off',0,'h','u@x.example','pw',NULL,NULL,NULL)", [])).await.unwrap();
+        t.db.call(|c| c.execute("INSERT INTO email_accounts (id,name,enabled,imap_host,imap_user,oauth_provider,oauth_refresh_token) VALUES ('c','MS',1,'outlook.office365.com','c@outlook.example','microsoft','r')", [])).await.unwrap();
+        let all = accounts(&t).await.unwrap();
+        assert_eq!(all.len(), 3);
+        let b = &all[1];
+        assert_eq!((b.imap_port, b.smtp_port, b.smtp_security.as_str(), b.from.as_str()), (993, 465, "ssl", "u@x.example"));
+        assert!(!b.usable(), "disabled");
+        assert!(all[0].usable() && !all[0].is_gmail() && !all[0].saves_sent());
+        assert!(all[2].saves_sent());
+        assert_eq!(all[0].public()["usable"], true);
+        assert_eq!(names(&t).await["c"], "MS");
+        assert!(account(&t, "a").await.is_ok());
+        assert_eq!(account(&t, "b").await.unwrap_err().to_string(), "unknown or unusable account");
+        assert_eq!(account(&t, "zzz").await.unwrap_err().to_string(), "unknown or unusable account");
+        super::super::state::update(&t, |s| s.aliases = vec!["old@x.example".into()]).await.unwrap();
+        let m = mine(&t).await;
+        assert!(m.contains("me@test.example") && m.contains("old@x.example") && m.contains("c@outlook.example"));
+        let odd = Account { enabled: true, imap_host: "h".into(), imap_user: "u".into(), oauth: "yahoo".into(), refresh: "r".into(), ..Default::default() };
+        assert!(!odd.usable());
+        assert!(Account { imap_host: "imap.gmail.com".into(), ..Default::default() }.saves_sent());
+    }
+
+    /// OAuth accounts sign in with XOAUTH2 and a token reused while it's fresh.
+    #[tokio::test]
+    async fn oauth_sign_in_uses_the_cached_token() {
+        let t = testkit::app().await;
+        let srv = Imap::start(&["INBOX"], false).await;
+        let a = Account { id: "oauth-test".into(), enabled: true, imap_host: "127.0.0.1".into(), imap_port: srv.port, imap_user: "me@test.example".into(), oauth: "google".into(), refresh: "r".into(), ..Default::default() };
+        TOKENS.lock().unwrap().get_or_insert_with(HashMap::new).insert(a.id.clone(), ("tok-123".into(), now_ts() + 3600));
+        assert_eq!(token(&t, &a).await.unwrap(), "tok-123");
+        let s = imap::connect(&t, &a).await.unwrap();
+        imap::logout(s).await;
+        assert!(srv.log().contains(&"XOAUTH2 user=me@test.example\x01auth=Bearer tok-123\x01\x01".to_string()), "{:?}", srv.log());
+    }
+
+    #[tokio::test]
+    async fn token_errors_carry_the_reason() {
+        let t = testkit::app().await;
+        let base = testkit::http(axum::Router::new()
+            .route("/bad", axum::routing::get(|| async { (axum::http::StatusCode::BAD_REQUEST, axum::Json(json!({"error": "invalid_grant"}))) }))
+            .route("/ok", axum::routing::get(|| async { axum::Json(json!({"access_token": "x"})) }))).await;
+        let r = t.http.get(format!("{base}/bad")).send().await.unwrap();
+        assert_eq!(token_answer(r).await.unwrap_err().to_string(), "token refresh: HTTP 400 invalid_grant");
+        let r = t.http.get(format!("{base}/ok")).send().await.unwrap();
+        assert_eq!(token_answer(r).await.unwrap()["access_token"], "x");
+    }
 }

@@ -244,4 +244,37 @@ mod tests {
         assert_eq!(clean_label("x\"y\\z"), Some("xyz".into()));
         assert_eq!(clean_label("   "), None);
     }
+
+    use super::super::testkit;
+
+    #[tokio::test]
+    async fn rows_labels_and_any_query() {
+        let t = testkit::app().await;
+        let m = Msg { account: "a".into(), folder: "INBOX".into(), uid: 3, subject: "Hi".into(), flags: "\\Seen \\Answered".into(), labels: "Work \\Important".into(),
+            to_addrs: "a@x,b@x,c@x,d@x".into(), list_unsub: "<mailto:u@x>".into(), extra: Some(r#"{"snippet":"hey"}"#.into()), ..Default::default() };
+        testkit::add_row(&t, m.clone()).await;
+        let v = m.view(&HashMap::from([("a".to_string(), "Mine".to_string())]));
+        assert_eq!((v["account_name"].as_str(), v["unread"].as_bool(), v["answered"].as_bool(), v["starred"].as_bool(), v["unsubscribe"].as_bool()), (Some("Mine"), Some(false), Some(true), Some(false), Some(true)));
+        assert_eq!((v["to"].as_str(), v["extra"]["snippet"].as_str()), (Some("a@x, b@x, c@x"), Some("hey")));
+        assert_eq!(v["labels"], json!(["Work"]));
+        assert_eq!(Msg::default().view(&HashMap::new())["account_name"], "?");
+
+        set_label(&t, "a", "INBOX", 3, true, "Two words").await.unwrap();
+        set_label(&t, "a", "INBOX", 3, false, "work").await.unwrap();
+        assert_eq!(labels_of(&t, "a", "INBOX", 3).await, vec!["Two words"]);
+        assert!(labels_of(&t, "a", "INBOX", 99).await.is_empty());
+        testkit::add_row(&t, Msg { uid: 4, labels: "\"two WORDS\" Other".into(), ..m.clone() }).await;
+        assert_eq!(all_labels(&t).await.unwrap(), vec![("Other".to_string(), 1), ("Two words".to_string(), 2)]);
+
+        // Values of every SQLite type.
+        let r = json_rows(&t, "SELECT 1 i, 2.5 f, 'x' s, NULL n, x'00' b", vec![]).await.unwrap();
+        assert_eq!(r, vec![json!({"i": 1, "f": 2.5, "s": "x", "n": null, "b": null})]);
+        let typed = t.db.call(|c| c.query_row("SELECT 7, 2.9, ' 12 ', NULL, 'z'", [], |r| Ok((txt(r, 0), txt(r, 1), num(r, 1), num(r, 2), txt(r, 3), num(r, 3), num(r, 4))))).await.unwrap();
+        assert_eq!(typed, ("7".to_string(), "2.9".to_string(), 2, 12, String::new(), 0, 0));
+        let a = args(&[&1i64, &"s", &Option::<String>::None]);
+        assert_eq!(a, vec![Sql::Integer(1), Sql::Text("s".into()), Sql::Null]);
+        assert_eq!(count(&t, "SELECT count(*) FROM msg WHERE uid > ?1", a[..1].to_vec()).await.unwrap(), 2);
+        assert_eq!(msgs(&t, "WHERE uid=4", vec![]).await.unwrap()[0].labels, "\"two WORDS\" Other");
+        assert_eq!(Msg { extra: Some("not json".into()), ..Default::default() }.extra_json(), Value::Null);
+    }
 }

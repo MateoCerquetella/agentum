@@ -220,4 +220,40 @@ END:VCALENDAR</C:calendar-data></prop><status>HTTP/1.1 200 OK</status></propstat
         assert_eq!(missing, ["/cal/c.ics"]);
         assert_eq!(new_href("https://h/cal/", "a b@x"), "https://h/cal/a%20b@x.ics");
     }
+
+    use crate::calendar::fake;
+
+    #[tokio::test]
+    async fn discovery_and_objects() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let (base, dav) = fake::start().await;
+        let auth = Auth::Bearer("t".into());
+        let cals = discover(&format!("{base}/dav/"), &auth).await.unwrap();
+        let got: Vec<(String, &str, &str, bool)> = cals.iter().map(|c| (c.url.trim_start_matches(&base).to_string(), c.name.as_str(), c.color.as_str(), c.read_only)).collect();
+        assert_eq!(got, vec![("/dav/cals/work/".into(), "Work", "#FF8800", false), ("/dav/cals/holidays/".into(), "Holidays", "#FF8800", true), ("/dav/cals/tasks/".into(), "Tasks", "#FF8800", true)]);
+        assert_eq!(cals[0].ctag, "c1");
+        // No discovery: the URL is the calendar.
+        dav.lock().unwrap().flat = true;
+        let flat = discover(&format!("{base}/dav/"), &auth).await.unwrap();
+        assert_eq!((flat.len(), flat[0].url.clone()), (1, format!("{base}/dav/")));
+
+        let href = format!("{base}/dav/cals/work/a.ics");
+        assert_eq!(get(&href, &auth).await.unwrap(), None);
+        let etag = put(&href, &auth, "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n".into()).await.unwrap();
+        assert_eq!(etag, "\"e1\"");
+        assert_eq!(get(&href, &auth).await.unwrap().as_deref(), Some("BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"));
+        delete(&href, &auth).await.unwrap();
+        delete(&href, &auth).await.unwrap();
+        dav.lock().unwrap().fail = Some(500);
+        assert_eq!(get(&href, &auth).await.unwrap_err().to_string(), "GET answered 500 Internal Server Error");
+        assert!(put(&href, &auth, String::new()).await.unwrap_err().to_string().starts_with("PUT answered 500"));
+        assert_eq!(delete(&href, &auth).await.unwrap_err().to_string(), "DELETE answered 500 Internal Server Error");
+        dav.lock().unwrap().fail = Some(403);
+        let e = match report(&format!("{base}/dav/cals/work/"), &Auth::Basic("u".into(), "p".into()), "20270101T000000Z", "20270201T000000Z").await { Err(e) => format!("{e:#}"), Ok(_) => panic!("a refused REPORT") };
+        assert_eq!(e, "calendar query: sign-in refused (403 Forbidden)");
+        assert!(parse_xml("<a></b>").is_err());
+        let x = parse_xml("<d:a xmlns:d=\"DAV:\" k=\"v\">x &lt; &#65;<d:b/></d:a>").unwrap();
+        let a = x.child("a").unwrap();
+        assert_eq!((a.text.as_str(), a.attr("k"), a.path(&["b"]).is_some()), ("x < A", Some("v"), true));
+    }
 }

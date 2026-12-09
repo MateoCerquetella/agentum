@@ -229,4 +229,85 @@ mod tests {
         assert_eq!(kind("Standup", "me@widgets.example · Widgets", &work), "work");
         assert_eq!(kind("Standup", "x · Acme", &work), "personal");
     }
+
+    use crate::calendar::fake::{add_cal, add_event};
+
+    fn d(s: &str) -> NaiveDate { NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap() }
+
+    #[tokio::test]
+    async fn occurrences_in_the_users_zone() {
+        let t = super::super::test_app().await;
+        crate::mail::testkit::set(&t, "AGENTUM_TZ", "America/Argentina/Buenos_Aires");
+        add_cal(&t, "loc", "Personal", "local", false).await;
+        add_cal(&t, "hol", "Feriados · Gmail", "caldav", false).await;
+        add_cal(&t, "hol2", "Holidays in Argentina · iCloud", "caldav", false).await;
+        add_event(&t, "utc", "loc", "Call", "2027-03-02 13:00:00", "2027-03-02 14:00:00", false, true, "", None).await;
+        add_event(&t, "float", "loc", "  ", "2027-03-02 09:00:00", "2027-03-02 09:30:00", false, false, "", None).await;
+        add_event(&t, "day", "loc", "Trip", "2027-03-03 00:00:00", "2027-03-05 00:00:00", true, false, "", None).await;
+        add_event(&t, "wk", "loc", "Pagar tarjeta", "2027-03-01 12:00:00", "2027-03-01 12:30:00", false, true, "FREQ=WEEKLY", Some(r#"["2027-03-08T12:00"]"#)).await;
+        add_event(&t, "badrule", "loc", "Odd", "2027-03-04 12:00:00", "2027-03-04 13:00:00", false, true, "NONSENSE", None).await;
+        add_event(&t, "point", "loc", "Reminder", "2027-03-06 00:00:00", "2027-03-06 00:00:00", false, false, "", None).await;
+        add_event(&t, "h1", "hol", "Carnaval", "2027-03-01 00:00:00", "2027-03-02 00:00:00", true, false, "", None).await;
+        add_event(&t, "h2", "hol2", "Carnival", "2027-03-01 00:00:00", "2027-03-02 00:00:00", true, false, "", None).await;
+        add_event(&t, "h3", "hol", "Carnaval (moved)", "2027-03-03 00:00:00", "2027-03-04 00:00:00", true, false, "", None).await;
+        t.db.call(|c| c.execute("INSERT INTO calendar_events (uid,calendar_id,summary,dtstart,dtend,status) VALUES ('x','loc','Cancelled','2027-03-02 10:00:00','2027-03-02 11:00:00','cancelled')", [])).await.unwrap();
+
+        let occ = occurrences(&t, d("2027-03-01"), d("2027-03-16")).await.unwrap();
+        let got: Vec<(String, String, &str)> = occ.iter().map(|o| (o.id.clone(), o.start.format("%m-%d %H:%M").to_string(), o.kind.as_str())).collect();
+        assert_eq!(got, vec![
+            ("h1".into(), "03-01 00:00".into(), "holiday"), ("h2".into(), "03-01 00:00".into(), "holiday"),
+            ("wk::2027-03-01T12:00".into(), "03-01 09:00".into(), "money"),
+            ("float".into(), "03-02 09:00".into(), "personal"), ("utc".into(), "03-02 10:00".into(), "personal"),
+            ("h3".into(), "03-03 00:00".into(), "holiday"), ("day".into(), "03-03 00:00".into(), "personal"),
+            // An unreadable rule: the first date only, still keyed as an occurrence.
+            ("badrule::2027-03-04T12:00".into(), "03-04 09:00".into(), "personal"), ("point".into(), "03-06 00:00".into(), "personal"),
+            ("wk::2027-03-15T12:00".into(), "03-15 09:00".into(), "money"),
+        ]);
+        assert_eq!(occ[3].title, "(untitled)");
+        assert_eq!(occ[6].id, "day");
+        assert!(occ[0].read_only && !occ[3].read_only, "holiday calendars are the server's");
+        assert_eq!((occ[6].end - occ[6].start).num_days(), 2);
+        // Two calendars agree on the 1st: the 3rd loses, and one holiday a day.
+        let one: Vec<String> = one_holiday(occ).into_iter().filter(|o| o.kind == "holiday").map(|o| o.id).collect();
+        assert_eq!(one, vec!["h1"]);
+        assert_eq!(account_of("Calendario · iCloud"), "iCloud");
+        assert_eq!(super::super::store_account("x"), "");
+    }
+
+    #[tokio::test]
+    async fn where_new_events_go() {
+        let t = super::super::test_app().await;
+        // Nothing yet: a local Personal calendar is made.
+        let c = default_calendar(&t).await.unwrap();
+        assert_eq!((c.name.as_str(), c.source.as_str()), ("Personal", "local"));
+        assert_eq!(cals(&t).await.unwrap().len(), 1);
+        add_cal(&t, "w", "Work · Acme", "caldav", false).await;
+        add_cal(&t, "ro", "Shared · iCloud", "caldav", true).await;
+        add_cal(&t, "c2", "Other · iCloud", "caldav", false).await;
+        add_cal(&t, "c1", "Calendario · iCloud", "caldav", false).await;
+        assert_eq!(default_calendar(&t).await.unwrap().id, "c1", "the first synced one by name");
+        crate::mail::testkit::set(&t, "AGENTUM_DEFAULT_CALENDAR", "w");
+        assert_eq!(default_calendar(&t).await.unwrap().id, "w");
+        crate::mail::testkit::set(&t, "AGENTUM_DEFAULT_CALENDAR", "iCloud");
+        assert_eq!(default_calendar(&t).await.unwrap().id, "c1");
+        crate::mail::testkit::set(&t, "AGENTUM_DEFAULT_CALENDAR", "ro");
+        assert_eq!(default_calendar(&t).await.unwrap().id, "c1", "read-only can't be the default");
+        let j = calendars_json(&t).await.unwrap();
+        let rows: Vec<(String, String, bool)> = j.iter().map(|c| (c["name"].as_str().unwrap().into(), c["account"].as_str().unwrap().into(), c["default"].as_bool().unwrap())).collect();
+        assert_eq!(rows[0], ("Calendario".into(), "iCloud".into(), true));
+        assert!(rows.contains(&("Personal".into(), "Agentum".into(), false)));
+        let sig = signature(&t).await;
+        add_event(&t, "e", "w", "x", "2027-01-01 10:00:00", "2027-01-01 11:00:00", false, true, "", None).await;
+        assert_ne!(signature(&t).await, sig);
+        assert_eq!(super::super::signature(&t).await, signature(&t).await);
+        assert_eq!(super::super::calendars(&t).await.unwrap().len(), 5);
+        assert!(!super::super::is_done(&t, "e::2027-01-01T10:00", d("2027-01-01")).await);
+        t.db.call(|c| c.execute("INSERT INTO calendar_done (key, ts) VALUES ('e|2027-01-01', 1)", [])).await.unwrap();
+        assert!(super::super::is_done(&t, "e::2027-01-01T10:00", d("2027-01-01")).await);
+        assert_eq!(done_keys(&t).await.unwrap(), HashSet::from(["e|2027-01-01".to_string()]));
+        assert!(super::super::people_missing(&t).await);
+        assert!(super::super::people(&t, "e").await.is_empty());
+        assert_eq!(parse_stored("2027-01-02"), d("2027-01-02").and_hms_opt(0, 0, 0).unwrap());
+        assert_eq!(parse_stored("junk"), NaiveDateTime::default());
+    }
 }

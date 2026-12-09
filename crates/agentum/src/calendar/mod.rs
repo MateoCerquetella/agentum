@@ -9,6 +9,8 @@ mod recur;
 mod store;
 mod sync;
 mod widget;
+#[cfg(test)]
+mod fake;
 
 use crate::{state::App, util::*};
 use axum::{extract::{Path, Query, State}, routing::{get, post, put}, Json, Router};
@@ -91,6 +93,15 @@ pub async fn is_done(app: &App, uid: &str, day: NaiveDate) -> bool {
 /// A signature that changes whenever events or done marks change (for caches).
 pub async fn signature(app: &App) -> String { store::signature(app).await }
 
+/// A fresh App for calendar tests, with the sync and widget caches emptied.
+#[cfg(test)]
+pub(crate) async fn test_app() -> crate::mail::testkit::TestApp {
+    let t = crate::mail::testkit::app().await;
+    sync::reset();
+    widget::reset();
+    t
+}
+
 // ---- handlers
 fn err400(e: anyhow::Error) -> AppError {
     let m = format!("{e:#}");
@@ -154,4 +165,66 @@ async fn quick_parse(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Val
     let text = s(&b, "text");
     if text.trim().is_empty() || text.len() > 500 { return Err(bad("text is required (at most 500 characters)")); }
     Ok(Json(widget::quick_parse(&app, text.trim()).await.map_err(err400)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mail::testkit::{call, llm};
+    use fake::{add_cal, add_event};
+
+    #[tokio::test]
+    async fn the_calendar_routes() {
+        let t = test_app().await;
+        let r = routes().with_state(t.app.clone());
+        add_cal(&t, "loc", "Personal", "local", false).await;
+        add_event(&t, "s", "loc", "Standup", "2027-03-01 13:00:00", "2027-03-01 13:15:00", false, true, "FREQ=DAILY;COUNT=3", None).await;
+
+        let (st, v) = call(&r, "GET", "/api/calendar/events?start=2027-03-01&end=2027-03-03", None).await;
+        assert_eq!(st, 200);
+        let ids: Vec<&str> = v["events"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, vec!["s::2027-03-01T13:00", "s::2027-03-02T13:00"]);
+        assert_eq!(v["calendars"][0]["id"], "loc");
+        for q in ["start=2027-03-03&end=2027-03-01", "start=2027-01-01&end=2028-06-01", "start=soon&end=2027-03-01"] {
+            assert_eq!(call(&r, "GET", &format!("/api/calendar/events?{q}"), None).await.0, 400, "{q}");
+        }
+
+        let (st, v) = call(&r, "POST", "/api/calendar/done", Some(json!({"key": "s::2027-03-02T13:00|2027-03-02"}))).await;
+        assert_eq!((st, v["key"].as_str()), (200, Some("s|2027-03-02")));
+        let (_, v) = call(&r, "GET", "/api/calendar/events?start=2027-03-02&end=2027-03-03", None).await;
+        assert_eq!(v["events"][0]["done"], true);
+        let (_, v) = call(&r, "GET", "/api/calendar/done", None).await;
+        assert_eq!(v, json!({"keys": ["s|2027-03-02"]}));
+        call(&r, "POST", "/api/calendar/done", Some(json!({"key": "s|2027-03-02", "done": false}))).await;
+        assert_eq!(call(&r, "GET", "/api/calendar/done", None).await.1, json!({"keys": []}));
+        assert_eq!(call(&r, "POST", "/api/calendar/done", Some(json!({"key": "no date"}))).await.0, 400);
+
+        let (st, v) = call(&r, "POST", "/api/calendar/events", Some(json!({"summary": "Dentist", "dtstart": "2027-03-04T10:00"}))).await;
+        assert_eq!(st, 200);
+        let id = v["uid"].as_str().unwrap().to_string();
+        let (_, v) = call(&r, "PUT", &format!("/api/calendar/events/{id}"), Some(json!({"location": "Clinic"}))).await;
+        assert_eq!(v["location"], "Clinic");
+        assert_eq!(call(&r, "PUT", "/api/calendar/events/nope", Some(json!({}))).await.0, 404);
+        assert_eq!(call(&r, "POST", "/api/calendar/events", Some(json!({"dtstart": "2027-03-04"}))).await.0, 400);
+        assert_eq!(call(&r, "DELETE", "/api/calendar/events/s::2027-03-03T13:00?scope=this", None).await.1, json!({"ok": true}));
+        assert_eq!(call(&r, "DELETE", &format!("/api/calendar/events/{id}"), None).await.1, json!({"ok": true}));
+        assert_eq!(call(&r, "DELETE", "/api/calendar/events/nope", None).await.0, 404);
+        let (_, v) = call(&r, "GET", "/api/calendar/calendars", None).await;
+        assert_eq!(v[0]["default"], true);
+        let (_, v) = call(&r, "POST", "/api/calendar/sync?force=1", None).await;
+        assert_eq!((v["ok"].as_bool(), v["result"]["events"].as_i64()), (Some(true), Some(0)), "{v}");
+
+        let (st, v) = call(&r, "GET", "/api/calendar/summary?start=2027-03-01&end=2027-03-02", None).await;
+        assert_eq!((st, v["kind"].as_str(), v["events"].as_i64(), v["by_model"].as_bool()), (200, Some("day"), Some(1), Some(false)), "{v}");
+        assert_eq!(call(&r, "GET", "/api/calendar/summary?start=2027-03-01&end=2027-06-01", None).await.0, 400);
+        let (st, v) = call(&r, "GET", "/api/calendar/widget", None).await;
+        assert_eq!(st, 200);
+        assert!(v["days"].as_array().unwrap().len() >= 28);
+
+        assert_eq!(call(&r, "POST", "/api/calendar/quick-parse", Some(json!({"text": " "}))).await.0, 400);
+        assert_eq!(call(&r, "POST", "/api/calendar/quick-parse", Some(json!({"text": "lunch"}))).await.0, 400, "no model");
+        llm(&t, |_| r#"{"summary": "Lunch with Ana at 1pm", "dtstart": "2027-03-05T13:00:00Z", "dtend": "2027-03-05T12:00:00", "all_day": false, "location": " Café "}"#.into()).await;
+        let (_, v) = call(&r, "POST", "/api/calendar/quick-parse", Some(json!({"text": "lunch with Ana friday 1pm"}))).await;
+        assert_eq!(v, json!({"summary": "Lunch with Ana at", "dtstart": "2027-03-05T13:00:00", "dtend": "2027-03-05T14:00:00", "all_day": false, "location": "Café"}));
+    }
 }

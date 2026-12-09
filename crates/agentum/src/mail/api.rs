@@ -321,3 +321,260 @@ async fn upload(State(app): State<App>, mut mp: Multipart) -> R<Json<Value>> {
     }
     Err(bad("no file"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mail::{cache::Msg, testkit::{self, call, rfc822, FakeMsg, Imap}};
+
+    struct Env { t: testkit::TestApp, srv: Imap, r: Router }
+
+    async fn env() -> Env {
+        let t = testkit::app().await;
+        let srv = Imap::start(&["INBOX", "Sent\\Sent", "Junk\\Junk", "Archive\\Archive"], false).await;
+        testkit::add_account(&t, "a", srv.port, 1).await;
+        t.db.call(|c| c.execute(r#"INSERT INTO folders VALUES ('a', '{"inbox":"INBOX","sent":"Sent","junk":"Junk","archive":"Archive"}')"#, [])).await.unwrap();
+        let r = super::super::routes().with_state(t.app.clone());
+        Env { t, srv, r }
+    }
+
+    /// A message on the server and in the cache.
+    async fn mail(e: &Env, from: &str, subject: &str, cat: &str, ts_ago: i64, flags: &str) -> Msg {
+        let id = format!("<{}@t>", subject.replace(' ', "-"));
+        let uid = e.srv.add("INBOX", FakeMsg::new(0, rfc822(from, "me@test.example", subject, &id, "body text")));
+        let m = Msg { account: "a".into(), folder: "INBOX".into(), uid: uid as i64, msgid: id, from_addr: from.into(), from_name: from.split('@').next().unwrap().into(),
+            to_addrs: "me@test.example".into(), subject: subject.into(), ts: now_ts() - ts_ago, flags: flags.into(), category: cat.into(), ..Default::default() };
+        testkit::add_row(&e.t, m.clone()).await;
+        m
+    }
+
+    #[tokio::test]
+    async fn lists_counts_and_searches() {
+        let e = env().await;
+        mail(&e, "ana@gmail.com", "Dinner", "personal", 3600, "").await;
+        mail(&e, "deals@shop.example", "Sale today", "marketing", 7200, "\\Seen").await;
+        mail(&e, "bob@acme.example", "Partnership", "cold_email", 60, "").await;
+        testkit::add_row(&e.t, Msg { account: "a".into(), folder: "Junk".into(), uid: 1, from_addr: "x@spam.example".into(), ts: now_ts(), ..Default::default() }).await;
+
+        let (st, v) = call(&e.r, "GET", "/api/mail/inbox", None).await;
+        assert_eq!(st, 200);
+        let subj: Vec<&str> = v["messages"].as_array().unwrap().iter().map(|m| m["subject"].as_str().unwrap()).collect();
+        assert_eq!(subj, vec!["Partnership", "Dinner", "Sale today"]);
+        assert_eq!(v["messages"][1]["account_name"], "Acct a");
+        let (_, v) = call(&e.r, "GET", "/api/mail/inbox?unread=1&category=personal", None).await;
+        assert_eq!(v["messages"].as_array().unwrap().len(), 1);
+        let (_, v) = call(&e.r, "GET", "/api/mail/inbox?q=sale&limit=0", None).await;
+        assert_eq!(v["messages"][0]["subject"], "Sale today");
+        let (_, v) = call(&e.r, "GET", "/api/mail/inbox?folder=junk", None).await;
+        assert_eq!(v["messages"][0]["from_addr"], "x@spam.example");
+        let (_, v) = call(&e.r, "GET", "/api/mail/inbox?folder=trash", None).await;
+        assert_eq!(v["messages"], json!([]), "no Trash role: nothing");
+
+        let (_, v) = call(&e.r, "GET", "/api/mail/counts", None).await;
+        assert_eq!(v["unread"], json!({"a": 2}));
+        assert_eq!((v["total"].as_i64(), v["junk_total"].as_i64(), v["important"].as_i64()), (Some(2), Some(1), Some(1)));
+        assert_eq!(v["names"]["a"], "Acct a");
+        let (_, v) = call(&e.r, "GET", "/api/mail/new?since=0", None).await;
+        let subj: Vec<&str> = v["messages"].as_array().unwrap().iter().map(|m| m["subject"].as_str().unwrap()).collect();
+        assert_eq!(subj, vec!["Dinner"], "marketing and cold mail don't notify");
+        let (_, v) = call(&e.r, "GET", "/api/mail/senders?limit=2", None).await;
+        assert_eq!(v["senders"].as_array().unwrap().len(), 2);
+        let (_, v) = call(&e.r, "GET", "/api/mail/senders?account=a", None).await;
+        let ana = v["senders"].as_array().unwrap().iter().find(|s| s["from_addr"] == "ana@gmail.com").unwrap().clone();
+        assert_eq!((ana["n"].as_i64(), ana["unread_pct"].as_i64(), ana["blocked"].as_bool()), (Some(1), Some(100), Some(false)));
+        let (_, v) = call(&e.r, "GET", "/api/mail/analytics?days=7", None).await;
+        assert_eq!((v["inbox_total"].as_i64(), v["inbox_unread"].as_i64()), (Some(3), Some(2)));
+        let days: i64 = v["days"].as_array().unwrap().iter().map(|d| d["received"].as_i64().unwrap() + d["junk"].as_i64().unwrap()).sum();
+        assert_eq!(days, 4);
+        let (_, v) = call(&e.r, "GET", "/api/mail/accounts", None).await;
+        assert_eq!(v["accounts"][0]["id"], "a");
+        assert_eq!(v["llm"], false);
+        let (_, v) = call(&e.r, "GET", "/api/mail/log?limit=5", None).await;
+        assert_eq!(v["log"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn tags_go_to_the_cache_then_the_server() {
+        let e = env().await;
+        let m = mail(&e, "ana@gmail.com", "Trip", "personal", 60, "").await;
+        let (st, v) = call(&e.r, "POST", "/api/mail/tag", Some(json!({"tag": " Trips ", "items": [{"account": "a", "folder": "INBOX", "uid": m.uid}, {"account": "", "folder": "INBOX", "uid": 1}]}))).await;
+        assert_eq!(st, 200, "{v}");
+        assert_eq!((v["ok"].as_bool(), v["tag"].as_str(), v["on"].as_bool()), (Some(true), Some("Trips"), Some(true)));
+        assert_eq!(v["tags"], json!([{"name": "Trips", "count": 1}]));
+        testkit::eventually("the keyword on the server", || e.srv.flags("INBOX", m.uid as u32) == ["$Trips"]).await;
+        // Another spelling reuses the tag; off takes it away.
+        let (_, v) = call(&e.r, "POST", "/api/mail/tag", Some(json!({"tag": "trips", "on": false, "items": [{"account": "a", "folder": "INBOX", "uid": m.uid}]}))).await;
+        assert_eq!(v["tag"], "Trips");
+        assert_eq!(v["tags"], json!([]));
+        testkit::eventually("the keyword gone", || e.srv.flags("INBOX", m.uid as u32).is_empty()).await;
+        let (_, v) = call(&e.r, "GET", "/api/mail/tags", None).await;
+        assert_eq!(v, json!({"tags": []}));
+        let (st, _) = call(&e.r, "POST", "/api/mail/tag", Some(json!({"tag": "x", "items": []}))).await;
+        assert_eq!(st, 400);
+        let (st, _) = call(&e.r, "POST", "/api/mail/tag", Some(json!({"tag": "  "}))).await;
+        assert_eq!(st, 400);
+    }
+
+    #[tokio::test]
+    async fn rules_cold_mail_aliases_and_dismissals() {
+        let e = env().await;
+        let shop = mail(&e, "deals@shop.example", "Sale today", "marketing", 60, "").await;
+        mail(&e, "bob@acme.example", "Partnership", "cold_email", 60, "").await;
+        let (_, v) = call(&e.r, "POST", "/api/mail/rules", Some(json!({"id": "abcdef12", "name": "Shop", "enabled": true, "conditions": {"from": "shop.example"}, "actions": [{"type": "archive"}]}))).await;
+        assert_eq!(v["rule"]["id"], "abcdef12");
+        let (_, v) = call(&e.r, "GET", "/api/mail/rules", None).await;
+        assert_eq!(v["rules"].as_array().unwrap().len(), 1);
+        assert_eq!(v["categories"].as_array().unwrap().len(), 9);
+        let (_, v) = call(&e.r, "POST", "/api/mail/rules/preview", Some(json!({"conditions": {"from": "shop.example"}}))).await;
+        assert_eq!((v["matches"].as_array().unwrap().len(), v["scanned"].as_i64()), (1, Some(2)));
+        let (_, v) = call(&e.r, "POST", "/api/mail/rules/apply", Some(json!({"conditions": {"from": "shop.example"}, "actions": [{"type": "archive"}, {"type": "move"}]}))).await;
+        assert_eq!(v["applied"], 1);
+        assert_eq!(v["errors"], json!(["folder missing"]));
+        assert_eq!(e.srv.uids("Archive"), vec![1]);
+        assert!(!e.srv.uids("INBOX").contains(&(shop.uid as u32)));
+        let (_, v) = call(&e.r, "POST", "/api/mail/rules/delete", Some(json!({"id": "abcdef12"}))).await;
+        assert_eq!(v["ok"], true);
+        assert!(state::get(&e.t).await.rules.is_empty());
+        let (_, v) = call(&e.r, "POST", "/api/mail/bulk/block", Some(json!({"sender": "Spam@X.example", "delete": true, "account": "a"}))).await;
+        assert_eq!((v["rule"]["name"].as_str(), v["rule"]["actions"][0]["type"].as_str()), (Some("Block spam@x.example"), Some("delete")));
+        assert_eq!(v["rule"]["accounts"], json!(["a"]));
+        let (st, _) = call(&e.r, "POST", "/api/mail/bulk/block", Some(json!({}))).await;
+        assert_eq!(st, 400);
+        let (_, v) = call(&e.r, "GET", "/api/mail/senders", None).await;
+        assert!(v["senders"].as_array().unwrap().iter().all(|s| s["blocked"] == false));
+
+        let (_, v) = call(&e.r, "GET", "/api/mail/cold", None).await;
+        assert_eq!((v["cold"]["mode"].as_str(), v["messages"][0]["from_addr"].as_str()), (Some("list"), Some("bob@acme.example")));
+        let (_, v) = call(&e.r, "POST", "/api/mail/cold", Some(json!({"mode": "label", "allow": "Bob@acme.example"}))).await;
+        assert_eq!(v["cold"], json!({"mode": "label", "allow": ["bob@acme.example"]}));
+        let (_, v) = call(&e.r, "POST", "/api/mail/cold", Some(json!({"mode": "explode"}))).await;
+        assert_eq!(v["cold"]["mode"], "label");
+        let (_, v) = call(&e.r, "GET", "/api/mail/cold", None).await;
+        assert_eq!(v["messages"], json!([]), "the allowed sender is a person now");
+
+        let (_, v) = call(&e.r, "POST", "/api/mail/aliases", Some(json!({"aliases": [" Old@X.example", "old@x.example", "nope"]}))).await;
+        assert_eq!(v["aliases"], json!(["old@x.example"]));
+        assert_eq!(v["mine"], json!(["me@test.example", "old@x.example"]));
+        let (_, v) = call(&e.r, "GET", "/api/mail/aliases", None).await;
+        assert_eq!(v["aliases"], json!(["old@x.example"]));
+
+        let (_, v) = call(&e.r, "POST", "/api/mail/dismiss", Some(json!({"msgid": "<x@t>"}))).await;
+        assert_eq!(v["dismissed"], 1);
+        call(&e.r, "POST", "/api/mail/dismiss", Some(json!({"msgids": ["<y@t>", "<x@t>", ""]}))).await;
+        assert_eq!(state::get(&e.t).await.dismissed, vec!["<x@t>", "<y@t>"]);
+        call(&e.r, "POST", "/api/mail/undismiss", Some(json!({"msgids": ["<x@t>"]}))).await;
+        assert_eq!(state::get(&e.t).await.dismissed, vec!["<y@t>"]);
+    }
+
+    #[tokio::test]
+    async fn actions_undo_and_bulk() {
+        let e = env().await;
+        let m1 = mail(&e, "ana@gmail.com", "One", "personal", 60, "").await;
+        let m2 = mail(&e, "news@shop.example", "Two", "newsletter", 40 * 86400, "").await;
+        mail(&e, "news@shop.example", "Three", "newsletter", 40 * 86400, "\\Flagged").await;
+        let (_, v) = call(&e.r, "POST", "/api/mail/message", Some(json!({"account": "a", "folder": "INBOX", "uid": m1.uid, "action": "star"}))).await;
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(e.srv.flags("INBOX", 1), vec!["\\Flagged"]);
+        let (_, v) = call(&e.r, "POST", "/api/mail/message", Some(json!({"account": "a", "folder": "INBOX", "uid": m1.uid, "action": "move", "folder_to": "Archive", "label": ""}))).await;
+        assert_eq!(v["ok"], true, "{v}");
+        let id = v["entry"]["id"].as_str().unwrap().to_string();
+        let (_, v) = call(&e.r, "POST", "/api/mail/undo", Some(json!({"id": id}))).await;
+        assert_eq!(v, json!({"ok": true}));
+        assert!(e.srv.uids("INBOX").len() == 3);
+        let (_, v) = call(&e.r, "POST", "/api/mail/message", Some(json!({"account": "a", "folder": "INBOX", "uid": 999, "action": "star"}))).await;
+        assert_eq!(v, json!({"ok": false, "entry": {"detail": "not in cache; refresh"}}));
+        let (st, _) = call(&e.r, "POST", "/api/mail/message", Some(json!({"action": "explode"}))).await;
+        assert_eq!(st, 400);
+        let (_, v) = call(&e.r, "POST", "/api/mail/messages", Some(json!({"action": "mark_read", "items": [{"account": "a", "folder": "INBOX", "uid": m2.uid}]}))).await;
+        assert_eq!(v["done"], 1);
+        let (_, v) = call(&e.r, "GET", "/api/mail/log", None).await;
+        assert_eq!(v["log"].as_array().unwrap().len(), 3);
+
+        // Bulk archive of old mail: starred mail stays.
+        let (_, v) = call(&e.r, "POST", "/api/mail/bulk/archive-old", Some(json!({"days": 30, "dry_run": true}))).await;
+        assert_eq!(v, json!({"ok": true, "count": 1, "categories": {"newsletter": 1}}));
+        let (_, v) = call(&e.r, "POST", "/api/mail/bulk/archive-old", Some(json!({"days": 30, "category": "newsletter", "account": "a"}))).await;
+        assert_eq!(v["done"], 1, "{v}");
+        // Everything from one sender.
+        mail(&e, "ana@gmail.com", "Four", "personal", 60, "").await;
+        let (_, v) = call(&e.r, "POST", "/api/mail/bulk/archive", Some(json!({"account": "a", "sender": "ANA@gmail.com"}))).await;
+        // "One" came back with the undo, but only to the server: the cache has it again after a sync.
+        assert_eq!(v, json!({"ok": true, "archived": 1, "errors": []}));
+        assert_eq!(cache::count(&e.t, "SELECT count(*) FROM msg WHERE from_addr='ana@gmail.com'", vec![]).await.unwrap(), 0);
+        let (st, _) = call(&e.r, "POST", "/api/mail/bulk/archive", Some(json!({"account": "zz", "sender": "x"}))).await;
+        assert_eq!(st, 500);
+    }
+
+    #[tokio::test]
+    async fn reading_attachments_and_uploads() {
+        let e = env().await;
+        let raw = b"From: a@x.example\r\nSubject: Doc\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n--b\r\nContent-Type: text/plain; name=\"r\xc3\xa9sum\xc3\xa9 \\\"1\\\".txt\"\r\nContent-Disposition: attachment\r\n\r\nhello\r\n--b--\r\n";
+        let uid = e.srv.add("INBOX", FakeMsg::new(0, raw.to_vec()));
+        testkit::add_row(&e.t, Msg { account: "a".into(), folder: "INBOX".into(), uid: uid as i64, ..Default::default() }).await;
+        let (st, v) = call(&e.r, "GET", &format!("/api/mail/read?account=a&uid={uid}&peek=1"), None).await;
+        assert_eq!(st, 200);
+        assert_eq!(v["body"], "see attached");
+        assert!(e.srv.flags("INBOX", uid).is_empty());
+        let (st, _) = call(&e.r, "GET", "/api/mail/read?account=a", None).await;
+        assert_eq!(st, 400);
+        use tower::ServiceExt;
+        let req = axum::http::Request::get(format!("/api/mail/attachment?account=a&folder=INBOX&uid={uid}&index=0")).body(Body::empty()).unwrap();
+        let res = e.r.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let h = res.headers();
+        assert_eq!(h["content-type"], "text/plain");
+        assert_eq!(h["content-disposition"], "attachment; filename=\"r_sum_ _1_.txt\"; filename*=UTF-8''r%C3%A9sum%C3%A9%20%221%22.txt");
+        assert_eq!(h["content-security-policy"], "sandbox");
+        let body = axum::body::to_bytes(res.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"hello");
+        let (st, _) = call(&e.r, "GET", &format!("/api/mail/attachment?account=a&uid={uid}"), None).await;
+        assert_eq!(st, 400);
+
+        let mp = "--XX\r\nContent-Disposition: form-data; name=\"other\"\r\n\r\nskip\r\n--XX\r\nContent-Disposition: form-data; name=\"file\"; filename=\"../dir/plan.txt\"\r\nContent-Type: text/plain\r\n\r\nthe plan\r\n--XX--\r\n";
+        let req = axum::http::Request::post("/api/mail/upload").header("content-type", "multipart/form-data; boundary=XX").body(Body::from(mp)).unwrap();
+        let res = e.r.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let v: Value = serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!((v["filename"].as_str(), v["size"].as_i64()), (Some("plan.txt"), Some(8)));
+        let token = v["token"].as_str().unwrap().to_string();
+        let path = std::path::Path::new(&e.t.cfg.data_dir).join("uploads").join(&token);
+        assert_eq!(std::fs::read(&path).unwrap(), b"the plan");
+        let (_, v) = call(&e.r, "DELETE", &format!("/api/mail/upload/{token}"), None).await;
+        assert_eq!(v, json!({"ok": true}));
+        assert!(!path.exists());
+        let req = axum::http::Request::post("/api/mail/upload").header("content-type", "multipart/form-data; boundary=XX").body(Body::from("--XX--\r\n")).unwrap();
+        assert_eq!(e.r.clone().oneshot(req).await.unwrap().status(), 400);
+
+        let (st, v) = call(&e.r, "POST", "/api/mail/send", Some(json!({"to": ""}))).await;
+        assert_eq!((st, v["error"].as_str().or(v.as_str()).unwrap_or("").contains("who is it for")), (400, true), "{v}");
+        let (st, _) = call(&e.r, "POST", "/api/mail/ai-reply", Some(json!({}))).await;
+        assert_eq!(st, 400);
+    }
+
+    #[tokio::test]
+    async fn summary_run_and_writing() {
+        let e = env().await;
+        e.srv.add("INBOX", FakeMsg::new(0, rfc822("Ana <ana@gmail.com>", "me@test.example", "Dinner?", "<d@t>", "Friday?")));
+        let (_, v) = call(&e.r, "POST", "/api/mail/run", None).await;
+        assert_eq!(v["accounts"]["Acct a"]["new"]["inbox"], 1, "{v}");
+        let (_, v) = call(&e.r, "GET", "/api/summary", None).await;
+        assert_eq!((v["to_reply"].as_i64(), v["unread"].as_i64()), (Some(1), Some(1)), "{v}");
+        assert_eq!(v["top_to_reply"][0]["subject"], "Dinner?");
+        assert_eq!(v["today"]["personal"], 1);
+        assert_eq!(v["last_run"]["accounts"]["Acct a"]["new"]["inbox"], 1);
+        let (_, v) = call(&e.r, "GET", "/api/mail/reply-zero?days=3", None).await;
+        assert_eq!(v["to_reply"][0]["from_addr"], "ana@gmail.com");
+
+        let (st, _) = call(&e.r, "POST", "/api/mail/write", Some(json!({"mode": "polish", "text": "hi"}))).await;
+        assert_eq!(st, 400, "no model");
+        testkit::llm(&e.t, |_| "Hello there.".into()).await;
+        let (st, _) = call(&e.r, "POST", "/api/mail/write", Some(json!({"mode": "nope", "text": "hi"}))).await;
+        assert_eq!(st, 400);
+        let (st, v) = call(&e.r, "POST", "/api/mail/write", Some(json!({"mode": "proofread", "text": "hi there"}))).await;
+        assert_eq!(st, 200);
+        let frames: Vec<Value> = v.as_str().unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(frames.last().unwrap()["type"], "done");
+        let text: String = frames.iter().filter_map(|f| f["text"].as_str()).collect();
+        assert_eq!(text, "Hello there.");
+    }
+}
