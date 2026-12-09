@@ -32,7 +32,7 @@ pub fn start(app: App) {
 }
 
 fn now(app: &App) -> chrono::DateTime<chrono_tz::Tz> {
-    chrono::Utc::now().with_timezone(&app.tz())
+    crate::today::now(app)
 }
 /// Midnight of `d` in the person's time zone, unix seconds.
 pub fn day_start(app: &App, d: NaiveDate) -> i64 {
@@ -317,7 +317,7 @@ pub async fn text(app: &App, day: NaiveDate) -> String {
     format!("Journal {day}: {}\nDone:\n{d}\nDecided:\n{dec}\nOpen:\n{o}", s(&e, "summary"))
 }
 
-async fn tick(app: &App) {
+pub(crate) async fn tick(app: &App) {
     let t = now(app);
     let at = crate::today::hm_env(app, "AGENTUM_JOURNAL_AT", "21:00");
     let mins = (t.hour() * 60 + t.minute()) as i64;

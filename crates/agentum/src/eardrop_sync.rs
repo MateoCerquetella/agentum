@@ -144,27 +144,38 @@ pub fn start(app: App) {
         tokio::time::sleep(Duration::from_secs(20)).await;
         loop {
             if crate::plugins::app_on(&app, "meetings").await {
-                if let Some(c) = conf(&app) {
-                    match sync(&app, &c).await {
-                        Ok(n) => {
-                            let mut st = STATUS.lock().unwrap();
-                            st["ok_at"] = json!(now_ts());
-                            if n > 0 {
-                                st["changed_at"] = json!(now_ts());
-                            }
-                        }
-                        Err(e) => {
-                            tracing::warn!("eardrop sync: {e:#}");
-                            let mut st = STATUS.lock().unwrap();
-                            st["error"] = json!(format!("{e:#}"));
-                            st["error_at"] = json!(now_ts());
-                        }
-                    }
-                }
+                run_once(&app).await;
             }
             tokio::time::sleep(EVERY).await;
         }
     });
+}
+
+/// Tests: forget the sign-in and the last sync (another test's server).
+#[cfg(test)]
+pub(crate) async fn forget() {
+    *TOKEN.lock().await = None;
+    *STATUS.lock().unwrap() = json!({});
+}
+
+/// One look for changes (when the server is set up), noted for Settings.
+pub(crate) async fn run_once(app: &App) {
+    let Some(c) = conf(app) else { return };
+    match sync(app, &c).await {
+        Ok(n) => {
+            let mut st = STATUS.lock().unwrap();
+            st["ok_at"] = json!(now_ts());
+            if n > 0 {
+                st["changed_at"] = json!(now_ts());
+            }
+        }
+        Err(e) => {
+            tracing::warn!("eardrop sync: {e:#}");
+            let mut st = STATUS.lock().unwrap();
+            st["error"] = json!(format!("{e:#}"));
+            st["error_at"] = json!(now_ts());
+        }
+    }
 }
 
 /// Copies what changed on the server since the last time. Returns how many meetings changed.

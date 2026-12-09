@@ -31,6 +31,8 @@ mod voice;
 mod web;
 mod whatsapp;
 mod widgets;
+#[cfg(test)]
+mod tests;
 
 use axum::{extract::State, response::sse::{Event, KeepAlive, Sse}, routing::{get, post, put}, Json, Router};
 use futures::Stream;
@@ -114,6 +116,16 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         });
     }
 
+    let router = router(app.clone());
+    let bind = app.cfg.bind.clone();
+    tracing::info!("Agentum listening on {bind}");
+    let l = tokio::net::TcpListener::bind(&bind).await?;
+    axum::serve(l, router).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await?;
+    Ok(())
+}
+
+/// The hub's API and the web app, behind the sign-in guard.
+fn router(app: App) -> Router {
     let api = Router::new()
         // `commit`: the git commit this hub was built from (deploy/install-hub.sh sets it; "" otherwise).
         .route("/api/health", get(|| async { Json(json!({"ok": true, "commit": option_env!("AGENTUM_COMMIT").unwrap_or("")})) }))
@@ -162,18 +174,11 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
         .merge(plugins::routes());
 
     let api = web::ICON_FILES.iter().fold(api, |r, f| r.route(&format!("/{f}"), get(web::icon)));
-    let router = api
-        .fallback(web::static_handler)
+    api.fallback(web::static_handler)
         .layer(axum::middleware::from_fn_with_state(app.clone(), auth::guard))
         .merge(floatnote_device::routes())
         .layer(tower_http::compression::CompressionLayer::new().gzip(true).br(true).compress_when(SseSafe))
-        .with_state(app.clone());
-
-    let bind = app.cfg.bind.clone();
-    tracing::info!("Agentum listening on {bind}");
-    let l = tokio::net::TcpListener::bind(&bind).await?;
-    axum::serve(l, router).with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; }).await?;
-    Ok(())
+        .with_state(app)
 }
 
 /// Don't compress event streams (buffering would delay them).

@@ -80,5 +80,20 @@ impl Cache {
     pub fn forget(&self, prefix: &str) { self.0.lock().unwrap().retain(|k, _| !k.starts_with(prefix)); }
 }
 
+/// An outside service's address as the hub fetches it. The tests point every one at their local
+/// fake (setting `AGENTUM_TEST_UPSTREAM`): `https://host/path` goes to `<fake>/host/path`.
+pub fn upstream(app: &crate::state::App, url: &str) -> String {
+    #[cfg(test)]
+    {
+        let base = app.setting("AGENTUM_TEST_UPSTREAM");
+        if let Some(rest) = url.strip_prefix("https://").filter(|_| !base.is_empty()) {
+            return format!("{base}/{rest}");
+        }
+    }
+    #[cfg(not(test))]
+    let _ = app;
+    url.to_string()
+}
+
 pub fn now_ts() -> i64 { chrono::Utc::now().timestamp() }
 pub fn s(v: &Value, k: &str) -> String { v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string() }
