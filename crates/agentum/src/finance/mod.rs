@@ -27,6 +27,9 @@ pub mod mailread;
 mod manage;
 mod reports;
 mod statements;
+#[cfg(test)]
+#[path = "tests/mod.rs"]
+mod http_tests;
 
 /// The tables, the extras' too.
 pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
