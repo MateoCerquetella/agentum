@@ -175,6 +175,18 @@ pub fn kill_group(pid: u32) {
     });
 }
 
+/// The calls waiting for a process's answers; dropped with its reader (the process is gone), it
+/// drops them too, so each waiting call fails at once instead of at its timeout.
+pub struct FailOnExit<K, V>(pub Arc<Mutex<std::collections::HashMap<K, V>>>);
+
+impl<K, V> Drop for FailOnExit<K, V> {
+    fn drop(&mut self) {
+        if let Ok(mut m) = self.0.lock() {
+            m.clear();
+        }
+    }
+}
+
 /// Read JSON lines from `stdout`, handing each to `f`; at EOF wait for the child and report.
 pub fn read_lines(
     stdout: ChildStdout,

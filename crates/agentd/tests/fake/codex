@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+# A stand-in for `codex app-server` (newline JSON-RPC on stdio, no "jsonrpc" field), for agentd's
+# tests. Each request it gets is logged to $FAKE_CODEX_LOG as {"method", "params"}. Per turn, by
+# the first word of the user's text:
+#   "ask…"    a command behind an approval request; the decision is the reply
+#   "slow…"   a turn that stays open until turn/interrupt (turn/steer adds a message to it)
+#   "quota…"  refused: the account's usage limit
+#   "fail…"   turn/start itself fails
+#   "exit…"   the process dies (exit 3, "boom" on stderr)
+#   else      one short reply, with token usage
+# A thread id "gone" can't be resumed. `--version` prints a version.
+import json
+import os
+import sys
+
+if sys.argv[1:] == ["--version"]:
+    print("codex-cli 0.172.0")
+    sys.exit(0)
+
+LOG = os.environ.get("FAKE_CODEX_LOG")
+THREAD = "thr-fake-1"
+
+
+def log(obj):
+    if LOG:
+        with open(LOG, "a") as f:
+            f.write(json.dumps(obj) + "\n")
+
+
+def say(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+
+def note(method, params):
+    say({"method": method, "params": params})
+
+
+def result(rid, res):
+    say({"id": rid, "result": res})
+
+
+turns = 0
+open_turn = None  # the slow turn's id
+pending = {}  # server request id -> what to do with the answer
+goal = None
+
+
+def message(turn, item, text):
+    note("item/agentMessage/delta", {"threadId": THREAD, "turnId": turn, "itemId": item, "delta": text})
+    note("item/completed", {"threadId": THREAD, "turnId": turn, "item": {"type": "agentMessage", "id": item, "text": text}})
+
+
+def complete(turn, status="completed", error=None):
+    t = {"id": turn, "status": status, "durationMs": 7}
+    if error:
+        t["error"] = error
+    note("turn/completed", {"threadId": THREAD, "turn": t})
+
+
+def usage(inp, out):
+    note("thread/tokenUsage/updated", {"threadId": THREAD, "tokenUsage": {"total": {"inputTokens": inp, "outputTokens": out, "cachedInputTokens": 0}, "last": {"totalTokens": inp + out}, "modelContextWindow": 272000}})
+
+
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    m = json.loads(line)
+    method, rid, p = m.get("method"), m.get("id"), m.get("params")
+    if method is None:
+        # An answer to one of our requests.
+        log({"answer": rid, "result": m.get("result"), "error": m.get("error")})
+        turn = pending.pop(rid, None)
+        if turn:
+            decision = (m.get("result") or {}).get("decision")
+            item = "cmd-" + turn
+            ok = decision in ("accept", "acceptForSession")
+            note("item/completed", {"threadId": THREAD, "turnId": turn, "item": {"type": "commandExecution", "id": item, "status": "completed" if ok else "declined", "exitCode": 0 if ok else None, "aggregatedOutput": "touched" if ok else ""}})
+            message(turn, "msg-" + turn, "ran it" if ok else "skipped it")
+            complete(turn)
+        continue
+    log({"method": method, "params": p})
+    if method == "initialize":
+        result(rid, {"userAgent": "fake-codex"})
+    elif method == "initialized":
+        pass
+    elif method in ("thread/start", "thread/resume"):
+        if method == "thread/resume" and p.get("threadId") == "gone":
+            say({"id": rid, "error": {"code": -32600, "message": "no rollout found for thread gone"}})
+            continue
+        THREAD = p.get("threadId", THREAD)
+        result(rid, {"thread": {"id": THREAD}, "model": p.get("model", "gpt-fake")})
+    elif method == "account/rateLimits/read":
+        result(rid, {"rateLimits": {"primary": {"usedPercent": 12.5, "windowDurationMins": 300, "resetsAt": 1900000000}, "secondary": {"usedPercent": 40, "windowDurationMins": 10080}, "planType": "plus"}})
+    elif method == "account/read":
+        result(rid, {"account": {"type": "chatgpt", "email": "me@example.com"}, "userId": "user-fake"})
+    elif method == "model/list":
+        if p.get("cursor") is None:
+            result(rid, {"data": [{"id": "gpt-fake", "displayName": "GPT Fake", "isDefault": True, "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}], "defaultReasoningEffort": "low"}], "nextCursor": "page2"})
+        else:
+            result(rid, {"data": [{"id": "gpt-mini", "displayName": "GPT Mini"}, {"id": "hidden-one", "hidden": True}], "nextCursor": None})
+    elif method == "thread/goal/get":
+        result(rid, {"goal": goal})
+    elif method == "thread/goal/set":
+        goal = {"objective": p.get("objective", (goal or {}).get("objective", "")), "status": p["status"], "tokensUsed": 0, "tokenBudget": None, "timeUsedSeconds": 0}
+        result(rid, {"goal": goal})
+        note("thread/goal/updated", {"threadId": THREAD, "goal": goal})
+    elif method == "thread/goal/clear":
+        cleared = goal is not None
+        goal = None
+        result(rid, {"cleared": cleared})
+        if cleared:
+            note("thread/goal/cleared", {"threadId": THREAD})
+    elif method == "turn/start":
+        text = p["input"][0]["text"]
+        word = text.split()[0] if text.split() else ""
+        if word.startswith("fail"):
+            say({"id": rid, "error": {"code": -32603, "message": "turn refused"}})
+            continue
+        if word.startswith("exit"):
+            sys.stderr.write("boom\n")
+            sys.stderr.flush()
+            sys.exit(3)
+        turns += 1
+        turn = "turn-%d" % turns
+        result(rid, {"turn": {"id": turn}})
+        note("turn/started", {"threadId": THREAD, "turn": {"id": turn, "status": "inProgress"}})
+        if word.startswith("ask"):
+            item = "cmd-" + turn
+            note("item/started", {"threadId": THREAD, "turnId": turn, "item": {"type": "commandExecution", "id": item, "command": "touch x", "commandActions": [{"type": "unknown"}]}})
+            sid = "srv-%d" % turns
+            pending[sid] = turn
+            say({"id": sid, "method": "item/commandExecution/requestApproval", "params": {"threadId": THREAD, "turnId": turn, "itemId": item, "command": "touch x", "reason": "needs to write"}})
+        elif word.startswith("slow"):
+            open_turn = turn
+            note("item/agentMessage/delta", {"threadId": THREAD, "turnId": turn, "itemId": "msg-" + turn, "delta": "working"})
+        elif word.startswith("quota"):
+            err = {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}
+            note("error", {"threadId": THREAD, "turnId": turn, "willRetry": False, "error": err})
+            complete(turn, "failed", err)
+        else:
+            message(turn, "msg-" + turn, "ok")
+            usage(100 * turns, 10 * turns)
+            note("thread/name/updated", {"threadId": THREAD, "threadName": "Fake thread"})
+            complete(turn)
+    elif method == "turn/steer":
+        if p.get("expectedTurnId") != open_turn:
+            say({"id": rid, "error": {"code": -32600, "message": "no such turn"}})
+            continue
+        result(rid, {"turnId": open_turn})
+        message(open_turn, "steer-" + open_turn, "steered: " + p["input"][0]["text"])
+    elif method == "turn/interrupt":
+        result(rid, {})
+        if open_turn:
+            complete(open_turn, "interrupted")
+            open_turn = None
+    else:
+        say({"id": rid, "error": {"code": -32601, "message": "unknown method " + method}})
