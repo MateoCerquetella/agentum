@@ -134,6 +134,10 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 2
     let conflicts = 0;
     for (const change of changes) {
       if (!change || typeof change.id !== "string") continue;
+      // This device already holds this revision, usually the echo of its own
+      // save. Comparing it against newer typing would split a conflict copy.
+      const known = journal.notes[change.id];
+      if (known && known.rev >= (Number(change.rev) || 0) && known.deleted === !!change.deleted) continue;
       if (change.deleted) {
         const local = await readLocal(change.id);
         if (local && clean(change.id, local.hash || await hashOf(local.md))) {

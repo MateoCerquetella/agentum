@@ -180,3 +180,19 @@ test("without a hub the editor stays local", async () => {
   expect(f.reports.at(-1).state).toBe("local");
   expect(f.local.size).toBe(0);
 });
+
+test("typing between passes does not treat this device's own save as a conflict", async () => {
+  const f = fixture();
+  f.local.set("draft", { id: "draft", md: "# One", mtime: 1 });
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  for (const md of ["# One two", "# One two three", "# One two three four"]) {
+    const note = f.local.get("draft");
+    f.local.set("draft", { ...note, md, mtime: note.mtime + 100 });
+    const result = await sync.pass();
+    expect(result.conflicts).toBe(0);
+    expect(f.local.get("draft")?.md).toBe(md);
+    expect(f.remote.get("draft")?.md).toBe(md);
+  }
+  expect([...f.local.keys()].filter((id) => id.includes("conflict"))).toHaveLength(0);
+});
