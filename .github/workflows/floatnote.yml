@@ -34,15 +34,13 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
-      - run: rustup show
-      - run: cargo test --locked -p floatnote-core
+      # The Rust side (floatnote-core, the hub's notes API, the wasm check) runs in ci.yml on every
+      # PR; this job covers the editor only.
       - run: bun install --frozen-lockfile
         working-directory: plugins/floatnote/web
       - run: bun test
         working-directory: plugins/floatnote/web
       - run: plugins/floatnote/web/build.sh browser "$PWD/crates/agentum-web/dist/assets"
-      - run: cargo test --locked -p agentum floatnote_http
-      - run: cargo check --locked -p agentum-web --target wasm32-unknown-unknown
 
   handoff-fixture:
     if: ${{ inputs.handoff_fixture }}
