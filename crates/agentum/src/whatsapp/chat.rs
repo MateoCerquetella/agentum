@@ -3,7 +3,7 @@
 //! through agentum-wa's control port; it's kept here at once as `pending`, then `sent` (with
 //! WhatsApp's id) or `failed` (with why, and Retry). WhatsApp's own echo of it, and its ticks
 //! (delivered, read), arrive through the hook like everything else.
-use super::{mask_cards, pretty_name, shown, token};
+use super::{mask_cards, pretty_name, service_url, shown, token};
 use crate::{state::App, util::*};
 use axum::{extract::{DefaultBodyLimit, Query, State}, http::header, response::IntoResponse, routing::{get, post}, Json, Router};
 use rusqlite::{params, OptionalExtension};
@@ -57,11 +57,10 @@ pub fn routes() -> Router<App> {
 
 /// One of agentum-wa's actions (send, react, edit, delete, read, avatar), with its answer or why not.
 pub(super) async fn ask(app: &App, action: &str, body: Value, secs: u64) -> Result<Value, String> {
-    let tok = token().ok_or("WhatsApp isn't installed on the hub (AGENTUM_WA_TOKEN isn't set).")?;
-    let base = std::env::var("AGENTUM_WA_URL").unwrap_or_else(|_| "http://127.0.0.1:7011".into());
+    let tok = token(app).ok_or("WhatsApp isn't installed on the hub (AGENTUM_WA_TOKEN isn't set).")?;
     let r = app
         .http
-        .post(format!("{}/{action}", base.trim_end_matches('/')))
+        .post(format!("{}/{action}", service_url(app)))
         .bearer_auth(tok)
         .json(&body)
         .timeout(std::time::Duration::from_secs(secs))
@@ -228,7 +227,7 @@ pub async fn send_text(app: &App, chat: &str, text: &str, quoted_id: Option<Stri
                 params![c2, l2, now, mask_cards(&t2), quoted.map(|x| x.chars().take(300).collect::<String>()), q2],
             )?;
             // You answered: not waiting on you, and read.
-            c.execute("UPDATE wa_chats SET last_ts=?2, last_from_me=1, last_text=?3, read_ts=?2, unread_mark=0 WHERE id=?1", params![c2, now, shown("text", &t2, "")])?;
+            c.execute("UPDATE wa_chats SET last_ts=?2, last_from_me=1, last_text=?3, read_ts=?2, unread_mark=0 WHERE id=?1", params![c2, now, shown("text", &mask_cards(&t2), "")])?;
             Ok(())
         })
         .await?;
@@ -547,8 +546,11 @@ fn cache_put(app: &App, chat: &str, id: &str, mime: &str, name: Option<&str>, by
     }
     let _ = std::fs::write(dir.join(&key), bytes);
     let _ = std::fs::write(dir.join(format!("{key}.json")), json!({"mime": mime, "name": name}).to_string());
-    // Over the cap: the oldest files go until it's under 80%.
-    let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = std::fs::read_dir(&dir)
+    trim_cache(&dir, MEDIA_CAP);
+}
+/// Over `cap`: the oldest files go until it's under 80%.
+fn trim_cache(dir: &std::path::Path, cap: u64) {
+    let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
@@ -559,9 +561,9 @@ fn cache_put(app: &App, chat: &str, id: &str, mime: &str, name: Option<&str>, by
         })
         .collect();
     let total: u64 = files.iter().map(|f| f.1).sum();
-    if total > MEDIA_CAP {
+    if total > cap {
         files.sort_by_key(|f| f.0);
-        let mut over = total - MEDIA_CAP * 8 / 10;
+        let mut over = total - cap * 8 / 10;
         for (_, len, path) in files {
             if over == 0 {
                 break;
@@ -659,7 +661,7 @@ async fn send_media_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<
                 "INSERT INTO wa_messages(chat, id, ts, from_me, kind, text, quoted, quoted_id, status, media, analyzed) VALUES(?1,?2,?3,1,?4,?5,?6,?7,'pending',?8,1)",
                 params![c2, l2, now, kind, mask_cards(&t2), quoted.as_ref().and_then(|x| x["text"].as_str()).map(|x| x.chars().take(300).collect::<String>()), q2, m2],
             )?;
-            c.execute("UPDATE wa_chats SET last_ts=?2, last_from_me=1, last_text=?3, read_ts=?2, unread_mark=0 WHERE id=?1", params![c2, now, shown(kind, &t2, "")])?;
+            c.execute("UPDATE wa_chats SET last_ts=?2, last_from_me=1, last_text=?3, read_ts=?2, unread_mark=0 WHERE id=?1", params![c2, now, shown(kind, &mask_cards(&t2), "")])?;
             Ok(quoted)
         })
         .await?;
@@ -910,5 +912,390 @@ mod tests {
         let n: i64 = c.query_row("SELECT count(*) FROM wa_messages WHERE id LIKE 'agentum-%'", [], |r| r.get(0)).unwrap();
         let r: (String, String) = c.query_row("SELECT status, quoted_id FROM wa_messages WHERE id='WA2'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((n, r), (0, ("sent".into(), "Q9".into())));
+    }
+}
+
+/// The page's routes against a fake agentum-wa. Every chat and message here is made up.
+#[cfg(test)]
+mod http_tests {
+    use super::super::testkit::*;
+    use super::*;
+    use axum::http::Method;
+    use base64::Engine;
+    use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
+
+    const ANA: &str = "5491100000001@s.whatsapp.net";
+    const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+
+    /// Ana's chat: her question, your hello, then two more of hers (the last one unanswered).
+    async fn seed(app: &App, now: i64) {
+        exec(app, &format!(
+            "INSERT INTO wa_chats(id, name, phone, last_ts, last_from_me, last_text) VALUES ('{ANA}', 'Ana', '5491100000001', {t2}, 0, 'y el recibo');
+             INSERT INTO wa_messages(chat, id, ts, from_me, sender, kind, text, transcript, analyzed) VALUES
+               ('{ANA}', 'T0', {t0}, 0, '{ANA}', 'text', '¿me pasás la factura?', NULL, 1),
+               ('{ANA}', 'M1', {m1}, 1, NULL, 'text', 'hola', NULL, 1),
+               ('{ANA}', 'T1', {t1}, 0, '{ANA}', 'audio', '', 'la factura de luz', 1),
+               ('{ANA}', 'T2', {t2}, 0, '{ANA}', 'text', 'y el recibo', NULL, 1);",
+            t0 = now - 400, m1 = now - 300, t1 = now - 200, t2 = now - 100
+        ))
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_chat_is_read_page_by_page_or_around_a_search_result() {
+        let (app, _t) = app().await;
+        assert_eq!(get_json(&app, &format!("/api/whatsapp/messages?chat={ANA}")).await.0, 404);
+        exec(&app, &format!(
+            "INSERT INTO wa_chats(id, name) VALUES ('{ANA}', 'Ana');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<70)
+             INSERT INTO wa_messages(chat, id, ts, from_me, sender, kind, text) SELECT '{ANA}', 'm'||i, i, i%2, '{ANA}', 'text', 'mensaje '||i FROM n;
+             UPDATE wa_messages SET reactions='[{{\"emoji\":\"👍\",\"me\":true}}]', media='{{\"mime\":\"image/jpeg\"}}', edited=1, kind='image' WHERE id='m70';"
+        ))
+        .await;
+        let ts = |v: &Value| v["messages"].as_array().unwrap().iter().map(|m| m["ts"].as_i64().unwrap()).collect::<Vec<_>>();
+        let (_, v) = get_json(&app, &format!("/api/whatsapp/messages?chat={ANA}")).await;
+        assert_eq!((ts(&v).len(), ts(&v)[0], v["more"].as_bool()), (60, 11, Some(true)));
+        let newest = v["messages"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!((newest["reactions"][0]["emoji"].as_str(), newest["media"]["mime"].as_str(), newest["edited"].as_bool(), newest["kind"].as_str()), (Some("👍"), Some("image/jpeg"), Some(true), Some("image")));
+        // Who wrote each: your name for their number.
+        assert_eq!(v["messages"][0]["who"], "Ana");
+        let (_, v) = get_json(&app, &format!("/api/whatsapp/messages?chat={ANA}&limit=500")).await;
+        assert_eq!((ts(&v).len(), v["more"].as_bool()), (70, Some(false)));
+        let (_, v) = get_json(&app, &format!("/api/whatsapp/messages?chat={ANA}&before=11&limit=5")).await;
+        assert_eq!((ts(&v), v["more"].as_bool()), (vec![6, 7, 8, 9, 10], Some(true)));
+        let (_, v) = get_json(&app, &format!("/api/whatsapp/messages?chat={ANA}&around=35")).await;
+        let t = ts(&v);
+        assert_eq!((t.len(), t[0], t[59], v["more"].as_bool(), v["newer"].as_bool()), (60, 6, 65, Some(true), Some(true)));
+        let (_, v) = get_json(&app, &format!("/api/whatsapp/messages?chat={ANA}&around=69")).await;
+        assert_eq!((ts(&v).last().copied(), v["newer"].as_bool()), (Some(70), Some(false)));
+    }
+
+    #[tokio::test]
+    async fn what_you_write_is_kept_at_once_then_sent_or_failed() {
+        let (app, _t) = app().await;
+        let fail = Arc::new(AtomicBool::new(false));
+        let f2 = fail.clone();
+        let wa = sidecar(&app, move |action, _| match action {
+            "send" if f2.load(Ordering::SeqCst) => (500, json!({"error": "Not connected to WhatsApp."})),
+            "send" => (200, json!({"id": "WA1"})),
+            _ => (200, json!({})),
+        })
+        .await;
+        let now = now_ts();
+        seed(&app, now).await;
+        assert_eq!(post_json(&app, "/api/whatsapp/send", json!({"chat": "999@s.whatsapp.net", "text": "hola"})).await.0, 404);
+        let (st, v) = post_json(&app, "/api/whatsapp/send", json!({"chat": ANA, "text": "   "})).await;
+        assert_eq!((st.as_u16(), s(&v, "error")), (400, "Write something first.".into()));
+        assert_eq!(post_json(&app, "/api/whatsapp/send", json!({"chat": ANA, "text": "a".repeat(4001)})).await.0, 400);
+        let (st, v) = post_json(&app, "/api/whatsapp/send", json!({"chat": ANA, "text": "dale, te la paso 4111 1111 1111 1111  ", "quoted_id": "T0"})).await;
+        assert_eq!((st.as_u16(), v), (200, json!({"id": "WA1", "status": "sent"})));
+        // agentum-wa got the words, what they quote, and what this reply has read (theirs since your last).
+        let sent = last(&wa, "/send");
+        assert_eq!((s(&sent, "text"), sent["quoted"].clone()), ("dale, te la paso 4111 1111 1111 1111".into(), json!({"id": "T0", "from_me": false, "sender": ANA, "text": "¿me pasás la factura?"})));
+        assert_eq!(sent["read"].as_array().unwrap().iter().map(|r| s(r, "id")).collect::<Vec<_>>(), ["T2", "T1"]);
+        // Kept with WhatsApp's id (the card number masked), and read again for review.
+        assert_eq!(rows(&app, "SELECT text, quoted, quoted_id, status, analyzed FROM wa_messages WHERE id='WA1'").await[0],
+            vec![json!("dale, te la paso •••• 1111"), json!("¿me pasás la factura?"), json!("T0"), json!("sent"), json!(0)]);
+        // You answered: not waiting, and read.
+        let chat = rows(&app, &format!("SELECT last_from_me, read_ts >= {now}, unread_mark FROM wa_chats WHERE id='{ANA}'")).await;
+        assert_eq!(chat[0], vec![json!(1), json!(1), json!(0)]);
+        // WhatsApp not there: kept as failed, with why; Retry sends it again.
+        fail.store(true, Ordering::SeqCst);
+        let (_, v) = post_json(&app, "/api/whatsapp/send", json!({"chat": ANA, "text": "¿llegó?"})).await;
+        assert_eq!((s(&v, "status"), s(&v, "error")), ("failed".into(), "Not connected to WhatsApp.".into()));
+        let local = s(&v, "id");
+        assert!(local.starts_with("agentum-"));
+        assert_eq!(rows(&app, &format!("SELECT status, error FROM wa_messages WHERE id='{local}'")).await[0], vec![json!("failed"), json!("Not connected to WhatsApp.")]);
+        assert_eq!(post_json(&app, "/api/whatsapp/send", json!({"chat": ANA, "retry": "WA1"})).await.0, 404);
+        fail.store(false, Ordering::SeqCst);
+        let (_, v) = post_json(&app, "/api/whatsapp/send", json!({"chat": ANA, "retry": local})).await;
+        assert_eq!(v, json!({"id": "WA1", "status": "sent"}));
+        // WhatsApp's echo came first (same id): ours gives way to it.
+        assert_eq!(one(&app, "SELECT count(*) FROM wa_messages WHERE id LIKE 'agentum-%'").await, 0);
+        assert_eq!(s(&last(&wa, "/send"), "text"), "¿llegó?");
+    }
+
+    #[tokio::test]
+    async fn a_card_number_you_send_is_masked_in_the_chat_list_too() {
+        let (app, _t) = app().await;
+        let wa = sidecar(&app, |_, _| (200, json!({"id": "WA1"}))).await;
+        seed(&app, now_ts()).await;
+        let last_text = || async { one(&app, &format!("SELECT last_text FROM wa_chats WHERE id='{ANA}'")).await };
+        post_json(&app, "/api/whatsapp/send", json!({"chat": ANA, "text": "la tarjeta es 4111 1111 1111 1111"})).await;
+        assert_eq!(last_text().await, "la tarjeta es •••• 1111");
+        post_json(&app, "/api/whatsapp/send_media", json!({"chat": ANA, "name": "t.jpg", "mime": "image/jpeg", "b64": B64.encode(b"jpeg"), "caption": "esta, 4111 1111 1111 1111"})).await;
+        assert_eq!(last_text().await, "esta, •••• 1111");
+        // WhatsApp itself gets what you wrote.
+        assert_eq!(s(&last(&wa, "/send"), "text"), "la tarjeta es 4111 1111 1111 1111");
+    }
+
+    #[tokio::test]
+    async fn a_send_agentum_wa_doesnt_confirm_is_failed() {
+        let (app, _t) = app().await;
+        sidecar(&app, |_, _| (200, json!({"ok": true}))).await;
+        seed(&app, now_ts()).await;
+        let (_, v) = post_json(&app, "/api/whatsapp/send", json!({"chat": ANA, "text": "hola"})).await;
+        assert_eq!((s(&v, "status"), s(&v, "error")), ("failed".into(), "WhatsApp didn't say it was sent.".into()));
+        // Without the token, nothing is sent.
+        set(&app, "AGENTUM_WA_TOKEN", "short");
+        let (_, v) = post_json(&app, "/api/whatsapp/send", json!({"chat": ANA, "text": "hola"})).await;
+        assert!(s(&v, "error").contains("AGENTUM_WA_TOKEN isn't set"));
+    }
+
+    #[tokio::test]
+    async fn react_edit_and_delete_your_own_messages() {
+        let (app, _t) = app().await;
+        let wa = sidecar(&app, |action, b| match action {
+            "react" if s(b, "emoji") == "💥" => (400, json!({"error": "That message is too old."})),
+            _ => (200, json!({"ok": true})),
+        })
+        .await;
+        let now = now_ts();
+        seed(&app, now).await;
+        exec(&app, &format!(
+            "INSERT INTO wa_messages(chat, id, ts, from_me, kind, text, status) VALUES ('{ANA}', 'agentum-1', {now}, 1, 'text', 'no salió', 'failed');
+             INSERT INTO wa_items(id, chat, msg_id, kind, title, created) VALUES ('i1', '{ANA}', 'M1', 'promise', 'Saludar', {now});"
+        ))
+        .await;
+        let react = |id: &str, emoji: &str| post_json(&app, "/api/whatsapp/react", json!({"chat": ANA, "id": id, "emoji": emoji}));
+        assert_eq!(react("T2", "👍👍👍👍👍👍👍👍👍").await.0, 400);
+        assert_eq!(react("nope", "👍").await.0, 404);
+        assert_eq!(react("agentum-1", "👍").await.0, 404);
+        let (st, v) = react("T2", "💥").await;
+        assert_eq!((st.as_u16(), s(&v, "error")), (400, "That message is too old.".into()));
+        assert_eq!(react("T2", "👍").await.0, 200);
+        assert_eq!(last(&wa, "/react"), json!({"chat": ANA, "id": "T2", "from_me": false, "sender": ANA, "emoji": "👍"}));
+        assert_eq!(one(&app, "SELECT reactions FROM wa_messages WHERE id='T2'").await, json!([{"emoji": "👍", "me": true, "who": "", "name": "You"}]).to_string());
+        // Reacting to their last message answers it.
+        assert_eq!(rows(&app, &format!("SELECT done_ts, read_ts FROM wa_chats WHERE id='{ANA}'")).await[0], vec![json!(now - 100), json!(now - 100)]);
+        react("T2", "").await;
+        assert_eq!(one(&app, "SELECT reactions FROM wa_messages WHERE id='T2'").await, "[]");
+
+        let edit = |id: &str, text: &str| post_json(&app, "/api/whatsapp/edit", json!({"chat": ANA, "id": id, "text": text}));
+        assert_eq!(s(&edit("T2", "otra cosa").await.1, "error"), "Only your own messages can be edited.");
+        assert_eq!(edit("M1", " ").await.0, 400);
+        assert_eq!(edit("M1", "hola Ana, mi tarjeta 4111 1111 1111 1111").await.0, 200);
+        assert_eq!(s(&last(&wa, "/edit"), "text"), "hola Ana, mi tarjeta 4111 1111 1111 1111");
+        assert_eq!(rows(&app, "SELECT text, edited FROM wa_messages WHERE id='M1'").await[0], vec![json!("hola Ana, mi tarjeta •••• 1111"), json!(1)]);
+
+        let unsend = |id: &str| post_json(&app, "/api/whatsapp/unsend", json!({"chat": ANA, "id": id}));
+        assert_eq!(s(&unsend("T2").await.1, "error"), "Only your own messages can be deleted for everyone.");
+        let asked = paths(&wa).len();
+        // A failed one was never sent: it just goes.
+        assert_eq!(unsend("agentum-1").await.0, 200);
+        assert_eq!(paths(&wa).len(), asked);
+        assert_eq!(unsend("M1").await.0, 200);
+        assert_eq!(last(&wa, "/delete"), json!({"chat": ANA, "id": "M1"}));
+        assert_eq!(one(&app, "SELECT group_concat(id, ',') FROM (SELECT id FROM wa_messages ORDER BY ts)").await, "T0,T1,T2");
+        assert_eq!(one(&app, "SELECT status FROM wa_items WHERE id='i1'").await, "dismissed");
+        assert_eq!(one(&app, &format!("SELECT last_text FROM wa_chats WHERE id='{ANA}'")).await, "y el recibo");
+    }
+
+    #[tokio::test]
+    async fn pin_mark_read_or_unread_and_presence() {
+        let (app, _t) = app().await;
+        let now = now_ts();
+        seed(&app, now).await;
+        assert_eq!(post_json(&app, "/api/whatsapp/chat_flag", json!({"chat": "x@s.whatsapp.net", "pinned": true})).await.0, 404);
+        let flags = || async { rows(&app, &format!("SELECT pinned > 0, read_ts, unread_mark FROM wa_chats WHERE id='{ANA}'")).await.remove(0) };
+        post_json(&app, "/api/whatsapp/chat_flag", json!({"chat": ANA, "pinned": true, "read": false})).await;
+        assert_eq!(flags().await, vec![json!(1), json!(0), json!(1)]);
+        post_json(&app, "/api/whatsapp/chat_flag", json!({"chat": ANA, "pinned": false, "read": true})).await;
+        let f = flags().await;
+        assert_eq!((f[0].clone(), f[1].as_i64().unwrap() >= now, f[2].clone()), (json!(0), true, json!(0)));
+        // The page open or left: agentum-wa is told; not there, the page hears why not.
+        let (_, v) = post_json(&app, "/api/whatsapp/presence", json!({"active": true})).await;
+        assert_eq!(v["ok"], false);
+        assert!(s(&v, "error").contains("AGENTUM_WA_TOKEN"));
+        let wa = sidecar(&app, |_, b| (200, json!({"ok": true, "active": b["active"]}))).await;
+        let (_, v) = post_json(&app, "/api/whatsapp/presence", json!({"active": true})).await;
+        assert_eq!((v["ok"].as_bool(), v["active"].as_bool(), paths(&wa)), (Some(true), Some(true), vec!["/presence".to_string()]));
+        set(&app, "AGENTUM_WA_URL", "http://127.0.0.1:9");
+        let (_, v) = post_json(&app, "/api/whatsapp/presence", json!({})).await;
+        assert_eq!(s(&v, "error"), "The WhatsApp service (agentum-wa) isn't running.");
+    }
+
+    #[tokio::test]
+    async fn a_new_chat_by_number_and_a_search_in_one() {
+        let (app, _t) = app().await;
+        let wa = sidecar(&app, |_, b| match s(b, "phone").as_str() {
+            "5491100000009" => (200, json!({"jid": "5491100000009@s.whatsapp.net"})),
+            "5491100000008" => (200, json!({"jid": "5491100000001@s.whatsapp.net"})),
+            _ => (200, json!({"jid": null})),
+        })
+        .await;
+        let now = now_ts();
+        seed(&app, now).await;
+        let new_chat = |p: &str| post_json(&app, "/api/whatsapp/new_chat", json!({"phone": p}));
+        assert!(s(&new_chat("12").await.1, "error").contains("country code"));
+        // One you have opens as it is, without asking WhatsApp.
+        assert_eq!(new_chat("+54 9 11 0000 0001").await.1, json!({"chat": ANA}));
+        assert!(paths(&wa).is_empty());
+        assert_eq!(new_chat("+54 9 11 0000 0009").await.1, json!({"chat": "5491100000009@s.whatsapp.net"}));
+        assert_eq!(rows(&app, "SELECT phone, last_from_me, last_text, last_ts >= read_ts FROM wa_chats WHERE id='5491100000009@s.whatsapp.net'").await[0],
+            vec![json!("5491100000009"), json!(1), json!(""), json!(1)]);
+        assert_eq!(s(&new_chat("+54 9 11 0000 0007").await.1, "error"), "+5491100000007 isn't on WhatsApp.");
+        // A number WhatsApp says is someone you left out.
+        app.db.kv_set("whatsapp.config", &json!({"left_out": [ANA]})).await.unwrap();
+        assert!(s(&new_chat("+54 9 11 0000 0008").await.1, "error").contains("left this chat out"));
+        // Search: words in what they wrote or said, newest first.
+        let (_, v) = get_json(&app, &format!("/api/whatsapp/search?chat={ANA}&q=a")).await;
+        assert_eq!(v, json!([]));
+        let (_, v) = get_json(&app, &format!("/api/whatsapp/search?chat={ANA}&q=factura")).await;
+        assert_eq!(v.as_array().unwrap().iter().map(|m| s(m, "id")).collect::<Vec<_>>(), ["T1", "T0"]);
+        assert_eq!((s(&v[0], "text"), v[0]["from_me"].as_bool()), ("la factura de luz".into(), Some(false)));
+        assert_eq!(get_json(&app, "/api/whatsapp/search?chat=nope&q=factura").await.0, 404);
+    }
+
+    #[tokio::test]
+    async fn peoples_photos_are_fetched_once_and_kept_a_while() {
+        let (app, _t) = app().await;
+        let png = B64.encode(b"\x89PNG fake image bytes");
+        let wa = sidecar(&app, move |_, b| if s(b, "chat") == ANA { (200, json!({"mime": "image/png", "b64": &png})) } else { (200, json!({})) }).await;
+        seed(&app, now_ts()).await;
+        exec(&app, "INSERT INTO wa_chats(id, name) VALUES ('5491100000002@s.whatsapp.net', 'Bob')").await;
+        let avatar = |chat: &str| { let (u, app) = (format!("/api/whatsapp/avatar?chat={chat}"), &app); async move { raw(app, Method::GET, &u, Value::Null, None).await } };
+        let (st, h, body) = avatar(ANA).await;
+        assert_eq!((st.as_u16(), h["content-type"].to_str().unwrap(), body.as_slice()), (200, "image/png", &b"\x89PNG fake image bytes"[..]));
+        avatar(ANA).await;
+        assert_eq!(paths(&wa).len(), 1);
+        // No photo: their initials (and WhatsApp isn't asked again today).
+        let bob = "5491100000002@s.whatsapp.net";
+        assert_eq!(avatar(bob).await.0, 404);
+        assert_eq!(avatar(bob).await.0, 404);
+        assert_eq!(paths(&wa).len(), 2);
+        // A chat Agentum doesn't keep.
+        assert_eq!(avatar("nope").await.0, 404);
+        // An old copy, with WhatsApp away: the old copy (a type that isn't an image shown as JPEG).
+        exec(&app, &format!("UPDATE wa_avatars SET ts=0, mime='text/html' WHERE chat='{ANA}'")).await;
+        set(&app, "AGENTUM_WA_URL", "http://127.0.0.1:9");
+        let (st, h, body) = avatar(ANA).await;
+        assert_eq!((st.as_u16(), h["content-type"].to_str().unwrap(), body.as_slice()), (200, "image/jpeg", &b"\x89PNG fake image bytes"[..]));
+    }
+
+    #[tokio::test]
+    async fn photos_and_files_are_fetched_once_and_never_run_scripts() {
+        let (app, _t) = app().await;
+        let wa = sidecar(&app, |_, b| match s(b, "id").as_str() {
+            "P1" => (200, json!({"b64": B64.encode(b"jpeg bytes"), "mime": "image/jpeg"})),
+            "S1" => (200, json!({"b64": B64.encode(b"<svg onload=x>"), "mime": "image/svg+xml", "name": "dibujo \"raro\"\\.svg"})),
+            "X1" => (200, json!({"b64": "%%%", "mime": "image/jpeg"})),
+            _ => (410, json!({"error": "WhatsApp no longer has this file."})),
+        })
+        .await;
+        seed(&app, now_ts()).await;
+        let media = |q: &str| { let (u, app) = (format!("/api/whatsapp/media?chat={ANA}&{q}"), &app); async move { raw(app, Method::GET, &u, Value::Null, None).await } };
+        let (st, h, body) = media("id=P1").await;
+        assert_eq!((st.as_u16(), body.as_slice()), (200, &b"jpeg bytes"[..]));
+        assert_eq!((h["content-type"].to_str().unwrap(), h["content-disposition"].to_str().unwrap()), ("image/jpeg", "inline; filename=\"whatsapp-P1\""));
+        assert_eq!(h["x-content-type-options"], "nosniff");
+        // From the hub's copy afterwards; as a download when asked.
+        let (_, h, body) = media("id=P1&download=1").await;
+        assert_eq!((h["content-type"].to_str().unwrap(), h["content-disposition"].to_str().unwrap(), body.as_slice()), ("application/octet-stream", "attachment; filename=\"whatsapp-P1\"", &b"jpeg bytes"[..]));
+        assert_eq!(paths(&wa).len(), 1);
+        // An SVG could run scripts: only a download, its name made safe.
+        let (_, h, _) = media("id=S1").await;
+        assert_eq!((h["content-type"].to_str().unwrap(), h["content-disposition"].to_str().unwrap()), ("application/octet-stream", "attachment; filename=\"dibujo _raro__.svg\""));
+        let (st, _, body) = media("id=X1").await;
+        assert_eq!((st.as_u16(), serde_json::from_slice::<Value>(&body).unwrap()["error"].as_str()), (400, Some("WhatsApp sent something unreadable.")));
+        let (st, _, body) = media("id=G1").await;
+        assert_eq!((st.as_u16(), serde_json::from_slice::<Value>(&body).unwrap()["error"].as_str()), (400, Some("WhatsApp no longer has this file.")));
+        assert_eq!(raw(&app, Method::GET, "/api/whatsapp/media?chat=nope&id=P1", Value::Null, None).await.0, 404);
+    }
+
+    #[tokio::test]
+    async fn photos_voice_notes_and_files_are_sent_like_messages() {
+        let (app, _t) = app().await;
+        let fail = Arc::new(AtomicBool::new(false));
+        let f2 = fail.clone();
+        let wa = sidecar(&app, move |action, b| match action {
+            "send_media" if f2.load(Ordering::SeqCst) => (500, json!({"error": "Upload failed."})),
+            "send_media" => (200, json!({"id": format!("WA-{}", s(b, "kind"))})),
+            _ => (500, json!({"error": "unexpected"})),
+        })
+        .await;
+        seed(&app, now_ts()).await;
+        let send = |b: Value| post_json(&app, "/api/whatsapp/send_media", b);
+        assert_eq!(s(&send(json!({"chat": ANA, "b64": "%%%"})).await.1, "error"), "That file couldn't be read.");
+        assert_eq!(s(&send(json!({"chat": ANA, "b64": ""})).await.1, "error"), "Files up to 30 MB, please.");
+        assert_eq!(send(json!({"chat": "nope", "b64": B64.encode(b"x")})).await.0, 404);
+        // A photo with a caption, replying to one of hers.
+        let (_, v) = send(json!({"chat": ANA, "name": "foto.jpg", "mime": "image/jpeg", "b64": B64.encode(b"jpeg!"), "caption": " mirá ", "quoted_id": "T0"})).await;
+        assert_eq!(v, json!({"id": "WA-image", "status": "sent"}));
+        let sent = last(&wa, "/send_media");
+        assert_eq!((s(&sent, "kind"), s(&sent, "caption"), sent["quoted"]["id"].as_str()), ("image".into(), "mirá".into(), Some("T0")));
+        let row = rows(&app, "SELECT kind, text, quoted, status, media FROM wa_messages WHERE id='WA-image'").await.remove(0);
+        assert_eq!(row[..4], [json!("image"), json!("mirá"), json!("¿me pasás la factura?"), json!("sent")]);
+        assert_eq!(serde_json::from_str::<Value>(row[4].as_str().unwrap()).unwrap(), json!({"mime": "image/jpeg", "name": "foto.jpg", "size": 5}));
+        // Yours shows from the hub, without asking WhatsApp for it.
+        let (_, _, body) = raw(&app, Method::GET, &format!("/api/whatsapp/media?chat={ANA}&id=WA-image"), Value::Null, None).await;
+        assert_eq!(body, b"jpeg!");
+        assert_eq!(paths(&wa), ["/send_media"]);
+        // A voice note recorded on the page goes as WhatsApp's own.
+        let (_, v) = send(json!({"chat": ANA, "mime": "audio/webm", "voice": true, "seconds": 3.6, "b64": B64.encode(b"opus")})).await;
+        assert_eq!(s(&v, "id"), "WA-voice");
+        assert_eq!((s(&last(&wa, "/send_media"), "kind"), last(&wa, "/send_media")["seconds"].as_i64()), ("voice".into(), Some(4)));
+        let media: Value = serde_json::from_str(one(&app, "SELECT media FROM wa_messages WHERE id='WA-voice'").await.as_str().unwrap()).unwrap();
+        assert_eq!(media, json!({"mime": "audio/webm", "seconds": 4, "size": 4}));
+        assert_eq!(one(&app, &format!("SELECT last_text FROM wa_chats WHERE id='{ANA}'")).await, "🎤 voice note");
+        // A file with no words is shown by its name; failed, it says why.
+        fail.store(true, Ordering::SeqCst);
+        let (_, v) = send(json!({"chat": ANA, "name": "contrato.pdf", "b64": B64.encode(b"%PDF")})).await;
+        assert_eq!((s(&v, "status"), s(&v, "error")), ("failed".into(), "Upload failed.".into()));
+        assert_eq!(rows(&app, &format!("SELECT kind, text, status, error FROM wa_messages WHERE id='{}'", s(&v, "id"))).await[0],
+            vec![json!("document"), json!("contrato.pdf"), json!("failed"), json!("Upload failed.")]);
+        assert_eq!(s(&last(&wa, "/send_media"), "mime"), "application/octet-stream");
+    }
+
+    #[tokio::test]
+    async fn chats_kept_under_a_lid_join_their_numbers_chat() {
+        let (app, _t) = app().await;
+        // None to merge: agentum-wa isn't asked.
+        assert_eq!(merge_lids(&app).await, 0);
+        exec(&app, &format!(
+            "INSERT INTO wa_chats(id, name, last_ts) VALUES ('777@lid', 'Ana', 50), ('888@lid', 'Bob', 60), ('999@lid', NULL, 70);
+             INSERT INTO wa_messages(chat, id, ts, from_me, kind, text) VALUES ('777@lid', 'L1', 50, 0, 'text', 'hola desde lid'), ('888@lid', 'L2', 60, 0, 'text', 'soy Bob');
+             INSERT INTO wa_chats(id, name, phone, last_ts) VALUES ('{ANA}', 'Ana', '5491100000001', 10);
+             INSERT INTO wa_messages(chat, id, ts, from_me, kind, text) VALUES ('{ANA}', 'N1', 10, 1, 'text', 'hola');"
+        ))
+        .await;
+        // agentum-wa away: nothing changes.
+        set(&app, "AGENTUM_WA_TOKEN", TOKEN);
+        assert_eq!(merge_lids(&app).await, 0);
+        let wa = sidecar(&app, |_, _| (200, json!({"pairs": [{"lid": "777@lid", "pn": ANA}, {"lid": "888@lid", "pn": "5491100000002@s.whatsapp.net"}, {"lid": "999@lid", "pn": "120363@g.us"}, {"lid": "999@lid"}]}))).await;
+        let mut rx = app.events.subscribe();
+        assert_eq!(merge_lids(&app).await, 2);
+        let mut asked: Vec<String> = last(&wa, "/resolve")["lids"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().to_string()).collect();
+        asked.sort();
+        assert_eq!(asked, ["777@lid", "888@lid", "999@lid"]);
+        assert_eq!(rows(&app, "SELECT id, last_text FROM wa_chats ORDER BY id").await,
+            [vec![json!(ANA), json!("hola desde lid")], vec![json!("5491100000002@s.whatsapp.net"), json!("soy Bob")], vec![json!("999@lid"), Value::Null]]);
+        assert_eq!(emitted(&mut rx), [json!({"kind": "whatsapp"})]);
+        // An empty answer merges nothing.
+        let (app, _t) = super::super::testkit::app().await;
+        exec(&app, "INSERT INTO wa_chats(id) VALUES ('777@lid')").await;
+        sidecar(&app, |_, _| (200, json!({"pairs": []}))).await;
+        assert_eq!(merge_lids(&app).await, 0);
+    }
+
+    #[test]
+    fn the_media_cache_drops_the_oldest_files_over_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, name) in ["old", "mid", "new"].iter().enumerate() {
+            let p = dir.path().join(name);
+            std::fs::write(&p, [0u8; 100]).unwrap();
+            std::fs::write(dir.path().join(format!("{name}.json")), "{}").unwrap();
+            std::fs::File::options().write(true).open(&p).unwrap().set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1000 + i as u64)).unwrap();
+        }
+        let left = || {
+            let mut v: Vec<String> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+            v.sort();
+            v
+        };
+        trim_cache(dir.path(), 300);
+        assert_eq!(left().len(), 6);
+        // 300 bytes over a cap of 250: down to 200 (80%), the oldest first.
+        trim_cache(dir.path(), 250);
+        assert_eq!(left(), ["mid", "mid.json", "new", "new.json"]);
     }
 }

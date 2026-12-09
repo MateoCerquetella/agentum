@@ -193,9 +193,10 @@ fn local(app: &App, ts: i64) -> chrono::DateTime<chrono_tz::Tz> {
 /// ones are marked read without asking. A voice note waits for its words.
 pub async fn analyze_pending(app: &App) {
     static BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if !llm::configured(app) || BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+    if !llm::configured(app) {
         return;
     }
+    let Some(_busy) = super::Busy::take(&BUSY) else { return };
     let recent = now_ts() - BACKLOG_DAYS * 86400;
     // Too old to matter: done without the model.
     let _ = app.db.call(move |c| c.execute("UPDATE wa_messages SET analyzed=1 WHERE analyzed=0 AND ts<?1", [recent])).await;
@@ -230,7 +231,6 @@ pub async fn analyze_pending(app: &App) {
     if found_any {
         app.emit(json!({"kind": "whatsapp"}));
     }
-    BUSY.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// The model's reading of one message (with the few lines before it), already validated.
@@ -696,5 +696,187 @@ mod tests {
         assert_eq!(f.len(), 2);
         assert_eq!((f[0].kind, f[0].date), ("promise", None));
         assert_eq!((f[1].title.as_str(), f[1].time.clone()), ("Dentista", None));
+    }
+}
+
+/// Review end to end: a fake model reads made-up messages; you add, finish or dismiss.
+#[cfg(test)]
+mod flow_tests {
+    use super::super::testkit::*;
+    use super::*;
+
+    const ANA: &str = "5491100000001@s.whatsapp.net";
+    const BOB: &str = "5491100000002@s.whatsapp.net";
+    const CARLA: &str = "5491100000003@s.whatsapp.net";
+
+    fn today(app: &App) -> NaiveDate {
+        local(app, now_ts()).date_naive()
+    }
+
+    #[tokio::test]
+    async fn your_model_reads_new_messages_and_suggests_what_to_review() {
+        let _bg = BG.lock().await;
+        let (app, _t) = app().await;
+        let now = now_ts();
+        let t = today(&app);
+        let (tomorrow, in2, in3) = (t + chrono::Duration::days(1), t + chrono::Duration::days(2), t + chrono::Duration::days(3));
+        exec(&app, &format!(
+            "INSERT INTO wa_chats(id, name) VALUES ('{ANA}', 'Ana'), ('{CARLA}', 'Carla');
+             INSERT INTO wa_messages(chat, id, ts, from_me, sender_name, kind, text, transcript, quoted) VALUES
+               ('{ANA}', 'O1', {old}, 0, 'Ana', 'text', '¿me mandás el pdf mañana?', NULL, NULL),
+               ('{ANA}', 'R1', {r1}, 0, 'Ana', 'text', '¿me pasás la factura de luz?', NULL, NULL),
+               ('{ANA}', 'P1', {p1}, 1, NULL, 'text', 'dale, mañana te mando la factura', NULL, '¿me pasás la factura de luz?'),
+               ('{ANA}', 'E1', {e1}, 0, 'Ana', 'text', 'el sábado cena en casa', NULL, NULL),
+               ('{ANA}', 'E2', {e2}, 0, 'Ana', 'audio', '', 'y llevo vino, en lo de Ana, a las 21', NULL),
+               ('{ANA}', 'N1', {n1}, 0, 'Ana', 'text', 'jajaja buenísimo', NULL, NULL),
+               ('{ANA}', 'C1', {n1}, 0, 'Ana', 'code', '🔒 code hidden', NULL, NULL),
+               ('{ANA}', 'A1', {a1}, 0, 'Ana', 'audio', '', NULL, NULL),
+               ('{CARLA}', 'K1', {r1}, 0, 'Carla', 'text', 'nos vemos el viernes a las 20', NULL, NULL);
+             INSERT INTO wa_audio(chat, id, ts, b64) VALUES ('{ANA}', 'A1', {a1}, 'x');
+             INSERT INTO wa_items(id, chat, msg_id, kind, title, created, source, status) VALUES
+               ('d1', '{BOB}', 'x', 'todo', 'Comprar pan', {now}, 'traé pan', 'dismissed'),
+               ('d2', '{CARLA}', 'y', 'event', 'Clase', {now}, 'clase el lunes', 'dismissed'),
+               ('d3', '{CARLA}', 'z', 'event', 'Clase', {now}, 'clase el martes', 'dismissed');",
+            old = now - 5 * 86400, r1 = now - 60, p1 = now - 50, e1 = now - 40, e2 = now - 30, n1 = now - 20, a1 = now - 10
+        ))
+        .await;
+        // No model: nothing is read.
+        analyze_pending(&app).await;
+        assert_eq!(one(&app, "SELECT count(*) FROM wa_messages WHERE analyzed=1").await, 0);
+        let (tm, d2, d3) = (tomorrow.to_string(), in2.to_string(), in3.to_string());
+        let llm = model(&app, move |_, user| {
+            let msg = user.split("The message, by ").nth(1).unwrap_or("");
+            let v = if msg.contains("te mando") {
+                json!({"promises": [{"what": "Mandar factura electricidad", "due": tm}]})
+            } else if msg.contains("factura de luz?") {
+                json!({"todos": [{"title": "Enviar factura electricidad", "due": null}]})
+            } else if msg.contains("cena en casa") {
+                json!({"events": [{"title": "Cena en casa", "date": d2, "time": null, "place": ""}]})
+            } else if msg.contains("llevo vino") {
+                json!({"events": [{"title": "Cena", "date": d2, "time": "21:00", "end": "23:00", "place": "Lo de Ana"}]})
+            } else if msg.contains("viernes") {
+                json!({"events": [{"title": "Clase", "date": d3, "time": "20:00"}]})
+            } else {
+                json!({})
+            };
+            format!("Here you go: {v}")
+        })
+        .await;
+        let mut rx = app.events.subscribe();
+        analyze_pending(&app).await;
+        let items = rows(&app, "SELECT kind, title, date, time, end_time, place, msg_id, source FROM wa_items WHERE status='open' ORDER BY kind").await;
+        assert_eq!(items, [
+            // Two messages about the same dinner: one plan, its time and place filled in by the second.
+            vec![json!("event"), json!("Cena en casa"), json!(in2.to_string()), json!("21:00"), json!("23:00"), json!("Lo de Ana"), json!("E1"), json!("el sábado cena en casa")],
+            // Your promise replaces her matching request, with its day.
+            vec![json!("promise"), json!("Mandar factura electricidad"), json!(tomorrow.to_string()), Value::Null, Value::Null, json!(""), json!("P1"), json!("¿me pasás la factura de luz?")],
+        ]);
+        // Carla's plans were dismissed twice in a row: none from her now.
+        assert_eq!(one(&app, &format!("SELECT count(*) FROM wa_items WHERE chat='{CARLA}' AND status='open'")).await, 0);
+        // Read: the old one without asking, the chatter, and what the model saw; not the code, nor
+        // a voice note still waiting for its words.
+        let analyzed = rows(&app, "SELECT id FROM wa_messages WHERE analyzed=0 ORDER BY id").await;
+        assert_eq!(analyzed, [vec![json!("A1")], vec![json!("C1")]]);
+        let asked: Vec<String> = llm.lock().unwrap().iter().map(|c| s(&c.body["messages"][1], "content")).collect();
+        assert_eq!(asked.len(), 5);
+        assert!(asked.iter().all(|u| !u.contains("jajaja buenísimo\n") && !u.ends_with("jajaja buenísimo")));
+        let promise = asked.iter().find(|u| u.contains("te mando")).unwrap();
+        assert!(promise.contains("Earlier lines:\nAna: ¿me mandás el pdf mañana?\nAna: ¿me pasás la factura de luz?\n\nThe message, by You, replying to \"¿me pasás la factura de luz?\":\ndale, mañana te mando la factura"), "{promise}");
+        let sys = s(&llm.lock().unwrap()[0].body["messages"][0], "content");
+        assert!(sys.contains("don't suggest anything like them") && sys.contains("- todo \"Comprar pan\" from \"traé pan\""), "{sys}");
+        assert!(emitted(&mut rx).contains(&json!({"kind": "whatsapp"})));
+        // Her request again, already promised: not suggested again.
+        exec(&app, &format!("INSERT INTO wa_messages(chat, id, ts, from_me, kind, text) VALUES ('{ANA}', 'R2', {}, 0, 'text', '¿me pasás la factura de luz?')", now - 5)).await;
+        analyze_pending(&app).await;
+        assert_eq!(one(&app, "SELECT count(*) FROM wa_items WHERE status='open'").await, 2);
+        assert_eq!((llm.lock().unwrap().len(), one(&app, "SELECT analyzed FROM wa_messages WHERE id='R2'").await), (6, json!(1)));
+    }
+
+    #[tokio::test]
+    async fn with_the_model_away_messages_wait_for_the_next_round() {
+        let _bg = BG.lock().await;
+        let (app, _t) = app().await;
+        let (url, _) = serve(|_, _| (503, json!({"error": "loading"}))).await;
+        set(&app, "AGENTUM_MAIL_LLM_URL", &format!("{url}/v1"));
+        set(&app, "AGENTUM_MAIL_LLM_MODEL", "fake-model");
+        let now = now_ts();
+        exec(&app, &format!(
+            "INSERT INTO wa_messages(chat, id, ts, from_me, kind, text) VALUES ('{ANA}', 'R1', {}, 0, 'text', '¿me pasás la factura?'), ('{ANA}', 'R2', {}, 0, 'text', 'mañana a las 9')",
+            now - 60, now - 30
+        ))
+        .await;
+        analyze_pending(&app).await;
+        assert_eq!(one(&app, "SELECT count(*) FROM wa_messages WHERE analyzed=0").await, 2);
+    }
+
+    #[tokio::test]
+    async fn you_add_finish_or_dismiss_what_was_found() {
+        let (app, _t) = app().await;
+        let now = now_ts();
+        let t = today(&app);
+        let (yesterday, in2, in4) = (t - chrono::Duration::days(1), t + chrono::Duration::days(2), t + chrono::Duration::days(4));
+        exec(&app, &format!(
+            "INSERT INTO wa_chats(id, name) VALUES ('{ANA}', 'Ana'), ('{BOB}', 'Bob');
+             INSERT INTO wa_messages(chat, id, ts, from_me, kind, text) VALUES ('{ANA}', 'm1', {now}, 0, 'text', 'cena el sábado en el bar');
+             INSERT INTO wa_items(id, chat, msg_id, kind, title, date, time, place, created, source) VALUES
+               ('e1', '{ANA}', 'm1', 'event', 'Cena', '{in2}', '19:00', 'Bar', {now}, 'cena el sábado en el bar'),
+               ('e2', '{ANA}', 'm1', 'event', 'Cumple de Leo', '{in4}', NULL, '', {now}, 'el cumple'),
+               ('t1', '{BOB}', 'm2', 'todo', 'Traer vino', NULL, NULL, '', {now}, 'traé vino'),
+               ('p1', '{ANA}', 'm1', 'promise', 'Mandar el pdf', '{yesterday}', NULL, '', {now}, 'te mando el pdf'),
+               ('x1', '{ANA}', 'm1', 'event', 'Reunión', '{yesterday}', '10:00', '', {now}, 'reunión ayer');"
+        ))
+        .await;
+        // Soonest first, no day last; a plan whose day is over is put away.
+        let (_, v) = get_json(&app, "/api/whatsapp/review").await;
+        assert_eq!(v.as_array().unwrap().iter().map(|i| s(i, "id")).collect::<Vec<_>>(), ["p1", "e1", "e2", "t1"]);
+        assert_eq!(one(&app, "SELECT status FROM wa_items WHERE id='x1'").await, "expired");
+        assert_eq!((s(&v[1], "name"), s(&v[1], "place"), v[1]["sent"].as_i64()), ("Ana".into(), "Bar".into(), Some(now)));
+        let (_, v) = get_json(&app, &format!("/api/whatsapp/review?chat={BOB}")).await;
+        assert_eq!(v.as_array().unwrap().iter().map(|i| s(i, "id")).collect::<Vec<_>>(), ["t1"]);
+        // For Today and the Secretary.
+        assert_eq!(promises_due(&app).await.iter().map(|i| s(i, "id")).collect::<Vec<_>>(), ["p1"]);
+        let txt = text(&app).await.unwrap();
+        assert!(txt.starts_with(&format!("- id=p1 | you promised Ana: Mandar el pdf ({yesterday})\n- id=e1 | event with Ana: Cena ({in2} 19:00) at Bar\n- id=e2 | event with Ana: Cumple de Leo ({in4})\n- id=t1 | Bob asks you: Traer vino\n\nTo add one")), "{txt}");
+        assert_eq!(s(&item(&app, "id=t1").await.unwrap(), "title"), "Traer vino");
+        assert_eq!(s(&item(&app, "cumple_de_leo").await.unwrap(), "id"), "e2");
+        // Add the dinner, an hour later: it's in the calendar, with where it came from.
+        let act = |id: &str, b: Value| { let (u, app) = (format!("/api/whatsapp/review/{id}"), &app); async move { post_json(app, &u, b).await } };
+        let (st, v) = act("e1", json!({"action": "add", "time": "9pm"})).await;
+        assert_eq!((st.as_u16(), s(&v, "error")), (400, "time: 9pm?".into()));
+        let (st, v) = act("e1", json!({"action": "add", "time": "20:00"})).await;
+        assert_eq!((st.as_u16(), v), (200, json!({"ok": true, "status": "added"})));
+        let occ = crate::calendar::occurrences(&app, in2, in2 + chrono::Duration::days(1)).await.unwrap();
+        assert_eq!((occ[0].title.as_str(), occ[0].start.format("%H:%M").to_string(), occ[0].end.format("%H:%M").to_string(), occ[0].location.as_str(), occ[0].all_day),
+            ("Cena", "20:00".to_string(), "21:00".to_string(), "Bar", false));
+        assert_eq!(occ[0].description, "From WhatsApp (Ana): cena el sábado en el bar");
+        // A plan with no time is a whole day.
+        act("e2", json!({"action": "add"})).await;
+        let occ = crate::calendar::occurrences(&app, in4, in4 + chrono::Duration::days(1)).await.unwrap();
+        assert_eq!((occ[0].title.as_str(), occ[0].all_day), ("Cumple de Leo", true));
+        // To-dos and promises go to your to-dos, saying for whom.
+        act("t1", json!({"action": "add"})).await;
+        act("p1", json!({"action": "add"})).await;
+        assert_eq!(rows(&app, "SELECT title, note_type, coalesce(due_date, '') FROM notes ORDER BY title").await, [
+            vec![json!("Mandar el pdf (Ana)"), json!("todo"), json!(yesterday.to_string())],
+            vec![json!("Traer vino (for Bob)"), json!("todo"), json!("")],
+        ]);
+        assert!(get_json(&app, "/api/whatsapp/review").await.1.as_array().unwrap().is_empty());
+        assert_eq!(text(&app).await.unwrap(), "Nothing from WhatsApp to review.");
+        // Not open any more: can't be acted on again; reopen only undoes done or dismiss.
+        assert_eq!(act("t1", json!({"action": "done"})).await.0, 404);
+        assert_eq!(act("t1", json!({"action": "reopen"})).await.0, 404);
+        exec(&app, "UPDATE wa_items SET status='open' WHERE id IN ('t1', 'p1')").await;
+        assert_eq!(act("t1", json!({"action": "done"})).await.1["status"], "done");
+        assert_eq!(act("p1", json!({"action": "dismiss"})).await.1["status"], "dismissed");
+        assert_eq!(act("p1", json!({"action": "reopen"})).await.1["status"], "open");
+        assert_eq!(s(&act("p1", json!({"action": "later"})).await.1, "error"), "action: add, done, dismiss or reopen");
+        // Dismiss all, and its undo.
+        let bulk = |b: Value| post_json(&app, "/api/whatsapp/review_bulk", b);
+        assert_eq!(bulk(json!({"action": "dismiss", "ids": ["p1", "t1", 7]})).await.1, json!({"ok": true, "n": 1}));
+        assert_eq!(bulk(json!({"action": "reopen", "ids": ["p1"]})).await.1["n"], 1);
+        assert_eq!(bulk(json!({"action": "explode", "ids": []})).await.0, 400);
+        assert_eq!(one(&app, "SELECT status FROM wa_items WHERE id='p1'").await, "open");
+        plugin(&app, "whatsapp", false).await;
+        assert!(promises_due(&app).await.is_empty());
     }
 }
