@@ -2,20 +2,23 @@
 # A stand-in for `claude -p --input-format stream-json --output-format stream-json …`, for
 # agentd's integration test. It answers initialize, then per user message:
 #   "ask…"  a Bash tool call behind a permission prompt
+#   "plan…" an ExitPlanMode approval, then (if approved) a Bash tool call behind a prompt
 #   "slow…" ten text deltas, 0.25 s apart (an interrupt control request stops it)
 #   else    one short reply
 if [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code)"; exit 0; fi
 sid="fake-session-1"
 model="fake-model"
 resume=none
+mode=default
 while [ $# -gt 0 ]; do
   case "$1" in
     --resume) sid="$2"; resume="$2"; shift ;;
     --model) model="$2"; shift ;;
+    --permission-mode) mode="$2"; shift ;;
   esac
   shift
 done
-[ -n "$FAKE_CLAUDE_LOG" ] && echo "start resume=$resume model=$model cwd=$PWD" >> "$FAKE_CLAUDE_LOG"
+[ -n "$FAKE_CLAUDE_LOG" ] && echo "start resume=$resume model=$model mode=$mode cwd=$PWD" >> "$FAKE_CLAUDE_LOG"
 n=0
 say() { printf '%s\n' "$1"; }
 rid() { printf '%s' "$1" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p'; }
@@ -62,6 +65,28 @@ while IFS= read -r line; do
             *)
               say '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_'"$n"'","content":"denied","is_error":true}]}}'
               reply "denied"; result success denied false ;;
+          esac ;;
+        plan*)
+          n=$((n+1))
+          say '{"type":"assistant","message":{"id":"msg_'"$n"'","content":[{"type":"tool_use","id":"toolu_'"$n"'","name":"ExitPlanMode","input":{"plan":"# Plan"}}]}}'
+          say '{"type":"control_request","request_id":"plan-'"$n"'","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"# Plan"}}}'
+          ans=""
+          while IFS= read -r ans; do case "$ans" in *control_response*) break ;; esac; done
+          set_mode=$(printf '%s' "$ans" | sed -n 's/.*"updatedPermissions":\[{[^}]*"mode":"\([a-zA-Z]*\)".*/\1/p')
+          [ -n "$FAKE_CLAUDE_LOG" ] && echo "plan answer setMode=${set_mode:-none}" >> "$FAKE_CLAUDE_LOG"
+          case "$ans" in
+            *'"behavior":"allow"'*)
+              say '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_'"$n"'","content":"approved","is_error":false}]}}'
+              n=$((n+1))
+              say '{"type":"assistant","message":{"id":"msg_'"$n"'","content":[{"type":"tool_use","id":"toolu_'"$n"'","name":"Bash","input":{"command":"touch y"}}]}}'
+              say '{"type":"control_request","request_id":"perm-'"$n"'","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch y"},"permission_suggestions":[]}}'
+              while IFS= read -r ans; do case "$ans" in *control_response*) break ;; esac; done
+              case "$ans" in *'"behavior":"allow"'*) b=allowed ;; *) b=denied ;; esac
+              [ -n "$FAKE_CLAUDE_LOG" ] && echo "bash $b" >> "$FAKE_CLAUDE_LOG"
+              say '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_'"$n"'","content":"'"$b"'","is_error":false}]}}'
+              reply "built"; result success built false ;;
+            *)
+              reply "still planning"; result success planning false ;;
           esac ;;
         slow*)
           start_msg
