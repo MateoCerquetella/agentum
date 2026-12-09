@@ -256,4 +256,58 @@ mod tests {
         let (row, col) = s.cursor_position();
         assert_eq!(row_html(s, row, Some(col)), "<span class=\"t-cur\"> </span>");
     }
+
+    #[test]
+    fn colours_and_looks() {
+        assert_eq!(css_color(Color::Idx(16)).as_deref(), Some("#000000"));
+        assert_eq!(css_color(Color::Idx(196)).as_deref(), Some("#ff0000"));
+        assert_eq!(css_color(Color::Idx(231)).as_deref(), Some("#ffffff"));
+        assert_eq!(css_color(Color::Idx(232)).as_deref(), Some("#080808"));
+        assert_eq!(css_color(Color::Idx(255)).as_deref(), Some("#eeeeee"));
+        assert_eq!(css_color(Color::Rgb(1, 128, 255)).as_deref(), Some("#0180ff"));
+
+        let mut p = vt100::Parser::new(std::num::NonZeroU16::new(2).unwrap(), std::num::NonZeroU16::new(30).unwrap(), 0);
+        // Dim, italic and underlined; a 256-colour and a true-colour background; bold bright stays as it is.
+        p.process(b"\x1b[2;3;4ma&b\x1b[0m \x1b[48;5;196mx\x1b[0m\x1b[48;2;1;2;3my\x1b[0m\x1b[1;94mz\x1b[0m\r\n\xe6\xbc\xa2\xe5\xad\x97!");
+        let s = p.screen();
+        assert_eq!(
+            row_html(s, 0, None),
+            "<span class=\"t-d t-i t-u\">a&amp;b</span> <span style=\"background:#ff0000;\">x</span><span style=\"background:#010203;\">y</span><span class=\"t-b\" style=\"color:var(--t12);\">z</span>"
+        );
+        // A wide character fills two cells but is drawn once.
+        assert_eq!(row_html(s, 1, None), "漢字!");
+    }
+
+    #[test]
+    fn every_key() {
+        let k = |key: &str, ctrl, alt, shift| key_bytes(key, ctrl, alt, shift, false, false).unwrap();
+        assert_eq!(k("Enter", false, false, false), b"\r");
+        assert_eq!(k("Enter", false, true, false), b"\x1b\r");
+        assert_eq!(k("Backspace", false, false, false), [0x7f]);
+        assert_eq!(k("Backspace", true, false, false), [0x08]);
+        assert_eq!(k("Backspace", false, true, false), b"\x1b\x7f");
+        assert_eq!(k("Tab", false, false, false), b"\t");
+        assert_eq!(k("Tab", false, false, true), b"\x1b[Z");
+        assert_eq!(k("Escape", false, false, false), [0x1b]);
+        for (key, c) in [("ArrowDown", 'B'), ("ArrowRight", 'C'), ("Home", 'H'), ("End", 'F')] {
+            assert_eq!(k(key, false, false, false), format!("\x1b[{c}").into_bytes(), "{key}");
+            assert_eq!(k(key, false, false, true), format!("\x1b[1;2{c}").into_bytes(), "shift {key}");
+        }
+        let tildes = [("Insert", 2), ("Delete", 3), ("PageUp", 5), ("PageDown", 6), ("F5", 15), ("F6", 17), ("F7", 18), ("F8", 19), ("F9", 20), ("F10", 21), ("F11", 23), ("F12", 24)];
+        for (key, n) in tildes {
+            assert_eq!(k(key, false, false, false), format!("\x1b[{n}~").into_bytes(), "{key}");
+        }
+        assert_eq!(k("Delete", true, true, false), b"\x1b[3;7~");
+        for (key, c) in [("F1", 'P'), ("F2", 'Q'), ("F3", 'R'), ("F4", 'S')] {
+            assert_eq!(k(key, false, false, false), format!("\x1bO{c}").into_bytes(), "{key}");
+        }
+        for (key, b) in [("A", 1), ("Z", 26), ("@", 0), (" ", 0), ("[", 0x1b), ("4", 0x1c), ("]", 0x1d), ("^", 0x1e), ("-", 0x1f), ("?", 0x7f)] {
+            assert_eq!(k(key, true, false, false), [b], "ctrl {key:?}");
+        }
+        assert_eq!(k("c", true, true, false), [0x1b, 3]);
+        assert_eq!(key_bytes(",", true, false, false, false, false), None);
+        // A character ⌥ made on a Mac is sent as is.
+        assert_eq!(k("å", false, true, false), "å".as_bytes());
+        assert_eq!(paste_bytes("a\r\nb\nc", false), b"a\rb\rc");
+    }
 }

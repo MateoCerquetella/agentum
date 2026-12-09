@@ -37,3 +37,30 @@ impl HubPlugin for Plugin {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentum_plugin::testing::FakeCtx;
+
+    #[tokio::test]
+    async fn the_newest_draft_wins() {
+        let fake = FakeCtx::new(&crate::MANIFEST);
+        let cx = fake.ctx();
+        let set = |text: &str, at: i64| json!({"thread": "t_1", "text": text, "at": at});
+        assert_eq!(PLUGIN.rpc(&cx, "get", json!({})).await, Err("which thread?".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "set", json!({"thread": "t_1", "text": "x"})).await, Err("when?".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "nope", json!({"thread": "t_1"})).await, Err("no method nope".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "get", json!({"thread": "t_1"})).await, Ok(Value::Null));
+
+        assert_eq!(PLUGIN.rpc(&cx, "set", set("second", 20)).await, Ok(json!({"ok": true})));
+        // A late save from another device.
+        assert_eq!(PLUGIN.rpc(&cx, "set", set("first", 10)).await, Ok(json!({"ok": false, "newer": true})));
+        assert_eq!(PLUGIN.rpc(&cx, "get", json!({"thread": "t_1"})).await, Ok(json!({"text": "second", "at": 20})));
+        PLUGIN.rpc(&cx, "set", set(&"é".repeat(100_010), 30)).await.unwrap();
+        assert_eq!(fake.kv("d:t_1").unwrap()["text"].as_str().unwrap().chars().count(), 100_000);
+        // Empty: gone.
+        assert_eq!(PLUGIN.rpc(&cx, "set", set("  ", 5)).await, Ok(json!({"ok": true})));
+        assert_eq!(fake.kv("d:t_1"), None);
+    }
+}

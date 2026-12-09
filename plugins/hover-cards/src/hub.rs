@@ -25,3 +25,34 @@ impl HubPlugin for Plugin {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentum_plugin::testing::{event, thread, FakeCtx};
+    use agentum_proto::{EventKind, StopReason};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_card_reads_the_recent_events() {
+        let fake = FakeCtx::new(&crate::MANIFEST);
+        let cx = fake.ctx();
+        let mut t = thread("t_1", "m", "/p");
+        t.last_seq = 400;
+        fake.add_thread(t);
+        // Only the last 300 events are read: the first message is too old.
+        fake.add_events("t_1", [
+            event(50, 50, EventKind::Message { item: "a".into(), text: "old".into() }),
+            event(120, 120, EventKind::TurnStarted { turn: 2 }),
+            event(121, 121, EventKind::Message { item: "b".into(), text: "Done:\n  all   green".into() }),
+            event(122, 122, EventKind::TurnDone { turn: 2, stop: StopReason::End, usage: None, cost_usd: None, duration_ms: 1 }),
+        ]);
+        assert_eq!(PLUGIN.rpc(&cx, "card", json!({})).await, Err("which thread?".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "card", json!({"thread": "t_9"})).await, Err("no such thread".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "nope", json!({})).await, Err("no method nope".into()));
+        let card = PLUGIN.rpc(&cx, "card", json!({"thread": "t_1"})).await.unwrap();
+        assert_eq!((card["turn_started"].clone(), card["turn_done"].clone(), card["said"].clone()), (json!(120), json!(122), json!("Done: all green")));
+        fake.add_events("t_1", [event(90, 90, EventKind::Message { item: "c".into(), text: "older".into() })]);
+        assert_eq!(PLUGIN.rpc(&cx, "card", json!({"thread": "t_1"})).await.unwrap(), card);
+    }
+}

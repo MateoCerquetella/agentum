@@ -31,3 +31,32 @@ impl HubPlugin for Plugin {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentum_plugin::testing::FakeCtx;
+
+    #[tokio::test]
+    async fn preferences_are_kept_within_bounds() {
+        let fake = FakeCtx::new(&super::super::MANIFEST);
+        let cx = fake.ctx();
+        assert_eq!(HUB.manifest().id, "floatnote");
+        let read = HUB.rpc(&cx, "read-preferences", json!({})).await.unwrap();
+        assert_eq!(read["state"], json!({}));
+        assert_eq!(read["appearance"], cx.setting("appearance").await);
+
+        let mut many: Vec<String> = (0..120).map(|i| format!("n{i}")).collect();
+        many[0] = "x".repeat(201);
+        let input = json!({"zoom": 3.0, "pinned": many, "formatbar": true});
+        assert_eq!(HUB.rpc(&cx, "write-preferences", input).await, Ok(json!({})));
+        let state = HUB.rpc(&cx, "read-preferences", json!({})).await.unwrap()["state"].clone();
+        assert_eq!((state["zoom"].clone(), state["formatbar"].clone(), state["counter"].clone()), (json!(1.0), json!(true), json!(true)));
+        let pinned = state["pinned"].as_array().unwrap();
+        assert_eq!((pinned.len(), pinned[0].clone()), (100, json!("n1")));
+
+        HUB.rpc(&cx, "write-preferences", json!({"zoom": 1.5, "pinned": ["a", 3], "counter": false})).await.unwrap();
+        assert_eq!(fake.kv("preferences"), Some(json!({"pinned": ["a"], "zoom": 1.5, "formatbar": false, "counter": false})));
+        assert_eq!(HUB.rpc(&cx, "nope", json!({})).await, Err("no method nope".into()));
+    }
+}

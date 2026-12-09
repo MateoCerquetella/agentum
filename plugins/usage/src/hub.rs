@@ -166,3 +166,77 @@ impl HubPlugin for Plugin {
         Ok(json!({ "hours": hours, "total": total, "limits": limits }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentum_plugin::testing::{event, thread, FakeCtx};
+    use agentum_proto::StopReason;
+
+    fn done(seq: u64, ts: i64, input: u64, cost: Option<f64>) -> Event {
+        let usage = Some(Usage { input, output: 10, cache_read: 100, cache_write: 1, ..Default::default() });
+        event(seq, ts, EventKind::TurnDone { turn: 1, stop: StopReason::End, usage, cost_usd: cost, duration_ms: 0 })
+    }
+
+    #[test]
+    fn old_hours_are_pruned() {
+        let now = 1_000 * HOUR;
+        let mut agg = Agg::default();
+        for h in [now / HOUR - KEEP_HOURS - 1, now / HOUR - KEEP_HOURS, now / HOUR] {
+            agg.hours.insert(h, BTreeMap::new());
+        }
+        agg.prune(now);
+        assert_eq!(agg.hours.keys().copied().collect::<Vec<_>>(), [now / HOUR - KEEP_HOURS, now / HOUR]);
+        assert_eq!(split("codex\tm\t/p/x"), ("codex".into(), "m".into(), "/p/x".into()));
+        assert_eq!(split("codex"), ("codex".into(), "".into(), "".into()));
+    }
+
+    /// One test: the aggregate is cached in a static, so the steps share it.
+    #[tokio::test]
+    async fn sums_turns_by_hour_and_by_project() {
+        *AGG.lock().await = None;
+        let fake = FakeCtx::new(&crate::MANIFEST);
+        let cx = fake.ctx();
+        let now = now_ms();
+        let mut a = thread("t_a", "jupiter", "/p/a");
+        a.last_seq = 3;
+        fake.add_thread(a.clone());
+        fake.add_events("t_a", [done(1, now, 5, Some(0.5)), event(2, now, EventKind::Notice { text: "x".into() }), done(3, now, 7, None)]);
+
+        assert_eq!(PLUGIN.rpc(&cx, "nope", json!({})).await, Err("no method nope".into()));
+        // Only TurnDone wakes it.
+        PLUGIN.on_event(&cx, &a, &event(2, now, EventKind::Notice { text: "x".into() })).await;
+        assert!(fake.kv(KEY).is_none());
+        PLUGIN.on_event(&cx, &a, &done(3, now, 7, None)).await;
+        assert_eq!(fake.published(), [json!({"changed": true})]);
+        let saved = fake.kv(KEY).unwrap();
+        assert_eq!(saved["seen"]["t_a"], 3);
+        let total = &saved["total"]["claude-code\tjupiter\t/p/a"];
+        assert_eq!((total["input"].clone(), total["output"].clone(), total["turns"].clone(), total["cost"].clone()), (json!(12), json!(20), json!(2), json!(0.5)));
+        // Seen already: nothing changes.
+        PLUGIN.on_event(&cx, &a, &done(3, now, 7, None)).await;
+        assert_eq!(fake.published().len(), 1);
+
+        // The summary folds threads it hasn't seen, and forgets deleted ones.
+        let mut b = thread("t_b", "mars", "/p/b");
+        b.last_seq = 5; // events past the last stored one count as seen
+        fake.add_thread(b);
+        fake.add_events("t_b", [done(4, now, 1, Some(1.0))]);
+        let mut gone = fake.kv(KEY).unwrap();
+        gone["seen"]["t_deleted"] = json!(9);
+        *AGG.lock().await = None;
+        fake.put(KEY, gone);
+        fake.put(LIMITS, json!({"acct": {"agent": "codex", "used": 0.4}}));
+        let s = PLUGIN.rpc(&cx, "summary", json!({})).await.unwrap();
+        let saved = fake.kv(KEY).unwrap();
+        assert_eq!(saved["seen"], json!({"t_a": 3, "t_b": 5}));
+        let hours = s["hours"].as_array().unwrap();
+        assert_eq!(hours.len(), 2);
+        let mars = hours.iter().find(|h| h["machine"] == "mars").unwrap();
+        assert_eq!((mars["h"].clone(), mars["agent"].clone(), mars["project"].clone()), (json!(now / HOUR), json!("claude-code"), json!("/p/b")));
+        assert_eq!(mars["s"], json!(crate::Stat { input: 1, output: 10, cache_read: 100, cache_write: 1, cost: 1.0, turns: 1 }));
+        assert_eq!(s["total"].as_array().unwrap().len(), 2);
+        assert_eq!(s["limits"], json!([{"agent": "codex", "used": 0.4}]));
+        *AGG.lock().await = None;
+    }
+}

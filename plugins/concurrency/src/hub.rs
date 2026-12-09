@@ -64,3 +64,55 @@ impl HubPlugin for Plugin {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentum_plugin::testing::{thread, FakeCtx};
+
+    fn on(id: &str, machine: &str, state: ThreadState) -> ThreadSummary {
+        let mut t = thread(id, machine, "/p");
+        t.state = state;
+        t
+    }
+
+    #[tokio::test]
+    async fn refuses_a_turn_past_the_machines_limit() {
+        let fake = FakeCtx::new(&crate::MANIFEST);
+        let cx = fake.ctx();
+        fake.add_thread(on("t_1", "a", ThreadState::Running));
+        fake.add_thread(on("t_2", "a", ThreadState::Starting));
+        fake.add_thread(on("t_3", "a", ThreadState::Waiting));
+        fake.add_thread(on("t_4", "b", ThreadState::Running));
+        let next = thread("t_new", "a", "/p");
+        // The default limit is 3: two running (a question holds no turn).
+        assert_eq!(PLUGIN.before_turn(&cx, &next, "hi").await, Ok(()));
+        fake.set_setting("limit", json!(2));
+        assert_eq!(PLUGIN.before_turn(&cx, &next, "hi").await, Err("2 threads are already running on a. Stop one, or raise the limit in Plugins.".into()));
+        // A running thread sending again doesn't count itself.
+        assert_eq!(PLUGIN.before_turn(&cx, &on("t_1", "a", ThreadState::Running), "hi").await, Ok(()));
+        // The machine's own limit wins.
+        PLUGIN.rpc(&cx, "set", json!({"machine": "b", "limit": 1})).await.unwrap();
+        assert_eq!(PLUGIN.before_turn(&cx, &thread("t_5", "b", "/p"), "hi").await, Err("1 thread is already running on b. Stop one, or raise the limit in Plugins.".into()));
+        fake.set_setting("limit", Value::Null);
+        assert_eq!(limit_for(&cx, "a").await, 3);
+        fake.set_setting("limit", json!(0));
+        assert_eq!(limit_for(&cx, "a").await, 1);
+    }
+
+    #[tokio::test]
+    async fn per_machine_overrides() {
+        let fake = FakeCtx::new(&crate::MANIFEST);
+        let cx = fake.ctx();
+        assert_eq!(PLUGIN.rpc(&cx, "overrides", json!({})).await, Ok(json!({"overrides": {}})));
+        assert_eq!(PLUGIN.rpc(&cx, "set", json!({"machine": "", "limit": 2})).await, Err("which machine?".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "set", json!({"machine": "a", "limit": 65})).await, Err("a limit is 1 to 64".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "set", json!({"machine": "a", "limit": 4})).await, Ok(json!({"overrides": {"a": 4}})));
+        assert_eq!(PLUGIN.rpc(&cx, "set", json!({"machine": "b", "limit": 1})).await, Ok(json!({"overrides": {"a": 4, "b": 1}})));
+        assert_eq!(limit_for(&cx, "a").await, 4);
+        assert_eq!(PLUGIN.rpc(&cx, "set", json!({"machine": "a", "limit": null})).await, Ok(json!({"overrides": {"b": 1}})));
+        assert_eq!(fake.kv(crate::OVERRIDES), Some(json!({"b": 1})));
+        assert_eq!(PLUGIN.rpc(&cx, "overrides", json!({})).await, Ok(json!({"overrides": {"b": 1}})));
+        assert_eq!(PLUGIN.rpc(&cx, "nope", json!({})).await, Err("no method nope".into()));
+    }
+}

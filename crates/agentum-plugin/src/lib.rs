@@ -175,6 +175,9 @@ pub mod hub {
     }
 }
 
+#[cfg(feature = "testing")]
+pub mod testing;
+
 #[cfg(feature = "web")]
 pub mod web {
     use super::Manifest;
@@ -290,6 +293,199 @@ mod tests {
         assert_eq!(tool_app("code_task"), None);
         for app in ["calendar", "mail", "finance", "whatsapp", "meetings", "notes", "journal"] {
             assert!(APPS.iter().any(|m| m.id == app), "{app} is not in APPS");
+        }
+    }
+
+    #[test]
+    fn apps_have_no_settings_and_only_the_dashboard_starts_on() {
+        let a = app("x", "X", "An app.", "house", true);
+        assert_eq!((a.id, a.group, a.default_on, a.settings.len()), ("x", Group::Apps, true, 0));
+        assert!(APPS.iter().all(|m| m.group == Group::Apps && m.settings.is_empty()));
+        assert_eq!(APPS.iter().filter(|m| m.default_on).map(|m| m.id).collect::<Vec<_>>(), ["dashboard"]);
+    }
+
+    #[test]
+    fn manifests_serialize_for_the_plugins_page() {
+        static M: Manifest = Manifest {
+            id: "p",
+            name: "P",
+            description: "",
+            icon: "dot",
+            group: Group::Usage,
+            default_on: false,
+            settings: &[
+                SettingDef { key: "n", label: "N", help: "", kind: SettingKind::Number { min: 1.0, max: 9.0 }, default: "3" },
+                SettingDef { key: "c", label: "C", help: "", kind: SettingKind::Choice { options: &["a", "b"] }, default: "\"a\"" },
+            ],
+        };
+        let v = serde_json::to_value(M).unwrap();
+        assert_eq!(v["group"], "usage");
+        assert_eq!(v["settings"][0], serde_json::json!({"key": "n", "label": "N", "help": "", "kind": "number", "min": 1.0, "max": 9.0, "default": "3"}));
+        assert_eq!(v["settings"][1]["options"], serde_json::json!(["a", "b"]));
+    }
+
+    #[cfg(feature = "testing")]
+    mod hub_defaults {
+        use crate::hub::{Ctx, HubCtx, HubPlugin};
+        use crate::testing::{thread, FakeCtx, Notice};
+        use crate::Manifest;
+        use agentum_proto::api::{NewThread, PatchThread, SendBody, ThreadSummary};
+        use agentum_proto::machine::Req;
+        use agentum_proto::{Event, EventKind};
+        use serde_json::{json, Value};
+        use std::sync::Arc;
+
+        static M: Manifest = Manifest { id: "bare", name: "Bare", description: "", icon: "dot", group: super::Group::Looks, default_on: true, settings: &[] };
+
+        /// A plugin that only has a manifest.
+        struct Bare;
+        impl HubPlugin for Bare {
+            fn manifest(&self) -> &'static Manifest {
+                &M
+            }
+        }
+
+        /// A context that only does what it must (FakeCtx underneath).
+        struct Plain(Arc<FakeCtx>);
+        #[async_trait::async_trait]
+        impl HubCtx for Plain {
+            fn plugin(&self) -> &'static str {
+                self.0.plugin()
+            }
+            async fn machine(&self, machine: &str, req: Req) -> Result<Value, String> {
+                self.0.machine(machine, req).await
+            }
+            async fn thread(&self, id: &str) -> Option<ThreadSummary> {
+                self.0.thread(id).await
+            }
+            async fn threads(&self) -> Vec<ThreadSummary> {
+                self.0.threads().await
+            }
+            async fn events(&self, id: &str, after: u64) -> Vec<Event> {
+                self.0.events(id, after).await
+            }
+            async fn send(&self, id: &str, body: SendBody) -> Result<(), String> {
+                self.0.send(id, body).await
+            }
+            async fn new_thread(&self, body: NewThread) -> Result<ThreadSummary, String> {
+                self.0.new_thread(body).await
+            }
+            async fn kv_get(&self, key: &str) -> Option<Value> {
+                self.0.kv_get(key).await
+            }
+            async fn kv_set(&self, key: &str, value: Value) {
+                self.0.kv_set(key, value).await
+            }
+            async fn kv_delete(&self, key: &str) {
+                self.0.kv_delete(key).await
+            }
+            async fn setting(&self, key: &str) -> Value {
+                self.0.setting(key).await
+            }
+            async fn enabled(&self) -> bool {
+                self.0.enabled().await
+            }
+            fn publish(&self, payload: Value) {
+                self.0.publish(payload)
+            }
+            async fn notify(&self, title: &str, body: &str, url: &str) {
+                self.0.notify(title, body, url).await
+            }
+        }
+
+        #[tokio::test]
+        async fn a_plugin_does_nothing_it_doesnt_say() {
+            let fake = FakeCtx::new(&M);
+            let cx: Ctx = fake.ctx();
+            let t = thread("t_1", "m", "/p");
+            assert_eq!(Bare.rpc(&cx, "list", json!({})).await, Err("no method list".into()));
+            Bare.on_event(&cx, &t, &Event { seq: 1, ts: 1, kind: EventKind::Notice { text: "x".into() } }).await;
+            Bare.start(cx.clone());
+            assert_eq!(Bare.before_turn(&cx, &t, "hi").await, Ok(()));
+            assert_eq!(Bare.instructions(&cx, &t).await, None);
+            assert!(fake.published().is_empty() && fake.sent().is_empty() && fake.calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_context_without_extras() {
+            let fake = FakeCtx::new(&M);
+            fake.add_thread(thread("t_1", "m", "/p"));
+            let cx = Plain(fake.clone());
+            assert_eq!(cx.plugin(), "bare");
+            assert_eq!(cx.patch_thread("t_1", PatchThread { archived: Some(true), ..Default::default() }).await, Err("not supported".into()));
+            assert!(!cx.thread("t_1").await.unwrap().archived);
+            assert_eq!(cx.http(), None);
+            // Without its own notify_as, the kind and status are dropped.
+            cx.notify_as("done", "Done · 2s", "T", "B", "/u").await;
+            let n = Notice { kind: "info".into(), status: "".into(), title: "T".into(), body: "B".into(), url: "/u".into() };
+            assert_eq!(fake.notices(), [n]);
+        }
+
+        #[tokio::test]
+        async fn the_fake_context_keeps_and_records() {
+            static S: Manifest = Manifest {
+                id: "s",
+                name: "S",
+                description: "",
+                icon: "dot",
+                group: super::Group::Looks,
+                default_on: true,
+                settings: &[super::SettingDef { key: "n", label: "N", help: "", kind: super::SettingKind::Bool, default: "true" }],
+            };
+            let fake = FakeCtx::new(&S);
+            let cx = fake.ctx();
+            assert_eq!(cx.setting("n").await, json!(true));
+            assert_eq!(cx.setting("missing").await, Value::Null);
+            fake.set_setting("n", json!(false));
+            assert_eq!(cx.setting("n").await, json!(false));
+            cx.kv_set("k", json!(1)).await;
+            assert_eq!(cx.kv_get("k").await, Some(json!(1)));
+            cx.kv_delete("k").await;
+            assert_eq!(cx.kv_get("k").await, None);
+            assert!(cx.machine("m", Req::AddProject { path: "/p".into() }).await.unwrap_err().contains("offline"));
+            fake.on_machine(|m, req| Ok(json!({"m": m, "op": req["op"]})));
+            assert_eq!(cx.machine("m", Req::AddProject { path: "/p".into() }).await, Ok(json!({"m": "m", "op": "add-project"})));
+            assert_eq!(fake.calls().len(), 2);
+            assert!(cx.new_thread(NewThread::default()).await.is_err());
+            assert!(cx.patch_thread("nope", PatchThread::default()).await.is_err());
+            fake.add_thread(thread("t_1", "m", "/p"));
+            assert!(cx.patch_thread("t_1", PatchThread { archived: Some(true), ..Default::default() }).await.unwrap().archived);
+            cx.notify("T", "B", "/u").await;
+            assert_eq!(fake.notices()[0].kind, "info");
+        }
+    }
+
+    #[cfg(feature = "web")]
+    mod web_defaults {
+        use crate::web::{ComposerCx, ThreadCx, WebPlugin};
+        use crate::Manifest;
+        use agentum_proto::api::EventView;
+        use agentum_proto::{Event, EventKind};
+        use leptos::prelude::*;
+
+        static M: Manifest = Manifest { id: "bare", name: "Bare", description: "", icon: "dot", group: super::Group::Looks, default_on: true, settings: &[] };
+        struct Bare;
+        impl WebPlugin for Bare {
+            fn manifest(&self) -> &'static Manifest {
+                &M
+            }
+        }
+
+        #[test]
+        fn a_plugin_fills_no_slot_it_doesnt_say() {
+            let p = Bare;
+            assert_eq!(p.manifest().id, "bare");
+            assert!(p.rail_tabs().is_empty() && p.themes().is_empty());
+            let summary = Signal::derive(|| None);
+            assert!(p.thread_header(ThreadCx { id: "t_1".into(), summary, rail: RwSignal::new(None) }).is_none());
+            let t = serde_json::from_value(serde_json::json!({"id": "t_1", "machine": "m", "agent": "codex", "permission": "ask", "project": "/p", "cwd": "/p", "title": "", "state": "idle", "attention": "settled", "unread": false, "pinned": false, "archived": false, "created_at": 1, "updated_at": 1, "last_seq": 0})).unwrap();
+            assert!(p.thread_row(&t).is_none() && p.thread_hover(&t).is_none());
+            let ev = EventView { event: Event { seq: 1, ts: 1, kind: EventKind::Notice { text: "x".into() } }, html: None };
+            assert!(p.message_meta(&ev).is_none());
+            let composer = ComposerCx { thread: None, summary, text: RwSignal::new(String::new()), send: Callback::new(|_| {}) };
+            assert!(p.composer_actions(composer).is_none());
+            assert!(p.code_fence("ui", "x").is_none());
+            assert!(p.settings().is_none() && p.overlay().is_none() && p.nav().is_none() && p.css().is_none());
         }
     }
 }

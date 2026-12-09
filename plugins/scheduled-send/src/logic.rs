@@ -78,5 +78,6 @@ mod tests {
         assert!(check("  ", 10_000_000, 0).is_err());
         assert!(check("go", 1_000, 0).is_err());
         assert!(check("go", 60_000, 0).is_ok());
+        assert_eq!(check("go", 367 * 86_400_000, 0), Err("Pick a time within a year.".into()));
     }
 }

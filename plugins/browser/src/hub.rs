@@ -127,3 +127,99 @@ impl HubPlugin for Plugin {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentum_plugin::testing::{thread, FakeCtx};
+    use std::sync::Arc;
+
+    fn surf(project: &str, port: u16) -> Value {
+        json!({"id": project, "project": project, "state": "running", "api_port": port, "cdp_port": port + 1, "cdp_url": format!("ws://127.0.0.1:{port}/")})
+    }
+    /// Machine `docker` runs browsers for /p/a (and starts more); any other machine has no Docker.
+    fn setup() -> Arc<FakeCtx> {
+        let fake = FakeCtx::new(&crate::MANIFEST);
+        fake.on_machine(|m, req| match (m.starts_with("docker"), req["surf"].as_str()) {
+            (false, _) => Err("docker isn't running".into()),
+            (true, Some("list")) => Ok(json!([surf("/p/a", 9000)])),
+            (true, Some("ensure")) => Ok(surf(req["project"].as_str().unwrap(), 9100)),
+            (true, Some("stop")) => Ok(json!({})),
+            _ => Err(format!("unexpected {req}")),
+        });
+        fake
+    }
+    fn surfs(fake: &FakeCtx) -> Vec<String> {
+        fake.calls().into_iter().map(|(m, r)| format!("{m} {}", r["surf"].as_str().unwrap())).collect()
+    }
+
+    #[tokio::test]
+    async fn lists_starts_and_stops_a_projects_browser() {
+        let fake = setup();
+        let cx = fake.ctx();
+        assert_eq!(PLUGIN.rpc(&cx, "list", json!({"machine": ""})).await, Err("machine is missing".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "status", json!({"machine": "docker1"})).await, Err("project is missing".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "nope", json!({"machine": "docker1"})).await, Err("no method nope".into()));
+
+        let list = PLUGIN.rpc(&cx, "list", json!({"machine": "docker1"})).await.unwrap();
+        assert_eq!(list["surfs"][0]["cdp_url"], "ws://127.0.0.1:9000/");
+        assert_eq!(known("docker1", "/p/a").as_deref(), Some("ws://127.0.0.1:9000/"));
+        let st = PLUGIN.rpc(&cx, "status", json!({"machine": "docker1", "project": "/p/a"})).await.unwrap();
+        assert_eq!(st["surf"]["api_port"], 9000);
+        let st = PLUGIN.rpc(&cx, "status", json!({"machine": "docker1", "project": "/p/b"})).await.unwrap();
+        assert_eq!(st["surf"], Value::Null);
+
+        fake.set_setting("idle_hours", json!(2));
+        let started = PLUGIN.rpc(&cx, "start", json!({"machine": "docker1", "project": "/p/b"})).await.unwrap();
+        assert_eq!(started["surf"]["project"], "/p/b");
+        assert_eq!(fake.calls().last().unwrap().1, json!({"op": "surf", "surf": "ensure", "project": "/p/b", "idle_hours": 2.0}));
+        assert_eq!(known("docker1", "/p/b").as_deref(), Some("ws://127.0.0.1:9100/"));
+        assert_eq!(PLUGIN.rpc(&cx, "stop", json!({"machine": "docker1", "project": "/p/b"})).await, Ok(json!({"ok": true})));
+        assert_eq!(known("docker1", "/p/b"), None);
+        assert_eq!(fake.published(), [json!({"surf": "docker1"}), json!({"surf": "docker1"})]);
+
+        // No Docker: the error comes back and nothing is remembered.
+        assert_eq!(PLUGIN.rpc(&cx, "list", json!({"machine": "plain1"})).await, Err("docker isn't running".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "stop", json!({"machine": "plain1", "project": "/p/a"})).await, Err("docker isn't running".into()));
+        // A reply it can't read is an error too.
+        fake.on_machine(|_, _| Ok(json!({"not": "a list"})));
+        assert!(PLUGIN.rpc(&cx, "list", json!({"machine": "docker1"})).await.is_err());
+        assert!(PLUGIN.rpc(&cx, "start", json!({"machine": "docker1", "project": "/p/c"})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn agents_hear_about_the_browser_only_where_there_is_one() {
+        let fake = setup();
+        let cx = fake.ctx();
+        let docker = thread("t_1", "docker2", "/p/x");
+        let plain = thread("t_2", "plain2", "/p/a");
+        PLUGIN.before_turn(&cx, &docker, "hi").await.unwrap();
+        PLUGIN.before_turn(&cx, &plain, "hi").await.unwrap();
+        assert_eq!(PLUGIN.instructions(&cx, &docker).await.as_deref(), Some(crate::INSTRUCTIONS));
+        assert_eq!(PLUGIN.instructions(&cx, &plain).await, None);
+        // Listed a moment ago: not again. auto_start is off: nothing starts.
+        PLUGIN.before_turn(&cx, &docker, "hi").await.unwrap();
+        assert_eq!(surfs(&fake), ["docker2 list", "plain2 list"]);
+    }
+
+    #[tokio::test]
+    async fn new_threads_start_it_when_asked_to() {
+        let fake = setup();
+        let cx = fake.ctx();
+        fake.set_setting("auto_start", json!(true));
+        let mut old = thread("t_1", "docker3", "/p/x");
+        old.last_seq = 5;
+        PLUGIN.before_turn(&cx, &old, "hi").await.unwrap();
+        // Its project already has one.
+        PLUGIN.before_turn(&cx, &thread("t_2", "docker3", "/p/a"), "hi").await.unwrap();
+        let mut side = thread("t_3", "docker3", "/p/x");
+        side.parent = Some("t_1".into());
+        PLUGIN.before_turn(&cx, &side, "hi").await.unwrap();
+        assert_eq!(surfs(&fake), ["docker3 list"]);
+        PLUGIN.before_turn(&cx, &thread("t_4", "docker3", "/p/x"), "hi").await.unwrap();
+        assert_eq!(surfs(&fake), ["docker3 list", "docker3 ensure"]);
+        assert_eq!(known("docker3", "/p/x").as_deref(), Some("ws://127.0.0.1:9100/"));
+        // Where it can't start, the turn goes on anyway.
+        assert_eq!(PLUGIN.before_turn(&cx, &thread("t_5", "plain3", "/p/x"), "hi").await, Ok(()));
+    }
+}
+

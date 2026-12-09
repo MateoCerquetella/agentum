@@ -24,3 +24,7 @@ js-sys = { workspace = true, optional = true }
 gloo-timers = { workspace = true, optional = true }
 # "Open in the editor" from a diff.
 agentum-plugin-editor = { path = "../editor", features = ["web"], optional = true }
+
+[dev-dependencies]
+agentum-plugin = { workspace = true, features = ["testing"] }
+tokio = { workspace = true }

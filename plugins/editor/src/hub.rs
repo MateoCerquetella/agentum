@@ -157,4 +157,61 @@ mod tests {
         assert!(syntax_for(ss, "/x/notes.txt", "hello").is_none());
         assert!(highlight_lines("/x/notes.txt", "hello").is_none());
     }
+
+    #[test]
+    fn relatives_stand_in_for_missing_grammars() {
+        let ss = syntaxes();
+        let name = |p: &str| syntax_for(ss, p, "").map(|s| s.name.as_str());
+        for (paths, want) in [
+            (&["Dockerfile", ".zshrc", "PKGBUILD", "x.fish", "x.zsh"][..], Some("Bourne Again Shell (bash)")),
+            (&["x.scss", "x.less"], Some("CSS")),
+            (&["x.vue", "x.svelte", "x.htm"], Some("HTML")),
+            (&["x.jsonc", "manifest.webmanifest"], Some("JSON")),
+            (&["x.hpp", "x.cc"], Some("C++")),
+            (&["x.kt"], Some("Java")),
+            (&["x.yml"], Some("YAML")),
+            (&["x.mdx", "x.markdown"], Some("Markdown")),
+            (&["x.svg", "x.plist"], Some("XML")),
+            (&["CMakeLists.txt", "noext"], None),
+        ] {
+            for p in paths {
+                assert_eq!(name(&format!("/r/{p}")), want, "{p}");
+            }
+        }
+        // Too big to highlight.
+        assert!(highlight_lines("/x/a.rs", &"x".repeat(crate::MAX_HIGHLIGHT + 1)).is_none());
+    }
+
+    use agentum_plugin::testing::FakeCtx;
+
+    #[tokio::test]
+    async fn opens_and_highlights_files() {
+        let fake = FakeCtx::new(&crate::MANIFEST);
+        let cx = fake.ctx();
+        fake.on_machine(|_, req| match req["path"].as_str() {
+            Some("/w/a.rs") => Ok(json!({"path": "/w/a.rs", "content": "fn a() {}\n", "sha": "abc", "size": 10})),
+            Some("/w/notes.txt") => Ok(json!({"path": "/w/notes.txt", "content": "hello", "sha": "def", "size": 5})),
+            _ => Err("no such file".into()),
+        });
+        assert_eq!(PLUGIN.manifest().id, "editor");
+        assert_eq!(PLUGIN.rpc(&cx, "open", json!({"path": "/w/a.rs"})).await, Err("machine?".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "open", json!({"machine": "m"})).await, Err("path?".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "open", json!({"machine": "m", "path": "/w/x"})).await, Err("no such file".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "nope", json!({})).await, Err("no method nope".into()));
+
+        let f = PLUGIN.rpc(&cx, "open", json!({"machine": "m", "path": "/w/a.rs"})).await.unwrap();
+        assert_eq!(fake.calls().last().unwrap().1, json!({"op": "fs", "fs": "read", "path": "/w/a.rs"}));
+        assert_eq!((f["sha"].clone(), f["lang"].clone()), (json!("abc"), json!("Rust")));
+        assert_eq!(f["lines"].as_array().unwrap().len(), 1);
+        assert_eq!(f["lines"], json!(highlight_lines("/w/a.rs", "fn a() {}\n").unwrap().1));
+        assert!(f["lines"][0].as_str().unwrap().starts_with("<span class=\"sy-source sy-rust\">"));
+        let plain = PLUGIN.rpc(&cx, "open", json!({"machine": "m", "path": "/w/notes.txt"})).await.unwrap();
+        assert_eq!((plain["content"].clone(), plain["lang"].clone(), plain["lines"].clone()), (json!("hello"), Value::Null, Value::Null));
+
+        assert_eq!(PLUGIN.rpc(&cx, "highlight", json!({"content": "x"})).await, Err("path?".into()));
+        assert_eq!(PLUGIN.rpc(&cx, "highlight", json!({"path": "a.py"})).await, Err("content?".into()));
+        let h = PLUGIN.rpc(&cx, "highlight", json!({"path": "a.py", "content": "x = 1\ny = 2\n"})).await.unwrap();
+        assert_eq!((h["lang"].clone(), h["lines"].as_array().unwrap().len()), (json!("Python"), 2));
+        assert_eq!(PLUGIN.rpc(&cx, "highlight", json!({"path": "a.txt", "content": "x"})).await, Ok(json!({"lang": null, "lines": null})));
+    }
 }
