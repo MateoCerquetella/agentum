@@ -31,16 +31,21 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = "0.3"
 
+# The hub and agentd: thin LTO over 16 units builds the hub in ~1 min instead of ~3.5 (fat LTO,
+# one unit), for a binary ~15% bigger (29.5 MB instead of 25.5).
 [profile.release]
 opt-level = "s"
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 strip = true
 panic = "abort"
 
-# The web app: smallest wasm (scripts/build-web.sh builds with --profile wasm).
+# The web app: smallest wasm (scripts/build-web.sh builds with --profile wasm). Fat LTO stays here:
+# thin made the download ~19% bigger (2.7 MB gzipped instead of 2.3).
 [profile.wasm]
 inherits = "release"
+lto = "fat"
+codegen-units = 1
 # wasm-bindgen must read the linker's target_features section before optimization.
 strip = false
 opt-level = "z"
