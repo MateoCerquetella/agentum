@@ -63,7 +63,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # The hub embeds crates/agentum-web/dist; clippy only needs the folder to exist.
       - run: mkdir -p crates/agentum-web/dist/assets
-      - run: cargo clippy --workspace --all-targets --locked
+      - run: CARGO_LOG=cargo::core::compiler::fingerprint=info cargo clippy --workspace --all-targets --locked 2>&1 | grep -iE 'dirty|stale|fingerprint' | head -40
 
   wasm:
     runs-on: ubuntu-24.04
