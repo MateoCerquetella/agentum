@@ -136,7 +136,8 @@ fn copies(r: &str, pairs: &[(String, String)]) -> bool {
 /// A reply without the "You:" (or the person's name) small models put in front.
 fn unlabel(t: &str, who: &str) -> String {
     for p in ["You:", "Vos:", "Yo:", "Tú:", "Me:"].iter().map(|p| p.to_string()).chain([format!("{who}:")]) {
-        if t.len() > p.len() && t[..p.len()].eq_ignore_ascii_case(&p) {
+        // `get`: a reply starting with an emoji or a "¡" has no label, and no char boundary there.
+        if t.len() > p.len() && t.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(&p)) {
             return clean(&t[p.len()..]);
         }
     }
@@ -421,6 +422,13 @@ mod tests {
         assert_eq!(unlabel("You: dale, avisame", "Ana"), "dale, avisame");
         assert_eq!(unlabel("Ana: hola", "Ana"), "hola");
         assert_eq!(unlabel("Yoga mañana?", "Ana"), "Yoga mañana?");
+    }
+
+    #[test]
+    fn a_reply_starting_with_an_emoji_is_kept_as_it_is() {
+        assert_eq!(unlabel("😂 jaja tal cual", "Ana"), "😂 jaja tal cual");
+        assert_eq!(unlabel("¡¿en serio?!", "Ana"), "¡¿en serio?!");
+        assert_eq!(unlabel("Tú: dale", "Ana"), "dale");
     }
 
     #[test]
