@@ -804,11 +804,7 @@ mod fake_docker {
                         let _ = ws.close(None).await;
                         return;
                     }
-                    Message::Text(_) | Message::Binary(_) => {
-                        if ws.send(m).await.is_err() {
-                            return;
-                        }
-                    }
+                    Message::Text(_) | Message::Binary(_) if ws.send(m.clone()).await.is_err() => return,
                     _ => {}
                 }
             }
