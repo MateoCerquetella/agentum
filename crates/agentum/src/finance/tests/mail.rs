@@ -140,6 +140,45 @@ async fn icbc_mails_without_a_readable_pdf_are_reported_and_tried_again() {
     assert_eq!(list["imports"], json!([{"card": "visa", "closing_date": "2026-10-28", "status": "imported", "detail": "ICBC Visa: 3 lines added", "at": 100}]));
 }
 
+#[tokio::test]
+async fn an_icbc_pdf_comes_in_with_its_file_once_and_only_onto_its_card() {
+    use crate::finance::mailimport::import_pdf;
+    let k = Kit::new().await;
+    let visa = k.account("ICBC Visa", "CreditCard", "ARS", "1000", "2026-10-29").await;
+    let super_ = s(&k.post("/api/finance/categories", json!({"name": "Groceries"})).await, "id");
+    k.post("/api/finance/rules", json!({"conditions": [{"field": "name", "op": "contains", "value": "supermercado"}], "category_id": super_})).await;
+    let today = d("2026-12-01");
+    let pdf = b"%PDF-1.4 made-up statement";
+    let r = import_pdf(&k.app, "acct:INBOX:1", 1, "resumen.pdf", pdf, Ok(visa_text()), today).await.unwrap().unwrap();
+    assert_eq!(r, json!({"msg": "acct:INBOX:1", "card": "visa", "closing": "2026-11-26", "status": "imported", "detail": "ICBC Visa: 6 lines added, 0 already there"}));
+    let st = k.get(&format!("/api/finance/statements?account={visa}")).await[0].clone();
+    // 1000 owed, plus the lines, is the statement's 1830 to the cent.
+    assert_eq!((st["total_e4"].as_i64(), st["total_usd_e4"].as_i64(), st["minimum_e4"].as_i64(), st["matches_book"].as_bool()), (Some(18_300_000), Some(100_000), Some(1_830_000), Some(true)));
+    assert_eq!((st["period_start"].as_str(), st["next_closing"].as_str(), st["next_due"].as_str(), st["filename"].as_str()), (Some("2026-10-30"), Some("2026-12-24"), Some("2027-01-08"), Some("resumen.pdf")));
+    assert_eq!(k.raw(Method::GET, &format!("/api/finance/statements/{}/file", s(&st, "id")), None).await.2, pdf);
+    let lines = k.get(&format!("/api/finance/entries?account={visa}")).await;
+    let pay = find(&lines["entries"], "name", "Pago tarjeta");
+    assert_eq!((pay["kind"].as_str(), pay["amount_e4"].as_i64(), pay["notes"].as_str()), (Some("cc_payment"), Some(-5_000_000), Some("From the ICBC statement")));
+    assert_eq!(find(&lines["entries"], "name", "SUPERMERCADO CENTRO")["category_id"], json!(super_));
+
+    // The same PDF again: already there, its copy not kept.
+    let r = import_pdf(&k.app, "acct:INBOX:2", 1, "resumen.pdf", pdf, Ok(visa_text()), today).await.unwrap().unwrap();
+    assert_eq!((r["status"].as_str(), r["detail"].as_str()), (Some("already"), Some("this statement is already in Finance")));
+    // No Mastercard in pesos: kept for a look.
+    let r = import_pdf(&k.app, "acct:INBOX:3", 1, "master.pdf", pdf, Ok(master_text()), today).await.unwrap().unwrap();
+    assert_eq!((r["status"].as_str(), r["detail"].as_str()), (Some("review"), Some("no Mastercard card account in pesos (a Credit card in ARS with “Master” in its name)")));
+    assert_eq!(std::fs::read_dir(k.dir.path().join("finance/statements")).unwrap().count(), 1);
+    // Not a statement, or unreadable.
+    assert_eq!(import_pdf(&k.app, "acct:INBOX:4", 1, "promo.pdf", pdf, Ok("50% off".into()), today).await.unwrap(), None);
+    let r = import_pdf(&k.app, "acct:INBOX:5", 1, "broken.pdf", pdf, Err(anyhow::anyhow!("pdftotext couldn't read it")), today).await.unwrap().unwrap();
+    assert_eq!(r, json!({"msg": "acct:INBOX:5", "status": "error", "detail": "pdftotext couldn't read it"}));
+    let imports = k.get("/api/finance/mail-imports").await["imports"].clone();
+    let mut statuses: Vec<String> = imports.as_array().unwrap().iter().map(|x| s(x, "status")).collect();
+    statuses.sort();
+    assert_eq!(statuses, ["already", "error", "imported", "review"]);
+    assert_eq!(k.text("SELECT status FROM fin_mail_imports WHERE msg='acct:INBOX:4'").await.as_deref(), Some("not_a_statement"));
+}
+
 /// The fake model's reading of each made-up mail, by its subject.
 fn reading(user: &str, due: &str) -> Option<String> {
     let subject = user.lines().find_map(|l| l.strip_prefix("Subject: ")).unwrap_or("");
