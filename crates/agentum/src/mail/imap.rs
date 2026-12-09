@@ -101,8 +101,18 @@ pub async fn uid_search(s: &mut Session, query: &str) -> anyhow::Result<Vec<u32>
     Ok(v)
 }
 
+/// UID STORE. async-imap's own stream ends at the tagged answer without
+/// looking at it, so a NO or BAD (keywords not allowed…) is checked here.
 pub async fn uid_store(s: &mut Session, set: &str, query: &str) -> anyhow::Result<()> {
-    t(async { s.uid_store(set, query).await?.try_collect::<Vec<_>>().await }).await.map(|_| ())
+    let id = t(s.run_command(format!("UID STORE {set} {query}"))).await?;
+    loop {
+        let r = t(s.read_response()).await?.ok_or_else(|| anyhow!("connection lost"))?;
+        if let Response::Done { tag, status, information, .. } = r.parsed() {
+            if *tag != id { continue; }
+            if *status != Status::Ok { bail!("STORE failed: {}", information.as_deref().unwrap_or("")); }
+            return Ok(());
+        }
+    }
 }
 
 /// UID MOVE, or COPY + \Deleted + EXPUNGE on servers without MOVE.
@@ -281,6 +291,23 @@ mod tests {
         assert!(srv.folder_names().contains(&"New".to_string()));
         logout(s).await;
         assert_eq!(srv.log().last().map(String::as_str), Some("LOGOUT"));
+    }
+
+    /// A NO to UID STORE is an error (async-imap's stream would swallow it).
+    #[tokio::test]
+    async fn a_refused_store_is_an_error() {
+        let t = testkit::app().await;
+        let srv = Imap::start(&["INBOX"], false).await;
+        srv.add("INBOX", FakeMsg::new(0, rfc822("a@x.example", "me@test.example", "One", "<one@t>", "1")));
+        srv.set(|mb| mb.no_keywords = true);
+        let mut s = connect(&t, &acct(srv.port, false)).await.unwrap();
+        select(&mut s, "INBOX").await.unwrap();
+        uid_store(&mut s, "1", "+FLAGS (\\Seen)").await.unwrap();
+        assert_eq!(uid_store(&mut s, "1", "+FLAGS ($Work)").await.unwrap_err().to_string(), "STORE failed: keywords not allowed");
+        assert_eq!(srv.flags("INBOX", 1), vec!["\\Seen"]);
+        // The session is still usable after the refusal.
+        uid_store(&mut s, "1", "+FLAGS (\\Flagged)").await.unwrap();
+        assert_eq!(srv.flags("INBOX", 1), vec!["\\Seen", "\\Flagged"]);
     }
 
     #[tokio::test]

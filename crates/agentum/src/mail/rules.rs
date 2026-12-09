@@ -491,9 +491,13 @@ mod tests {
         assert_eq!(no_folder["detail"], "folder missing");
         let weird = apply_action(&t, &mut s, &a, "INBOX", &m1, &act("explode"), "R").await;
         assert_eq!(weird["detail"], "unknown action explode");
+        srv.set(|mb| mb.no_keywords = true);
+        let refused = apply_action(&t, &mut s, &a, "INBOX", &m1, &Action { kind: "label".into(), label: Some("X".into()), folder: None }, "R").await;
+        assert_eq!(refused["detail"], "this server doesn't support labels; use Move instead");
+        srv.set(|mb| mb.no_keywords = false);
         imap::logout(s).await;
         let n = cache::count(&t, "SELECT count(*) FROM actlog", vec![]).await.unwrap();
-        assert_eq!(n, 10);
+        assert_eq!(n, 11);
 
         // Undo: moves come back, flags and labels are reversed.
         assert_eq!(undo(&t, mv["id"].as_str().unwrap()).await, json!({"ok": true}));
