@@ -199,3 +199,23 @@ async fn a_goal_tracks_its_accounts_in_the_base_currency() {
     k.delete(&url).await;
     assert_eq!(k.get("/api/finance/goals").await, json!([]));
 }
+
+#[tokio::test]
+async fn recurring_payments_in_pesos_are_counted_in_the_base_currency() {
+    let k = Kit::new().await;
+    let today = k.today();
+    let chk = k.account("Checking", "Depository", "USD", "1000", "2020-01-01").await;
+    let ars = k.account("Pesos", "Depository", "ARS", "1000000", "2020-01-01").await;
+    k.put("/api/finance/rates", json!({"currency": "ARS", "rate": 1635})).await;
+    for m in [3, 2, 1] {
+        let day = today.checked_sub_months(chrono::Months::new(m)).unwrap().to_string();
+        k.spend(&chk, &day, "Netflix", "9.99").await;
+        // 32,700 pesos is 20 dollars.
+        k.spend(&ars, &day, "Club", "32700").await;
+    }
+    // The page shows every amount and total in the base currency.
+    let r = k.get("/api/finance/recurring").await;
+    assert_eq!(find(&r["items"], "name", "Club")["amount_e4"], 200_000);
+    assert_eq!(find(&r["items"], "name", "Netflix")["amount_e4"], 99_900);
+    assert_eq!((r["due_30_e4"].as_i64(), r["monthly_out_e4"].as_i64()), (Some(299_900), Some(299_900)));
+}
