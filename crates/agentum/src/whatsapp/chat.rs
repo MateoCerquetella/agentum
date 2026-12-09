@@ -227,7 +227,7 @@ pub async fn send_text(app: &App, chat: &str, text: &str, quoted_id: Option<Stri
                 params![c2, l2, now, mask_cards(&t2), quoted.map(|x| x.chars().take(300).collect::<String>()), q2],
             )?;
             // You answered: not waiting on you, and read.
-            c.execute("UPDATE wa_chats SET last_ts=?2, last_from_me=1, last_text=?3, read_ts=?2, unread_mark=0 WHERE id=?1", params![c2, now, shown("text", &t2, "")])?;
+            c.execute("UPDATE wa_chats SET last_ts=?2, last_from_me=1, last_text=?3, read_ts=?2, unread_mark=0 WHERE id=?1", params![c2, now, shown("text", &mask_cards(&t2), "")])?;
             Ok(())
         })
         .await?;
@@ -661,7 +661,7 @@ async fn send_media_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<
                 "INSERT INTO wa_messages(chat, id, ts, from_me, kind, text, quoted, quoted_id, status, media, analyzed) VALUES(?1,?2,?3,1,?4,?5,?6,?7,'pending',?8,1)",
                 params![c2, l2, now, kind, mask_cards(&t2), quoted.as_ref().and_then(|x| x["text"].as_str()).map(|x| x.chars().take(300).collect::<String>()), q2, m2],
             )?;
-            c.execute("UPDATE wa_chats SET last_ts=?2, last_from_me=1, last_text=?3, read_ts=?2, unread_mark=0 WHERE id=?1", params![c2, now, shown(kind, &t2, "")])?;
+            c.execute("UPDATE wa_chats SET last_ts=?2, last_from_me=1, last_text=?3, read_ts=?2, unread_mark=0 WHERE id=?1", params![c2, now, shown(kind, &mask_cards(&t2), "")])?;
             Ok(quoted)
         })
         .await?;
@@ -1013,6 +1013,20 @@ mod http_tests {
         // WhatsApp's echo came first (same id): ours gives way to it.
         assert_eq!(one(&app, "SELECT count(*) FROM wa_messages WHERE id LIKE 'agentum-%'").await, 0);
         assert_eq!(s(&last(&wa, "/send"), "text"), "¿llegó?");
+    }
+
+    #[tokio::test]
+    async fn a_card_number_you_send_is_masked_in_the_chat_list_too() {
+        let (app, _t) = app().await;
+        let wa = sidecar(&app, |_, _| (200, json!({"id": "WA1"}))).await;
+        seed(&app, now_ts()).await;
+        let last_text = || async { one(&app, &format!("SELECT last_text FROM wa_chats WHERE id='{ANA}'")).await };
+        post_json(&app, "/api/whatsapp/send", json!({"chat": ANA, "text": "la tarjeta es 4111 1111 1111 1111"})).await;
+        assert_eq!(last_text().await, "la tarjeta es •••• 1111");
+        post_json(&app, "/api/whatsapp/send_media", json!({"chat": ANA, "name": "t.jpg", "mime": "image/jpeg", "b64": B64.encode(b"jpeg"), "caption": "esta, 4111 1111 1111 1111"})).await;
+        assert_eq!(last_text().await, "esta, •••• 1111");
+        // WhatsApp itself gets what you wrote.
+        assert_eq!(s(&last(&wa, "/send"), "text"), "la tarjeta es 4111 1111 1111 1111");
     }
 
     #[tokio::test]
