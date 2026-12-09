@@ -6,7 +6,7 @@ pub static WEB: Plugin = Plugin;
 
 use crate::INSTALL;
 /// Every Mote build, newest first, with its files.
-const DOWNLOADS: &str = "https://github.com/MateoCerquetella/Agentum-apps/releases?q=mote&expanded=true";
+const DOWNLOADS: &str = "https://github.com/MateoCerquetella/agentum-apps/releases?q=mote&expanded=true";
 
 impl WebPlugin for Plugin {
     fn manifest(&self) -> &'static agentum_plugin::Manifest {

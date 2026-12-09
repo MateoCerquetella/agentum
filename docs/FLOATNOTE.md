@@ -7,18 +7,18 @@ machines; without one, Syncthing can carry them.
 
 ## Install the desktop app
 
-The desktop app is an optional companion app in [Agentum-apps](https://github.com/MateoCerquetella/Agentum-apps)
+The desktop app is an optional companion app in [agentum-apps](https://github.com/MateoCerquetella/agentum-apps)
 (`apps/mote`), installed separately from the core, with Eardrop. It pins this repo as a submodule for the
 same notes core (`crates/floatnote-core`) and editor (`plugins/floatnote/web`). On a Mac or an
 x86_64 Linux machine, paste this in a terminal (fish works too). It picks the right build, checks it
 against `SHA256SUMS`, installs it and starts it. Run it again to update:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/Agentum-apps/main/install.sh | sh -s mote
+curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum-apps/main/install.sh | sh -s mote
 ```
 
 The same command and a link to the downloads are under **Plugins → Mote** in Agentum. Each
-change on Agentum-apps' main publishes a `mote-<build>` release (a universal Mac DMG and a Linux
+change on agentum-apps' main publishes a `mote-<build>` release (a universal Mac DMG and a Linux
 tarball); the script takes the newest. Installing by hand is described in that repo's
 `apps/mote/README.md`.
 
@@ -111,7 +111,7 @@ preferences are still available; edits made offline sync when it returns.
 
 ## Verify a candidate
 
-Run the shared editor tests here; the Agentum-apps Mote workflow builds the installers. Use the
+Run the shared editor tests here; the agentum-apps Mote workflow builds the installers. Use the
 workflow’s artifacts on the target machines. For each machine, time the
 shortcut from a different focused app to the visible floating window and to the
 first rendered note. Verify warm toggle under 100 ms, warm first paint under
