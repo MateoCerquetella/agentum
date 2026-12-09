@@ -23,14 +23,23 @@ jobs:
             exit 1
           fi
 
+  # Three parallel jobs (tests under coverage, clippy, the wasm check), each with its own build
+  # cache: one job running them in a row took ~6 minutes from a cold build.
   rust:
     runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.5
       - run: rustup show
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
+        with:
+          key: coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # The hub embeds the web app's assets; its tests need the Floatnote editor built.
       - run: bun install --frozen-lockfile
         working-directory: plugins/floatnote/web
@@ -40,7 +49,31 @@ jobs:
           tool: cargo-llvm-cov@0.9.4
       # The workspace's tests, under coverage: fails if backend coverage drops under scripts/coverage-floor.
       - run: scripts/coverage.sh --check
+
+  clippy:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
+        with:
+          key: clippy
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The hub embeds crates/agentum-web/dist; clippy only needs the folder to exist.
+      - run: mkdir -p crates/agentum-web/dist/assets
       - run: cargo clippy --workspace --all-targets --locked
+
+  wasm:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup show
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
+        with:
+          key: wasm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --locked -p agentum-web --target wasm32-unknown-unknown
 
   whatsapp-sidecar:
