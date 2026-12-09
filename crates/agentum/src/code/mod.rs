@@ -1153,6 +1153,11 @@ fn web_callable(req: &Req) -> bool {
 #[allow(dead_code)]
 fn _unused(_: SendMode) {}
 
+/// End to end: a hub and fake machines over the real WebSocket (code/tests/).
+#[cfg(test)]
+#[path = "tests/mod.rs"]
+mod e2e;
+
 #[cfg(test)]
 mod tests {
     use super::*;
