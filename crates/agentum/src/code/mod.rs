@@ -512,6 +512,7 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
             }
             EventKind::Title { title } => t.title = title.clone(),
             EventKind::Error { message, .. } => t.preview = title_of(message),
+            EventKind::Permission { permission } => t.permission = *permission,
             _ => {}
         }
         if !matches!(e.kind, EventKind::Usage { .. } | EventKind::RateLimits { .. } | EventKind::Session { .. }) {

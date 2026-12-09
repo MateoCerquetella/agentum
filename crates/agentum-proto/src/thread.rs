@@ -390,6 +390,9 @@ pub enum EventKind {
     Session { session_id: String, #[serde(default, skip_serializing_if = "Option::is_none")] model: Option<String> },
     State { state: ThreadState },
     Title { title: String },
+    /// The thread's permission changed from inside the turn (a plan approved with "full access"):
+    /// the thread keeps it, so the agent's next start doesn't fall back to plan mode.
+    Permission { permission: Permission },
     /// Something the person should see that isn't the agent's (a resume, a model switch).
     Notice { text: String },
     Error { message: String, #[serde(default)] fatal: bool },
