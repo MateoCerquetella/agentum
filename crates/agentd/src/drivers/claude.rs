@@ -62,6 +62,14 @@ pub struct Translator {
     tasks: HashMap<String, Job>,
     /// A sub-agent's Agent tool call → its task id: its own lines name the call as their parent.
     parents: HashMap<String, String>,
+    /// The thread's permission when Claude started (bypassPermissions can only be switched to
+    /// if it started in it).
+    launched: Permission,
+    /// A plan approved with full access in a session that can't switch to bypassPermissions:
+    /// agentd allows its tools itself until the next start (which launches in bypassPermissions).
+    auto_allow: bool,
+    /// The thread's new permission after a plan approval, for the thread to keep.
+    permission_changed: Option<Permission>,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -72,8 +80,8 @@ fn n(v: &Value, k: &str) -> u64 {
 }
 
 impl Translator {
-    pub fn new(cwd: &str) -> Translator {
-        Translator { cwd: cwd.to_string(), ..Default::default() }
+    pub fn new(cwd: &str, launched: Permission) -> Translator {
+        Translator { cwd: cwd.to_string(), launched, ..Default::default() }
     }
 
     fn warn_once(&mut self, what: String) {
@@ -394,6 +402,13 @@ impl Translator {
                     let detail = q.get("header").and_then(|h| h.as_str()).map(str::to_string);
                     self.asks.insert(id.clone(), PendingAsk { tool, input: input.clone(), suggestions: Value::Null, question: true });
                     out.push(Act::Ev(EventKind::Ask { id, kind: AskKind::Question, title: s(&q, "question"), detail, input, options }));
+                } else if tool == "ExitPlanMode" {
+                    // The plan's approval: how the agent may work once it leaves plan mode.
+                    let detail = input.get("plan").and_then(|p| p.as_str()).filter(|p| !p.trim().is_empty()).map(str::to_string);
+                    self.asks.insert(id.clone(), PendingAsk { tool, input: input.clone(), suggestions: Value::Null, question: false });
+                    out.push(Act::Ev(EventKind::Ask { id, kind: AskKind::Permission, title: "Approve the plan?".into(), detail, input, options: plan_options() }));
+                } else if self.auto_allow {
+                    out.push(Act::Write(json!({"type": "control_response", "response": {"subtype": "success", "request_id": id, "response": {"behavior": "allow", "updatedInput": input}}})));
                 } else {
                     let what = tool_title(&tool, &input, &self.cwd);
                     let title = if what == tool { tool.clone() } else { format!("{tool}: {what}") };
@@ -432,6 +447,18 @@ impl Translator {
                 }
                 json!({"behavior": "allow", "updatedInput": input})
             }
+        } else if p.tool == "ExitPlanMode" {
+            match plan_permission(option) {
+                Some(perm) => {
+                    // Without a mode, leaving plan mode drops to "default" (asks before every
+                    // edit and command), whatever was picked.
+                    self.auto_allow = perm == Permission::Full && self.launched != Permission::Full;
+                    let mode = if self.auto_allow { "acceptEdits" } else { permission_mode(perm) };
+                    self.permission_changed = Some(perm);
+                    json!({"behavior": "allow", "updatedInput": p.input, "updatedPermissions": [{"type": "setMode", "mode": mode, "destination": "session"}]})
+                }
+                None => json!({"behavior": "deny", "message": text.unwrap_or("The user wants to keep planning.")}),
+            }
         } else {
             match option {
                 "allow" => json!({"behavior": "allow", "updatedInput": p.input}),
@@ -445,7 +472,6 @@ impl Translator {
                 _ => json!({"behavior": "deny", "message": text.unwrap_or("The user denied this.")}),
             }
         };
-        let _ = &p.tool;
         let msg = json!({"type": "control_response", "response": {"subtype": "success", "request_id": ask, "response": resp}});
         Ok((msg, EventKind::Answered { id: ask.to_string(), option: option.to_string(), text: text.map(str::to_string) }))
     }
@@ -453,6 +479,24 @@ impl Translator {
     /// Questions still waiting (for a restart or a stop).
     pub fn open_asks(&self) -> Vec<String> {
         self.asks.keys().cloned().collect()
+    }
+}
+
+/// The choices of a plan's approval (ExitPlanMode).
+fn plan_options() -> Vec<AskOption> {
+    [("full", "Approve, full access", "allow-always"), ("edits", "Approve, edit freely", "allow"), ("ask", "Approve, ask first", "allow"), ("deny", "Keep planning", "deny")]
+        .map(|(id, label, kind)| AskOption { id: id.into(), label: label.into(), kind: kind.into() })
+        .to_vec()
+}
+
+/// The permission an answer to a plan's approval gives (None: keep planning). The generic
+/// "allow-always" and "allow" (another client's answer) are full access and edit freely.
+fn plan_permission(option: &str) -> Option<Permission> {
+    match option {
+        "full" | "allow-always" => Some(Permission::Full),
+        "edits" | "allow" => Some(Permission::Edits),
+        "ask" => Some(Permission::Ask),
+        _ => None,
     }
 }
 
@@ -728,7 +772,7 @@ fn command(opts: &StartOpts) -> Command {
 
 async fn spawn(opts: &StartOpts, out: Tx) -> anyhow::Result<(Live, Value)> {
     let (proc, child, stdout) = Proc::spawn(command(opts), "claude")?;
-    let tr = Arc::new(Mutex::new(Translator::new(&opts.cwd.to_string_lossy())));
+    let tr = Arc::new(Mutex::new(Translator::new(&opts.cwd.to_string_lossy(), opts.permission)));
     let waiters: Waiters = Arc::new(Mutex::new(HashMap::new()));
     let (t2, w2, o2) = (tr.clone(), waiters.clone(), out.clone());
     let writer = proc.writer.clone();
@@ -833,9 +877,16 @@ impl Session for Live {
     }
 
     async fn answer(&mut self, ask: &str, option: &str, text: Option<&str>) -> anyhow::Result<()> {
-        let (msg, ev) = self.tr.lock().unwrap().answer(ask, option, text)?;
+        let (msg, ev, changed) = {
+            let mut tr = self.tr.lock().unwrap();
+            let (msg, ev) = tr.answer(ask, option, text)?;
+            (msg, ev, tr.permission_changed.take())
+        };
         self.proc.write(&msg)?;
         let _ = self.out.send(DriverOut::Event(ev));
+        if let Some(permission) = changed {
+            let _ = self.out.send(DriverOut::Event(EventKind::Permission { permission }));
+        }
         Ok(())
     }
 
@@ -879,7 +930,7 @@ mod tests {
     use super::*;
 
     fn run(fixture: &str) -> Vec<EventKind> {
-        let mut t = Translator::new("/tmp/agentd-rec/proj");
+        let mut t = Translator::new("/tmp/agentd-rec/proj", Permission::Ask);
         let mut evs = Vec::new();
         for l in fixture.lines().filter(|l| !l.trim().is_empty()) {
             let v: Value = serde_json::from_str(l).unwrap();
@@ -992,7 +1043,7 @@ mod tests {
 
     #[test]
     fn answering_a_permission() {
-        let mut t = Translator::new("/r");
+        let mut t = Translator::new("/r", Permission::Ask);
         let req: Value = serde_json::from_str(r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"permission_suggestions":[{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"ls"}],"behavior":"allow","destination":"session"}]}}"#).unwrap();
         let acts = t.line(&req);
         assert!(matches!(&acts[0], Act::Ev(EventKind::Ask { title, .. }) if title == "Bash: ls"));
@@ -1005,6 +1056,56 @@ mod tests {
         t.line(&req);
         let (msg, _) = t.answer("r1", "deny", Some("no")).unwrap();
         assert_eq!(msg["response"]["response"], json!({"behavior": "deny", "message": "no"}));
+    }
+
+    fn plan_ask(t: &mut Translator) -> Vec<Act> {
+        t.line(&json!({"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"ExitPlanMode","input":{"plan":"# Do it"}}}))
+    }
+    fn bash_ask(t: &mut Translator) -> Vec<Act> {
+        t.line(&json!({"type":"control_request","request_id":"b1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}))
+    }
+
+    #[test]
+    fn approving_a_plan_sets_the_mode() {
+        // A thread started in plan mode can't switch to bypassPermissions: full access is
+        // acceptEdits, and agentd allows the session's other tools itself.
+        let mut t = Translator::new("/r", Permission::Plan);
+        let acts = plan_ask(&mut t);
+        let Act::Ev(EventKind::Ask { title, detail, options, .. }) = &acts[0] else { panic!("{acts:?}") };
+        assert_eq!(title, "Approve the plan?");
+        assert_eq!(detail.as_deref(), Some("# Do it"));
+        assert_eq!(options.iter().map(|o| o.id.as_str()).collect::<Vec<_>>(), ["full", "edits", "ask", "deny"]);
+        let (msg, ev) = t.answer("p1", "full", None).unwrap();
+        let r = &msg["response"]["response"];
+        assert_eq!(r["behavior"], "allow");
+        assert_eq!(r["updatedPermissions"], json!([{"type": "setMode", "mode": "acceptEdits", "destination": "session"}]));
+        assert_eq!(ev, EventKind::Answered { id: "p1".into(), option: "full".into(), text: None });
+        assert_eq!(t.permission_changed.take(), Some(Permission::Full));
+        let acts = bash_ask(&mut t);
+        assert_eq!(acts, vec![Act::Write(json!({"type": "control_response", "response": {"subtype": "success", "request_id": "b1", "response": {"behavior": "allow", "updatedInput": {"command": "ls"}}}}))]);
+
+        // Started in bypassPermissions (the agent entered plan mode itself): it goes back to it.
+        let mut t = Translator::new("/r", Permission::Full);
+        plan_ask(&mut t);
+        let (msg, _) = t.answer("p1", "allow-always", None).unwrap();
+        assert_eq!(msg["response"]["response"]["updatedPermissions"][0]["mode"], "bypassPermissions");
+
+        // Edit freely / ask first: their modes, and other tools still ask.
+        for (opt, mode, perm) in [("edits", "acceptEdits", Permission::Edits), ("ask", "default", Permission::Ask)] {
+            let mut t = Translator::new("/r", Permission::Plan);
+            plan_ask(&mut t);
+            let (msg, _) = t.answer("p1", opt, None).unwrap();
+            assert_eq!(msg["response"]["response"]["updatedPermissions"][0]["mode"], mode);
+            assert_eq!(t.permission_changed, Some(perm));
+            assert!(matches!(&bash_ask(&mut t)[0], Act::Ev(EventKind::Ask { .. })));
+        }
+
+        // Keep planning: denied, nothing changes.
+        let mut t = Translator::new("/r", Permission::Plan);
+        plan_ask(&mut t);
+        let (msg, _) = t.answer("p1", "deny", None).unwrap();
+        assert_eq!(msg["response"]["response"]["behavior"], "deny");
+        assert_eq!(t.permission_changed, None);
     }
 
     #[test]
@@ -1039,7 +1140,7 @@ mod tests {
     #[test]
     fn question_and_denied_tool() {
         let lines = include_str!("../../tests/fixtures/claude_ask.jsonl");
-        let mut t = Translator::new("/tmp/agentd-rec/proj");
+        let mut t = Translator::new("/tmp/agentd-rec/proj", Permission::Ask);
         let mut asks = Vec::new();
         let mut denied = None;
         for l in lines.lines().filter(|l| !l.is_empty()) {
@@ -1063,7 +1164,7 @@ mod tests {
 
     #[test]
     fn interrupt_ends_the_turn_interrupted() {
-        let mut t = Translator::new("/r");
+        let mut t = Translator::new("/r", Permission::Ask);
         t.interrupting = true;
         let evs: Vec<EventKind> = include_str!("../../tests/fixtures/claude_interrupt.jsonl")
             .lines()
@@ -1086,7 +1187,7 @@ mod tests {
 
     #[test]
     fn todo_write_is_a_plan_and_cancel_is_answered() {
-        let mut t = Translator::new("/r");
+        let mut t = Translator::new("/r", Permission::Ask);
         let a = t.line(&json!({"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"tu1","name":"TodoWrite","input":{"todos":[{"content":"a","status":"completed"},{"content":"b","status":"in_progress"}]}}]}}));
         assert_eq!(
             a[0],
@@ -1158,7 +1259,7 @@ mod usage_tests {
     #[test]
     fn a_refused_turn_is_quota_blocked() {
         // As Claude Code 2.1 sends it when the 5-hour window is used up.
-        let mut t = Translator::new("/r");
+        let mut t = Translator::new("/r", Permission::Ask);
         let info = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1796238600, "rateLimitType": "five_hour", "overageStatus": "rejected", "isUsingOverage": false}});
         let acts = t.line(&info);
         assert_eq!(acts[0], Act::QuotaBlocked);

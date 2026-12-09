@@ -800,6 +800,12 @@ impl Actor {
                         self.set_jobs(jobs);
                         self.emit(EventKind::Job { job });
                     }
+                    EventKind::Permission { permission } => {
+                        // The agent's next start keeps it (a plan approval leaves plan mode).
+                        self.row.spec.permission = permission;
+                        self.save();
+                        self.emit(EventKind::Permission { permission });
+                    }
                     other => {
                         self.emit(other);
                     }
