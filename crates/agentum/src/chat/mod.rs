@@ -5,6 +5,8 @@
 mod files;
 mod memory;
 mod tools;
+#[cfg(test)]
+mod tests;
 
 use self::tools::Access;
 use crate::{llm::{self, Prio}, state::App, today::workspace::{self, ChatSource}, util::*};

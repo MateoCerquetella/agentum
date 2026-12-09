@@ -223,7 +223,7 @@ pub async fn look(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Val
 #[derive(Deserialize)] pub struct Q { q: String }
 pub async fn geocode(State(app): State<App>, Query(q): Query<Q>) -> R<Json<Value>> {
     if q.q.len() < 2 || q.q.len() > 80 { return Err(bad("2–80 characters")); }
-    let r: Value = app.http.get("https://geocoding-api.open-meteo.com/v1/search").query(&[("name", q.q.as_str()), ("count", "6"), ("format", "json")])
+    let r: Value = app.http.get(upstream(&app, "https://geocoding-api.open-meteo.com/v1/search")).query(&[("name", q.q.as_str()), ("count", "6"), ("format", "json")])
         .header("User-Agent", "agentum/1.0").send().await?.json().await?;
     let places: Vec<Value> = r["results"].as_array().cloned().unwrap_or_default().iter().map(|p| json!({
         "name": p["name"], "region": p["admin1"], "country": p["country"], "lat": p["latitude"], "lon": p["longitude"], "tz": p["timezone"]})).collect();

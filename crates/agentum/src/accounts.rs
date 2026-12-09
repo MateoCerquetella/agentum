@@ -57,7 +57,7 @@ async fn list(State(app): State<App>) -> R<Json<Value>> {
         let google = e["mail"]["auth"] == "google" || e["calendar"]["kind"] == "google";
         e["google"] = json!(google);
     }
-    Ok(Json(json!({"accounts": by_email, "google_ready": !env("GOOGLE_OAUTH_CLIENT_ID").is_empty() && !env("GOOGLE_OAUTH_CLIENT_SECRET").is_empty()})))
+    Ok(Json(json!({"accounts": by_email, "google_ready": !env(&app, "GOOGLE_OAUTH_CLIENT_ID").is_empty() && !env(&app, "GOOGLE_OAUTH_CLIENT_SECRET").is_empty()})))
 }
 
 fn entry(list: &mut Vec<Value>, email: &str) -> usize {
@@ -66,12 +66,13 @@ fn entry(list: &mut Vec<Value>, email: &str) -> usize {
     list.len() - 1
 }
 
-fn env(k: &str) -> String { std::env::var(k).unwrap_or_default() }
+/// The Google client: from the environment (a test hub sets it in its settings).
+fn env(app: &App, k: &str) -> String { app.setting(k) }
 fn b64(b: &[u8]) -> String { base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b) }
 
 /// POST {email} → {url}: open it, sign in, then paste where you land.
 async fn start(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
-    if env("GOOGLE_OAUTH_CLIENT_ID").is_empty() { return Err(bad("GOOGLE_OAUTH_CLIENT_ID isn't set on the server (/etc/agentum.env).")); }
+    if env(&app, "GOOGLE_OAUTH_CLIENT_ID").is_empty() { return Err(bad("GOOGLE_OAUTH_CLIENT_ID isn't set on the server (/etc/agentum.env).")); }
     let email = s(&b, "email").trim().to_lowercase();
     let e2 = email.clone();
     let google_mail: bool = app.db.call(move |c| c.query_row("SELECT count(*) FROM email_accounts WHERE lower(imap_user)=?1 AND oauth_provider='google'", [e2], |r| r.get::<_, i64>(0))).await? > 0;
@@ -86,7 +87,7 @@ async fn start(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
         m.insert(state.clone(), Pending { verifier, email: email.clone(), at: now_ts() });
     }
     let mut u = url::Url::parse("https://accounts.google.com/o/oauth2/v2/auth")?;
-    u.query_pairs_mut().append_pair("client_id", &env("GOOGLE_OAUTH_CLIENT_ID")).append_pair("redirect_uri", REDIRECT)
+    u.query_pairs_mut().append_pair("client_id", &env(&app, "GOOGLE_OAUTH_CLIENT_ID")).append_pair("redirect_uri", REDIRECT)
         .append_pair("response_type", "code").append_pair("scope", &scope).append_pair("access_type", "offline")
         .append_pair("prompt", "consent").append_pair("state", &state).append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256");
@@ -103,15 +104,15 @@ async fn finish(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> 
     if let Some(e) = q.get("error") { return Err(bad(format!("Google said: {e}"))); }
     let (code, state) = (q.get("code").ok_or_else(|| bad("That address has no code in it."))?, q.get("state").cloned().unwrap_or_default());
     let p = PENDING.lock().unwrap().get_or_insert_with(HashMap::new).remove(&state).ok_or_else(|| bad("This sign-in expired or was already used. Start again."))?;
-    let r = app.http.post("https://oauth2.googleapis.com/token").form(&[
-        ("client_id", env("GOOGLE_OAUTH_CLIENT_ID")), ("client_secret", env("GOOGLE_OAUTH_CLIENT_SECRET")), ("code", code.clone()),
+    let r = app.http.post(upstream(&app, "https://oauth2.googleapis.com/token")).form(&[
+        ("client_id", env(&app, "GOOGLE_OAUTH_CLIENT_ID")), ("client_secret", env(&app, "GOOGLE_OAUTH_CLIENT_SECRET")), ("code", code.clone()),
         ("code_verifier", p.verifier), ("redirect_uri", REDIRECT.into()), ("grant_type", "authorization_code".into())]).send().await?;
     let st = r.status();
     let tok: Value = r.json().await.unwrap_or(json!({}));
     if !st.is_success() { return Err(bad(format!("Google refused the sign-in: {} {}", s(&tok, "error"), s(&tok, "error_description")))); }
     let refresh = s(&tok, "refresh_token");
     if refresh.is_empty() { return Err(bad("Google sent no refresh token. Start again (Agentum asks for consent each time).")); }
-    let info: Value = app.http.get("https://openidconnect.googleapis.com/v1/userinfo").bearer_auth(s(&tok, "access_token")).send().await?.json().await.unwrap_or(json!({}));
+    let info: Value = app.http.get(upstream(&app, "https://openidconnect.googleapis.com/v1/userinfo")).bearer_auth(s(&tok, "access_token")).send().await?.json().await.unwrap_or(json!({}));
     let email = s(&info, "email").to_lowercase();
     if email.is_empty() { return Err(bad("Couldn't read which Google account this is.")); }
     if !p.email.is_empty() && p.email != email { return Err(bad(format!("You signed in as {email}, not {}. Start again and pick the right account.", p.email))); }

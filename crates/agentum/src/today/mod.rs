@@ -6,6 +6,8 @@ mod brief;
 pub mod i18n;
 mod insights;
 pub(crate) mod workspace;
+#[cfg(test)]
+mod tests;
 
 use crate::{state::App, util::*};
 use axum::{extract::{Query, State}, routing::{get, post}, Json, Router};
@@ -64,7 +66,14 @@ async fn ws_ask(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> 
 }
 
 // ---- small shared helpers
-pub(crate) fn now(app: &App) -> chrono::DateTime<chrono_tz::Tz> { chrono::Utc::now().with_timezone(&app.tz()) }
+pub(crate) fn now(app: &App) -> chrono::DateTime<chrono_tz::Tz> {
+    // The tests fix the clock (setting AGENTUM_TEST_NOW, RFC 3339).
+    #[cfg(test)]
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(&app.setting("AGENTUM_TEST_NOW")) {
+        return t.with_timezone(&app.tz());
+    }
+    chrono::Utc::now().with_timezone(&app.tz())
+}
 /// "HH:MM" → minutes.
 pub(crate) fn m(hhmm: &str) -> i64 {
     let mut it = hhmm.split(':');

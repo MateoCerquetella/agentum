@@ -105,7 +105,7 @@ async fn send(app: &App, sub: &Value, message: &Value) -> u16 {
         Err(e) => { tracing::warn!("push: {e:#}"); return 0; }
     };
     let Ok(token) = jwt(app, &ep) else { return 0 };
-    let r = app.http.post(&ep).header("Authorization", format!("vapid t={token}, k={}", public_key(app)))
+    let r = app.http.post(upstream(app, &ep)).header("Authorization", format!("vapid t={token}, k={}", public_key(app)))
         .header("Content-Encoding", "aes128gcm").header("Content-Type", "application/octet-stream").header("TTL", "86400").header("Urgency", "high")
         .body(body).timeout(std::time::Duration::from_secs(15)).send().await;
     match r {

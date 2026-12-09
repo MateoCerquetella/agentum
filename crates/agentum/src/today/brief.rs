@@ -24,7 +24,7 @@ async fn forecast(app: &App, days: u32, fields: &str) -> Option<Value> {
         app.tz().name(), if fahrenheit(app) { "fahrenheit" } else { "celsius" });
     let a = app.clone();
     app.cache.get_or(&format!("today:wx:{url}"), std::time::Duration::from_secs(600), || async move {
-        let r = a.http.get(&url).header("User-Agent", "agentum/1.0").timeout(std::time::Duration::from_secs(15)).send().await?;
+        let r = a.http.get(crate::util::upstream(&a, &url)).header("User-Agent", "agentum/1.0").timeout(std::time::Duration::from_secs(15)).send().await?;
         if !r.status().is_success() { anyhow::bail!("open-meteo {}", r.status()); }
         Ok(r.json::<Value>().await?)
     }).await.ok()
@@ -335,6 +335,13 @@ async fn write(app: &App, b: &mut Value) -> (String, bool) {
 // ---- build and read
 static LAST: LazyLock<Mutex<Option<Value>>> = LazyLock::new(Default::default);
 static BUILDING: AtomicBool = AtomicBool::new(false);
+
+/// Tests: forget the last brief (it belongs to another test's database).
+#[cfg(test)]
+pub(super) async fn forget() {
+    *LAST.lock().await = None;
+    BUILDING.store(false, Ordering::SeqCst);
+}
 
 async fn last(app: &App) -> Value {
     let mut g = LAST.lock().await;

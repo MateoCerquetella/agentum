@@ -386,7 +386,7 @@ async fn web_search(app: &App, q: &str) -> anyhow::Result<String> {
         return Ok(if rs.is_empty() { "No results.".into() } else { rs.join("\n") });
     }
     if let Ok(found) = duckduckgo(app, q).await { if !found.is_empty() { return Ok(found.join("\n")); } }
-    let body = app.http.get("https://www.bing.com/search").query(&[("q", q), ("format", "rss")])
+    let body = app.http.get(crate::util::upstream(app, "https://www.bing.com/search")).query(&[("q", q), ("format", "rss")])
         .timeout(Duration::from_secs(15)).send().await?.error_for_status()?.bytes().await?;
     let feed = feed_rs::parser::parse(&body[..])?;
     let out: Vec<String> = feed.entries.into_iter().filter_map(|entry| {
@@ -402,7 +402,7 @@ async fn web_search(app: &App, q: &str) -> anyhow::Result<String> {
 async fn duckduckgo(app: &App, q: &str) -> anyhow::Result<Vec<String>> {
     static RESULT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(
         r#"(?s)class="result__a" href="([^"]+)"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</a>"#).unwrap());
-    let html = app.http.post("https://html.duckduckgo.com/html/").header("User-Agent", "Mozilla/5.0 (X11; Linux aarch64)").form(&[("q", q)])
+    let html = app.http.post(crate::util::upstream(app, "https://html.duckduckgo.com/html/")).header("User-Agent", "Mozilla/5.0 (X11; Linux aarch64)").form(&[("q", q)])
         .timeout(Duration::from_secs(15)).send().await?.error_for_status()?.text().await?;
     let clean = |t: &str| html_escape::decode_html_entities(&crate::widgets::strip_tags(t)).trim().to_string();
     Ok(RESULT.captures_iter(&html).filter(|c| !c[1].contains("duckduckgo.com/y.js")).take(8)
@@ -432,7 +432,7 @@ async fn web_fetch(app: &App, u: &str) -> anyhow::Result<String> {
     Ok(t.chars().take(6000).collect())
 }
 
-fn is_private(ip: std::net::IpAddr) -> bool {
+pub(super) fn is_private(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v) => v.is_private() || v.is_loopback() || v.is_link_local() || v.is_unspecified() || v.is_broadcast() || v.octets()[0] == 100 && (64..128).contains(&v.octets()[1]),
         std::net::IpAddr::V6(v) => v.is_loopback() || v.is_unspecified() || (v.segments()[0] & 0xfe00) == 0xfc00 || (v.segments()[0] & 0xffc0) == 0xfe80 || v.to_ipv4_mapped().map(|m| is_private(m.into())).unwrap_or(false),

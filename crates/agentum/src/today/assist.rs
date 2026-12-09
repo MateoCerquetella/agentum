@@ -178,7 +178,7 @@ async fn travel_minutes(app: &App, place: &str) -> Option<i64> {
     let mut cache = app.db.kv_get("today.travel").await.ok().flatten().unwrap_or(json!({}));
     if let Some(hit) = cache.get(&key).filter(|h| crate::util::now_ts() - (h["t"].as_f64().unwrap_or(0.0) as i64) < 30 * 86400) { return hit["min"].as_i64(); }
     let router = match mode.as_str() { "Bike" => "https://routing.openstreetmap.de/routed-bike/route/v1/driving", "Walking" => "https://routing.openstreetmap.de/routed-foot/route/v1/driving", _ => "https://router.project-osrm.org/route/v1/driving" };
-    let get = |url: String, q: Vec<(&'static str, String)>| { let a = app.clone(); async move { a.http.get(url).query(&q).header("User-Agent", UA).timeout(std::time::Duration::from_secs(15)).send().await?.error_for_status()?.json::<Value>().await } };
+    let get = |url: String, q: Vec<(&'static str, String)>| { let a = app.clone(); async move { a.http.get(crate::util::upstream(&a, &url)).query(&q).header("User-Agent", UA).timeout(std::time::Duration::from_secs(15)).send().await?.error_for_status()?.json::<Value>().await } };
     let viewbox = format!("{},{},{},{}", hlon - 1.5, hlat + 1.5, hlon + 1.5, hlat - 1.5);
     let res: Result<Option<i64>, reqwest::Error> = async {
         let g = get("https://nominatim.openstreetmap.org/search".into(), vec![("q", place.to_string()), ("format", "json".into()), ("limit", "1".into()), ("viewbox", viewbox)]).await?;
@@ -306,6 +306,13 @@ fn week_day(app: &App) -> u32 {
 }
 
 static CACHE: LazyLock<Mutex<Option<(i64, Value)>>> = LazyLock::new(Default::default);
+
+/// Tests: forget the state and the last read (they belong to another test's database).
+#[cfg(test)]
+pub(super) async fn forget() {
+    *STATE.lock().await = None;
+    *CACHE.lock().await = None;
+}
 
 /// Everything for a read (90 s cache unless fresh).
 pub async fn get(app: &App, fresh: bool) -> Value {

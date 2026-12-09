@@ -156,7 +156,7 @@ pub async fn widget_data(State(app): State<App>, Path(id): Path<String>) -> R<Js
 }
 
 async fn get_json(app: &App, url: &str) -> anyhow::Result<Value> {
-    let mut r = app.http.get(url).header("User-Agent", UA).header("Accept", "application/json");
+    let mut r = app.http.get(upstream(app, url)).header("User-Agent", UA).header("Accept", "application/json");
     if url.starts_with("https://api.github.com") {
         if let Ok(t) = std::env::var("GITHUB_TOKEN") { r = r.bearer_auth(t); }
     }
@@ -312,7 +312,7 @@ async fn dolar(app: &App, o: &Value) -> anyhow::Result<Value> {
 }
 
 async fn fetch_feed(app: &App, url: &str, title: &str) -> anyhow::Result<Vec<Value>> {
-    let body = app.http.get(url).header("User-Agent", UA).timeout(Duration::from_secs(12)).send().await?.bytes().await?;
+    let body = app.http.get(upstream(app, url)).header("User-Agent", UA).timeout(Duration::from_secs(12)).send().await?.bytes().await?;
     let f = feed_rs::parser::parse(&body[..])?;
     let src = if title.is_empty() { f.title.map(|t| t.content).unwrap_or_default() } else { title.to_string() };
     Ok(f.entries.into_iter().map(|e| {
@@ -496,7 +496,7 @@ pub async fn simple_icon(State(app): State<App>, Path(name): Path<String>) -> ax
 }
 async fn fetch_icon(app: &App, name: &str) -> Option<Vec<u8>> {
     let url = format!("https://cdn.jsdelivr.net/npm/simple-icons@latest/icons/{name}.svg");
-    let r = app.http.get(&url).header("User-Agent", UA).timeout(Duration::from_secs(10)).send().await.ok()?;
+    let r = app.http.get(upstream(app, &url)).header("User-Agent", UA).timeout(Duration::from_secs(10)).send().await.ok()?;
     if !r.status().is_success() { return None; }
     let b = r.bytes().await.ok()?;
     let text = std::str::from_utf8(&b).ok()?.trim_start().to_ascii_lowercase();
@@ -544,7 +544,7 @@ pub async fn site_icon(State(app): State<App>, Path(domain): Path<String>) -> ax
     ([(header::CONTENT_TYPE, ty), (header::CACHE_CONTROL, "private, max-age=604800"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], img).into_response()
 }
 async fn fetch_site_icon(app: &App, domain: &str) -> Option<Vec<u8>> {
-    let r = app.http.get(format!("https://icons.duckduckgo.com/ip3/{domain}.ico")).header("User-Agent", UA).timeout(Duration::from_secs(10)).send().await.ok()?;
+    let r = app.http.get(upstream(app, &format!("https://icons.duckduckgo.com/ip3/{domain}.ico"))).header("User-Agent", UA).timeout(Duration::from_secs(10)).send().await.ok()?;
     if !r.status().is_success() { return None; }
     let b = r.bytes().await.ok()?;
     (b.len() < 256 * 1024 && bitmap_type(&b).is_some()).then(|| b.to_vec())
