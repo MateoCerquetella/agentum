@@ -99,3 +99,21 @@ async fn recurring_goals_and_what_it_cant_answer() {
     let empty = Kit::new().await;
     assert_eq!(ask(&empty, "cash", json!({})).await, "No finance data yet: there are no accounts in Finance.");
 }
+
+#[tokio::test]
+async fn amounts_are_told_in_their_own_currency() {
+    let (k, _) = books().await;
+    let pesos = k.text("SELECT id FROM fin_accounts WHERE name='Pesos'").await.unwrap();
+    k.spend(&pesos, "2026-10-04", "Kiosco", "1635").await;
+    // 1635 pesos is one dollar, not 1635.
+    assert_eq!(
+        ask(&k, "transactions", json!({"month": "2026-10", "account": "pesos"})).await,
+        "Transactions 2026-10-01 to 2026-10-31 (negative is money in, positive money out):\n- 2026-10-04 | Kiosco | 1635.00 ARS | Pesos | No category"
+    );
+    let today = k.today();
+    for m in [3, 2, 1] {
+        k.spend(&pesos, &today.checked_sub_months(chrono::Months::new(m)).unwrap().to_string(), "Club", "30000").await;
+    }
+    let r = ask(&k, "recurring", json!({})).await;
+    assert!(r.contains("- Club | 30000.00 ARS every month"), "{r}");
+}

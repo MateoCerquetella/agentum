@@ -100,12 +100,13 @@ pub async fn answer(app: &App, action: &str, a: &Value) -> anyhow::Result<String
                     let cat_filter = s(&a, "category").to_lowercase();
                     let acct_filter = s(&a, "account").to_lowercase();
                     let mut st = c.prepare(&format!(
-                        "SELECT e.date, e.name, e.amount, a.name, e.category_id, e.kind FROM fin_entries e JOIN fin_accounts a ON a.id=e.account_id
+                        "SELECT e.date, e.name, e.amount, a.name, e.category_id, e.kind, e.currency FROM fin_entries e JOIN fin_accounts a ON a.id=e.account_id
                          WHERE e.date >= ?1 AND e.date <= ?2 AND e.name LIKE ?3 AND e.kind NOT IN ({}) {} ORDER BY e.date DESC LIMIT 500",
                         VALUATION_KINDS.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(","),
                         if only_un { "AND e.category_id IS NULL AND e.transfer_id IS NULL" } else { "" }
                     ))?;
-                    let rows: Vec<(String, String, i64, String, Option<String>, String)> = st.query_map(params![f.to_string(), t.to_string(), q], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, String>(5)?)))?
+                    // Each amount in its own currency, as it was spent.
+                    let rows: Vec<(String, String, i64, String, Option<String>, String, String)> = st.query_map(params![f.to_string(), t.to_string(), q], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<String>>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?)))?
                         .filter_map(Result::ok)
                         .filter(|r| cat_filter.is_empty() || cat(&r.4).to_lowercase().contains(&cat_filter))
                         .filter(|r| acct_filter.is_empty() || r.3.to_lowercase().contains(&acct_filter))
@@ -113,7 +114,7 @@ pub async fn answer(app: &App, action: &str, a: &Value) -> anyhow::Result<String
                     if rows.is_empty() {
                         return Ok(format!("No matching transactions from {f} to {t}."));
                     }
-                    format!("Transactions {f} to {t} (negative is money in, positive money out):\n{}", rows.iter().map(|r| format!("- {} | {} | {} | {} | {}{}", r.0, r.1, amt(r.2, &cur), r.3, cat(&r.4), if r.5 == "standard" { String::new() } else { format!(" ({})", r.5) })).collect::<Vec<_>>().join("\n"))
+                    format!("Transactions {f} to {t} (negative is money in, positive money out):\n{}", rows.iter().map(|r| format!("- {} | {} | {} | {} | {}{}", r.0, r.1, amt(r.2, &r.6), r.3, cat(&r.4), if r.5 == "standard" { String::new() } else { format!(" ({})", r.5) })).collect::<Vec<_>>().join("\n"))
                 }
                 "recurring" | "bills" | "subscriptions" => {
                     let since = (today - chrono::Duration::days(800)).to_string();
@@ -125,7 +126,9 @@ pub async fn answer(app: &App, action: &str, a: &Value) -> anyhow::Result<String
                     if list.is_empty() {
                         return Ok("No recurring payments found.".into());
                     }
-                    format!("Recurring (found in the history):\n{}", list.iter().map(|r| format!("- {} | {} every {} | next {} ({}){}", s(r, "name"), amt(r["amount_e4"].as_i64().unwrap_or(0), &cur), s(r, "every"), s(r, "next"), s(r, "status"), if r["income"] == true { " | income" } else { "" })).collect::<Vec<_>>().join("\n"))
+                    // In the account's currency, as it's paid.
+                    let cur_of = |r: &Value| accts.iter().find(|x| r["account_id"] == x.0.as_str()).map(|x| x.3.clone()).unwrap_or_else(|| cur.clone());
+                    format!("Recurring (found in the history):\n{}", list.iter().map(|r| format!("- {} | {} every {} | next {} ({}){}", s(r, "name"), amt(r["amount_e4"].as_i64().unwrap_or(0), &cur_of(r)), s(r, "every"), s(r, "next"), s(r, "status"), if r["income"] == true { " | income" } else { "" })).collect::<Vec<_>>().join("\n"))
                 }
                 "goals" => {
                     let bal: BTreeMap<String, i64> = accts.iter().map(|x| (x.0.clone(), fx.to_base(x.4, &x.3))).collect();
