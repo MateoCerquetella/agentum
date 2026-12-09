@@ -238,7 +238,6 @@ pub const RULE_ACTIONS: [&str; 7] = ["archive", "label", "move", "mark_read", "s
 pub fn gone(a: &str) -> bool {
     matches!(a, "archive" | "spam" | "delete" | "move")
 }
-pub const FOLDERS: [(&str, &str); 4] = [("inbox", "Inbox"), ("junk", "Junk / Spam"), ("archive", "Archive"), ("sent", "Sent")];
 /// Labels on inbox rows: [text, css suffix].
 pub fn label(c: &str) -> Option<(&'static str, &'static str)> {
     Some(match c {
