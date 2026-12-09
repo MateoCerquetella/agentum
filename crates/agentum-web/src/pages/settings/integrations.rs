@@ -1,12 +1,12 @@
 //! Integrations: apps that send things to Agentum. Eardrop (meeting notes, from
-//! MateoCerquetella/Agentum-apps) posts each note to `/hooks/eardrop` with a bearer token made
+//! MateoCerquetella/agentum-apps) posts each note to `/hooks/eardrop` with a bearer token made
 //! here: paste the URL and the header into Eardrop's Settings → General → Integrations, and turn on
 //! "Send each note by itself". The same card is Meetings' on the Plugins page.
 use agentum_ui::prelude::*;
 
 /// Installs Eardrop on a Mac or Linux computer, or updates it (the newest eardrop-* release).
-const EARDROP_INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/Agentum-apps/main/install.sh | sh -s eardrop";
-const EARDROP_DOWNLOADS: &str = "https://github.com/MateoCerquetella/Agentum-apps/releases?q=eardrop&expanded=true";
+const EARDROP_INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum-apps/main/install.sh | sh -s eardrop";
+const EARDROP_DOWNLOADS: &str = "https://github.com/MateoCerquetella/agentum-apps/releases?q=eardrop&expanded=true";
 
 fn copy(text: &str) {
     if agentum_ui::ui::copy_text(text) {

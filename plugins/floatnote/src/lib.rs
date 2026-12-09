@@ -16,9 +16,9 @@ pub static MANIFEST: Manifest = Manifest {
     }],
 };
 
-/// The installer (MateoCerquetella/Agentum-apps): it finds the newest mote-* release (CI publishes one per change on
+/// The installer (MateoCerquetella/agentum-apps): it finds the newest mote-* release (CI publishes one per change on
 /// main there) and installs the right file from it.
-pub const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/Agentum-apps/main/install.sh | sh -s mote";
+pub const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum-apps/main/install.sh | sh -s mote";
 
 #[cfg(feature = "hub")]
 pub mod hub;
