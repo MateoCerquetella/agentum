@@ -1,6 +1,8 @@
 //! Home Assistant, framed (Settings → app → Home Assistant), in Agentum's look: its bridge script
 //! (agentum-ha.js on the HA side) gets the scheme and Glance-named colours from our tokens, and is
-//! told again on every change of look and whenever it asks.
+//! told again on every change of look and whenever it asks. When HA shows its sign-in page in
+//! the frame, the bridge asks for the token saved in Settings (agentum:ha-login-request) and signs
+//! in with it, so you don't sign in twice.
 use super::Pane;
 use agentum_ui::prelude::*;
 use wasm_bindgen::prelude::*;
@@ -65,6 +67,19 @@ fn look() -> JsValue {
     o.into()
 }
 
+/// Hand HA's sign-in page the saved token, to HA's address only.
+fn sign_in(frame: NodeRef<leptos::html::Iframe>, origin: Memo<Option<String>>) {
+    spawn_local(async move {
+        let Some(token) = api_get::<Value>("/settings/ha-token").await.ok().and_then(|d| d["token"].as_str().map(str::to_string)) else { return };
+        let (Some(f), Some(o)) = (frame.get_untracked(), origin.get_untracked()) else { return };
+        let Some(w) = f.content_window() else { return };
+        let m = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&m, &"type".into(), &"agentum:ha-login".into());
+        let _ = js_sys::Reflect::set(&m, &"token".into(), &token.into());
+        let _ = w.post_message(&m, &o);
+    });
+}
+
 pub fn page(_pane: Pane) -> AnyView {
     view! { <Home/> }.into_any()
 }
@@ -98,8 +113,10 @@ fn Home() -> impl IntoView {
     let asked = window_event_listener(leptos::ev::message, move |e| {
         let from_ha = origin.get_untracked().is_some_and(|o| o == e.origin());
         let kind = js_sys::Reflect::get(&e.data(), &"type".into()).ok().and_then(|v| v.as_string());
-        if from_ha && kind.as_deref() == Some("agentum:theme-request") {
-            tell();
+        match kind.as_deref() {
+            Some("agentum:theme-request") if from_ha => tell(),
+            Some("agentum:ha-login-request") if from_ha => sign_in(frame, origin),
+            _ => {}
         }
     });
     on_cleanup(move || asked.remove());

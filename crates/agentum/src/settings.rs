@@ -98,7 +98,30 @@ pub async fn get(State(app): State<App>) -> R<Json<Value>> {
     }).collect();
     let cals = crate::calendar::calendars(&app).await.unwrap_or_default();
     let accounts = crate::mail::accounts_brief(&app).await.unwrap_or_default();
-    Ok(Json(json!({"fields": fs, "ui": st.get("ui").cloned().unwrap_or(json!({})), "calendars": cals, "accounts": accounts, "brand": app.db.kv_get("brand").await?.unwrap_or(json!("Agentum"))})))
+    Ok(Json(json!({"fields": fs, "ui": st.get("ui").cloned().unwrap_or(json!({})), "calendars": cals, "accounts": accounts, "brand": app.db.kv_get("brand").await?.unwrap_or(json!("Agentum")), "ha_token": !ha_token_of(&app).await?.is_empty()})))
+}
+
+const HA_TOKEN: &str = "ha_token";
+
+async fn ha_token_of(app: &App) -> anyhow::Result<String> {
+    Ok(app.db.kv_get(HA_TOKEN).await?.and_then(|v| v.as_str().map(crate::secrets::decrypt)).unwrap_or_default())
+}
+
+/// Home Assistant's long-lived access token (kept encrypted), so the Home page signs you in to HA
+/// instead of HA asking again: `{"token": ".." | null}`. Only Agentum's own pages can ask (the
+/// hub's session), and the Home page hands it on only to the HA address you set.
+pub async fn ha_token(State(app): State<App>) -> R<Json<Value>> {
+    let t = ha_token_of(&app).await?;
+    Ok(Json(json!({"token": (!t.is_empty()).then_some(t)})))
+}
+
+/// Set (or clear, with "") the Home Assistant token: {"token": ".."}.
+pub async fn set_ha_token(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let t = b["token"].as_str().unwrap_or("").trim();
+    if t.len() > 2000 || !t.chars().all(|c| c.is_ascii_graphic()) { return Err(bad("that isn't a Home Assistant token")); }
+    app.db.kv_set(HA_TOKEN, &json!(crate::secrets::encrypt(t))).await?;
+    app.emit(json!({"kind": "settings"}));
+    Ok(Json(json!({"ok": true, "ha_token": !t.is_empty()})))
 }
 
 pub async fn post(State(app): State<App>, headers: axum::http::HeaderMap, Json(body): Json<Value>) -> R<axum::response::Response> {
@@ -214,4 +237,32 @@ pub async fn test_model(State(app): State<App>, Json(b): Json<Value>) -> R<Json<
         Ok(m) => json!({"ok": true, "models": m}),
         Err(e) => json!({"ok": false, "error": e.to_string()}),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn ha_token_is_kept_encrypted_and_reported_only_as_set() {
+        let temp = tempfile::tempdir().unwrap();
+        crate::secrets::init(&temp.path().display().to_string()).unwrap();
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let cfg = crate::state::Config { data_dir: temp.path().display().to_string(), bind: String::new(), searxng: String::new() };
+        let app = App {
+            cfg: Arc::new(cfg), db: Db::open(":memory:").unwrap(), http: reqwest::Client::new(),
+            cache: Default::default(), events: tokio::sync::broadcast::channel(64).0,
+            gate: Default::default(), settings: Default::default(), code: Default::default(),
+        };
+        app.db.call(|c| crate::db::migrate(c)).await.unwrap();
+        assert_eq!(ha_token(State(app.clone())).await.ok().unwrap().0["token"], Value::Null);
+        assert!(set_ha_token(State(app.clone()), Json(json!({"token": " abc.def-1 "}))).await.is_ok());
+        assert_eq!(ha_token(State(app.clone())).await.ok().unwrap().0["token"], "abc.def-1");
+        let stored = app.db.kv_get(HA_TOKEN).await.unwrap().unwrap();
+        assert!(stored.as_str().unwrap().starts_with("enc:"));
+        assert!(set_ha_token(State(app.clone()), Json(json!({"token": "a b"}))).await.is_err());
+        assert!(set_ha_token(State(app.clone()), Json(json!({"token": ""}))).await.is_ok());
+        assert_eq!(ha_token(State(app)).await.ok().unwrap().0["token"], Value::Null);
+    }
 }
