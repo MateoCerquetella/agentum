@@ -166,7 +166,19 @@ impl Agentd {
             .unwrap();
         Agentd { home: home.to_path_buf(), child }
     }
+    /// Stop it as systemd does (SIGTERM, then SIGKILL after 5 s), so it exits cleanly and a
+    /// coverage run (`cargo llvm-cov`) counts the code it ran.
     fn kill(&mut self) {
+        if self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        unsafe { libc::kill(self.child.id() as i32, libc::SIGTERM) };
+        for _ in 0..50 {
+            if self.child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -495,4 +507,46 @@ async fn stop_cancels_a_pending_quota_retry() {
     c.events_until(|e| matches!(&e.kind, EventKind::Notice { text } if text == "Automatic resume canceled.")).await;
     let retry = tokio::time::timeout(Duration::from_secs(6), c.events_until(|e| matches!(e.kind, EventKind::TurnStarted { turn: 2 }))).await;
     assert!(retry.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approving_a_plan_with_full_access_leaves_plan_mode_for_good() {
+    let mut hub = Hub::start().await;
+    let (home, repo) = setup(hub.port);
+    let _agentd = Agentd::spawn(&home);
+    let mut c = hub.conn().await;
+    hello(&mut c).await;
+    let log = || std::fs::read_to_string(home.join("claude.log")).unwrap_or_default();
+
+    // A Plan thread: Claude starts in plan mode and asks to approve its plan.
+    let spec = ThreadSpec { agent: Some(AgentKind::ClaudeCode), permission: Permission::Plan, cwd: repo.to_string_lossy().into(), ..Default::default() };
+    c.ok(Req::Start { thread: THREAD.into(), spec, resume: None, input: Some(input("plan it")), last_seq: 0 }).await;
+    let evs = c.events_until(|e| matches!(e.kind, EventKind::State { state: ThreadState::Waiting })).await;
+    let (ask, options) = evs
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::Ask { id, title, options, .. } if title == "Approve the plan?" => Some((id.clone(), options.iter().map(|o| o.id.clone()).collect::<Vec<_>>())),
+            _ => None,
+        })
+        .expect("a plan approval prompt");
+    assert_eq!(options, ["full", "edits", "ask", "deny"]);
+    assert!(log().contains("mode=plan"), "{}", log());
+
+    // Full access: Claude leaves plan mode, and its next tool runs without another prompt.
+    c.ok(Req::Answer { thread: THREAD.into(), ask, option: "full".into(), text: None }).await;
+    let evs = c.events_until(|e| matches!(e.kind, EventKind::State { state: ThreadState::Idle | ThreadState::Waiting })).await;
+    let k = kinds(&evs);
+    assert!(evs.iter().any(|e| matches!(e.kind, EventKind::Permission { permission: Permission::Full })), "{k:?}");
+    assert!(!evs.iter().any(|e| matches!(e.kind, EventKind::Ask { .. })), "the Bash call after approval asked again: {k:?}");
+    assert!(log().contains("plan answer setMode=acceptEdits"), "{}", log());
+    assert!(log().contains("bash allowed"), "{}", log());
+    c.ack(evs.last().unwrap().seq);
+
+    // The thread keeps it: after the process ends, Claude starts with full access, not in plan mode.
+    c.ok(Req::Sleep { thread: THREAD.into() }).await;
+    c.ok(Req::Send { thread: THREAD.into(), input: input("go on"), mode: SendMode::Queue }).await;
+    c.events_until(|e| matches!(e.kind, EventKind::State { state: ThreadState::Idle })).await;
+    let starts: Vec<String> = log().lines().filter(|l| l.starts_with("start")).map(str::to_string).collect();
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert!(starts[1].contains("mode=bypassPermissions"), "restarted in plan mode again: {starts:?}");
 }
