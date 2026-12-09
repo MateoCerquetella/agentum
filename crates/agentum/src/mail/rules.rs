@@ -436,4 +436,177 @@ mod tests {
         assert!(!combine(&none, &checks(&none, &m())));
         assert_eq!(keyword("Cold email!"), "$Cold_email_");
     }
+
+    use super::super::testkit::{self, rfc822, FakeMsg, Imap};
+
+    async fn setup() -> (testkit::TestApp, Imap) {
+        let t = testkit::app().await;
+        let srv = Imap::start(&["INBOX", "Archive\\Archive", "Junk\\Junk", "Trash\\Trash", "Work"], false).await;
+        testkit::add_account(&t, "a", srv.port, 1).await;
+        t.db.call(|c| c.execute(r#"INSERT INTO folders VALUES ('a', '{"inbox":"INBOX","archive":"Archive","junk":"Junk","trash":"Trash"}')"#, [])).await.unwrap();
+        (t, srv)
+    }
+
+    /// One server message with its cache row.
+    async fn mail(t: &App, srv: &Imap, n: u32, flags: &[&str]) -> Msg {
+        let id = format!("<m{n}@t>");
+        let uid = srv.add("INBOX", FakeMsg::new(0, rfc822("news@shop.example", "me@test.example", &format!("Mail {n}"), &id, "x")).flags(flags));
+        let m = Msg { account: "a".into(), folder: "INBOX".into(), uid: uid as i64, msgid: id, subject: format!("Mail {n}"), from_addr: "news@shop.example".into(), flags: flags.join(" "), ..Default::default() };
+        testkit::add_row(t, m.clone()).await;
+        m
+    }
+
+    fn act(kind: &str) -> Action { Action { kind: kind.into(), ..Default::default() } }
+
+    #[tokio::test]
+    async fn actions_on_the_server_are_logged_and_undone() {
+        let (t, srv) = setup().await;
+        let a = account::account(&t, "a").await.unwrap();
+        let mut s = imap::connect(&t, &a).await.unwrap();
+        let m1 = mail(&t, &srv, 1, &[]).await;
+        let m2 = mail(&t, &srv, 2, &[]).await;
+        let m3 = mail(&t, &srv, 3, &[]).await;
+
+        let star = apply_action(&t, &mut s, &a, "INBOX", &m1, &act("star"), "R").await;
+        assert_eq!(star["status"], "applied");
+        let read = apply_action(&t, &mut s, &a, "INBOX", &m1, &act("mark_read"), "R").await;
+        let label = apply_action(&t, &mut s, &a, "INBOX", &m1, &Action { kind: "label".into(), label: Some("Big deal".into()), folder: None }, "R").await;
+        assert_eq!(label["dst"], "Big deal");
+        assert_eq!(srv.flags("INBOX", 1), vec!["\\Flagged", "\\Seen", "$Big_deal"]);
+        apply_action(&t, &mut s, &a, "INBOX", &m1, &act("unstar"), "R").await;
+        apply_action(&t, &mut s, &a, "INBOX", &m1, &act("mark_unread"), "R").await;
+        assert_eq!(srv.flags("INBOX", 1), vec!["$Big_deal"]);
+
+        let mv = apply_action(&t, &mut s, &a, "INBOX", &m2, &Action { kind: "move".into(), folder: Some("Receipts".into()), label: None }, "R").await;
+        assert_eq!(mv["dst"], "Receipts");
+        assert_eq!(srv.uids("Receipts"), vec![1], "the folder was created first");
+        let arch = apply_action(&t, &mut s, &a, "INBOX", &m3, &act("archive"), "R").await;
+        assert_eq!((arch["status"].as_str(), arch["dst"].as_str()), (Some("applied"), Some("Archive")));
+        assert_eq!(srv.uids("INBOX"), vec![1]);
+
+        // Errors are logged too.
+        let no_label = apply_action(&t, &mut s, &a, "INBOX", &m1, &act("label"), "R").await;
+        assert_eq!((no_label["status"].as_str(), no_label["detail"].as_str()), (Some("error"), Some("label name missing")));
+        let no_folder = apply_action(&t, &mut s, &a, "INBOX", &m1, &act("move"), "R").await;
+        assert_eq!(no_folder["detail"], "folder missing");
+        let weird = apply_action(&t, &mut s, &a, "INBOX", &m1, &act("explode"), "R").await;
+        assert_eq!(weird["detail"], "unknown action explode");
+        imap::logout(s).await;
+        let n = cache::count(&t, "SELECT count(*) FROM actlog", vec![]).await.unwrap();
+        assert_eq!(n, 10);
+
+        // Undo: moves come back, flags and labels are reversed.
+        assert_eq!(undo(&t, mv["id"].as_str().unwrap()).await, json!({"ok": true}));
+        assert_eq!(srv.uids("Receipts"), Vec::<u32>::new());
+        assert_eq!(undo(&t, arch["id"].as_str().unwrap()).await, json!({"ok": true}));
+        assert_eq!(srv.uids("INBOX").len(), 3);
+        assert_eq!(undo(&t, label["id"].as_str().unwrap()).await, json!({"ok": true}));
+        assert_eq!(undo(&t, star["id"].as_str().unwrap()).await, json!({"ok": true}));
+        assert_eq!(undo(&t, read["id"].as_str().unwrap()).await, json!({"ok": true}));
+        assert_eq!(srv.flags("INBOX", 1), Vec::<String>::new());
+        // Only once, and never an error entry.
+        assert_eq!(undo(&t, star["id"].as_str().unwrap()).await, json!({"ok": false, "error": "nothing to undo"}));
+        assert_eq!(undo(&t, weird["id"].as_str().unwrap()).await["ok"], false);
+        let undone = cache::count(&t, "SELECT count(*) FROM actlog WHERE undone=1", vec![]).await.unwrap();
+        assert_eq!(undone, 5);
+    }
+
+    #[tokio::test]
+    async fn undo_when_the_message_or_account_is_gone() {
+        let (t, srv) = setup().await;
+        let a = account::account(&t, "a").await.unwrap();
+        let m = mail(&t, &srv, 1, &[]).await;
+        let mut s = imap::connect(&t, &a).await.unwrap();
+        let sp = apply_action(&t, &mut s, &a, "INBOX", &m, &act("spam"), "R").await;
+        let del = apply_action(&t, &mut s, &a, "INBOX", &mail(&t, &srv, 2, &[]).await, &act("delete"), "R").await;
+        imap::logout(s).await;
+        assert_eq!((sp["dst"].as_str(), del["dst"].as_str()), (Some("Junk"), Some("Trash")));
+        srv.set(|mb| mb.folders.get_mut("Junk").unwrap().msgs.clear());
+        assert_eq!(undo(&t, sp["id"].as_str().unwrap()).await, json!({"ok": false, "error": "message not found in Junk"}));
+        t.db.call(|c| c.execute("DELETE FROM email_accounts", [])).await.unwrap();
+        assert_eq!(undo(&t, del["id"].as_str().unwrap()).await, json!({"ok": false, "error": "account gone"}));
+    }
+
+    #[tokio::test]
+    async fn batches_skip_what_is_done_and_report_the_rest() {
+        let (t, srv) = setup().await;
+        let m1 = mail(&t, &srv, 1, &[]).await;
+        let m2 = mail(&t, &srv, 2, &["\\Seen"]).await;
+        let item = |m: &Msg| json!({"account": m.account, "folder": m.folder, "uid": m.uid});
+        let r = batch_action(&t, &[item(&m1), item(&m2), json!({"account": "a", "folder": "INBOX", "uid": "77"})], "mark_read", &Action::default(), "Manual").await.unwrap();
+        assert_eq!(r, json!({"ok": false, "done": 1, "skipped": 1, "errors": ["not in cache; refresh"], "entries": []}));
+        assert_eq!(srv.flags("INBOX", 1), vec!["\\Seen"]);
+        let rows = cache::msgs(&t, "WHERE uid=1", vec![]).await.unwrap();
+        assert_eq!(rows[0].flags, "\\Seen");
+        assert_eq!(cache::count(&t, "SELECT count(*) FROM actlog WHERE action='mark_read' AND status='applied'", vec![]).await.unwrap(), 1);
+        // Already all read: nothing to connect for.
+        srv.clear_log();
+        let r = batch_action(&t, &[item(&m1)], "mark_read", &Action::default(), "Manual").await.unwrap();
+        assert_eq!((r["done"].as_i64(), r["skipped"].as_i64()), (Some(0), Some(1)));
+        assert!(srv.log().is_empty());
+        // Moves go one by one and leave the cache.
+        let r = batch_action(&t, &[item(&m1), item(&m2)], "archive", &Action::default(), "Manual").await.unwrap();
+        assert_eq!((r["ok"].as_bool(), r["done"].as_i64()), (Some(true), Some(2)));
+        assert_eq!(r["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(srv.uids("Archive"), vec![1, 2]);
+        assert_eq!(cache::count(&t, "SELECT count(*) FROM msg", vec![]).await.unwrap(), 0);
+        assert!(batch_action(&t, &[], "explode", &Action::default(), "Manual").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn flag_batches_per_folder_and_a_server_without_move() {
+        let (t, srv) = setup().await;
+        let m1 = mail(&t, &srv, 1, &[]).await;
+        let mut gone = m1.clone();
+        gone.folder = "Nowhere".into();
+        gone.uid = 5;
+        testkit::add_row(&t, gone.clone()).await;
+        let item = |m: &Msg| json!({"account": m.account, "folder": m.folder, "uid": m.uid});
+        let r = batch_action(&t, &[item(&m1), item(&gone)], "star", &Action::default(), "Manual").await.unwrap();
+        assert_eq!(r["done"], 1);
+        assert_eq!(r["errors"], json!(["can't open Nowhere"]));
+        assert_eq!(srv.flags("INBOX", 1), vec!["\\Flagged"]);
+        let r = batch_action(&t, &[item(&m1)], "unstar", &Action::default(), "Manual").await.unwrap();
+        assert_eq!(r["done"], 1);
+        assert!(srv.flags("INBOX", 1).is_empty());
+        // COPY + \Deleted + EXPUNGE where there's no MOVE.
+        srv.set(|mb| mb.no_move = true);
+        let r = batch_action(&t, &[item(&m1)], "move", &Action { kind: String::new(), folder: Some("Work".into()), label: None }, "Manual").await.unwrap();
+        assert_eq!(r["done"], 1, "{r}");
+        assert!(srv.uids("INBOX").is_empty());
+        assert_eq!(srv.uids("Work"), vec![1]);
+        assert!(srv.log().iter().any(|l| l.starts_with("UID COPY")) && srv.log().iter().any(|l| l == "EXPUNGE"));
+        // An account that can't sign in is one error, not a failure.
+        t.db.call(|c| c.execute("UPDATE email_accounts SET imap_password='bad'", [])).await.unwrap();
+        let m2 = mail(&t, &srv, 2, &[]).await;
+        let r = batch_action(&t, &[item(&m2)], "star", &Action::default(), "Manual").await.unwrap();
+        assert!(r["errors"][0].as_str().unwrap().starts_with("sign-in failed"), "{r}");
+    }
+
+    #[tokio::test]
+    async fn rules_with_instructions_ask_the_model() {
+        let t = testkit::app().await;
+        let rule = clean_rule(&json!({"conditions": {"from": "shop.com"}, "instructions": "only sales"}));
+        // No model: the plain checks decide.
+        assert!(rule_matches(&t, &rule, &m(), true).await);
+        testkit::llm(&t, |b| if b["messages"][1]["content"].as_str().unwrap_or("").contains("SALE") { "NO".into() } else { "yes".into() }).await;
+        assert!(!rule_matches(&t, &rule, &m(), true).await);
+        assert!(rule_matches(&t, &rule, &m(), false).await);
+        let other = Msg { subject: "hello".into(), ..m() };
+        assert!(rule_matches(&t, &rule, &other, true).await);
+    }
+
+    #[test]
+    fn vocabularies_and_blocked_senders() {
+        let rules = vec![clean_rule(&json!({"enabled": true, "conditions": {"from": "a@x.example | B@y.example"}})), clean_rule(&json!({"enabled": false, "conditions": {"from": "c@z.example"}}))];
+        assert_eq!(blocked(&rules), HashSet::from(["a@x.example".to_string(), "b@y.example".to_string()]));
+        let j = rules_json(&rules);
+        assert_eq!(j["rules"].as_array().unwrap().len(), 2);
+        assert_eq!(j["actions"].as_array().unwrap().len(), 7);
+        assert_eq!(flag_op("star"), Some((true, "\\Flagged")));
+        assert_eq!(flag_op("archive"), None);
+        let r = Rule::from(json!({"name": "x".repeat(100), "created": 5}));
+        assert_eq!((r.name.len(), r.created), (80, 5));
+        assert!(!truthy(Some(&json!(0))) && truthy(Some(&json!("y"))) && !truthy(Some(&json!([]))) && truthy(Some(&json!({"a": 1}))));
+    }
 }

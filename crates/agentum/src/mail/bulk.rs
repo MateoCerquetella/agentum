@@ -108,4 +108,33 @@ mod tests {
         }
         for ip in ["8.8.8.8", "142.250.1.1", "2606:4700::1111"] { assert!(is_global(ip.parse().unwrap()), "{ip}"); }
     }
+
+    use super::super::{cache::Msg, testkit::{self, Smtp}};
+
+    #[tokio::test]
+    async fn unsubscribing_by_mail_or_link() {
+        let t = testkit::app().await;
+        let smtp = Smtp::start(false, false).await;
+        testkit::add_account(&t, "a", 1, smtp.port).await;
+        let row = |uid: i64, from: &str, unsub: &str, post: &str| Msg { account: "a".into(), folder: "INBOX".into(), uid, from_addr: from.into(), ts: uid, list_unsub: unsub.into(), list_unsub_post: post.into(), ..Default::default() };
+        testkit::add_row(&t, row(1, "news@a.example", "<mailto:leave@a.example?subject=Remove%20me>, <https://127.0.0.1/u>", "List-Unsubscribe=One-Click")).await;
+        testkit::add_row(&t, row(2, "news@b.example", "<https://127.0.0.1/u>", "List-Unsubscribe=One-Click")).await;
+        testkit::add_row(&t, row(3, "news@c.example", "<https://c.example/u>", "")).await;
+        testkit::add_row(&t, row(4, "news@d.example", "<http://d.example/u>", "")).await;
+
+        // One-click to a private address is refused; the mailto goes out instead.
+        let v = unsubscribe(&t, "a", "NEWS@a.example").await.unwrap();
+        assert_eq!(v, json!({"ok": true, "method": "mailto", "to": "leave@a.example"}));
+        let sent = smtp.sent();
+        assert_eq!(sent[0].to, vec!["leave@a.example"]);
+        assert!(sent[0].data.contains("Subject: Remove me"), "{}", sent[0].data);
+        let v = unsubscribe(&t, "a", "news@b.example").await.unwrap();
+        assert_eq!(v["error"], "one-click failed; open the sender's page to confirm");
+        let v = unsubscribe(&t, "a", "news@c.example").await.unwrap();
+        assert_eq!(v, json!({"ok": false, "method": "link", "url": "https://c.example/u", "error": "this sender only offers a web page; open it to confirm"}));
+        assert_eq!(unsubscribe(&t, "a", "news@d.example").await.unwrap()["error"], "no usable unsubscribe method");
+        assert_eq!(unsubscribe(&t, "a", "nobody@x.example").await.unwrap()["error"], "no unsubscribe header from this sender");
+        assert!(one_click("http://x.example/").await.unwrap_err().to_string().contains("not a plain https URL"));
+        assert!(one_click("https://u:p@x.example/").await.is_err());
+    }
 }

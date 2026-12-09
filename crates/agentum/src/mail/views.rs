@@ -385,4 +385,75 @@ mod tests {
         let subj: Vec<&str> = to_reply.iter().map(|m| m.subject.as_str()).collect();
         assert_eq!(subj, vec!["Hello", "Cc'd"]);
     }
+
+    use super::super::testkit;
+
+    fn row(uid: i64, from: &str, subject: &str, cat: &str, ago: i64, extra: Option<&str>) -> Msg {
+        Msg { account: "a".into(), folder: "INBOX".into(), uid, msgid: format!("<{uid}@t>"), from_addr: from.into(), from_name: String::new(), to_addrs: "me@test.example".into(),
+            subject: subject.into(), ts: now_ts() - ago, category: cat.into(), extra: extra.map(String::from), ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn the_brief_reminders_and_search() {
+        let t = testkit::app().await;
+        testkit::add_account(&t, "a", 1, 1).await;
+        testkit::add_row(&t, row(1, "ana@gmail.com", "Dinner?", "personal", 3 * 86400, None)).await;
+        testkit::add_row(&t, row(2, "bills@power.example", "Your bill", "receipt", 3600, Some(r#"{"due":"2026-12-20","amount":"$40"}"#))).await;
+        testkit::add_row(&t, row(3, "bills@power.example", "Your bill (copy)", "receipt", 7200, Some(r#"{"due":"2026-12-20"}"#))).await;
+        testkit::add_row(&t, row(4, "cal@x.example", "", "calendar", 3600, Some(r#"{"when":"2026-12-21T18:30"}"#))).await;
+        testkit::add_row(&t, row(5, "news@x.example", "Weekly news", "newsletter", 60, None)).await;
+        testkit::add_row(&t, Msg { folder: "Junk".into(), ..row(6, "x@spam.example", "Weekly prize", "personal", 60, None) }).await;
+        t.db.call(|c| c.execute("INSERT INTO actlog (id,ts,status,undone) VALUES ('x',?1,'applied',0)", [now_ts()])).await.unwrap();
+
+        let b = super::super::brief_mail(&t).await.unwrap();
+        assert_eq!((b["to_reply"].as_i64(), b["people_waiting"].as_i64(), b["oldest_to_reply_days"].as_i64()), (Some(1), Some(1), Some(3)), "{b}");
+        assert_eq!((b["unread_important"].as_i64(), b["new_overnight"].as_i64(), b["auto_handled_24h"].as_i64()), (Some(4), Some(3), Some(1)));
+        assert_eq!(b["waiting"], json!([{"from": "ana@gmail.com", "subject": "Dinner?", "days": 3, "id": "a:1"}]));
+        // Cached until mail changes.
+        testkit::add_row(&t, row(7, "bo@gmail.com", "Hi", "personal", 60, None)).await;
+        assert_eq!(super::super::brief_mail(&t).await.unwrap()["to_reply"], 1);
+        super::super::changed(&t);
+        assert_eq!(super::super::brief_mail(&t).await.unwrap()["to_reply"], 2);
+
+        let r = super::super::mail_reminders(&t).await.unwrap();
+        assert_eq!(r.len(), 2, "the copy of the same bill is one reminder: {r:?}");
+        let pay = r.iter().find(|x| x["kind"] == "pay").unwrap();
+        assert_eq!((pay["title"].as_str(), pay["date"].as_str(), pay["msg"].as_str(), pay["account"].as_str()), (Some("Pay bills@power.example $40"), Some("2026-12-20"), Some("a:2"), Some("Acct a")));
+        let ev = r.iter().find(|x| x["kind"] == "event").unwrap();
+        assert_eq!((ev["title"].as_str(), ev["date"].as_str(), ev["time"].as_str(), ev["id"].as_str()), (Some("cal@x.example"), Some("2026-12-21"), Some("18:30"), Some("mail:<4@t>")));
+
+        let found = super::super::search(&t, "weekly", 10).await.unwrap();
+        assert_eq!(found.len(), 1, "junk is left out");
+        assert_eq!(found[0]["subject"], "Weekly news");
+        assert!(super::super::search(&t, "  ", 10).await.unwrap().is_empty());
+        let rz = super::super::reply_zero(&t, 30).await.unwrap();
+        assert_eq!(rz["to_reply"].as_array().unwrap().len(), 2);
+        assert_eq!(super::super::account_names(&t).await["a"], "Acct a");
+        assert_eq!(super::super::accounts_brief(&t).await.unwrap(), vec![json!({"id": "a", "name": "Acct a", "from": "me@test.example", "default": true, "usable": true})]);
+        let sent = super::super::cache_msgs(&t, "WHERE uid=?1", &[&2]).await.unwrap();
+        assert_eq!(sent[0].subject, "Your bill");
+        // Everything notifies when every kind is ticked; nothing when none is.
+        testkit::set(&t, "AGENTUM_MAIL_NOTIFY", &CATEGORIES.join(","));
+        assert_eq!(quiet(&t), vec!["__none__"]);
+        testkit::set(&t, "AGENTUM_MAIL_NOTIFY", "");
+        assert_eq!(quiet(&t).len(), 9);
+        assert!(super::super::routes().has_routes());
+    }
+
+    #[tokio::test]
+    async fn reply_times_and_old_mail() {
+        let t = testkit::app().await;
+        testkit::add_account(&t, "a", 1, 1).await;
+        testkit::add_row(&t, row(1, "ana@gmail.com", "Q1", "personal", 10 * 3600, None)).await;
+        testkit::add_row(&t, row(2, "bo@gmail.com", "Q2", "personal", 50 * 86400, None)).await;
+        testkit::add_row(&t, Msg { flags: "\\Flagged".into(), ..row(3, "cy@gmail.com", "Q3", "newsletter", 50 * 86400, None) }).await;
+        testkit::add_row(&t, Msg { account: "gone".into(), ..row(4, "dd@gmail.com", "Q4", "personal", 50 * 86400, None) }).await;
+        testkit::add_row(&t, Msg { folder: "Sent".into(), in_reply_to: "<1@t>".into(), ..row(9, "me@test.example", "Re: Q1", "personal", 8 * 3600, None) }).await;
+        let a = analytics(&t, 90).await.unwrap();
+        assert_eq!(a["median_reply_hours"], 2.0);
+        assert_eq!(a["top_domains"][0], json!({"dom": "gmail.com", "n": 4}));
+        let old: Vec<i64> = old_mail(&t, 30, "", "").await.unwrap().iter().map(|m| m.uid).collect();
+        assert_eq!(old, vec![2], "starred mail and unknown accounts stay");
+        assert!(old_mail(&t, 30, "newsletter", "a").await.unwrap().is_empty());
+    }
 }

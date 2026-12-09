@@ -12,6 +12,8 @@ pub(crate) mod message;
 mod rules;
 mod state;
 mod sync;
+#[cfg(test)]
+pub(crate) mod testkit;
 pub use sync::run_once as sync_mail_now;
 pub use cache::Msg as CachedMsg;
 mod views;

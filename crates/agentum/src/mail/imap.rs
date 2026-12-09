@@ -25,8 +25,14 @@ pub async fn t<T, E: Into<anyhow::Error>>(f: impl Future<Output = Result<T, E>>)
 
 async fn tls(host: &str, tcp: TcpStream) -> anyhow::Result<TlsStream<TcpStream>> {
     let name = rustls::pki_types::ServerName::try_from(host.to_string()).context("bad host name")?;
-    Ok(TlsConnector::from(Arc::new(crate::rustls_config())).connect(name, tcp).await?)
+    Ok(TlsConnector::from(Arc::new(tls_config())).connect(name, tcp).await?)
 }
+
+/// The usual roots; test builds also trust the fake servers' test CA.
+#[cfg(not(test))]
+fn tls_config() -> rustls::ClientConfig { crate::rustls_config() }
+#[cfg(test)]
+fn tls_config() -> rustls::ClientConfig { super::testkit::client_tls() }
 
 struct XOAuth2(Option<String>);
 impl async_imap::Authenticator for XOAuth2 {
@@ -229,4 +235,74 @@ pub async fn find_uid(s: &mut Session, folder: &str, msgid: &str) -> Option<u32>
     let id: String = msgid.split_whitespace().collect();
     if id.is_empty() || select(s, folder).await.is_err() { return None; }
     uid_search(s, &format!("HEADER Message-ID {}", q(&id))).await.ok()?.last().copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mail::testkit::{self, rfc822, FakeMsg, Imap};
+
+    fn acct(port: u16, starttls: bool) -> Account {
+        Account { id: "a".into(), enabled: true, imap_host: "127.0.0.1".into(), imap_port: port, imap_user: "me@test.example".into(), imap_pw: "secret".into(), imap_starttls: starttls, ..Default::default() }
+    }
+
+    #[tokio::test]
+    async fn starttls_list_search_fetch() {
+        let t = testkit::app().await;
+        let srv = Imap::start(&["INBOX", "Sent\\Sent", "Bin\\Trash", "Old\\Archive", "All\\All", "Spam\\Junk", "Odd\\Marked"], true).await;
+        srv.add("INBOX", FakeMsg::new(0, rfc822("a@x.example", "me@test.example", "One", "<one@t>", "1")).flags(&["\\Seen", "\\Flagged"]));
+        srv.add("INBOX", FakeMsg::new(0, rfc822("a@x.example", "me@test.example", "Two", "<two@t>", "2")));
+        let mut s = connect(&t, &acct(srv.port, true)).await.unwrap();
+        assert_eq!(srv.log()[0], "STARTTLS");
+        let mut l = list(&mut s).await.unwrap();
+        l.sort();
+        assert_eq!(l, vec![
+            ("All".to_string(), vec!["\\hasnochildren".to_string(), "\\all".into()]), ("Bin".into(), vec!["\\hasnochildren".into(), "\\trash".into()]),
+            ("INBOX".into(), vec!["\\hasnochildren".into()]), ("Odd".into(), vec!["\\hasnochildren".into(), "marked".into()]),
+            ("Old".into(), vec!["\\hasnochildren".into(), "\\archive".into()]), ("Sent".into(), vec!["\\hasnochildren".into(), "\\sent".into()]),
+            ("Spam".into(), vec!["\\hasnochildren".into(), "\\junk".into()]),
+        ]);
+        let mb = examine(&mut s, "INBOX").await.unwrap();
+        assert_eq!((mb.exists, mb.uid_validity), (2, Some(7)));
+        assert!(examine(&mut s, "Nope").await.is_err());
+        assert_eq!(uid_search(&mut s, "ALL").await.unwrap(), vec![1, 2]);
+        assert_eq!(find_uid(&mut s, "INBOX", " <two@t> ").await, Some(2));
+        assert_eq!(find_uid(&mut s, "INBOX", "<none@t>").await, None);
+        assert_eq!(find_uid(&mut s, "Nope", "<two@t>").await, None);
+        assert_eq!(find_uid(&mut s, "INBOX", "  ").await, None);
+        let mut got = vec![];
+        uid_fetch(&mut s, &set(&[1, 2]), "(UID FLAGS RFC822.SIZE X-GM-THRID X-GM-LABELS)", |f| got.push((f.uid, f.flags, f.thrid, f.size > 0))).await.unwrap();
+        assert_eq!(got, vec![(1, "\\Seen \\Flagged".to_string(), "1001".to_string(), true), (2, String::new(), "1002".into(), true)]);
+        uid_fetch(&mut s, "", "(UID)", |_| panic!("nothing to fetch")).await.unwrap();
+        srv.set(|mb| mb.fail_fetch = true);
+        assert_eq!(uid_fetch(&mut s, "1", "(UID)", |_| {}).await.unwrap_err().to_string(), "FETCH failed: fetch refused");
+        ensure_folder(&mut s, "INBOX").await;
+        ensure_folder(&mut s, "New").await;
+        assert!(srv.folder_names().contains(&"New".to_string()));
+        logout(s).await;
+        assert_eq!(srv.log().last().map(String::as_str), Some("LOGOUT"));
+    }
+
+    #[tokio::test]
+    async fn a_wrong_password_or_no_server() {
+        let t = testkit::app().await;
+        let srv = Imap::start(&["INBOX"], false).await;
+        let mut a = acct(srv.port, false);
+        a.imap_pw = "nope".into();
+        assert!(format!("{:#}", connect(&t, &a).await.unwrap_err()).starts_with("sign-in failed"));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        assert!(connect(&t, &acct(port, false)).await.unwrap_err().to_string().starts_with("can't reach 127.0.0.1"));
+    }
+
+    #[test]
+    fn quoting_and_sets() {
+        assert_eq!(q("Work \"A\"\\B\r\n"), "\"Work \\\"A\\\"\\\\B\"");
+        assert_eq!(set(&[3, 5, 8]), "3,5,8");
+        assert_eq!(xoauth2("u@x", "tok"), "user=u@x\x01auth=Bearer tok\x01\x01");
+        let mut x = XOAuth2(Some("first".into()));
+        use async_imap::Authenticator;
+        assert_eq!((x.process(b""), x.process(b"err")), ("first".to_string(), String::new()));
+    }
 }

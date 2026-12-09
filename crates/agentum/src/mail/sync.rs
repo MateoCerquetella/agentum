@@ -346,4 +346,195 @@ mod tests {
         assert_eq!(r["trash"], "Papelera");
         assert_eq!(r["_all"].as_array().unwrap().len(), 5);
     }
+
+    use super::super::testkit::{self, rfc822, FakeMsg, Imap};
+    use std::sync::Arc;
+
+    async fn rows(app: &App, folder: &str) -> Vec<Msg> {
+        cache::msgs(app, "WHERE folder=?1 ORDER BY uid", args(&[&folder])).await.unwrap()
+    }
+
+    /// A first sync of a fresh account: folder roles, Sent before INBOX
+    /// (who's known), categories, body facts, prefetch, push mark, cursor.
+    #[tokio::test]
+    async fn first_sync_fills_the_cache() {
+        let t = testkit::app().await;
+        let srv = Imap::start(&["INBOX", "Sent\\Sent", "Junk\\Junk", "Archive\\Archive", "Trash\\Trash"], false).await;
+        srv.add("Sent", FakeMsg::new(0, rfc822("Me <me@test.example>", "ana@gmail.com", "Plans", "<s1@test>", "see you")).flags(&["\\Seen"]));
+        srv.add("INBOX", FakeMsg::new(0, rfc822("Ana <ana@gmail.com>", "me@test.example", "Dinner?", "<i1@test>", "Are you free on Friday?")));
+        srv.add("INBOX", FakeMsg::new(0, rfc822("Bob <bob@acme.example>", "me@test.example", "Quick question about a partnership", "<i2@test>", "Would you be open to a call?")));
+        srv.add("INBOX", FakeMsg::new(0, rfc822("Shop <no-reply@shop.example>", "me@test.example", "Your order #1234", "<i3@test>", "Thanks for your order")).flags(&["\\Seen"]));
+        srv.add("Junk", FakeMsg::new(0, rfc822("x@spam.example", "me@test.example", "WIN", "<j1@test>", "spam")));
+        testkit::add_account(&t, "a", srv.port, 1).await;
+
+        let res = run_once(&t).await;
+        let r = &res["accounts"]["Acct a"];
+        assert_eq!(r["new"], json!({"sent": 1, "inbox": 3, "junk": 1}), "{res}");
+        assert_eq!(r["actions"], 0);
+        assert_eq!(LAST_RUN.load(Ordering::SeqCst), res["ts"].as_i64().unwrap());
+
+        let roles = rules::role(&t, "a", "junk").await;
+        assert_eq!(roles.as_deref(), Some("Junk"));
+        assert_eq!(rules::role(&t, "a", "archive").await.as_deref(), Some("Archive"));
+        let inbox = rows(&t, "INBOX").await;
+        let cats: Vec<(&str, &str)> = inbox.iter().map(|m| (m.from_addr.as_str(), m.category.as_str())).collect();
+        assert_eq!(cats, vec![("ana@gmail.com", "personal"), ("bob@acme.example", "cold_email"), ("no-reply@shop.example", "receipt")]);
+        assert!(inbox[2].seen() && !inbox[0].seen());
+        assert_eq!(inbox[0].uidvalidity, 7);
+        // Body facts were read for the recent personal mail and the receipt: never fetched again.
+        assert!(inbox.iter().filter(|m| m.category != "cold_email").all(|m| m.extra.is_some()), "{inbox:?}");
+        assert!(inbox[0].extra_json()["snippet"].as_str().unwrap_or("").contains("free on Friday"), "{:?}", inbox[0].extra);
+        // The newest inbox mail is fetched ahead.
+        let bodies = cache::count(&t, "SELECT count(*) FROM mail_body WHERE account='a' AND folder='INBOX'", vec![]).await.unwrap();
+        assert_eq!(bodies, 3);
+        assert_eq!(known_senders(&t).await.unwrap(), HashSet::from(["ana@gmail.com".to_string()]));
+        let st = state::get(&t).await;
+        assert_eq!(st.cursor["a"], 3, "the first run only sets the rules' cursor");
+        assert!(st.push_until > 0);
+        assert_eq!(st.runs.len(), 1);
+    }
+
+    /// A later sync: new mail goes through the rules and the cold-email
+    /// blocker, flags changed elsewhere are picked up, mail gone from the
+    /// server leaves the cache, a new UIDVALIDITY starts the folder over.
+    #[tokio::test]
+    async fn later_syncs_follow_the_server_and_apply_rules() {
+        let t = testkit::app().await;
+        let srv = Imap::start(&["INBOX", "Sent\\Sent", "Junk\\Junk", "Archive\\Archive"], false).await;
+        srv.add("INBOX", FakeMsg::new(0, rfc822("Ana <ana@gmail.com>", "me@test.example", "Hi", "<i1@test>", "hello")));
+        srv.add("INBOX", FakeMsg::new(0, rfc822("Cy <cy@gmail.com>", "me@test.example", "Old", "<i2@test>", "old")));
+        srv.add("Junk", FakeMsg::new(0, rfc822("x@spam.example", "me@test.example", "WIN", "<j1@test>", "spam")));
+        testkit::add_account(&t, "a", srv.port, 1).await;
+        run_once(&t).await;
+
+        state::update(&t, |s| {
+            s.cold.mode = "archive_label".into();
+            s.rules.push(rules::clean_rule(&json!({"name": "Star Ana", "enabled": true, "conditions": {"from": "ana@gmail.com"}, "actions": [{"type": "star"}]})));
+        }).await.unwrap();
+        srv.add("INBOX", FakeMsg::new(0, rfc822("Ana <ana@gmail.com>", "me@test.example", "Again", "<i3@test>", "hi again")));
+        srv.add("INBOX", FakeMsg::new(0, rfc822("Bob <bob@acme.example>", "me@test.example", "Quick question", "<i4@test>", "a call?")));
+        // Read on the phone; deleted on the phone; Junk recreated.
+        srv.set(|mb| {
+            let f = mb.folders.get_mut("INBOX").unwrap();
+            f.msgs[0].flags.push("\\Seen".into());
+            f.msgs.retain(|m| m.uid != 2);
+            mb.folders.get_mut("Junk").unwrap().uidvalidity = 8;
+        });
+        let res = run_once(&t).await;
+        assert_eq!(res["accounts"]["Acct a"]["new"]["inbox"], 2, "{res}");
+        assert_eq!(res["accounts"]["Acct a"]["actions"], 3, "star + cold label + cold archive: {res}");
+
+        assert_eq!(srv.flags("INBOX", 3), vec!["\\Flagged"]);
+        // The cold email got its keyword and went to Archive.
+        assert!(!srv.uids("INBOX").contains(&4));
+        let archived = srv.msg("Archive", 1).unwrap();
+        assert_eq!(archived.flags, vec!["$Cold_email"]);
+        let log = cache::json_rows(&t, "SELECT rule, action, status, dst FROM actlog ORDER BY rule, action", vec![]).await.unwrap();
+        assert_eq!(log, vec![
+            json!({"rule": "Cold email blocker", "action": "archive", "status": "applied", "dst": "Archive"}),
+            json!({"rule": "Cold email blocker", "action": "label", "status": "applied", "dst": "Cold email"}),
+            json!({"rule": "Star Ana", "action": "star", "status": "applied", "dst": ""}),
+        ]);
+        let inbox = rows(&t, "INBOX").await;
+        let uids: Vec<i64> = inbox.iter().map(|m| m.uid).collect();
+        assert_eq!(uids, vec![1, 3, 4], "uid 2 left the server (4 is gone only on the next sync)");
+        assert!(inbox[0].seen());
+        let junk = rows(&t, "Junk").await;
+        assert_eq!(junk.iter().map(|m| m.uidvalidity).collect::<Vec<_>>(), vec![8]);
+        assert_eq!(state::get(&t).await.cursor["a"], 4);
+    }
+
+    #[tokio::test]
+    async fn a_failing_account_reports_its_error() {
+        let t = testkit::app().await;
+        let srv = Imap::start(&["INBOX"], false).await;
+        testkit::add_account(&t, "a", srv.port, 1).await;
+        t.db.call(|c| c.execute("UPDATE email_accounts SET imap_password='wrong'", [])).await.unwrap();
+        let res = run_once(&t).await;
+        let e = res["accounts"]["Acct a"]["error"].as_str().unwrap();
+        assert!(e.starts_with("sign-in failed"), "{e}");
+        assert!(rows(&t, "INBOX").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn migrate_rereads_recent_bills_once() {
+        let t = testkit::app().await;
+        let now = now_ts();
+        for (uid, cat, ts) in [(1, "receipt", now - 86400), (2, "newsletter", now - 86400), (3, "receipt", now - 90 * 86400)] {
+            testkit::add_row(&t, Msg { account: "a".into(), folder: "INBOX".into(), uid, ts, category: cat.into(), extra: Some("{}".into()), ..Default::default() }).await;
+        }
+        migrate(&t).await;
+        let cleared = cache::json_rows(&t, "SELECT uid FROM msg WHERE extra IS NULL", vec![]).await.unwrap();
+        assert_eq!(cleared, vec![json!({"uid": 1})]);
+        assert_eq!(state::get(&t).await.enrich_v, 3);
+        // Done once: a second call changes nothing.
+        t.db.call(|c| c.execute("UPDATE msg SET extra='{}'", [])).await.unwrap();
+        migrate(&t).await;
+        assert_eq!(cache::count(&t, "SELECT count(*) FROM msg WHERE extra IS NULL", vec![]).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn recategorize_keeps_ai_labels_and_allowed_senders() {
+        let t = testkit::app().await;
+        let m = |uid, from: &str, subject: &str, cat: &str, ai| Msg { account: "a".into(), folder: "INBOX".into(), uid, from_addr: from.into(), subject: subject.into(), category: cat.into(), ai, ..Default::default() };
+        testkit::add_row(&t, m(1, "bob@acme.example", "Quick question", "personal", 0)).await;
+        testkit::add_row(&t, m(2, "eve@acme.example", "Quick question", "personal", 0)).await;
+        testkit::add_row(&t, m(3, "zed@acme.example", "Quick question", "personal", 1)).await;
+        let n = recategorize(&t, "a", HashSet::new(), HashSet::new(), vec!["eve@acme.example".into()]).await.unwrap();
+        assert_eq!(n, 1);
+        let cats: Vec<String> = rows(&t, "INBOX").await.into_iter().map(|m| m.category).collect();
+        assert_eq!(cats, vec!["cold_email", "personal", "personal"]);
+    }
+
+    /// A device subscribed at a fake push service; answers `status`.
+    async fn device(t: &App, status: u16) -> Arc<std::sync::Mutex<Vec<String>>> {
+        use base64::Engine;
+        let hits: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let h2 = hits.clone();
+        let base = testkit::http(axum::Router::new().route("/push", axum::routing::post(move |hd: axum::http::HeaderMap| {
+            let h2 = h2.clone();
+            async move { h2.lock().unwrap().push(hd["content-encoding"].to_str().unwrap().to_string()); axum::http::StatusCode::from_u16(status).unwrap() }
+        }))).await;
+        let key = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        let sub = json!([{"endpoint": format!("{base}/push"), "keys": {"p256dh": b64.encode(key.public_key().to_sec1_bytes()), "auth": b64.encode([7u8; 16])}}]);
+        t.db.kv_set("push.subs", &sub).await.unwrap();
+        hits
+    }
+
+    #[tokio::test]
+    async fn new_mail_is_pushed_once() {
+        let t = testkit::app().await;
+        testkit::add_account(&t, "a", 1, 1).await;
+        let now = now_ts();
+        let row = |uid: i64, from: &str, ts: i64| Msg { account: "a".into(), folder: "INBOX".into(), uid, from_addr: from.into(), subject: format!("S{uid}"), ts, category: "personal".into(), ..Default::default() };
+        // The first run only sets the mark; without devices it just moves on.
+        push_new(&t).await.unwrap();
+        let mark = state::get(&t).await.push_until;
+        assert!(mark >= now);
+        state::update(&t, |s| s.push_until = now - 100).await.unwrap();
+        push_new(&t).await.unwrap();
+        assert_eq!(state::get(&t).await.push_until, now - 60);
+
+        let hits = device(&t, 201).await;
+        state::update(&t, |s| s.push_until = now - 100).await.unwrap();
+        testkit::add_row(&t, row(1, "ana@gmail.com", now - 50)).await;
+        testkit::add_row(&t, row(2, "bo@gmail.com", now - 40)).await;
+        testkit::add_row(&t, row(3, "old@gmail.com", now - 500)).await;
+        push_new(&t).await.unwrap();
+        assert_eq!(hits.lock().unwrap().clone(), vec!["aes128gcm", "aes128gcm"], "one push per new mail");
+        assert_eq!(state::get(&t).await.push_until, now - 40);
+        push_new(&t).await.unwrap();
+        assert_eq!(hits.lock().unwrap().len(), 2, "nothing new");
+        // More than three: one batch.
+        for u in 4..9 { testkit::add_row(&t, row(u, "cy@gmail.com", now - 30 + u)).await; }
+        push_new(&t).await.unwrap();
+        assert_eq!(hits.lock().unwrap().len(), 3);
+        assert_eq!(state::get(&t).await.push_until, now - 22);
+        // Every device failing: the mark stays, to retry.
+        device(&t, 500).await;
+        testkit::add_row(&t, row(9, "dee@gmail.com", now - 10)).await;
+        push_new(&t).await.unwrap();
+        assert_eq!(state::get(&t).await.push_until, now - 22);
+    }
 }

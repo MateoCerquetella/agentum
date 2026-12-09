@@ -306,4 +306,79 @@ mod tests {
         assert_eq!(split_id("abc::2026-11-27T13:00"), ("abc", Some("2026-11-27T13:00")));
         assert_eq!(clean_rrule("RRULE:BYDAY=MO;FREQ=WEEKLY").unwrap(), "FREQ=WEEKLY;BYDAY=MO");
     }
+
+    use crate::calendar::fake::{add_cal, add_event};
+
+    async fn row(t: &App, uid: &str) -> EvRow { store::get_row(t, uid).await.unwrap().unwrap() }
+
+    #[tokio::test]
+    async fn creating_events() {
+        let t = super::super::test_app().await;
+        crate::mail::testkit::set(&t, "AGENTUM_TZ", "America/Argentina/Buenos_Aires");
+        add_cal(&t, "loc", "Personal", "local", false).await;
+        add_cal(&t, "ro", "Feriados · Gmail", "caldav", false).await;
+        let v = create(&t, &json!({"summary": " Lunch ", "dtstart": "2027-03-02T12:00", "location": " Café ", "color": "#ff0000", "description": "with Ana"})).await.unwrap();
+        assert_eq!((v["title"].as_str(), v["location"].as_str(), v["color"].as_str(), v["calendar_id"].as_str()), (Some("Lunch"), Some("Café"), Some("#ff0000"), Some("loc")));
+        assert_eq!((v["start"].as_str(), v["end"].as_str()), (Some("2027-03-02T12:00:00-03:00"), Some("2027-03-02T13:00:00-03:00")));
+        let r = row(&t, v["uid"].as_str().unwrap()).await;
+        assert!(r.ev.is_utc && r.sync_pending.is_none(), "local calendars have nothing to push");
+        let day = super::super::create_event(&t, json!({"summary": "Trip", "dtstart": "2027-03-05", "dtend": "2027-03-04", "rrule": "RRULE:FREQ=YEARLY"})).await.unwrap();
+        assert_eq!((day["all_day"].as_bool(), day["recurring"].as_bool(), day["rrule"].as_str()), (Some(true), Some(true), Some("FREQ=YEARLY")));
+        let r = row(&t, day["uid"].as_str().unwrap()).await;
+        assert_eq!((r.ev.dtend - r.ev.dtstart).num_days(), 1);
+        for (body, err) in [(json!({"dtstart": "2027-03-02"}), "summary is required"), (json!({"summary": "x", "dtstart": "soon"}), "dtstart: not a date or time"),
+                            (json!({"summary": "x", "dtstart": "2027-03-02", "rrule": "WEEKLY"}), "rrule: not a recurrence rule"),
+                            (json!({"summary": "x", "dtstart": "2027-03-02", "calendar_id": "nope"}), "calendar not found"),
+                            (json!({"summary": "x", "dtstart": "2027-03-02", "calendar_id": "ro"}), "Feriados · Gmail is read-only")] {
+            assert_eq!(create(&t, &body).await.unwrap_err().to_string(), err);
+        }
+    }
+
+    #[tokio::test]
+    async fn editing_one_date_or_the_whole_series() {
+        let t = super::super::test_app().await;
+        add_cal(&t, "loc", "Personal", "local", false).await;
+        add_cal(&t, "other", "Other", "local", false).await;
+        add_event(&t, "s", "loc", "Gym", "2027-03-01 10:00:00", "2027-03-01 11:00:00", false, true, "FREQ=WEEKLY", Some(r#"["2027-03-15T10:00"]"#)).await;
+        // One date: a new event, and the series skips it.
+        let one = update(&t, "s::2027-03-08T10:00", &json!({"summary": "Gym (late)", "dtstart": "2027-03-08T18:00:00Z"})).await.unwrap();
+        assert_eq!((one["title"].as_str(), one["recurring"].as_bool()), (Some("Gym (late)"), Some(false)));
+        assert_eq!(one["start"], "2027-03-08T18:00:00Z");
+        assert_eq!(row(&t, "s").await.exdates(), vec!["2027-03-08T10:00", "2027-03-15T10:00"]);
+        // The whole series from one of its dates moves by as much, skipped dates too.
+        let all = update(&t, "s::2027-03-22T10:00", &json!({"scope": "all", "dtstart": "2027-03-22T11:00:00Z"})).await.unwrap();
+        assert_eq!(all["start"], "2027-03-01T11:00:00Z");
+        assert_eq!(row(&t, "s").await.exdates(), vec!["2027-03-08T11:00", "2027-03-15T11:00"]);
+        // No rule: no skipped dates.
+        update(&t, "s", &json!({"rrule": ""})).await.unwrap();
+        let r = row(&t, "s").await;
+        assert!(r.ev.rrule.is_empty() && r.ev.exdates.is_none());
+        // To all-day and to another calendar (a new uid there).
+        let moved = update(&t, "s", &json!({"all_day": true, "calendar_id": "other"})).await.unwrap();
+        assert_eq!((moved["all_day"].as_bool(), moved["calendar_id"].as_str()), (Some(true), Some("other")));
+        assert!(store::get_row(&t, "s").await.unwrap().is_none());
+        let id = moved["uid"].as_str().unwrap().to_string();
+        let back = update(&t, &id, &json!({"all_day": false})).await.unwrap();
+        assert_eq!(back["start"], "2027-03-01T09:00:00Z", "a timed event from a day starts at 9");
+        assert!(update(&t, "nope", &json!({})).await.unwrap_err().to_string().contains("not found"));
+        assert!(update(&t, &id, &json!({"dtend": "never"})).await.unwrap_err().to_string().contains("dtend"));
+    }
+
+    #[tokio::test]
+    async fn deleting_and_read_only_calendars() {
+        let t = super::super::test_app().await;
+        add_cal(&t, "loc", "Personal", "local", false).await;
+        add_cal(&t, "bd", "Birthdays", "caldav", false).await;
+        add_event(&t, "s", "loc", "Class", "2027-03-01", "2027-03-02", true, false, "FREQ=DAILY", None).await;
+        add_event(&t, "b", "bd", "Ana", "2027-03-01", "2027-03-02", true, false, "FREQ=YEARLY", None).await;
+        delete(&t, "s::2027-03-03", "").await.unwrap();
+        assert_eq!(row(&t, "s").await.exdates(), vec!["2027-03-03"]);
+        assert!(delete(&t, "s::junk", "").await.unwrap_err().to_string().contains("not an occurrence"));
+        delete(&t, "s::2027-03-04", "all").await.unwrap();
+        assert!(store::get_row(&t, "s").await.unwrap().is_none());
+        assert_eq!(super::super::delete_event(&t, "b").await.unwrap_err().to_string(), "Birthdays is read-only");
+        assert_eq!(super::super::update_event(&t, "b", json!({"summary": "x"})).await.unwrap_err().to_string(), "Birthdays is read-only");
+        assert!(delete(&t, "gone", "").await.is_err());
+        assert_eq!(t.db.call(|c| c.query_row("SELECT count(*) FROM calendar_tombstones", [], |r| r.get::<_, i64>(0))).await.unwrap(), 0, "local: no tombstone");
+    }
 }

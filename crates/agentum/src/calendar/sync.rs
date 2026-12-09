@@ -425,6 +425,12 @@ pub async fn sync(app: &App, force: bool) -> Value {
     }
 }
 
+#[cfg(test)]
+pub fn reset() {
+    *STATE.lock().unwrap() = SyncState { running: false, at: 0, result: Value::Null };
+    TOKENS.lock().unwrap().clear();
+}
+
 /// Every 10 minutes (first after a minute), and drop done marks older than a year.
 pub fn start(app: App) {
     tokio::spawn(async move {
@@ -439,4 +445,194 @@ pub fn start(app: App) {
             tokio::time::sleep(std::time::Duration::from_secs(600)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calendar::{edit, fake::{self, at, ics}};
+
+    async fn setup() -> (crate::mail::testkit::TestApp, fake::Shared) {
+        let t = super::super::test_app().await;
+        let (base, dav) = fake::start().await;
+        let url = format!("{base}/dav/");
+        t.db.call(move |c| c.execute("INSERT INTO calendar_accounts (id,label,kind,url,username,password) VALUES ('acc','iCloud','caldav',?1,'me@icloud.com','pw')", [url])).await.unwrap();
+        {
+            let mut d = dav.lock().unwrap();
+            let put = |d: &mut fake::Dav, h: &str, body: String| { d.objects.insert(h.into(), (format!("\"{h}\""), body)); };
+            put(&mut d, "/dav/cals/work/a.ics", ics(&[&format!("UID:a\r\nSUMMARY:Standup\r\nDTSTART:{}\r\nDTEND:{}\r\nORGANIZER:mailto:boss@x.example\r\nATTENDEE;CN=Ana:mailto:ana@x.example\r\n", at(1, 13), at(1, 14))]));
+            put(&mut d, "/dav/cals/work/s.ics", ics(&[&format!("UID:s\r\nSUMMARY:Gym\r\nDTSTART:{}\r\nDTEND:{}\r\nRRULE:FREQ=DAILY;COUNT=5\r\n", at(2, 10), at(2, 11)),
+                &format!("UID:s\r\nRECURRENCE-ID:{}\r\nSUMMARY:Gym (late)\r\nDTSTART:{}\r\nDTEND:{}\r\n", at(3, 10), at(3, 15), at(3, 16))]));
+            put(&mut d, "/dav/cals/work/b.ics", ics(&[&format!("UID:b\r\nSUMMARY:Lunch\r\nDTSTART:{}\r\nDTEND:{}\r\n", at(4, 12), at(4, 13))]));
+            d.href_only.push("/dav/cals/work/b.ics".into());
+        }
+        (t, dav)
+    }
+
+    async fn summaries(t: &App) -> Vec<(String, String)> {
+        t.db.call(|c| c.prepare("SELECT uid, summary FROM calendar_events ORDER BY uid")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()).await.unwrap()
+    }
+
+    fn reports(dav: &fake::Shared, path: &str) -> usize { dav.lock().unwrap().log.iter().filter(|(m, p, _)| m == "REPORT" && p == path).count() }
+
+    #[tokio::test]
+    async fn pulling_an_account() {
+        let (t, dav) = setup().await;
+        let r = pull_all(&t, false).await;
+        assert_eq!((r["calendars"].as_i64(), r["events"].as_i64(), r["errors"].as_array().map(Vec::len)), (Some(3), Some(4), Some(0)), "{r}");
+        let rid = at(3, 10);
+        let own = format!("s_{}", rid.trim_end_matches('Z'));
+        assert_eq!(summaries(&t).await, vec![("a".into(), "Standup".into()), ("b".into(), "Lunch".into()), ("s".into(), "Gym".into()), (own.clone(), "Gym (late)".into())]);
+        let cals = store::cals(&t).await.unwrap();
+        let names: Vec<(&str, bool, &str)> = cals.iter().map(|c| (c.name.as_str(), c.read_only, c.color.as_str())).collect();
+        assert_eq!(names, vec![("Holidays · iCloud", true, "#FF8800"), ("Tasks · iCloud", true, "#FF8800"), ("Work · iCloud", false, "#FF8800")]);
+        assert_eq!(super::super::people(&t, "a").await, vec!["boss@x.example", "Ana <ana@x.example>"]);
+        assert!(!super::super::people_missing(&t).await);
+        let s = store::get_row(&t, "s").await.unwrap().unwrap();
+        assert_eq!(s.exdates().len(), 1, "the edited date is skipped in the series");
+        assert_eq!(s.remote_href.as_deref().map(|h| h.ends_with("/dav/cals/work/s.ics")), Some(true));
+        assert_eq!(reports(&dav, "/dav/cals/work/"), 2, "a calendar-query and a multiget for b");
+
+        // Unchanged ctag: nothing is read again.
+        pull_all(&t, false).await;
+        assert_eq!(reports(&dav, "/dav/cals/work/"), 2);
+
+        // Changes upstream; a local edit waiting to go out stays as it is.
+        {
+            let mut d = dav.lock().unwrap();
+            d.ctag = "c2".into();
+            d.objects.remove("/dav/cals/work/b.ics");
+            let a = d.objects.get_mut("/dav/cals/work/a.ics").unwrap();
+            a.1 = a.1.replace("Standup", "Standup (moved)").replace("ATTENDEE;CN=Ana:mailto:ana@x.example\r\n", "");
+        }
+        t.db.call(|c| c.execute("UPDATE calendar_events SET summary='Gym!', sync_pending='update' WHERE uid='s'", [])).await.unwrap();
+        let r = pull_all(&t, false).await;
+        assert_eq!((r["deleted"].as_i64(), r["changed"].as_i64()), (Some(1), Some(2)), "{r}");
+        assert_eq!(summaries(&t).await, vec![("a".into(), "Standup (moved)".into()), ("s".into(), "Gym!".into()), (own, "Gym (late)".into())]);
+        assert_eq!(super::super::people(&t, "a").await, vec!["boss@x.example"]);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_object_keeps_the_rest() {
+        let (t, dav) = setup().await;
+        pull_all(&t, false).await;
+        {
+            let mut d = dav.lock().unwrap();
+            d.objects.remove("/dav/cals/work/b.ics");
+            d.objects.insert("/dav/cals/work/z.ics".into(), ("\"z\"".into(), ics(&["UID:z\r\nSUMMARY:no start\r\n"])));
+        }
+        let r = pull_all(&t, true).await;
+        assert_eq!(r["deleted"], 0, "not a clean read: nothing is deleted {r}");
+        assert!(summaries(&t).await.iter().any(|(u, _)| u == "b"));
+        // A tombstoned event isn't brought back.
+        t.db.call(|c| c.execute("INSERT INTO calendar_tombstones (uid, calendar_id, remote_href, ts) VALUES ('a', 'x', '', 0)", [])).await.unwrap();
+        t.db.call(|c| c.execute("DELETE FROM calendar_events WHERE uid='a'", [])).await.unwrap();
+        pull_all(&t, true).await;
+        assert!(!summaries(&t).await.iter().any(|(u, _)| u == "a"));
+    }
+
+    #[tokio::test]
+    async fn accounts_that_fail() {
+        let (t, dav) = setup().await;
+        t.db.call(|c| c.execute("INSERT INTO calendar_accounts (id,label,kind,url,username,password) VALUES ('x','Broken','caldav','','','')", [])).await.unwrap();
+        dav.lock().unwrap().fail = Some(500);
+        let r = pull_all(&t, false).await;
+        let errs: Vec<&str> = r["errors"].as_array().unwrap().iter().map(|e| e.as_str().unwrap()).collect();
+        assert_eq!(errs.len(), 2);
+        assert!(errs[0].starts_with("iCloud: discovery: PROPFIND http://127.0.0.1:") && errs[0].ends_with("answered 500 Internal Server Error"), "{errs:?}");
+        assert_eq!(errs[1], "Broken: missing URL, username, or password");
+        dav.lock().unwrap().fail = Some(401);
+        let r = pull_all(&t, false).await;
+        assert!(r["errors"][0].as_str().unwrap().contains("sign-in refused (401 Unauthorized)"), "{r}");
+    }
+
+    #[tokio::test]
+    async fn local_changes_are_written_back() {
+        let (t, dav) = setup().await;
+        pull_all(&t, false).await;
+        let work = store::cals(&t).await.unwrap().into_iter().find(|c| c.name.starts_with("Work")).unwrap().id;
+        // A new event: PUT at <calendar>/<uid>.ics.
+        let ev = edit::create(&t, &json!({"summary": "Dentist", "dtstart": "2026-12-20T10:00:00Z", "calendar_id": work})).await.unwrap();
+        let uid = ev["uid"].as_str().unwrap().to_string();
+        push(&t, &uid).await.unwrap();
+        let href = format!("/dav/cals/work/{uid}.ics");
+        let body = dav.lock().unwrap().objects.get(&href).map(|o| o.1.clone()).expect("PUT on the server");
+        assert!(body.contains("SUMMARY:Dentist") && body.contains("DTSTART:20261220T100000Z"), "{body}");
+        let row = store::get_row(&t, &uid).await.unwrap().unwrap();
+        assert!(row.sync_pending.is_none() && row.remote_href.as_deref().unwrap().ends_with(&href));
+
+        // An edit of a pulled event: read the server copy, PUT it back.
+        edit::update(&t, "a", &json!({"summary": "Standup!"})).await.unwrap();
+        push(&t, "a").await.unwrap();
+        assert!(dav.lock().unwrap().objects["/dav/cals/work/a.ics"].1.contains("SUMMARY:Standup!"));
+        // One edited date of a series goes back inside the series object.
+        let own = format!("s_{}", at(3, 10).trim_end_matches('Z'));
+        edit::update(&t, &own, &json!({"summary": "Gym (later)"})).await.unwrap();
+        push(&t, &own).await.unwrap();
+        let s_obj = dav.lock().unwrap().objects["/dav/cals/work/s.ics"].1.clone();
+        assert!(s_obj.contains("SUMMARY:Gym (later)") && s_obj.contains(&format!("RECURRENCE-ID:{}", at(3, 10))) && s_obj.contains("RRULE:FREQ=DAILY;COUNT=5"), "{s_obj}");
+        assert!(s_obj.contains(&format!("UID:s\r\n")) && !s_obj.contains(&format!("UID:{own}")), "{s_obj}");
+        // The series itself: its edited date stays an override, not a skipped date.
+        edit::update(&t, "s", &json!({"summary": "Gym class"})).await.unwrap();
+        push(&t, "s").await.unwrap();
+        let s_obj = dav.lock().unwrap().objects["/dav/cals/work/s.ics"].1.clone();
+        assert!(s_obj.contains("SUMMARY:Gym class") && s_obj.contains("SUMMARY:Gym (later)") && !s_obj.contains("EXDATE"), "{s_obj}");
+
+        // Deleting that edited date: out of the series object, as an EXDATE.
+        edit::delete(&t, &own, "").await.unwrap();
+        push(&t, &own).await.unwrap();
+        let s_obj = dav.lock().unwrap().objects["/dav/cals/work/s.ics"].1.clone();
+        assert!(!s_obj.contains("RECURRENCE-ID") && s_obj.contains(&format!("EXDATE:{}", at(3, 10))), "{s_obj}");
+        // Deleting an event: DELETE, and the tombstone goes.
+        edit::delete(&t, "a", "").await.unwrap();
+        push(&t, "a").await.unwrap();
+        assert!(!dav.lock().unwrap().objects.contains_key("/dav/cals/work/a.ics"));
+        assert_eq!(t.db.call(|c| c.query_row("SELECT count(*) FROM calendar_tombstones", [], |r| r.get::<_, i64>(0))).await.unwrap(), 0);
+        // Gone already: nothing to do. Local events never go anywhere.
+        push(&t, "nothing").await.unwrap();
+        push_pending(&t).await;
+        let puts = dav.lock().unwrap().log.iter().filter(|(m, _, _)| m == "PUT").count();
+        assert_eq!(puts, 5);
+    }
+
+    #[tokio::test]
+    async fn sync_reuses_a_fresh_pull() {
+        let (t, dav) = setup().await;
+        let r = sync(&t, false).await;
+        assert_eq!((r["ok"].as_bool(), r["result"]["events"].as_i64()), (Some(true), Some(4)), "{r}");
+        assert_eq!(last_result()["events"], 4);
+        let again = sync(&t, false).await;
+        assert_eq!(again["cached"], true);
+        let n = dav.lock().unwrap().log.len();
+        let forced = sync(&t, true).await;
+        assert!(forced.get("cached").is_none());
+        assert!(dav.lock().unwrap().log.len() > n);
+    }
+
+    /// Google accounts use a bearer token, refreshed only when the cached one runs out.
+    #[tokio::test]
+    async fn google_accounts_use_a_cached_bearer_token() {
+        let (t, dav) = setup().await;
+        t.db.call(|c| c.execute("UPDATE calendar_accounts SET kind='google', password='refresh-tok'", [])).await.unwrap();
+        TOKENS.lock().unwrap().insert(format!("g:{}", hash16("refresh-tok")), ("access-1".into(), crate::util::now_ts() + 3600));
+        let r = pull_all(&t, false).await;
+        assert_eq!(r["events"], 4, "{r}");
+        let auth = dav.lock().unwrap().auth.clone();
+        assert!(!auth.is_empty() && auth.iter().all(|a| a == "Bearer access-1"), "{auth:?}");
+        assert_eq!(google_token(&t, "refresh-tok").await.unwrap(), "access-1");
+        assert_eq!(cached("g:other"), None);
+    }
+
+    #[tokio::test]
+    async fn whose_calendar_it_is() {
+        let t = super::super::test_app().await;
+        crate::mail::testkit::add_account(&t, "m", 1, 1).await;
+        assert_eq!(account_label(&t, "ME@test.example").await, "Acct m");
+        for (u, l) in [("a@gmail.com", "Gmail"), ("a@me.com", "iCloud"), ("a@live.com", "Outlook"), ("a@acme.example", "Acme"), ("nobody", "")] {
+            assert_eq!(account_label(&t, u).await, l, "{u}");
+        }
+        assert_eq!(url_path("https://h.example/a/b/"), "/a/b");
+        assert_eq!(url_path("not a url"), "not a url");
+        assert_eq!(hash16("x").len(), 16);
+    }
 }

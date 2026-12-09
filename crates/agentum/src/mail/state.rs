@@ -86,3 +86,7 @@ pub async fn update<T>(app: &App, f: impl FnOnce(&mut State) -> T) -> anyhow::Re
     app.db.kv_set(KEY, &serde_json::to_value(&*st)?).await?;
     Ok(out)
 }
+
+/// Forget the in-memory copy (each test has its own database).
+#[cfg(test)]
+pub async fn reset() { *STATE.lock().await = None; }

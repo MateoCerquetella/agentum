@@ -6,7 +6,7 @@
 use super::{account::{self, Account}, cache::args, enrich::strip_html, imap::{self, Part, Session}, rules};
 use crate::{llm, state::App, util::now_ts};
 use anyhow::{anyhow, bail};
-use lettre::{message::{header::ContentType, Attachment, Mailbox, Mailboxes, MultiPart, SinglePart}, transport::smtp::authentication::{Credentials, Mechanism}, AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
+use lettre::{message::{header::ContentType, Attachment, Mailbox, Mailboxes, MultiPart, SinglePart}, transport::smtp::{authentication::{Credentials, Mechanism}, client::{Tls, TlsParameters}}, AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use mail_parser::{MessageParser, MimeHeaders, PartType};
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -352,10 +352,19 @@ pub async fn expire_uploads(app: &App) {
     for t in tokens { let _ = delete_upload(app, &t).await; }
 }
 
+/// What `relay`/`starttls_relay` use; test builds also trust the fake servers' test CA.
+fn tls_params(host: &str) -> anyhow::Result<TlsParameters> {
+    let b = TlsParameters::builder(host.to_string());
+    #[cfg(test)]
+    let b = b.add_root_certificate(lettre::transport::smtp::client::Certificate::from_der(super::testkit::CA_DER.to_vec())?);
+    Ok(b.build()?)
+}
+
 async fn smtp(app: &App, a: &Account) -> anyhow::Result<AsyncSmtpTransport<Tokio1Executor>> {
     let user = if a.smtp_user.is_empty() { a.imap_user.clone() } else { a.smtp_user.clone() };
-    let b = if a.smtp_security == "ssl" || a.smtp_port == 465 { AsyncSmtpTransport::<Tokio1Executor>::relay(&a.smtp_host)? } else { AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&a.smtp_host)? };
-    let b = b.port(a.smtp_port).timeout(Some(Duration::from_secs(30)));
+    let tls = tls_params(&a.smtp_host)?;
+    let tls = if a.smtp_security == "ssl" || a.smtp_port == 465 { Tls::Wrapper(tls) } else { Tls::Required(tls) };
+    let b = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&a.smtp_host).tls(tls).port(a.smtp_port).timeout(Some(Duration::from_secs(30)));
     let b = if a.oauth.is_empty() {
         let pw = crate::secrets::decrypt(if a.smtp_pw.is_empty() { &a.imap_pw } else { &a.smtp_pw });
         b.credentials(Credentials::new(user, pw)).authentication(vec![Mechanism::Plain, Mechanism::Login])
@@ -531,5 +540,213 @@ mod tests {
         assert_eq!(part_bytes(&m.parts[a[0].0]), b"%PDF");
         assert_eq!(a[1].1["filename"], "attachment_1.png");
         assert_eq!(a[1].1["is_inline"], true);
+    }
+
+    use super::super::{cache::{self, Msg}, testkit::{self, rfc822, FakeMsg, Imap, Smtp}};
+
+    const MIXED: &[u8] = b"From: Ana <ana@gmail.com>\r\nTo: Me <me@test.example>, Bo <bo@x.example>\r\nCc: cy@x.example\r\nSubject: Photos\r\nMessage-ID: <p1@test>\r\nReferences: <a@test>\r\n <b@test>\r\nDate: Thu, 16 Jul 2026 10:00:00 +0000\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: multipart/related; boundary=r\r\n\r\n--r\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Look <img src=\"cid:pic@x\"></p>\r\n--r\r\nContent-Type: image/gif\r\nContent-ID: <pic@x>\r\nContent-Transfer-Encoding: base64\r\n\r\nR0lGODlh\r\n--r--\r\n--b\r\nContent-Type: application/pdf; name=\"=?utf-8?b?w7Fvw7FvLnBkZg==?=\"\r\nContent-Disposition: attachment\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0x\r\n--b--\r\n";
+
+    /// A message over 1.5 MB: only its structure, then the parts asked for.
+    fn big() -> FakeMsg {
+        let mut m = FakeMsg::new(0, b"From: Big Co <big@co.example>\r\nTo: me@test.example\r\nSubject: Report\r\nMessage-ID: <big@test>\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n".to_vec());
+        m.size = Some(2_100_000);
+        m.structure = Some(r#"(("TEXT" "PLAIN" ("CHARSET" "utf-8") NIL NIL "7BIT" 11 1 NIL NIL NIL NIL)("TEXT" "HTML" ("CHARSET" "utf-8") NIL NIL "7BIT" 40 1 NIL NIL NIL NIL)("IMAGE" "PNG" ("NAME" "logo.png") "<logo@x>" NIL "BASE64" 8 NIL ("INLINE" ("FILENAME" "logo.png")) NIL NIL)("APPLICATION" "PDF" ("NAME" "big.pdf") NIL NIL "BASE64" 2000000 NIL ("ATTACHMENT" ("FILENAME" "big.pdf")) NIL NIL) "MIXED" ("BOUNDARY" "b") NIL NIL NIL)"#.into());
+        for (k, v) in [("1.MIME", "Content-Type: text/plain; charset=utf-8\r\n\r\n"), ("1", "Hello big\r\n"),
+                       ("2.MIME", "Content-Type: text/html; charset=utf-8\r\n\r\n"), ("2", "<p>Hi <img src=\"cid:logo@x\"></p>"),
+                       ("3.MIME", "Content-Type: image/png\r\nContent-Transfer-Encoding: base64\r\n\r\n"), ("3", "UE5HREFUQQ=="),
+                       ("4.MIME", "Content-Type: application/pdf\r\nContent-Transfer-Encoding: base64\r\n\r\n"), ("4", "JVBERi0x")] {
+            m.parts.insert(k.into(), v.as_bytes().to_vec());
+        }
+        m
+    }
+
+    async fn setup() -> (testkit::TestApp, Imap) {
+        let t = testkit::app().await;
+        let srv = Imap::start(&["INBOX", "Sent\\Sent"], false).await;
+        testkit::add_account(&t, "a", srv.port, 1).await;
+        // What the sync found out about the folders.
+        t.db.call(|c| c.execute("INSERT INTO folders VALUES ('a', '{\"inbox\":\"INBOX\",\"sent\":\"Sent\"}')", [])).await.unwrap();
+        (t, srv)
+    }
+
+    #[tokio::test]
+    async fn reading_a_message_with_pictures_and_attachments() {
+        let (t, srv) = setup().await;
+        let uid = srv.add("INBOX", FakeMsg::new(0, MIXED.to_vec()));
+        testkit::add_row(&t, Msg { account: "a".into(), folder: "INBOX".into(), uid: uid as i64, labels: "Trips \\Inbox".into(), ..Default::default() }).await;
+        let v = read(&t, "a", "INBOX", uid, false).await.unwrap();
+        assert_eq!(v["subject"], "Photos");
+        assert_eq!(v["from_name"], "Ana");
+        assert_eq!(v["from_address"], "ana@gmail.com");
+        assert_eq!(v["to"], "Me <me@test.example>, Bo <bo@x.example>");
+        assert_eq!(v["cc"], "cy@x.example");
+        assert_eq!(v["message_id"], "<p1@test>");
+        assert_eq!(v["references"], "<a@test> <b@test>");
+        assert_eq!(v["date"], "2026-07-16T10:00:00Z");
+        assert_eq!(v["labels"], json!(["Trips"]));
+        // The cid: picture is inlined; the text comes from the HTML.
+        assert_eq!(v["body_html"], "<p>Look <img src=\"data:image/gif;base64,R0lGODlh\"></p>");
+        assert_eq!(v["body"], "Look");
+        let a = v["attachments"].as_array().unwrap();
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[0]["embedded"], true);
+        assert_eq!(a[1]["filename"], "ñoño.pdf");
+        // Peeking left it unread on the server, and it's kept for next time.
+        assert!(srv.flags("INBOX", uid).is_empty());
+        let (name, ct, bytes) = attachment(&t, "a", "INBOX", uid, 1).await.unwrap();
+        assert_eq!((name.as_str(), ct.as_str(), bytes.as_slice()), ("ñoño.pdf", "application/pdf", b"%PDF-1".as_slice()));
+        assert!(attachment(&t, "a", "INBOX", uid, 5).await.unwrap_err().to_string().contains("attachment 5 not found"));
+        srv.clear_log();
+        let again = super::super::read(&t, "a", "INBOX", uid as i64).await.unwrap();
+        assert_eq!(again["subject"], "Photos");
+        assert!(srv.log().is_empty(), "served from the cache: {:?}", srv.log());
+    }
+
+    #[tokio::test]
+    async fn a_big_message_is_read_part_by_part() {
+        let (t, srv) = setup().await;
+        let uid = srv.add("INBOX", big());
+        let v = read(&t, "a", "INBOX", uid, false).await.unwrap();
+        assert_eq!(v["body"], "Hello big\r\n");
+        assert_eq!(v["body_html"], "<p>Hi <img src=\"data:image/png;base64,UE5HREFUQQ==\"></p>");
+        assert_eq!(v["subject"], "Report");
+        assert_eq!(v["attachments"], json!([
+            {"index": 0, "filename": "logo.png", "size": 5, "content_type": "image/png", "is_inline": true, "embedded": true},
+            {"index": 1, "filename": "big.pdf", "size": 1461538, "content_type": "application/pdf", "is_inline": false},
+        ]));
+        assert!(!srv.log().iter().any(|l| l.contains("BODY.PEEK[]")), "never the whole message: {:?}", srv.log());
+        let (name, ct, bytes) = attachment(&t, "a", "INBOX", uid, 1).await.unwrap();
+        assert_eq!((name.as_str(), ct.as_str(), bytes.as_slice()), ("big.pdf", "application/pdf", b"%PDF-1".as_slice()));
+        assert!(attachment(&t, "a", "INBOX", uid, 2).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn opening_marks_read_in_the_cache_and_on_the_server() {
+        let (t, srv) = setup().await;
+        let u1 = srv.add("INBOX", FakeMsg::new(0, rfc822("ana@gmail.com", "me@test.example", "One", "<1@t>", "first")));
+        let u2 = srv.add("INBOX", FakeMsg::new(0, rfc822("ana@gmail.com", "me@test.example", "Two", "<2@t>", "second")));
+        for u in [u1, u2] { testkit::add_row(&t, Msg { account: "a".into(), folder: "INBOX".into(), uid: u as i64, ..Default::default() }).await; }
+        let flags = |t: &App, u: u32| { let t = t.clone(); async move { cache::msgs(&t, "WHERE uid=?1", args(&[&(u as i64)])).await.unwrap()[0].flags.clone() } };
+        // Not cached yet.
+        let v = read(&t, "a", "INBOX", u1, true).await.unwrap();
+        assert_eq!(v["body"], "first\r\n");
+        assert_eq!(flags(&t, u1).await, "\\Seen");
+        testkit::eventually("\\Seen on the server", || srv.flags("INBOX", u1) == ["\\Seen"]).await;
+        // Cached (prefetched), still unread.
+        read(&t, "a", "INBOX", u2, false).await.unwrap();
+        assert_eq!(flags(&t, u2).await, "");
+        read(&t, "a", "INBOX", u2, true).await.unwrap();
+        assert_eq!(flags(&t, u2).await, "\\Seen");
+        testkit::eventually("\\Seen on the server", || srv.flags("INBOX", u2) == ["\\Seen"]).await;
+        assert!(read(&t, "a", "INBOX", 99, false).await.unwrap_err().to_string().contains("not found"));
+        assert!(read(&t, "nope", "INBOX", u1, false).await.is_err());
+    }
+
+    async fn upload_row(t: &App, token: &str, name: &str, ctype: &str, body: &[u8], ts: i64) -> std::path::PathBuf {
+        let dir = uploads_dir(t);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(token);
+        std::fs::write(&path, body).unwrap();
+        let (tk, n, ct, p) = (token.to_string(), name.to_string(), ctype.to_string(), path.to_string_lossy().into_owned());
+        t.db.call(move |c| c.execute("INSERT INTO uploads (token,filename,ctype,size,path,ts) VALUES (?1,?2,?3,1,?4,?5)", rusqlite::params![tk, n, ct, p, ts])).await.unwrap();
+        path
+    }
+
+    /// Send over SMTP with an attachment; a copy goes to Sent (not Gmail or
+    /// Outlook) and the source message is marked answered.
+    #[tokio::test]
+    async fn sending_a_reply_with_an_attachment() {
+        let (t, srv) = setup().await;
+        let smtp = Smtp::start(false, false).await;
+        t.db.call(move |c| c.execute("UPDATE email_accounts SET smtp_port=?1", [smtp.port])).await.unwrap();
+        let src = srv.add("INBOX", FakeMsg::new(0, rfc822("ana@gmail.com", "me@test.example", "Q", "<q@t>", "?")));
+        testkit::add_row(&t, Msg { account: "a".into(), folder: "INBOX".into(), uid: src as i64, flags: "\\Seen".into(), ..Default::default() }).await;
+        let file = upload_row(&t, "tok1", "notes.txt", "text/plain", b"the notes", now_ts()).await;
+        let smtp2 = Smtp { port: 0, ..smtp.clone() };
+        let r = send(&t, &json!({"to": "Ana <ana@gmail.com>", "cc": "bo@x.example,", "bcc": "cy@x.example", "subject": "Re: Q", "body": "Here you go",
+            "attachments": ["tok1"], "in_reply_to": "<q@t>", "source": {"account": "a", "folder": "INBOX", "uid": src.to_string()}})).await.unwrap();
+        assert_eq!(r, json!({"ok": true}));
+        let sent = smtp2.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].from, "me@test.example");
+        assert_eq!(sent[0].to, vec!["ana@gmail.com", "bo@x.example", "cy@x.example"]);
+        let d = &sent[0].data;
+        assert!(d.contains("Subject: Re: Q") && d.contains("In-Reply-To: <q@t>") && d.contains("References: <q@t>"), "{d}");
+        assert!(d.contains("From: Me <me@test.example>") && !d.contains("Bcc:"), "{d}");
+        assert!(d.contains("filename=\"notes.txt\"") && d.contains("Here you go"), "{d}");
+        assert_eq!(smtp.auth.lock().unwrap().clone(), vec!["PLAIN |me@test.example|secret"]);
+        // The upload is used up.
+        assert!(!file.exists());
+        assert_eq!(cache::count(&t, "SELECT count(*) FROM uploads", vec![]).await.unwrap(), 0);
+        let copy = srv.msg("Sent", 1).expect("a copy in Sent");
+        assert_eq!(copy.flags, vec!["\\Seen"]);
+        assert!(String::from_utf8_lossy(&copy.raw).contains("Subject: Re: Q"));
+        assert_eq!(srv.flags("INBOX", src), vec!["\\Answered"]);
+        let row = cache::msgs(&t, "WHERE uid=?1", args(&[&(src as i64)])).await.unwrap();
+        assert_eq!(row[0].flags, "\\Seen \\Answered");
+    }
+
+    #[tokio::test]
+    async fn sending_over_starttls_and_what_gets_refused() {
+        let (t, srv) = setup().await;
+        let smtp = Smtp::start(true, false).await;
+        t.db.call(move |c| c.execute("UPDATE email_accounts SET smtp_port=?1, smtp_security='starttls', smtp_user='login@test.example', smtp_password='smtp-pw'", [smtp.port])).await.unwrap();
+        // No recipient, a bad address, an expired upload.
+        assert_eq!(send(&t, &json!({"subject": "x"})).await.unwrap_err().to_string(), "who is it for?");
+        assert!(send(&t, &json!({"to": "not an address"})).await.unwrap_err().to_string().starts_with("bad address"));
+        assert!(send(&t, &json!({"to": "a@b.example", "attachments": ["gone"]})).await.unwrap_err().to_string().contains("expired"));
+        assert!(send(&t, &json!({"account_id": "other", "to": "a@b.example"})).await.unwrap_err().to_string().contains("no account"));
+        super::super::send(&t, json!({"account_id": "a", "to": "a@b.example", "subject": "Hi", "body": "plain", "references": "<r@t>", "in_reply_to": "<q@t>"})).await.unwrap();
+        let sent = smtp.sent();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].data.contains("References: <r@t>"), "{}", sent[0].data);
+        assert_eq!(smtp.auth.lock().unwrap().clone(), vec!["PLAIN |login@test.example|smtp-pw"]);
+        assert_eq!(srv.uids("Sent"), vec![1]);
+        let refusing = Smtp::start(false, true).await;
+        t.db.call(move |c| c.execute("UPDATE email_accounts SET smtp_port=?1, smtp_security='ssl'", [refusing.port])).await.unwrap();
+        let e = send(&t, &json!({"to": "a@b.example"})).await.unwrap_err().to_string();
+        assert!(e.starts_with("the mail server refused it"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn uploads_expire_after_a_day() {
+        let t = testkit::app().await;
+        let old = upload_row(&t, "old", "a.txt", "text/plain", b"a", now_ts() - 90_000).await;
+        let new = upload_row(&t, "new", "b.txt", "text/plain", b"b", now_ts()).await;
+        expire_uploads(&t).await;
+        assert!(!old.exists() && new.exists());
+        let left = cache::json_rows(&t, "SELECT token FROM uploads", vec![]).await.unwrap();
+        assert_eq!(left, vec![json!({"token": "new"})]);
+        delete_upload(&t, "new").await.unwrap();
+        assert!(!new.exists());
+        delete_upload(&t, "never").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_ai_reply_draft() {
+        let (t, srv) = setup().await;
+        let uid = srv.add("INBOX", FakeMsg::new(0, rfc822("Ana <ana@gmail.com>", "me@test.example", "Lunch", "<l@t>", "Lunch on Friday?")));
+        assert!(ai_reply(&t, &json!({"account": "a", "uid": uid})).await.unwrap_err().to_string().contains("didn't answer"));
+        let seen = testkit::llm(&t, |_| "<think>hmm</think><<<REPLY>>>\nHi Ana — Friday works, I’ll be there.\n<<<END>>>".into()).await;
+        testkit::set(&t, "AGENTUM_MY_NAME", "Sam");
+        let v = ai_reply(&t, &json!({"account": "a", "folder": "INBOX", "uid": uid.to_string(), "hint": "say yes"})).await.unwrap();
+        assert_eq!(v, json!({"draft": "Hi Ana -- Friday works, I'll be there."}));
+        let req = seen.lock().unwrap()[0].clone();
+        assert!(req["messages"][0]["content"].as_str().unwrap().ends_with("Sign off as Sam."));
+        let user = req["messages"][1]["content"].as_str().unwrap();
+        assert!(user.contains("Recipient: Ana <ana@gmail.com>") && user.contains("Lunch on Friday?") && user.contains("say yes"), "{user}");
+        assert!(ai_reply(&t, &json!({"account": "a"})).await.unwrap_err().to_string().contains("uid missing"));
+    }
+
+    #[test]
+    fn attachment_names() {
+        assert_eq!(att(0, "", "image/png", 3, true)["filename"], "attachment_0.png");
+        assert_eq!(att(1, "", "message/rfc822", 3, false)["filename"], "attachment_1.eml");
+        assert_eq!(att(2, "Fwd: hello", "message/rfc822", 3, false)["filename"], "Fwd: hello.eml");
+        assert_eq!(att(3, "", "weird", 3, false)["filename"], "attachment_3.bin");
+        let parts = vec![Part { ctype: "text/plain".into(), ..Default::default() }, Part { ctype: "text/plain".into(), disposition: "attachment".into(), ..Default::default() }];
+        assert_eq!(structure_atts(&parts).len(), 1);
+        let a = Account { display_name: "".into(), from: "me@test.example".into(), ..Default::default() };
+        assert_eq!(from_box(&a).unwrap().to_string(), "me@test.example");
     }
 }
