@@ -636,7 +636,7 @@ async fn connect(bin: &PathBuf, cwd: &PathBuf, env: &[(String, String)], out: Tx
     cmd.arg("acp").current_dir(cwd).envs(env.iter().map(|(k, v)| (k, v)));
     let (proc, child, stdout) = Proc::spawn(cmd, "cursor")?;
     let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
-    let (p2, o2, writer) = (pending.clone(), out.clone(), proc.writer.clone());
+    let (p2, o2, writer) = (super::FailOnExit(pending.clone()), out.clone(), proc.writer.clone());
     super::read_lines(stdout, child, proc.stderr.clone(), out, move |v| {
         let method = v.get("method").and_then(|m| m.as_str()).map(str::to_string);
         let id = v.get("id").cloned().filter(|i| !i.is_null());
@@ -647,7 +647,7 @@ async fn connect(bin: &PathBuf, cwd: &PathBuf, env: &[(String, String)], out: Tx
                     Some(e) => Err(e.clone()),
                     None => Ok(v.get("result").cloned().unwrap_or(Value::Null)),
                 };
-                match id.as_u64().and_then(|i| p2.lock().unwrap().remove(&i)) {
+                match id.as_u64().and_then(|i| p2.0.lock().unwrap().remove(&i)) {
                     Some(Waiter::Call(w)) => {
                         let _ = w.send(res);
                         vec![]
@@ -1105,6 +1105,46 @@ mod tests {
         assert_eq!((w[0].used_percent, w[0].resets_at), (42.5, Some(1_798_761_600_000)));
         assert_eq!(w[1].used_percent, 25.0);
         assert!(dashboard_limits(&json!({"spendLimitUsage": {"overallLimit": 0}})).is_empty());
+    }
+
+    fn fake() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake/cursor-agent")
+    }
+
+    /// The fake's log, as {"method", "params"} lines.
+    fn logged(log: &std::path::Path, method: &str) -> Vec<Value> {
+        std::fs::read_to_string(log).unwrap_or_default().lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|v| v["method"] == method).map(|v| v["params"].clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn settings_through_config_options_and_a_dying_process() {
+        let cwd = std::env::temp_dir().join(format!("agentd-cursor-opts-{}", std::process::id()));
+        std::fs::create_dir_all(&cwd).unwrap();
+        let log = cwd.join("cursor.log");
+        let env = vec![("FAKE_CURSOR_OPTIONS".to_string(), "1".to_string()), ("FAKE_CURSOR_LOG".to_string(), log.to_string_lossy().into_owned())];
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let opts = StartOpts { thread: "t".into(), bin: fake(), cwd: cwd.clone(), model: Some("fast[context=300k]".into()), effort: None, permission: Permission::Plan, resume: None, instructions: None, env };
+        let mut live = CursorAgent.start(opts, tx).await.unwrap();
+        // Plan mode and the model, as config options.
+        let sets: Vec<(String, String)> = logged(&log, "session/set_config_option").iter().map(|p| (s(p, "configId"), s(p, "value"))).collect();
+        assert_eq!(sets, [("mode".to_string(), "plan".to_string()), ("model".to_string(), "fast[context=300k]".to_string())]);
+        match rx.recv().await {
+            Some(DriverOut::Event(EventKind::Session { session_id, model })) => assert_eq!((session_id.as_str(), model.as_deref()), ("cur-1", Some("fast[context=300k]"))),
+            other => panic!("{other:?}"),
+        }
+        assert!(live.set_model("auto", Some("high")).await.unwrap());
+        let e = live.set_model("bad", None).await.unwrap_err().to_string();
+        assert_eq!(e, "cursor session/set_config_option: Invalid params: unknown model bad");
+        // The process dies during a call: it fails at once, with what the process said.
+        let t0 = Instant::now();
+        let e = live.set_model("exit", None).await.unwrap_err().to_string();
+        assert!(t0.elapsed() < Duration::from_secs(10), "waited {:?}", t0.elapsed());
+        assert_eq!(e, "cursor-agent exited during session/set_config_option: boom");
+        // The models of a session: the model option's choices.
+        let m = CursorAgent.models(fake(), cwd.clone()).await.unwrap();
+        let m: Vec<(String, bool, Option<u64>)> = m.into_iter().map(|m| (m.id, m.default, m.context_window)).collect();
+        assert_eq!(m, [("auto".to_string(), true, None), ("fast[context=300k]".to_string(), false, Some(300_000))]);
+        let _ = std::fs::remove_dir_all(cwd);
     }
 }
 

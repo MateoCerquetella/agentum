@@ -423,4 +423,154 @@ mod tests {
         assert_eq!(v["worktrees"].as_array().unwrap().len(), 1, "{v}");
         assert_eq!(v["worktrees"][0]["branch"], "agentum/t-1");
     }
+
+    fn sh(cwd: &Path, args: &[&str]) {
+        let o = std::process::Command::new("git").args(args).current_dir(cwd).output().unwrap();
+        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    }
+
+    /// A throwaway directory with a bare `origin.git` and its clone `repo` (one commit on main,
+    /// pushed).
+    fn repos(name: &str) -> (PathBuf, PathBuf) {
+        let d = std::env::temp_dir().join(format!("agentd-git-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        sh(&d, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        sh(&d, &["clone", "-q", "origin.git", "repo"]);
+        let repo = d.join("repo");
+        sh(&repo, &["config", "user.email", "t@example.com"]);
+        sh(&repo, &["config", "user.name", "Test"]);
+        sh(&repo, &["checkout", "-q", "-b", "main"]);
+        std::fs::write(repo.join("a.txt"), "one\n").unwrap();
+        sh(&repo, &["add", "."]);
+        sh(&repo, &["commit", "-qm", "first"]);
+        sh(&repo, &["push", "-q", "-u", "origin", "main"]);
+        sh(&repo, &["remote", "set-head", "origin", "main"]);
+        (d, repo)
+    }
+
+    fn cwd(p: &Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+
+    async fn diff(repo: &Path, target: Option<&str>, path: Option<&str>) -> anyhow::Result<String> {
+        let v = handle(GitReq::Diff { cwd: cwd(repo), target: target.map(str::to_string), path: path.map(str::to_string) }, repo).await?;
+        assert_eq!(v["target"], target.unwrap_or("uncommitted"));
+        Ok(v["diff"].as_str().unwrap().to_string())
+    }
+
+    #[tokio::test]
+    async fn diffs_commits_and_pushes() {
+        let (d, repo) = repos("work");
+        let wt = d.join("worktrees");
+        // A new branch with a commit and changes of every kind.
+        sh(&repo, &["checkout", "-q", "-b", "feat"]);
+        std::fs::write(repo.join("a.txt"), "two\n").unwrap();
+        let c = handle(GitReq::Commit { cwd: cwd(&repo), message: "second".into(), all: false }, &wt).await;
+        assert!(c.unwrap_err().to_string().starts_with("git commit: "), "nothing staged");
+        let c = handle(GitReq::Commit { cwd: cwd(&repo), message: "second\n\nWhy.".into(), all: true }, &wt).await.unwrap();
+        let sha = c["sha"].as_str().unwrap().to_string();
+        assert!(handle(GitReq::Commit { cwd: cwd(&repo), message: " ".into(), all: true }, &wt).await.unwrap_err().to_string().contains("empty commit message"));
+        std::fs::write(repo.join("a.txt"), "three\n").unwrap();
+        std::fs::write(repo.join("b.txt"), "staged\n").unwrap();
+        sh(&repo, &["add", "b.txt"]);
+        std::fs::write(repo.join("new.txt"), "untracked\n").unwrap();
+
+        let st = handle(GitReq::Status { cwd: cwd(&repo) }, &wt).await.unwrap();
+        assert_eq!(st["branch"], "feat");
+        assert_eq!(st["head"], sha.as_str());
+        let files: Vec<(String, String)> = st["files"].as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap().into(), f["status"].as_str().unwrap().into())).collect();
+        assert_eq!(files, [("a.txt".into(), ".M".into()), ("b.txt".into(), "A.".into()), ("new.txt".into(), "??".into())]);
+
+        let u = diff(&repo, None, None).await.unwrap();
+        assert!(u.contains("-two\n+three") && u.contains("+staged") && u.contains("+untracked"), "{u}");
+        let u = diff(&repo, Some("uncommitted"), Some("new.txt")).await.unwrap();
+        assert!(u.contains("+untracked") && !u.contains("+three"), "{u}");
+        let s = diff(&repo, Some("staged"), None).await.unwrap();
+        assert!(s.contains("+staged") && !s.contains("+three"), "{s}");
+        let b = diff(&repo, Some("branch"), None).await.unwrap();
+        assert!(b.contains("-one\n+two") && !b.contains("three"), "the branch's commits only: {b}");
+        let one = diff(&repo, Some(&sha), Some("a.txt")).await.unwrap();
+        assert!(one.contains("-one\n+two"), "{one}");
+        assert!(diff(&repo, Some("--output=/tmp/x"), None).await.unwrap_err().to_string().contains("bad target"));
+
+        let show = handle(GitReq::Show { cwd: cwd(&repo), sha: sha.clone() }, &wt).await.unwrap();
+        assert_eq!((show["subject"].as_str(), show["body"].as_str(), show["author"].as_str()), (Some("second"), Some("Why."), Some("Test")));
+        assert!(handle(GitReq::Show { cwd: cwd(&repo), sha: "--all".into() }, &wt).await.is_err());
+        let log = handle(GitReq::Log { cwd: cwd(&repo), limit: None, path: Some("a.txt".into()) }, &wt).await.unwrap();
+        assert_eq!(log.as_array().unwrap().iter().map(|c| c["subject"].as_str().unwrap()).collect::<Vec<_>>(), ["second", "first"]);
+        let br = handle(GitReq::Branches { cwd: cwd(&repo) }, &wt).await.unwrap();
+        let names: Vec<(&str, bool, Option<&str>)> = br.as_array().unwrap().iter().map(|b| (b["name"].as_str().unwrap(), b["current"].as_bool().unwrap(), b["upstream"].as_str())).collect();
+        assert_eq!(names, [("feat", true, None), ("main", false, Some("origin/main"))]);
+
+        // The first push sets the upstream; the next one uses it.
+        let p = handle(GitReq::Push { cwd: cwd(&repo) }, &wt).await.unwrap();
+        assert!(p["output"].as_str().unwrap().contains("-> feat"), "{p}");
+        let st = handle(GitReq::Status { cwd: cwd(&repo) }, &wt).await.unwrap();
+        assert_eq!((st["upstream"].as_str(), st["ahead"].as_i64()), (Some("origin/feat"), Some(0)));
+        sh(&repo, &["commit", "-qam", "third"]);
+        let st = handle(GitReq::Status { cwd: cwd(&repo) }, &wt).await.unwrap();
+        assert_eq!(st["ahead"], 1);
+        let p = handle(GitReq::Push { cwd: cwd(&repo) }, &wt).await.unwrap();
+        assert!(p["output"].as_str().unwrap().contains("-> feat"), "{p}");
+        // A push that fails says why.
+        sh(&repo, &["remote", "set-url", "origin", d.join("nowhere.git").to_str().unwrap()]);
+        sh(&repo, &["commit", "-q", "--allow-empty", "-m", "fourth"]);
+        let e = handle(GitReq::Push { cwd: cwd(&repo) }, &wt).await.unwrap_err().to_string();
+        assert!(e.starts_with("git push: "), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn worktrees_from_the_remote_default() {
+        let (d, repo) = repos("wt");
+        let wt = d.join("worktrees");
+        // Someone else pushed to main since: a new thread starts from it.
+        let other = d.join("other");
+        sh(&d, &["clone", "-q", "origin.git", "other"]);
+        sh(&other, &["-c", "user.name=O", "-c", "user.email=o@example.com", "commit", "-q", "--allow-empty", "-m", "newer"]);
+        sh(&other, &["push", "-q", "origin", "main"]);
+        let w = handle(GitReq::WorktreeAdd { repo: cwd(&repo), branch: "agentum/one".into(), base: None }, &wt).await.unwrap();
+        let path = PathBuf::from(w["path"].as_str().unwrap());
+        assert_eq!(path, wt.join("repo-agentum-one"));
+        let log = handle(GitReq::Log { cwd: cwd(&path), limit: Some(1), path: None }, &wt).await.unwrap();
+        assert_eq!(log[0]["subject"], "newer");
+        let st = handle(GitReq::Status { cwd: cwd(&path) }, &wt).await.unwrap();
+        assert_eq!((st["branch"].as_str(), st["upstream"].as_str()), (Some("agentum/one"), None), "no tracking of main");
+        assert!(handle(GitReq::WorktreeAdd { repo: cwd(&repo), branch: "agentum/one".into(), base: None }, &wt).await.unwrap_err().to_string().contains("already exists"));
+        // An existing branch is checked out as it is; a base given is used.
+        sh(&repo, &["branch", "old", "main"]);
+        let w = handle(GitReq::WorktreeAdd { repo: cwd(&repo), branch: "old".into(), base: None }, &wt).await.unwrap();
+        assert_eq!(handle(GitReq::Status { cwd: w["path"].as_str().unwrap().into() }, &wt).await.unwrap()["branch"], "old");
+        let w2 = handle(GitReq::WorktreeAdd { repo: cwd(&repo), branch: "from-main".into(), base: Some("main".into()) }, &wt).await.unwrap();
+        assert_eq!(handle(GitReq::Log { cwd: w2["path"].as_str().unwrap().into(), limit: Some(1), path: None }, &wt).await.unwrap()[0]["subject"], "first");
+        for (branch, base) in [("-x", None), ("a..b", None), (" ", None), ("ok", Some("--orphan"))] {
+            assert!(handle(GitReq::WorktreeAdd { repo: cwd(&repo), branch: branch.into(), base: base.map(str::to_string) }, &wt).await.is_err(), "{branch} {base:?}");
+        }
+        let r = handle(GitReq::WorktreeRemove { path: w2["path"].as_str().unwrap().into() }, &wt).await.unwrap();
+        assert_eq!(r["removed"], w2["path"]);
+        assert!(!Path::new(w2["path"].as_str().unwrap()).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn new_and_odd_repos() {
+        let d = std::env::temp_dir().join(format!("agentd-git-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        sh(&d, &["init", "-q", "-b", "trunk"]);
+        std::fs::write(d.join("x.txt"), "x\n").unwrap();
+        // No commits yet: an empty log, the files as new, no base branch.
+        assert_eq!(handle(GitReq::Log { cwd: cwd(&d), limit: None, path: None }, &d).await.unwrap(), json!([]));
+        let u = diff(&d, None, None).await.unwrap();
+        assert!(u.contains("+x"), "{u}");
+        let st = handle(GitReq::Status { cwd: cwd(&d) }, &d).await.unwrap();
+        assert_eq!((st["branch"].as_str(), st["head"].as_str()), (Some("trunk"), None));
+        assert!(diff(&d, Some("branch"), None).await.unwrap_err().to_string().contains("no base branch"));
+        // Not a repo.
+        let not = std::env::temp_dir();
+        let e = handle(GitReq::Log { cwd: cwd(&not.join("agentd-no-such-dir")), limit: None, path: None }, &d).await.unwrap_err().to_string();
+        assert!(e.starts_with("git log: "), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

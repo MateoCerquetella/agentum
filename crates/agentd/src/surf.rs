@@ -35,6 +35,8 @@ const MAX_SOCKS: usize = 24;
 
 pub struct Surfs {
     image: String,
+    /// The `docker` CLI.
+    docker: PathBuf,
     db: Db,
     out: mpsc::Sender<FromAgentd>,
     idle_hours: Mutex<f64>,
@@ -70,8 +72,8 @@ fn viewer_path(path: &str, want: &str) -> bool {
     path.starts_with(want) && matches!(path.as_bytes().get(want.len()), None | Some(b'?')) && path.bytes().all(|b| b.is_ascii_graphic())
 }
 
-async fn docker(args: &[&str], wait: Duration) -> anyhow::Result<String> {
-    let mut cmd = tokio::process::Command::new("docker");
+async fn docker(bin: &Path, args: &[&str], wait: Duration) -> anyhow::Result<String> {
+    let mut cmd = tokio::process::Command::new(bin);
     cmd.args(args).stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = match tokio::time::timeout(wait, cmd.output()).await {
         Err(_) => bail!("docker {} took longer than {}s", args.first().unwrap_or(&""), wait.as_secs()),
@@ -111,6 +113,7 @@ impl Surfs {
         let idle = db.kv_get("surf.idle_hours").await.and_then(|s| s.parse().ok()).unwrap_or(4.0);
         Surfs {
             image: image.filter(|s| !s.trim().is_empty()).unwrap_or_else(|| IMAGE.to_string()),
+            docker: PathBuf::from("docker"),
             db,
             out,
             idle_hours: Mutex::new(idle),
@@ -132,7 +135,7 @@ impl Surfs {
         {
             return why.map_or(Ok(()), |w| Err(anyhow::anyhow!(w)));
         }
-        let why = match docker(&["info", "--format", "{{.Name}}"], Duration::from_secs(10)).await {
+        let why = match docker(&self.docker, &["info", "--format", "{{.Name}}"], Duration::from_secs(10)).await {
             Err(e) => Some(format!("{e:#}")),
             Ok(name) => {
                 let here = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
@@ -152,7 +155,7 @@ impl Surfs {
     pub async fn list(&self) -> anyhow::Result<Vec<SurfInfo>> {
         let fmt = format!("{{{{.Names}}}}\t{{{{.State}}}}\t{{{{.Status}}}}\t{{{{.Label \"{LABEL}.project\"}}}}\t{{{{.Label \"{LABEL}.api\"}}}}\t{{{{.Label \"{LABEL}.cdp\"}}}}");
         let filter = format!("label={LABEL}");
-        let text = docker(&["ps", "-a", "--filter", &filter, "--format", &fmt], Duration::from_secs(20)).await?;
+        let text = docker(&self.docker, &["ps", "-a", "--filter", &filter, "--format", &fmt], Duration::from_secs(20)).await?;
         let used = self.used.lock().unwrap().clone();
         let now = crate::util::now_ms();
         Ok(text
@@ -199,8 +202,8 @@ impl Surfs {
             match self.find(&id).await? {
                 Some(s) if s.state == "running" => s,
                 Some(s) => match async {
-                    trust_cas(&format!("{PREFIX}{id}")).await;
-                    docker(&["start", &format!("{PREFIX}{id}")], Duration::from_secs(60)).await
+                    trust_cas(&self.docker, &format!("{PREFIX}{id}")).await;
+                    docker(&self.docker, &["start", &format!("{PREFIX}{id}")], Duration::from_secs(60)).await
                 }
                 .await
                 {
@@ -226,16 +229,16 @@ impl Surfs {
     async fn create(&self, id: &str, project: &Path) -> anyhow::Result<SurfInfo> {
         // The image first, on its own: a first download can take long on a slow link, and a
         // `docker run` cut short by its timeout would throw that download away.
-        if docker(&["image", "inspect", &self.image], Duration::from_secs(20)).await.is_err() {
+        if docker(&self.docker, &["image", "inspect", &self.image], Duration::from_secs(20)).await.is_err() {
             tracing::info!("surf {id}: downloading the browser image (first time on this machine)");
-            docker(&["pull", &self.image], Duration::from_secs(3 * 3600)).await.context("downloading the browser image")?;
+            docker(&self.docker, &["pull", &self.image], Duration::from_secs(3 * 3600)).await.context("downloading the browser image")?;
         }
         let name = format!("{PREFIX}{id}");
         let volume = format!("{name}-profile");
         // A profile left by a container that was killed keeps Chromium's lock files: clear them.
-        if docker(&["volume", "inspect", &volume], Duration::from_secs(10)).await.is_ok() {
+        if docker(&self.docker, &["volume", "inspect", &volume], Duration::from_secs(10)).await.is_ok() {
             let v = format!("{volume}:/profiles");
-            let _ = docker(&["run", "--rm", "--entrypoint", "sh", "-v", &v, &self.image, "-c", "rm -f /profiles/chrome/Singleton*"], Duration::from_secs(120)).await;
+            let _ = docker(&self.docker, &["run", "--rm", "--entrypoint", "sh", "-v", &v, &self.image, "-c", "rm -f /profiles/chrome/Singleton*"], Duration::from_secs(120)).await;
         }
         let start = 42000 + (u32::from_str_radix(&id[..6], 16).unwrap_or(0) % 1500) as u16 * 2;
         let mut tries = 0;
@@ -265,9 +268,9 @@ impl Surfs {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
             // Created, given this machine's CAs, then started: Chromium reads them only at launch.
             let run = async {
-                docker(&a, Duration::from_secs(180)).await?;
-                trust_cas(&name).await;
-                docker(&["start", &name], Duration::from_secs(60)).await
+                docker(&self.docker, &a, Duration::from_secs(180)).await?;
+                trust_cas(&self.docker, &name).await;
+                docker(&self.docker, &["start", &name], Duration::from_secs(60)).await
             };
             match run.await {
                 Ok(_) => {
@@ -275,14 +278,14 @@ impl Surfs {
                     return Ok(SurfInfo { id: id.into(), project: project.to_string_lossy().into(), state: "starting".into(), status: String::new(), api_port: api, cdp_port: cdp, cdp_url: format!("ws://127.0.0.1:{api}/"), last_used: None });
                 }
                 Err(e) if e.to_string().contains("already allocated") || e.to_string().contains("address already in use") => {
-                    let _ = docker(&["rm", "-f", &name], Duration::from_secs(30)).await;
+                    let _ = docker(&self.docker, &["rm", "-f", &name], Duration::from_secs(30)).await;
                     tries += 1;
                     if tries >= 5 {
                         return Err(e);
                     }
                 }
                 Err(e) => {
-                    let _ = docker(&["rm", "-f", &name], Duration::from_secs(30)).await;
+                    let _ = docker(&self.docker, &["rm", "-f", &name], Duration::from_secs(30)).await;
                     return Err(e);
                 }
             }
@@ -293,8 +296,8 @@ impl Surfs {
     async fn remove(&self, id: &str) -> anyhow::Result<()> {
         let name = format!("{PREFIX}{id}");
         // Gracefully first, so Chromium leaves its profile tidy.
-        let _ = docker(&["stop", "-t", "10", &name], Duration::from_secs(30)).await;
-        docker(&["rm", "-f", &name], Duration::from_secs(30)).await.map(|_| ())
+        let _ = docker(&self.docker, &["stop", "-t", "10", &name], Duration::from_secs(30)).await;
+        docker(&self.docker, &["rm", "-f", &name], Duration::from_secs(30)).await.map(|_| ())
     }
 
     /// The person's Stop: the container goes, the profile stays.
@@ -506,33 +509,39 @@ impl Surfs {
     pub async fn idle_loop(self: Arc<Self>, live_cwds: impl Fn() -> Vec<String> + Send + 'static) {
         loop {
             tokio::time::sleep(Duration::from_secs(60)).await;
-            let hours = *self.idle_hours.lock().unwrap();
-            let Ok(list) = self.list().await else { continue };
-            let running: Vec<SurfInfo> = list.into_iter().filter(|s| s.state == "running").collect();
-            if running.is_empty() {
-                continue;
+            self.idle_pass(live_cwds()).await;
+        }
+    }
+
+    /// One look at the running browsers: those unused for `idle_hours` stop. `live_cwds`: where
+    /// agents run now.
+    async fn idle_pass(&self, live_cwds: Vec<String>) {
+        let hours = *self.idle_hours.lock().unwrap();
+        let Ok(list) = self.list().await else { return };
+        let running: Vec<SurfInfo> = list.into_iter().filter(|s| s.state == "running").collect();
+        if running.is_empty() {
+            return;
+        }
+        for cwd in live_cwds {
+            if let Some(p) = project_of(Path::new(&cwd)).await {
+                self.touch(&id_of(&p));
             }
-            for cwd in live_cwds() {
-                if let Some(p) = project_of(Path::new(&cwd)).await {
-                    self.touch(&id_of(&p));
-                }
-            }
-            let open: Vec<String> = self.conns.lock().unwrap().iter().filter(|(_, n)| **n > 0).map(|(id, _)| id.clone()).collect();
-            for id in open {
-                self.touch(&id);
-            }
-            if hours <= 0.0 {
-                continue;
-            }
-            for s in running {
-                let last = *self.used.lock().unwrap().entry(s.id.clone()).or_insert_with(Instant::now);
-                if last.elapsed() >= Duration::from_secs_f64(hours * 3600.0) {
-                    let _g = self.lock.lock().await;
-                    self.close_socks_of(&s.id);
-                    match docker(&["stop", "-t", "10", &format!("{PREFIX}{}", s.id)], Duration::from_secs(30)).await {
-                        Ok(_) => tracing::info!("surf {}: unused for {hours}h, stopped ({})", s.id, s.project),
-                        Err(e) => tracing::warn!("surf {}: idle stop failed: {e:#}", s.id),
-                    }
+        }
+        let open: Vec<String> = self.conns.lock().unwrap().iter().filter(|(_, n)| **n > 0).map(|(id, _)| id.clone()).collect();
+        for id in open {
+            self.touch(&id);
+        }
+        if hours <= 0.0 {
+            return;
+        }
+        for s in running {
+            let last = *self.used.lock().unwrap().entry(s.id.clone()).or_insert_with(Instant::now);
+            if last.elapsed() >= Duration::from_secs_f64(hours * 3600.0) {
+                let _g = self.lock.lock().await;
+                self.close_socks_of(&s.id);
+                match docker(&self.docker, &["stop", "-t", "10", &format!("{PREFIX}{}", s.id)], Duration::from_secs(30)).await {
+                    Ok(_) => tracing::info!("surf {}: unused for {hours}h, stopped ({})", s.id, s.project),
+                    Err(e) => tracing::warn!("surf {}: idle stop failed: {e:#}", s.id),
                 }
             }
         }
@@ -598,7 +607,7 @@ fn pem_or_der(b: &[u8]) -> Vec<String> {
 
 /// Give a container (created or stopped) this machine's CAs: a Chromium policy, `CACertificates`.
 /// Best effort: a browser without them still works on public sites.
-async fn trust_cas(name: &str) {
+async fn trust_cas(bin: &Path, name: &str) {
     let cas = local_cas().await;
     if cas.is_empty() {
         return;
@@ -608,7 +617,7 @@ async fn trust_cas(name: &str) {
         std::fs::create_dir_all(dir.join("managed"))?;
         std::fs::write(dir.join("managed/agentum-cas.json"), json!({ "CACertificates": cas }).to_string())?;
         let src = format!("{}/.", dir.display());
-        docker(&["cp", &src, &format!("{name}:/etc/chromium/policies")], Duration::from_secs(30)).await?;
+        docker(bin, &["cp", &src, &format!("{name}:/etc/chromium/policies")], Duration::from_secs(30)).await?;
         anyhow::Ok(())
     }
     .await;
@@ -664,6 +673,332 @@ mod tests {
     }
 }
 
+/// Against a fake `docker` (tests/fake/docker, its state in a throwaway directory) and a fake
+/// Steel (its API, the viewer's socket and Chromium's DevTools) on this machine's ports.
+#[cfg(test)]
+mod fake_docker {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    struct Fake {
+        dir: PathBuf,
+        surfs: Arc<Surfs>,
+        rx: mpsc::Receiver<FromAgentd>,
+    }
+
+    impl Fake {
+        async fn new(name: &str) -> Fake {
+            let dir = std::env::temp_dir().join(format!("agentd-surf-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let dir = dir.canonicalize().unwrap();
+            std::os::unix::fs::symlink(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fake/docker"), dir.join("docker")).unwrap();
+            let (tx, rx) = mpsc::channel(64);
+            let mut surfs = Surfs::new(Db::open(&dir.join("t.db")).unwrap(), tx, Some("steel:test".into())).await;
+            surfs.docker = dir.join("docker");
+            Fake { dir, surfs: Arc::new(surfs), rx }
+        }
+
+        /// A project directory (a git repo).
+        fn project(&self, name: &str) -> PathBuf {
+            let p = self.dir.join(name);
+            std::fs::create_dir_all(p.join("sub")).unwrap();
+            let ok = std::process::Command::new("git").args(["init", "-q"]).current_dir(&p).status().unwrap().success();
+            assert!(ok);
+            p
+        }
+
+        fn allowed(&self) -> crate::fs::Allowed {
+            crate::fs::Allowed { roots: vec![self.dir.clone()] }
+        }
+
+        fn flag(&self, name: &str, on: bool) {
+            if on {
+                std::fs::write(self.dir.join(name), "").unwrap();
+            } else {
+                let _ = std::fs::remove_file(self.dir.join(name));
+            }
+        }
+
+        fn containers(&self) -> Value {
+            std::fs::read_to_string(self.dir.join("containers.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}))
+        }
+
+        fn put(&self, project: &Path, state: &str, api: u16, cdp: u16) {
+            let mut c = self.containers();
+            c[format!("{PREFIX}{}", id_of(project))] = json!({"state": state, "project": project.to_string_lossy(), "api": api, "cdp": cdp});
+            std::fs::write(self.dir.join("containers.json"), c.to_string()).unwrap();
+        }
+
+        /// The docker calls, as argument lists.
+        fn calls(&self) -> Vec<Vec<String>> {
+            std::fs::read_to_string(self.dir.join("docker.log")).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+        }
+
+        fn called(&self, args: &[&str]) -> usize {
+            self.calls().iter().filter(|c| c.iter().map(String::as_str).collect::<Vec<_>>() == args).count()
+        }
+
+        async fn next(&mut self) -> FromAgentd {
+            tokio::time::timeout(Duration::from_secs(10), self.rx.recv()).await.expect("nothing for the hub").unwrap()
+        }
+
+        /// `ensure` of a project whose container doesn't exist yet: Steel answers on the ports
+        /// it is created with.
+        async fn ensure_new(&self, project: &Path) -> anyhow::Result<SurfInfo> {
+            let (surfs, p, allowed) = (self.surfs.clone(), project.to_string_lossy().to_string(), self.allowed());
+            let task = tokio::spawn(async move { surfs.ensure(&p, &allowed).await });
+            let name = format!("{PREFIX}{}", id_of(project));
+            let t0 = Instant::now();
+            loop {
+                if task.is_finished() {
+                    return task.await.unwrap();
+                }
+                let c = self.containers();
+                if c[&name]["state"] == "running" {
+                    let (api, cdp) = (c[&name]["api"].as_u64().unwrap() as u16, c[&name]["cdp"].as_u64().unwrap() as u16);
+                    serve(TcpListener::bind(("127.0.0.1", api)).await.unwrap());
+                    serve(TcpListener::bind(("127.0.0.1", cdp)).await.unwrap());
+                    return task.await.unwrap();
+                }
+                assert!(t0.elapsed() < Duration::from_secs(20), "the container never ran: {c}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// Steel on two new ports: (API with the viewer, DevTools).
+    async fn steel() -> (u16, u16) {
+        let (a, c) = (TcpListener::bind("127.0.0.1:0").await.unwrap(), TcpListener::bind("127.0.0.1:0").await.unwrap());
+        let ports = (a.local_addr().unwrap().port(), c.local_addr().unwrap().port());
+        serve(a);
+        serve(c);
+        ports
+    }
+
+    /// Answers health and version checks and the viewer's page; its socket echoes (and closes on "bye").
+    fn serve(l: TcpListener) {
+        tokio::spawn(async move {
+            while let Ok((s, _)) = l.accept().await {
+                tokio::spawn(conn(s));
+            }
+        });
+    }
+
+    async fn conn(mut s: TcpStream) {
+        let mut buf = vec![0u8; 4096];
+        let Ok(n) = s.peek(&mut buf).await else { return };
+        let head = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+        if head.contains("upgrade: websocket") {
+            let Ok(mut ws) = tokio_tungstenite::accept_async(s).await else { return };
+            while let Some(Ok(m)) = ws.next().await {
+                match m {
+                    Message::Text(t) if t.as_str() == "bye" => {
+                        let _ = ws.close(None).await;
+                        return;
+                    }
+                    Message::Text(_) | Message::Binary(_) if ws.send(m.clone()).await.is_err() => return,
+                    _ => {}
+                }
+            }
+            return;
+        }
+        let n = s.read(&mut buf).await.unwrap_or(0);
+        let req = String::from_utf8_lossy(&buf[..n]).to_string();
+        let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
+        let (status, body) = match path.as_str() {
+            "/v1/health" => ("200 OK", r#"{"status":"ok"}"#.to_string()),
+            "/json/version" => ("200 OK", r#"{"Browser":"Chrome/1"}"#.to_string()),
+            p if p.starts_with("/v1/sessions/debug") => ("200 OK", "<html>viewer</html>".to_string()),
+            _ => ("404 Not Found", String::new()),
+        };
+        let _ = s.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await;
+    }
+
+    #[tokio::test]
+    async fn a_running_browser_its_viewer_and_its_agent_endpoint() {
+        let mut f = Fake::new("running").await;
+        let p = f.project("app");
+        let id = id_of(&p);
+        let name = format!("{PREFIX}{id}");
+        let (api, cdp) = steel().await;
+        f.put(&p, "running", api, cdp);
+        f.surfs.docker_here().await.unwrap();
+
+        let l = f.surfs.list().await.unwrap();
+        assert_eq!(l.len(), 1);
+        assert_eq!((l[0].id.as_str(), l[0].project.as_str(), l[0].state.as_str()), (id.as_str(), p.to_str().unwrap(), "running"));
+        assert_eq!((l[0].api_port, l[0].cdp_port, l[0].cdp_url.clone()), (api, cdp, format!("ws://127.0.0.1:{api}/")));
+        assert_eq!(l[0].last_used, None);
+
+        // Ensure: it runs and answers already.
+        let s = f.surfs.ensure(p.to_str().unwrap(), &f.allowed()).await.unwrap();
+        assert_eq!((s.state.as_str(), s.api_port), ("running", api));
+        assert!(f.surfs.list().await.unwrap()[0].last_used.is_some());
+        assert!(f.surfs.ensure("/etc", &f.allowed()).await.is_err());
+        std::fs::write(f.dir.join("file"), "").unwrap();
+        assert!(f.surfs.ensure(f.dir.join("file").to_str().unwrap(), &f.allowed()).await.unwrap_err().to_string().contains("not a directory"));
+        assert!(!f.calls().iter().any(|c| c[0] == "create"));
+
+        // The viewer's page, and only it.
+        let g = f.surfs.get(&id, "/v1/sessions/debug?interactive=true").await.unwrap();
+        assert_eq!(g, json!({"status": 200, "body": "<html>viewer</html>", "origin": format!("127.0.0.1:{api}")}));
+        assert!(f.surfs.get(&id, "/v1/sessions/release").await.unwrap_err().to_string().contains("not a viewer page"));
+        assert!(f.surfs.get("../x", "/v1/sessions/debug").await.unwrap_err().to_string().contains("no such browser"));
+        assert!(f.surfs.get("0123456789ab", "/v1/sessions/debug").await.unwrap_err().to_string().contains("no such browser"));
+
+        // The viewer's socket, relayed both ways.
+        assert_eq!(f.surfs.open(&id, "s1", "/v1/sessions/cast?pageId=1").await.unwrap(), json!({"sock": "s1"}));
+        assert!(f.surfs.open(&id, "s2", "/v1/sessions/debug").await.is_err());
+        assert!(f.surfs.open(&id, "", "/v1/sessions/cast").await.is_err());
+        f.surfs.sock_send(SockMsg { sock: "s1".into(), text: Some("hi".into()), data: None });
+        match f.next().await {
+            FromAgentd::Sock(m) => assert_eq!((m.sock.as_str(), m.text.as_deref(), m.data), ("s1", Some("hi"), None)),
+            other => panic!("{other:?}"),
+        }
+        f.surfs.sock_send(SockMsg { sock: "s1".into(), text: None, data: Some("not base64!".into()) });
+        f.surfs.sock_send(SockMsg { sock: "nobody".into(), text: Some("lost".into()), data: None });
+        f.surfs.sock_send(SockMsg { sock: "s1".into(), text: None, data: Some("AQI=".into()) });
+        match f.next().await {
+            FromAgentd::Sock(m) => assert_eq!((m.text, m.data.as_deref()), (None, Some("AQI="))),
+            other => panic!("{other:?}"),
+        }
+        // The viewer closes it: the hub is told.
+        f.surfs.sock_send(SockMsg { sock: "s1".into(), text: Some("bye".into()), data: None });
+        match f.next().await {
+            FromAgentd::SockClose { sock } => assert_eq!(sock, "s1"),
+            other => panic!("{other:?}"),
+        }
+        // The hub closes them.
+        f.surfs.open(&id, "s2", "/v1/sessions/cast").await.unwrap();
+        f.surfs.open(&id, "s3", "/v1/sessions/cast").await.unwrap();
+        f.surfs.sock_close("s2");
+        assert_eq!(f.surfs.socks.lock().unwrap().len(), 1);
+        f.surfs.close_all_socks();
+        assert!(f.surfs.socks.lock().unwrap().is_empty());
+
+        // Agents in the project get its endpoint; through it they reach the browser.
+        let env = f.surfs.env_for(&p.join("sub")).await;
+        let cdp_url = env.iter().find(|(k, _)| k == "AGENTUM_SURF_CDP").map(|(_, v)| v.clone()).unwrap();
+        assert_eq!(env.iter().find(|(k, _)| k == "AGENTUM_SURF_DEVTOOLS").map(|(_, v)| v.as_str()), Some(format!("http://127.0.0.1:{cdp}").as_str()));
+        assert_eq!(f.surfs.env_for(&p).await, env, "one endpoint per project");
+        let port: u16 = cdp_url.trim_start_matches("ws://127.0.0.1:").trim_end_matches('/').parse().unwrap();
+        let mut c = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        c.write_all(b"GET /json/version HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        let mut got = String::new();
+        c.read_to_string(&mut got).await.unwrap();
+        assert!(got.ends_with(r#"{"Browser":"Chrome/1"}"#), "{got}");
+        assert_eq!(f.surfs.conns.lock().unwrap().get(&id), Some(&1), "an open agent connection");
+        drop(c);
+        let t0 = Instant::now();
+        while f.surfs.conns.lock().unwrap().get(&id) != Some(&0) {
+            assert!(t0.elapsed() < Duration::from_secs(5), "the connection stayed counted");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Idle: never with 0 hours; not while an agent works there; else after the hours.
+        f.surfs.set_idle_hours(0.0);
+        f.surfs.used.lock().unwrap().insert(id.clone(), Instant::now().checked_sub(Duration::from_secs(10)).unwrap());
+        f.surfs.idle_pass(vec![]).await;
+        assert_eq!(f.called(&["stop", "-t", "10", &name]), 0);
+        f.surfs.set_idle_hours(0.001);
+        f.surfs.idle_pass(vec![p.join("sub").to_string_lossy().into()]).await;
+        assert_eq!(f.called(&["stop", "-t", "10", &name]), 0);
+        f.surfs.used.lock().unwrap().insert(id.clone(), Instant::now().checked_sub(Duration::from_secs(10)).unwrap());
+        f.surfs.idle_pass(vec![]).await;
+        assert_eq!(f.called(&["stop", "-t", "10", &name]), 1);
+        assert_eq!(f.containers()[&name]["state"], "exited");
+        f.surfs.idle_pass(vec![]).await;
+        assert_eq!(f.called(&["stop", "-t", "10", &name]), 1, "only running ones");
+        f.surfs.db.flush().await;
+        let (tx, _rx) = mpsc::channel(1);
+        assert_eq!(*Surfs::new(f.surfs.db.clone(), tx, None).await.idle_hours.lock().unwrap(), 0.001, "kept");
+
+        // A stopped browser isn't served.
+        assert!(f.surfs.get(&id, "/v1/sessions/debug").await.unwrap_err().to_string().contains("stopped"));
+        // The person's Stop removes it; the profile stays.
+        assert_eq!(f.surfs.stop(p.to_str().unwrap()).await.unwrap(), json!({"stopped": true}));
+        assert_eq!(f.containers(), json!({}));
+        assert_eq!(f.surfs.stop(p.to_str().unwrap()).await.unwrap(), json!({"stopped": false}));
+    }
+
+    #[tokio::test]
+    async fn browsers_are_created_woken_and_recreated() {
+        let f = Fake::new("create").await;
+        let p = f.project("site");
+        let name = format!("{PREFIX}{}", id_of(&p));
+
+        // New: the image is downloaded first, then the container is created and started.
+        let s = f.ensure_new(&p).await.unwrap();
+        assert_eq!(s.state, "running");
+        let calls = f.calls();
+        let at = |c: &str| calls.iter().position(|a| a[0] == c).unwrap_or_else(|| panic!("no docker {c}: {calls:?}"));
+        assert!(at("image") < at("pull") && at("pull") < at("create") && at("create") < at("start"), "{calls:?}");
+        let create = &calls[at("create")];
+        let api = s.api_port.to_string();
+        for want in [format!("127.0.0.1:{api}:3000"), format!("{LABEL}.project={}", p.display()), format!("{name}-profile:/profiles"), "steel:test".to_string()] {
+            assert!(create.contains(&want), "{want} in {create:?}");
+        }
+        assert_eq!(f.called(&["volume", "inspect", &format!("{name}-profile")]), 1);
+
+        // Stopped (a reboot): started again, the same container.
+        let c = f.containers();
+        f.put(&p, "exited", c[&name]["api"].as_u64().unwrap() as u16, c[&name]["cdp"].as_u64().unwrap() as u16);
+        let again = f.surfs.ensure(p.to_str().unwrap(), &f.allowed()).await.unwrap();
+        assert_eq!((again.state.as_str(), again.api_port), ("running", s.api_port));
+        assert_eq!(f.called(&["start", &name]), 2);
+        assert_eq!(f.calls().iter().filter(|c| c[0] == "create").count(), 1);
+
+        // Its ports taken meanwhile: recreated (the profile volume is cleaned and kept), trying
+        // other ports while they are taken, up to five times.
+        f.put(&p, "exited", s.api_port, s.cdp_port);
+        f.flag("start-fail", true);
+        let e = f.surfs.ensure(p.to_str().unwrap(), &f.allowed()).await.unwrap_err().to_string();
+        assert!(e.contains("address already in use"), "{e}");
+        assert_eq!(f.calls().iter().filter(|c| c[0] == "create").count(), 6);
+        assert!(f.calls().iter().any(|c| c[0] == "run" && c.contains(&"rm -f /profiles/chrome/Singleton*".to_string())));
+        assert_eq!(f.containers(), json!({}), "nothing half made is left");
+        f.flag("start-fail", false);
+        std::fs::write(f.dir.join("alloc-fail"), "1").unwrap();
+        let s2 = f.ensure_new(&p).await.unwrap();
+        assert_eq!(s2.state, "running");
+        let creates: Vec<String> = f.calls().iter().filter(|c| c[0] == "create").map(|c| c.iter().find(|a| a.starts_with(&format!("{LABEL}.api="))).unwrap().clone()).collect();
+        assert_ne!(creates[creates.len() - 1], creates[creates.len() - 2], "the next try takes other ports");
+    }
+
+    #[tokio::test]
+    async fn without_docker_here() {
+        let mut f = Fake::new("nodocker").await;
+        let p = f.project("app");
+        f.flag("info-remote", true);
+        let e = f.surfs.docker_here().await.unwrap_err().to_string();
+        assert!(e.starts_with("Docker here runs on otherhost, not on this machine"), "{e}");
+        assert!(f.surfs.env_for(&p).await.is_empty(), "no endpoint for agents");
+        // A "no" is remembered for a while.
+        f.flag("info-remote", false);
+        assert!(f.surfs.docker_here().await.is_err());
+        assert_eq!(f.called(&["info", "--format", "{{.Name}}"]), 1);
+        f.flag("info-down", true);
+        let (tx, _rx) = mpsc::channel(1);
+        let mut down = Surfs::new(f.surfs.db.clone(), tx, None).await;
+        down.docker = f.dir.join("docker");
+        let e = down.docker_here().await.unwrap_err().to_string();
+        assert!(e.starts_with("Docker isn't running here, or this user may not use it"), "{e}");
+        down.docker = f.dir.join("no-docker");
+        down.docker_ok = Mutex::new(None);
+        assert!(down.list().await.unwrap_err().to_string().starts_with("Docker isn't installed on this machine"));
+        assert_eq!(down.image, IMAGE);
+        f.rx.close();
+    }
+}
+
 #[cfg(test)]
 mod wake_test {
     use super::*;
@@ -700,7 +1035,7 @@ mod wake_test {
         let took = t0.elapsed();
         let running = surfs.find(&id).await.unwrap().map(|s| s.state);
         let _ = surfs.stop(&project.to_string_lossy()).await;
-        let _ = docker(&["volume", "rm", &format!("{PREFIX}{id}-profile")], Duration::from_secs(30)).await;
+        let _ = docker(&surfs.docker, &["volume", "rm", &format!("{PREFIX}{id}-profile")], Duration::from_secs(30)).await;
         let r = r.expect("no CDP answer through the endpoint");
         println!("endpoint {url}: answered in {took:?}, browser {running:?}: {}", crate::util::truncate(&r, 200));
         assert!(r.contains("product"), "not a CDP answer: {r}");

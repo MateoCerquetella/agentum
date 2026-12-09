@@ -19,6 +19,8 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -n "$FAKE_CLAUDE_LOG" ] && echo "start resume=$resume model=$model mode=$mode cwd=$PWD" >> "$FAKE_CLAUDE_LOG"
+# $FAKE_CLAUDE_EXIT: it won't start (as with a flag it doesn't know).
+if [ -n "$FAKE_CLAUDE_EXIT" ]; then echo "error: unknown option '--frobnicate'" >&2; exit 1; fi
 n=0
 say() { printf '%s\n' "$1"; }
 rid() { printf '%s' "$1" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p'; }
@@ -104,6 +106,16 @@ while IFS= read -r line; do
             say '{"type":"assistant","message":{"id":"'"$m"'","content":[{"type":"text","text":"1 2 3 4 5 6 7 8 9 10 "}]}}'
             result success counted false
           fi ;;
+        crash*)
+          echo "crashed mid-turn" >&2; exit 3 ;;
+        die*)
+          # Ends the turn, then the process dies while the thread is idle.
+          reply "bye"; result success bye false
+          sleep 0.3; echo "crashed while idle" >&2; exit 3 ;;
+        wake*)
+          # Ends the turn, then wakes by itself (a background task finished) for another one.
+          reply "first"; result success first false
+          sleep 0.3; reply "woke up"; result success woke false ;;
         *)
           reply "ok"
           result success ok false ;;
