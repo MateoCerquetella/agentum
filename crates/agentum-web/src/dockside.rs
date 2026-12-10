@@ -687,6 +687,13 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
     // Sub-agent rows under a thread: on until you hide them (this device).
     let subs = RwSignal::new(agentum_ui::store::get("agentum.dk.subs").as_deref() != Some("0"));
     let subs_on = Signal::derive(move || subs.get());
+    // Hidden in another window or tab: here too.
+    agentum_ui::on_window(leptos::ev::storage, move |e| {
+        if e.key().as_deref() == Some("agentum.dk.subs") {
+            subs.set(e.new_value().as_deref() != Some("0"));
+            SUBS_OWN.with(|m| m.update(|m| m.clear()));
+        }
+    });
     // Minute clock: snoozes wake on time.
     let clock = RwSignal::new(now_ms());
     let tick = StoredValue::new_local(Some(gloo_timers::callback::Interval::new(60_000, move || clock.set(now_ms()))));
@@ -704,6 +711,17 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
         } else {
             ov.set(live.get());
             now.set(clock.get());
+            // A row's own show or hide lasts while its sub-agents run: the next ones follow the
+            // header again (a row once shown stayed shown with the header off).
+            ov.with_untracked(|o| {
+                let Some(o) = o else { return };
+                let running = |id: &String| o.threads.iter().any(|t| t.id == *id && !t.jobs.is_empty());
+                SUBS_OWN.with(|m| {
+                    if m.with_untracked(|m| m.keys().any(|id| !running(id))) {
+                        m.update(|m| m.retain(|id, _| running(id)));
+                    }
+                });
+            });
         }
     });
     // Inner agents and background commands running across the list, for the toggle's count.
