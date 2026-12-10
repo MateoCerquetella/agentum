@@ -139,6 +139,7 @@ notes on people and days.
 |---|---|---|
 | `notes` | Notes and to-dos | Until you delete them |
 | `note_sync` | Floatnote sync revisions: note id, revision, mtime, content hash, deleted | With its note |
+| `note_meta` | Which notes are pinned (note id only, no text) | Until you unpin it |
 | `meetings` | Meetings from Eardrop: summary, notes, **full transcript**; for synced ones, where each take's audio is on your sync server (no audio here) | Until you delete them; a synced one while it's on the sync server |
 | `users` | Your user name and password hash (bcrypt) | Until you delete it |
 | `auth_sessions` | Signed-in devices: a hash of the session, device (user agent), IP, last use | Ends 30 days after last use, and then goes; or when you sign that device out |

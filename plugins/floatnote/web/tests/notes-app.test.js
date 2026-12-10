@@ -1,0 +1,148 @@
+import { afterEach, beforeAll, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+
+// The desktop Notes app (app.js) against a fake host bridge, as Mote's Mac and Linux hosts answer it.
+const w = new Window({ url: "file:///mote/notes.html" });
+Object.assign(globalThis, {
+  window: w, document: w.document, navigator: w.navigator, location: w.location, Node: w.Node, HTMLElement: w.HTMLElement,
+  getComputedStyle: w.getComputedStyle.bind(w), MutationObserver: w.MutationObserver, DOMParser: w.DOMParser, Element: w.Element,
+  Text: w.Text, DocumentFragment: w.DocumentFragment, CustomEvent: w.CustomEvent, requestAnimationFrame: (f) => setTimeout(f, 0),
+});
+let mountNotesApp, section, plain, describe;
+beforeAll(async () => {
+  ({ mountNotesApp, section, plain, describe } = await import("../src/app.js"));
+});
+
+afterEach(() => { document.body.innerHTML = ""; });
+
+async function until(predicate, what) {
+  for (let tries = 0; tries < 300; tries++) {
+    const value = predicate();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error(`Timed out waiting for ${what}`);
+}
+
+const now = Date.now() / 1000;
+function host(initial) {
+  const notes = new Map(initial.map(([id, md, age = 0]) => [id, { md, mtime: now - age }]));
+  const trash = new Map();
+  const calls = [];
+  let made = 0;
+  const entry = (id, n) => ({ id, title: n.md.split("\n")[0], sub: "", body: n.md, mtime: n.mtime });
+  async function call(cmd, args = {}) {
+    calls.push([cmd, args]);
+    switch (cmd) {
+      case "list": return [...notes].map(([id, n]) => entry(id, n));
+      case "deleted": return [...trash].map(([id, n]) => entry(id, n));
+      case "read": { const n = notes.get(args.id); return { id: args.id, md: n?.md ?? "", mtime: n?.mtime ?? 0 }; }
+      case "write": {
+        const n = notes.get(args.id);
+        if (args.mtime !== undefined && n && n.mtime !== args.mtime) return { conflict: { id: args.id, md: n.md, mtime: n.mtime } };
+        const mtime = Math.max(Date.now() / 1000, (n?.mtime ?? 0) + 1);
+        notes.set(args.id, { md: args.md, mtime });
+        return { id: args.id, mtime };
+      }
+      case "create": { const id = `new ${++made}`; notes.set(id, { md: "", mtime: Date.now() / 1000 }); return id; }
+      case "delete": { trash.set(args.id, notes.get(args.id)); notes.delete(args.id); return true; }
+      case "restore": { notes.set(args.id, trash.get(args.id)); trash.delete(args.id); return args.id; }
+      default: return true;
+    }
+  }
+  return { notes, trash, calls, call, edit: (id, md) => notes.set(id, { md, mtime: notes.get(id).mtime + 5 }) };
+}
+
+function mount(fake, options = {}) {
+  const root = document.createElement("div");
+  document.body.append(root);
+  const app = mountNotesApp(root, { call: fake.call, narrow: () => false, mac: false, quietMs: 20, maxWaitMs: 200, ...options });
+  const titles = () => [...root.querySelectorAll(".nd-row-title")].map((el) => el.textContent);
+  const editorText = () => root.querySelector(".ne-body .tiptap")?.textContent ?? "";
+  const editor = () => root.querySelector(".ne-body .tiptap")?.editor;
+  const click = (selector) => root.querySelector(selector).dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  return { root, app, titles, editorText, editor, click };
+}
+
+test("lists the notes newest first under Apple Notes' date sections and opens the newest", async () => {
+  const fake = host([["groceries", "# Groceries\n\n- [ ] milk", 60], ["trip", "Trip to Mendoza\n\nBook the **bus**", 3 * 86400], ["old", "Ideas", 400 * 86400]]);
+  const { root, titles, editorText } = mount(fake);
+  await until(() => titles().length === 3, "the list");
+  expect(titles()).toEqual(["Groceries", "Trip to Mendoza", "Ideas"]);
+  expect([...root.querySelectorAll(".nd-sec")].map((el) => el.textContent)[0]).toBe("Today");
+  expect(root.querySelector(".nd-row-preview").textContent).toBe("milk");
+  await until(() => editorText().includes("milk"), "the newest note open");
+  expect(root.querySelector('.nd-row[aria-selected="true"]').dataset.id).toBe("groceries");
+});
+
+test("typing saves once you pause, and the list shows the new title", async () => {
+  const fake = host([["a", "First", 10]]);
+  const { titles, editor } = mount(fake);
+  await until(() => editor()?.isEditable && editor().getText().includes("First"), "the note");
+  fake.calls.length = 0;
+  editor().commands.setContent("Renamed\n\nmore", { contentType: "markdown" });
+  await until(() => titles()[0] === "Renamed", "the new title");
+  expect(fake.calls.filter(([cmd]) => cmd === "write").length).toBe(1);
+  expect(fake.notes.get("a").md).toContain("Renamed");
+});
+
+test("a new note is created on the host, and dropped again if you leave it empty", async () => {
+  const fake = host([["a", "First", 10]]);
+  const { root, titles, editor, click } = mount(fake);
+  await until(() => titles().length === 1, "the list");
+  click('.nd-head [data-act="new"]');
+  await until(() => titles()[0] === "New Note", "the new note listed");
+  expect(fake.notes.has("new 1")).toBe(true);
+  await until(() => editor()?.isEditable && root.querySelector('.nd-row[aria-selected="true"]')?.dataset.id === "new 1", "the new note open");
+  root.querySelector('.nd-row[data-id="a"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => !fake.notes.has("new 1"), "the empty note deleted");
+  expect(titles()).toEqual(["First"]);
+});
+
+test("delete sends the note to Recently Deleted, and Recover brings it back", async () => {
+  const fake = host([["a", "Keep me", 10], ["b", "Bin me", 5]]);
+  const { root, titles, editorText, click } = mount(fake);
+  await until(() => editorText().includes("Bin me"), "the newest note");
+  click('[data-act="delete"]');
+  await until(() => fake.trash.has("b"), "the delete");
+  await until(() => titles().join() === "Keep me", "the list without it");
+  click('[data-act="trash"]');
+  await until(() => root.querySelector(".nd-title h1").textContent === "Recently Deleted" && titles().join() === "Bin me", "the trash");
+  click('.nd-row[data-id="b"]');
+  expect(root.querySelector(".nd-deleted").hidden).toBe(false);
+  click('[data-act="recover"]');
+  await until(() => fake.notes.has("b") && root.querySelector(".nd-title h1").textContent === "Notes", "the recovery");
+  await until(() => editorText().includes("Bin me"), "the recovered note open");
+});
+
+test("a note changed by the floating note or the hub reloads when you're not typing in it", async () => {
+  const fake = host([["a", "Version one", 10]]);
+  const { app, editorText } = mount(fake);
+  await until(() => editorText().includes("Version one"), "the note");
+  fake.edit("a", "Version two");
+  app.event("sync", { ids: ["a"] });
+  await until(() => editorText().includes("Version two"), "the newer version");
+});
+
+test("Float saves the note first, then hands it to the floating window", async () => {
+  const fake = host([["a", "Float me", 10]]);
+  const { click, editorText } = mount(fake);
+  await until(() => editorText().includes("Float me"), "the note");
+  click('[data-act="float"]');
+  await until(() => fake.calls.some(([cmd]) => cmd === "float"), "the float call");
+  expect(fake.calls.find(([cmd]) => cmd === "float")[1]).toEqual({ id: "a" });
+});
+
+test("search looks in the text, and titles lose their Markdown", async () => {
+  const fake = host([["a", "Shopping\n\nbuy **bread**", 10], ["b", "Work", 20]]);
+  const { root, titles } = mount(fake);
+  await until(() => titles().length === 2, "the list");
+  const input = root.querySelector(".nd-search input");
+  input.value = "bread";
+  input.dispatchEvent(new w.Event("input", { bubbles: true }));
+  expect(titles()).toEqual(["Shopping"]);
+  expect(root.querySelector(".nd-title h1").textContent).toBe("Search");
+  expect(plain("## A **bold** [link](https://x.test) ==mark==")).toBe("A bold link mark");
+  expect(section(now - 2 * 86400)).toBe("Previous 7 Days");
+  expect(describe({ body: "Trip\n\nBook it.\n\n| Day | Plan |\n| --- | --- |\n| Fri | Bus |" })).toEqual({ title: "Trip", preview: "Book it." });
+});

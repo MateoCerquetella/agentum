@@ -35,6 +35,7 @@ async function fixture(stylesheet) {
   window.eval(bundle);
   const note = { id: "entry", md: "# Before", mtime: 10 };
   const writes = [];
+  const others = new Map();
   const host = window.document.createElement("agentum-floatnote");
   host.stylesheet = stylesheet;
   host.bridge = {
@@ -45,6 +46,10 @@ async function fixture(stylesheet) {
         case "read": return { ...note };
         case "write":
           writes.push(args);
+          if (args.id !== note.id) {
+            others.set(args.id, args.md);
+            return { mtime: 1 };
+          }
           if (args.mtime !== note.mtime) return { conflict: { ...note } };
           note.md = args.md;
           note.mtime++;
@@ -55,11 +60,11 @@ async function fixture(stylesheet) {
   };
   window.document.body.append(host);
   const content = await until(() => host.shadowRoot.querySelector(".tiptap h1"));
-  return { host, note, writes, content };
+  return { host, note, writes, others, content };
 }
 
-test("the shared editor supplies the base mtime and can keep a stale draft", async () => {
-  const { host, note, writes, content } = await fixture();
+test("a note that diverged elsewhere keeps the draft and the other version, with no dialog", async () => {
+  const { host, note, writes, others, content } = await fixture();
   expect(content.textContent).toBe("Before");
   expect(host.style.getPropertyValue("--ground")).toBe("#F7F8FA");
   expect(writes).toHaveLength(0);
@@ -68,27 +73,34 @@ test("the shared editor supplies the base mtime and can keep a stale draft", asy
   note.mtime = 11;
   const editor = host.shadowRoot.querySelector(".tiptap").editor;
   editor.commands.setContent("# My draft", { contentType: "markdown" });
-  const dialog = await until(() => host.shadowRoot.querySelector("dialog[open]"));
-  expect(editor.getMarkdown()).toBe("# My draft\n\n");
-  expect(writes).toEqual([{ id: "entry", md: "# My draft\n\n", mtime: 10 }]);
-
-  dialog.close("mine");
-  await until(() => writes.length === 2);
-  expect(writes[1]).toEqual({ id: "entry", md: "# My draft\n\n", mtime: 11 });
-  expect(note.md).toBe("# My draft\n\n");
+  await until(() => note.md === "# My draft\n\n");
+  expect(host.shadowRoot.querySelector("dialog")).toBeNull();
+  expect(writes[0]).toEqual({ id: "entry", md: "# My draft\n\n", mtime: 10 });
+  expect([...others.values()]).toEqual(["# Synced edit"]);
+  expect([...others.keys()][0]).toStartWith("entry conflict ");
+  expect(writes.at(-1)).toEqual({ id: "entry", md: "# My draft\n\n", mtime: 11 });
 });
 
-test("choosing the synced copy leaves it intact", async () => {
-  const { host, note, writes } = await fixture();
-  note.md = "# Synced copy";
+test("a synced version that already holds the draft is taken as it is", async () => {
+  const { host, note, writes, others } = await fixture();
+  note.md = "# Before, and more from the other computer";
   note.mtime = 12;
   const editor = host.shadowRoot.querySelector(".tiptap").editor;
-  editor.commands.setContent("# My draft", { contentType: "markdown" });
-  const dialog = await until(() => host.shadowRoot.querySelector("dialog[open]"));
-  dialog.close("remote");
-  await until(() => editor.getMarkdown() === "# Synced copy\n\n");
-  expect(note.md).toBe("# Synced copy");
+  editor.commands.setContent("# Before, and more", { contentType: "markdown" });
+  await until(() => editor.getMarkdown() === "# Before, and more from the other computer\n\n");
+  expect(note.md).toBe("# Before, and more from the other computer");
   expect(writes).toHaveLength(1);
+  expect(others.size).toBe(0);
+});
+
+test("a draft that already holds the synced version overwrites it without a copy", async () => {
+  const { host, note, writes, others } = await fixture();
+  note.mtime = 13; // touched elsewhere, same text
+  const editor = host.shadowRoot.querySelector(".tiptap").editor;
+  editor.commands.setContent("# Before\n\nand my next line", { contentType: "markdown" });
+  await until(() => note.md.includes("my next line"));
+  expect(writes.map((w) => w.mtime)).toEqual([10, 13]);
+  expect(others.size).toBe(0);
 });
 
 test("the native webview can load the editor stylesheet from a bundled URL", async () => {

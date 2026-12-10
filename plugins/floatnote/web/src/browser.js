@@ -172,3 +172,65 @@ class FloatnotePanel extends HTMLElement {
 }
 
 customElements.define("agentum-floatnote-panel", FloatnotePanel);
+
+// The Notes app's editor. The element is defined here (this file loads with every page) and the
+// editor itself, with TipTap, loads the first time a note opens.
+class NoteEditor extends HTMLElement {
+  static observedAttributes = ["note", "mtime"];
+
+  connectedCallback() {
+    if (this.instance || this.loading) return;
+    const token = (this.token = {});
+    this.loading = import("./editor-main.js").then((module) => {
+      if (this.token !== token || !this.isConnected) return null;
+      this.instance = module.mountNoteEditor(this);
+      return this.instance;
+    }).catch(() => {
+      this.loading = null;
+      this.textContent = "Couldn't load the editor. Reload the page to try again.";
+      this.dispatchEvent(new CustomEvent("notestate", { bubbles: true, detail: { state: "error", message: "Couldn't load the editor." } }));
+      return null;
+    });
+  }
+
+  disconnectedCallback() {
+    this.token = null;
+    this.loading = null;
+    this.instance?.dispose();
+    this.instance = null;
+  }
+
+  attributeChangedCallback(name, previous, value) {
+    if (previous !== value) this.instance?.attribute(name, value);
+  }
+
+  async ready() {
+    return this.instance || (await this.loading) || null;
+  }
+
+  /** Save what's typed. */
+  async flush() {
+    return (await this.ready())?.flush() ?? true;
+  }
+
+  /** Replace the note's text (and save it). */
+  async setMarkdown(md) {
+    return (await this.ready())?.setMarkdown(md);
+  }
+
+  /** Move the open note to Recently Deleted. */
+  async trash() {
+    return (await this.ready())?.trash();
+  }
+
+  /** The open note's Markdown, as typed (empty before the editor loads). */
+  get markdown() {
+    return this.instance?.markdown ?? "";
+  }
+
+  async focusEditor() {
+    (await this.ready())?.focus();
+  }
+}
+
+customElements.define("agentum-note-editor", NoteEditor);

@@ -406,14 +406,14 @@ html[data-theme="studio"] .nav-label-link:hover, html[data-theme="studio"] .nav-
    Segmented controls and tab bars: `inline-flex rounded-xl bg-muted p-0.5 text-sm`, items
    `rounded-[10px] px-3 py-1 font-medium text-muted-foreground`, the picked one `bg-background
    text-foreground shadow-raised`. */
-html[data-theme="studio"] :is(.ml-tabs, .ml-seg, .cal-seg, .notes-tabs, .jr-tabs, .chat-mode, .seg, .mode-switch.labels) {
+html[data-theme="studio"] :is(.ml-tabs, .ml-seg, .cal-seg, .jr-tabs, .chat-mode, .seg, .mode-switch.labels) {
   display: inline-flex; flex-wrap: nowrap; width: fit-content; max-width: 100%; gap: 0; padding: 2px; border: 0; border-radius: 12px;
   background: var(--muted); box-shadow: none; overflow-x: auto; scrollbar-width: none; }
-html[data-theme="studio"] :is(.ml-tabs, .ml-seg, .cal-seg, .notes-tabs, .jr-tabs, .chat-mode, .seg, .mode-switch.labels) > button {
+html[data-theme="studio"] :is(.ml-tabs, .ml-seg, .cal-seg, .jr-tabs, .chat-mode, .seg, .mode-switch.labels) > button {
   flex: none; width: auto; height: auto; min-height: 28px; margin: 0; padding: 4px 12px; border: 0; border-radius: 10px; background: transparent; box-shadow: none;
   color: var(--muted-foreground); font-size: 14px; font-weight: 500; line-height: 20px; letter-spacing: inherit; text-transform: none; transition: color .15s, background-color .15s, box-shadow .15s; }
-html[data-theme="studio"] :is(.ml-tabs, .ml-seg, .cal-seg, .notes-tabs, .jr-tabs, .chat-mode, .seg, .mode-switch.labels) > button:hover { color: var(--foreground); background: transparent; }
-html[data-theme="studio"] :is(.ml-tabs button.on, .ml-seg button[aria-pressed="true"], .cal-seg button.on, .notes-tabs button[aria-pressed="true"], .jr-tabs button.on, .chat-mode button[aria-pressed="true"], .seg > button[aria-selected="true"], .seg > button[aria-pressed="true"], .mode-switch.labels button[aria-checked="true"]) {
+html[data-theme="studio"] :is(.ml-tabs, .ml-seg, .cal-seg, .jr-tabs, .chat-mode, .seg, .mode-switch.labels) > button:hover { color: var(--foreground); background: transparent; }
+html[data-theme="studio"] :is(.ml-tabs button.on, .ml-seg button[aria-pressed="true"], .cal-seg button.on, .jr-tabs button.on, .chat-mode button[aria-pressed="true"], .seg > button[aria-selected="true"], .seg > button[aria-pressed="true"], .mode-switch.labels button[aria-checked="true"]) {
   background: var(--background); color: var(--foreground); box-shadow: var(--elevation-raised); }
 html[data-theme="studio"] .ml-tabs { margin: 8px 12px 4px; }
 html[data-theme="studio"] :is(.ml-seg, .cal-seg, .chat-mode) > button { font-size: 13px; padding: 3px 10px; min-height: 26px; }
@@ -435,9 +435,9 @@ html[data-theme="studio"] :is(.ml-nav button.on, .code-item.on, .chat-item.on, .
 html[data-theme="studio"] :is(.ml-nav button, .code-item, .chat-item, .files-row, .hist-row):not(.on):hover { background: color-mix(in oklch, var(--foreground) 5%, transparent); }
 
 /* A search box is one field: the icon sits inside it, the input has no border of its own. */
-html[data-theme="studio"] :is(.notes-search, .td-addbox) { border: 1px solid var(--input); border-radius: calc(var(--radius) * 1.4); background: var(--background); padding: 0 10px; color: var(--muted-foreground); }
-html[data-theme="studio"] :is(.notes-search, .td-addbox):focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 30%, transparent); }
-html[data-theme="studio"] :is(.notes-search, .td-addbox, .pick-search, .files-filter-box) input { border: 0 !important; box-shadow: none !important; background: transparent; padding-left: 0; }
+html[data-theme="studio"] .td-addbox { border: 1px solid var(--input); border-radius: calc(var(--radius) * 1.4); background: var(--background); padding: 0 10px; color: var(--muted-foreground); }
+html[data-theme="studio"] .td-addbox:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 30%, transparent); }
+html[data-theme="studio"] :is(.td-addbox, .pick-search, .files-filter-box) input { border: 0 !important; box-shadow: none !important; background: transparent; padding-left: 0; }
 html[data-theme="studio"] .td-addbox { border-style: solid; }
 
 /* The sidebar's two sides (App.tsx): Personal (the dashboard and its pages) and Work (the chat and coding). */

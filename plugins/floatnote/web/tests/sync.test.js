@@ -149,18 +149,106 @@ test("a change from another device updates the open note", async () => {
   expect(f.local.get("shared")?.md).toBe("# Two");
 });
 
-test("both sides changing keeps the older draft as its own note", async () => {
+test("typing after a push doesn't come back as a conflict (the echo of our own revision)", async () => {
+  const f = fixture();
+  f.local.set("typing", { id: "typing", md: "# Shop", mtime: 1 });
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  expect(f.remote.get("typing")?.md).toBe("# Shop");
+  // Keep typing: the next pass pulls our own revision 1 back before pushing.
+  for (const md of ["# Shopping", "# Shopping list", "# Shopping list\n- milk"]) {
+    f.local.set("typing", { id: "typing", md, mtime: f.local.get("typing").mtime + 100 });
+    const result = await sync.pass();
+    expect(result.conflicts).toBe(0);
+  }
+  expect(f.local.get("typing").md).toBe("# Shopping list\n- milk");
+  expect(f.remote.get("typing").md).toBe("# Shopping list\n- milk");
+  expect([...f.local.keys()]).toEqual(["typing"]);
+});
+
+test("both sides diverging keeps the newer one in place and the other as its own note", async () => {
   const f = fixture();
   await f.remotePut("shared", "# One");
   const sync = createSync({ call: f.call, emit: () => {} });
   await sync.start({ watch: false });
   const mine = f.local.get("shared");
-  f.local.set("shared", { ...mine, md: "# Mine", mtime: mine.mtime + 1 });
+  f.local.set("shared", { ...mine, md: "# Mine", mtime: 1 });
   await f.remotePut("shared", "# Theirs", 1);
   const result = await sync.pass();
   expect(result.conflicts).toBe(1);
   expect(f.local.get("shared")?.md).toBe("# Theirs");
   expect([...f.local.values()].some((note) => note.md === "# Mine" && note.id.includes("conflict"))).toBe(true);
+});
+
+test("a remote version that extends the local edit wins without a copy", async () => {
+  const f = fixture();
+  await f.remotePut("shared", "# One");
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  const mine = f.local.get("shared");
+  f.local.set("shared", { ...mine, md: "# One two", mtime: mine.mtime + 1 });
+  await f.remotePut("shared", "# One two three", 1);
+  const result = await sync.pass();
+  expect(result.conflicts).toBe(0);
+  expect(f.local.get("shared")?.md).toBe("# One two three");
+  expect(f.local.size).toBe(1);
+});
+
+test("a local edit that extends the remote one is pushed over it without a copy", async () => {
+  const f = fixture();
+  await f.remotePut("shared", "# One");
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  const mine = f.local.get("shared");
+  await f.remotePut("shared", "# One two", 1);
+  f.local.set("shared", { ...mine, md: "# One two three", mtime: mine.mtime + 1 });
+  const result = await sync.pass();
+  expect(result.conflicts).toBe(0);
+  expect(f.local.get("shared")?.md).toBe("# One two three");
+  expect(f.remote.get("shared")?.md).toBe("# One two three");
+  expect(f.local.size).toBe(1);
+});
+
+test("a note deleted elsewhere but edited here comes back instead of being copied", async () => {
+  const f = fixture();
+  await f.remotePut("kept", "# Kept");
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  const mine = f.local.get("kept");
+  f.local.set("kept", { ...mine, md: "# Kept, edited", mtime: mine.mtime + 1 });
+  await f.remoteDelete("kept", 1);
+  const result = await sync.pass();
+  expect(result.conflicts).toBe(0);
+  expect(f.local.get("kept")?.md).toBe("# Kept, edited");
+  expect(f.remote.get("kept")?.md).toBe("# Kept, edited");
+  expect(f.remote.get("kept")?.deleted).toBe(false);
+  expect(f.local.size).toBe(1);
+});
+
+test("an empty new note isn't pushed until it has text", async () => {
+  const f = fixture();
+  f.local.set("blank", { id: "blank", md: "", mtime: 1 });
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  expect(f.remote.has("blank")).toBe(false);
+});
+
+test("pokes while typing push once after a pause", async () => {
+  const f = fixture();
+  const puts = [];
+  const call = async (command, args) => {
+    if (command === "hubFetch" && args.method === "PUT") puts.push(args.body.md);
+    return f.call(command, args);
+  };
+  const sync = createSync({ call, emit: () => {}, quietMs: 40, maxWaitMs: 1000 });
+  await sync.start({ watch: false });
+  for (const md of ["a", "ab", "abc", "abcd"]) {
+    f.local.set("n", { id: "n", md, mtime: md.length });
+    sync.poke();
+    await Bun.sleep(10);
+  }
+  await Bun.sleep(120);
+  expect(puts).toEqual(["abcd"]);
 });
 
 test("a delete from another device removes a clean local note", async () => {

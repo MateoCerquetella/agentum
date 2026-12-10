@@ -2,9 +2,18 @@
 // this file only turns bridge messages into promises and runs the shared sync.
 // It is a classic script (not a module) because WebKitGTK refuses file://
 // module loads without a custom scheme.
+//
+// One bundle, two windows of the same app:
+// - notes.html (<html data-mode="notes">): the Notes app (app.js). It runs the hub sync, and
+//   tells the floating note what changed (`broadcast` → its `sync` event).
+// - index.html: the floating quick note (main.js). It tells the Notes window when it wrote a
+//   note (`broadcast` → `changed`), which lists again and pokes the sync.
 
 import "./main.js";
+import { mountNotesApp } from "./app.js";
 import { createSync } from "./sync.js";
+
+const MUTATING = ["write", "create", "delete", "restore"];
 
 (async () => {
   const pending = new Map();
@@ -25,14 +34,23 @@ import { createSync } from "./sync.js";
     post("log", { msg: `unhandled rejection: ${event.reason}` }).catch(() => {});
   });
 
-  const editor = document.createElement("agentum-floatnote");
-  editor.stylesheet = "./floatnote.css";
-
+  const notesWindow = document.documentElement.dataset.mode === "notes";
   let sync;
-  function call(command, args) {
+  let deliver = () => {};
+
+  /** The bridge, telling the other window (and the sync) about every write. */
+  function call(command, args = {}) {
     const result = post(command, args);
-    if (sync && ["write", "create", "delete", "restore"].includes(command)) {
-      result.then(() => sync.kick(), () => {});
+    if (MUTATING.includes(command)) {
+      result.then((value) => {
+        const id = typeof value === "string" ? value : args.id;
+        if (notesWindow) {
+          sync?.poke();
+          post("broadcast", { name: "sync", data: { ids: id ? [id] : [] } }).catch(() => {});
+        } else {
+          post("broadcast", { name: "changed", data: { ids: id ? [id] : [] } }).catch(() => {});
+        }
+      }, () => {});
     }
     return result;
   }
@@ -46,20 +64,41 @@ import { createSync } from "./sync.js";
       else waiter.reject(new Error(value));
     },
     event(name, data) {
-      editor.hostEvent(name, data);
+      deliver(name, data);
     },
   };
 
+  if (notesWindow) {
+    console.log("Mote notes: mounting");
+    const app = mountNotesApp(document.body, { call });
+    deliver = (name, data) => {
+      if (name === "changed") sync?.poke();
+      app.event(name === "changed" ? "sync" : name, data);
+    };
+    sync = createSync({
+      call,
+      emit: (payload) => {
+        app.event("sync", payload);
+        // The floating note shows the sync state, and reloads a note pulled from the hub.
+        post("broadcast", { name: "sync", data: payload }).catch(() => {});
+      },
+    });
+    await app.ready;
+    // Tells the host this window can take events (File › New Note, `changed`).
+    await post("ready").catch(() => {});
+    console.log("Mote notes: ready");
+    sync.start().catch(() => {});
+    return;
+  }
+
+  const editor = document.createElement("agentum-floatnote");
+  editor.stylesheet = "./floatnote.css";
+  deliver = (name, data) => editor.hostEvent(name, data);
   editor.bridge = { native: true, call };
   console.log("Mote webview: mounting");
   document.body.append(editor);
-  sync = createSync({
-    call,
-    emit: (payload) => editor.hostEvent("sync", payload),
-  });
   await editor.whenReady();
   console.log("Mote webview: ready");
-  sync.start().catch(() => {});
 })().catch((error) => {
   console.error("Mote webview failed", error);
   try {

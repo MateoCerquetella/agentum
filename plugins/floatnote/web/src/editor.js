@@ -1,10 +1,15 @@
 import { Editor } from "@tiptap/core";
 import StarterKit from "@tiptap/starter-kit";
 import { TaskList, TaskItem } from "@tiptap/extension-list";
+import { TableKit } from "@tiptap/extension-table";
+import Image from "@tiptap/extension-image";
+import Highlight from "@tiptap/extension-highlight";
 import { Placeholder } from "@tiptap/extensions";
 import { Markdown } from "@tiptap/markdown";
 
-export function makeEditor(element, { onUpdate, onSelection } = {}) {
+// Everything a note's Markdown can hold must have a node here: TipTap drops what it can't parse
+// (a table used to vanish on the first save).
+export function makeEditor(element, { onUpdate, onSelection, placeholder = "Start writing…" } = {}) {
   return new Editor({
     element,
     extensions: [
@@ -14,7 +19,10 @@ export function makeEditor(element, { onUpdate, onSelection } = {}) {
       }),
       TaskList,
       TaskItem.configure({ nested: true }),
-      Placeholder.configure({ placeholder: "Start writing…" }),
+      TableKit.configure({ table: { resizable: false } }),
+      Image.configure({ inline: false }),
+      Highlight,
+      Placeholder.configure({ placeholder }),
       Markdown,
     ],
     autofocus: false,

@@ -1,0 +1,368 @@
+// The desktop Notes app (notes.html in Mote's Mac and Linux hosts): your notes listed like Apple
+// Notes, the open one in the rich editor (notes.js). The floating quick note (main.js) is the
+// same app's other window. The host owns the files; everything goes through its bridge (`call`).
+//
+// Host events (webkit.js forwards them to `event`):
+//   sync {state?, ids?}  notes changed: pulled from the hub, or written by the floating note
+//   new                  File › New Note on the Mac
+//   shown                the window came back: list again
+import { mountNoteEditor } from "./notes.js";
+
+const icon = (path, size = 18) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${path}</svg>`;
+const ICONS = {
+  compose: icon('<path d="M12 20h8"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+  trash: icon('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>'),
+  back: icon('<path d="m15 18-6-6 6-6"/>'),
+  float: icon('<rect x="3" y="3" width="18" height="18" rx="3"/><rect x="12" y="12" width="7" height="7" rx="1.5"/>'),
+  search: icon('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>', 14),
+  recover: icon('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>', 15),
+};
+
+const TEMPLATE = `
+<div class="nd" data-pane="list">
+  <section class="nd-list" aria-label="Notes">
+    <header class="nd-head">
+      <button type="button" class="nd-icon" data-act="notes" title="Back to Notes" aria-label="Back to Notes" hidden>${ICONS.back}</button>
+      <div class="nd-title"><h1>Notes</h1><span class="nd-count"></span></div>
+      <button type="button" class="nd-icon" data-act="trash" title="Recently Deleted" aria-label="Recently Deleted">${ICONS.trash}</button>
+      <button type="button" class="nd-icon nd-compose" data-act="new" title="New Note" aria-label="New Note">${ICONS.compose}</button>
+    </header>
+    <label class="nd-search">${ICONS.search}<input type="search" placeholder="Search" aria-label="Search notes"></label>
+    <p class="nd-trash-note" hidden>Notes are kept here for 30 days, then deleted.</p>
+    <div class="nd-rows" role="listbox" aria-label="Notes"></div>
+  </section>
+  <section class="nd-note" aria-label="Note">
+    <header class="nd-bar">
+      <button type="button" class="nd-icon nd-back" data-act="list" title="Back" aria-label="Back to the list">${ICONS.back}</button>
+      <span class="nd-status" role="status"></span>
+      <span class="nd-grow"></span>
+      <button type="button" class="nd-icon" data-act="float" title="Float this note (the quick note window)" aria-label="Float this note">${ICONS.float}</button>
+      <button type="button" class="nd-icon" data-act="delete" title="Delete note" aria-label="Delete note">${ICONS.trash}</button>
+      <button type="button" class="btn" data-act="recover" hidden>${ICONS.recover}Recover</button>
+    </header>
+    <div class="nd-editor"></div>
+    <div class="nd-deleted" hidden></div>
+    <div class="nd-blank" hidden><p></p><button type="button" class="btn primary" data-act="new">New Note</button></div>
+  </section>
+  <div class="nd-toast" role="status" hidden></div>
+</div>`;
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const DAY_MS = 86_400_000;
+
+/** Markdown marks off, for titles and previews. */
+export function plain(text) {
+  return (text || "")
+    .replace(/^\s{0,3}(#{1,6}\s+|>\s?|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+(\[[ xX]\]\s+)?)/, "")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/<\/?u>/g, "")
+    .replace(/(\*\*|__|~~|==)(.+?)\1/g, "$2")
+    .replace(/(^|[^*\w])[*_]([^*_\s][^*_]*?)[*_](?=[^*\w]|$)/g, "$1$2")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/\\([\\`*_{}[\]()#+\-.!|~=<>])/g, "$1")
+    .trim();
+}
+
+/** The first line with text, and a preview from the lines after it. */
+export function describe(note) {
+  const lines = (note.body ?? note.md ?? "").split("\n").map((line) => line.trim()).filter((line) => line && !/^```/.test(line));
+  const title = plain((lines[0] || note.title || "").replace(/^\|\s*|\s*\|$/g, "").replace(/\s*\|\s*/g, " "));
+  // Table rows aren't prose: the preview skips them, as Agentum's does.
+  const preview = lines.slice(1).filter((line) => !line.startsWith("|")).map(plain).filter(Boolean).join(" ").slice(0, 140);
+  return { title, preview };
+}
+
+function midnight(now = new Date()) {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+}
+
+/** Apple Notes' date sections. */
+export function section(mtime, today = midnight()) {
+  const at = mtime * 1000;
+  if (at >= today) return "Today";
+  if (at >= today - DAY_MS) return "Yesterday";
+  if (at >= today - 7 * DAY_MS) return "Previous 7 Days";
+  if (at >= today - 30 * DAY_MS) return "Previous 30 Days";
+  const date = new Date(at), year = new Date(today).getFullYear();
+  return date.getFullYear() === year ? MONTHS[date.getMonth()] : String(date.getFullYear());
+}
+
+function when(mtime, today = midnight()) {
+  const date = new Date(mtime * 1000);
+  const at = date.getTime();
+  if (at >= today) return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (at >= today - DAY_MS) return "Yesterday";
+  if (at >= today - 6 * DAY_MS) return date.toLocaleDateString(undefined, { weekday: "long" });
+  return date.toLocaleDateString(undefined, { day: "numeric", month: "numeric", year: "numeric" });
+}
+
+const escape = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", { url }), mac = /Mac/.test(navigator.platform), narrow, quietMs, maxWaitMs } = {}) {
+  root.innerHTML = TEMPLATE;
+  const app = root.querySelector(".nd");
+  const $ = (selector) => app.querySelector(selector);
+  const rowsEl = $(".nd-rows"), search = $(".nd-search input"), status = $(".nd-status"), toastEl = $(".nd-toast");
+  const editorHost = $(".nd-editor"), deletedEl = $(".nd-deleted"), blank = $(".nd-blank");
+
+  let notes = null; // [{id, title, sub, body, mtime}]
+  let trash = [];
+  let view = "notes"; // or "trash"
+  let selected = null;
+  let created = null; // a new note, kept listed while it's still empty
+  let query = "";
+  let toastTimer = null;
+
+  editorHost.setAttribute("note", "");
+  const editor = mountNoteEditor(editorHost, { call, openUrl, ...(quietMs ? { quietMs } : {}), ...(maxWaitMs ? { maxWaitMs } : {}) });
+  narrow ??= () => app.clientWidth < 600;
+
+  function toast(text) {
+    toastEl.textContent = text;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 3200);
+  }
+  const report = (error) => toast(error?.message || String(error));
+
+  function rows() {
+    const q = query.trim().toLowerCase();
+    const source = view === "trash" ? trash : (notes || []);
+    return source.filter((note) => {
+      const text = `${note.title}\n${note.body ?? ""}`;
+      if (view === "notes" && !text.trim() && note.id !== selected && note.id !== created) return false;
+      return !q || text.toLowerCase().includes(q);
+    }).sort((a, b) => b.mtime - a.mtime);
+  }
+
+  function render() {
+    const list = rows();
+    const trashView = view === "trash";
+    $(".nd-title h1").textContent = query.trim() ? "Search" : trashView ? "Recently Deleted" : "Notes";
+    $(".nd-count").textContent = `${list.length} ${list.length === 1 ? "note" : "notes"}`;
+    $('[data-act="notes"]').hidden = !trashView;
+    $('[data-act="trash"]').hidden = trashView;
+    $('.nd-head [data-act="new"]').hidden = trashView;
+    $('[data-act="trash"]').title = `Recently Deleted (${trash.length})`;
+    $(".nd-trash-note").hidden = !trashView;
+    if (notes === null) {
+      rowsEl.innerHTML = `<div class="nd-empty">Loading notes…</div>`;
+    } else if (!list.length) {
+      rowsEl.innerHTML = `<div class="nd-empty">${query.trim() ? "No notes match your search." : trashView ? "Nothing deleted recently." : "No notes yet."}</div>`;
+    } else {
+      const today = midnight();
+      let last = "";
+      rowsEl.innerHTML = list.map((note) => {
+        const head = section(note.mtime, today);
+        const { title, preview } = describe(note);
+        const out = `${head !== last ? `<h3 class="nd-sec">${escape(head)}</h3>` : ""}
+          <button type="button" role="option" class="nd-row" data-id="${escape(note.id)}" aria-selected="${note.id === selected}">
+            <span class="nd-row-title">${escape(title || "New Note")}</span>
+            <span class="nd-row-sub"><span class="nd-row-date">${escape(when(note.mtime, today))}</span><span class="nd-row-preview">${escape(preview || "No additional text")}</span></span>
+          </button>`;
+        last = head;
+        return out;
+      }).join("");
+    }
+    const open = selected && (trashView ? trash : notes || []).find((note) => note.id === selected);
+    const editing = !trashView && !!selected;
+    editorHost.hidden = !editing;
+    $('[data-act="float"]').hidden = !editing;
+    $('[data-act="delete"]').hidden = !editing;
+    status.hidden = !editing;
+    $('[data-act="recover"]').hidden = !(trashView && open);
+    deletedEl.hidden = !(trashView && open);
+    if (trashView && open) {
+      const { title } = describe(open);
+      deletedEl.innerHTML = `<p class="nd-deleted-head">Deleted ${escape(when(open.mtime).toLowerCase())}. Recover it to edit it.</p>
+        <h2>${escape(title || "New Note")}</h2><div class="nd-deleted-body">${escape((open.body || "").split("\n").slice(1).join("\n").trim())}</div>`;
+    }
+    blank.hidden = !!open || editing;
+    blank.querySelector("p").textContent = trashView ? "Pick a note to see it, or recover it." : (notes || []).some((note) => (note.body || "").trim()) ? "No note selected" : "No notes yet";
+    blank.querySelector("button").hidden = trashView;
+  }
+
+  function setPane(pane) { app.dataset.pane = pane; }
+
+  /** Open a note in the editor (it saves the one before). */
+  function select(id, { pane = true } = {}) {
+    selected = id;
+    if (view === "notes") {
+      editorHost.setAttribute("note", id || "");
+      editor.attribute("note", id || "");
+    }
+    if (pane && id) setPane("note");
+    render();
+  }
+
+  async function load() {
+    try {
+      const [listed, deleted] = await Promise.all([call("list"), call("deleted").catch(() => trash)]);
+      notes = listed;
+      trash = deleted;
+      if (created && notes.some((note) => note.id === created && (note.body || "").trim())) created = null;
+    } catch (error) {
+      report(error);
+      return;
+    }
+    if (view === "notes") {
+      const open = selected && notes.find((note) => note.id === selected);
+      if (!open && selected !== created) select(narrow() ? null : rows()[0]?.id ?? null, { pane: false });
+      // The open note changed elsewhere (the floating note, another computer): the editor takes it
+      // unless you're typing in it.
+      else if (open) editor.attribute("mtime", String(open.mtime));
+    }
+    render();
+  }
+
+  async function newNote() {
+    try {
+      if (view === "trash") { view = "notes"; }
+      query = "";
+      search.value = "";
+      const id = await call("create");
+      created = id;
+      notes = [{ id, title: "", sub: "", body: "", mtime: Date.now() / 1000 }, ...(notes || [])];
+      select(id);
+      editor.focus();
+    } catch (error) {
+      report(error);
+    }
+  }
+
+  async function deleteNote() {
+    const id = selected;
+    if (!id) return;
+    const list = rows();
+    const at = list.findIndex((note) => note.id === id);
+    const next = list.filter((note) => note.id !== id)[Math.min(at, list.length - 2)]?.id ?? null;
+    try {
+      await editor.trash();
+      notes = (notes || []).filter((note) => note.id !== id);
+      selected = null;
+      select(narrow() ? null : next, { pane: false });
+      if (narrow()) setPane("list");
+      toast("Moved to Recently Deleted");
+      load();
+    } catch (error) {
+      report(error);
+    }
+  }
+
+  async function recover() {
+    try {
+      const id = await call("restore", { id: selected });
+      view = "notes";
+      selected = null;
+      await load();
+      select(id);
+      toast("Note recovered");
+    } catch (error) {
+      report(error);
+    }
+  }
+
+  async function float() {
+    if (!selected) return;
+    try {
+      await editor.flush();
+      await call("float", { id: selected });
+    } catch (error) {
+      report(error);
+    }
+  }
+
+  function showView(next) {
+    view = next;
+    query = "";
+    search.value = "";
+    if (next === "trash") {
+      editorHost.setAttribute("note", "");
+      editor.attribute("note", "");
+      selected = null;
+    } else {
+      selected = null;
+      select(narrow() ? null : rows()[0]?.id ?? null, { pane: false });
+    }
+    setPane("list");
+    render();
+  }
+
+  app.addEventListener("click", (event) => {
+    const row = event.target.closest(".nd-row");
+    if (row) {
+      if (view === "trash") { selected = row.dataset.id; setPane("note"); render(); }
+      else select(row.dataset.id);
+      return;
+    }
+    const act = event.target.closest("[data-act]")?.dataset.act;
+    if (act === "new") newNote();
+    else if (act === "trash") showView("trash");
+    else if (act === "notes") showView("notes");
+    else if (act === "list") setPane("list");
+    else if (act === "delete") deleteNote();
+    else if (act === "recover") recover();
+    else if (act === "float") float();
+  });
+  search.addEventListener("input", () => { query = search.value; render(); });
+  rowsEl.addEventListener("keydown", (event) => {
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const list = [...rowsEl.querySelectorAll(".nd-row")];
+    const at = list.indexOf(document.activeElement);
+    const next = list[Math.max(0, Math.min(list.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)))];
+    if (!next) return;
+    event.preventDefault();
+    next.focus();
+    next.click();
+  });
+  // Cmd/Ctrl+N: a new note (on a Mac the File menu sends it, as `new`); Cmd/Ctrl+F: search.
+  document.addEventListener("keydown", (event) => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+    const key = event.key.toLowerCase();
+    if (key === "n" && !mac) { event.preventDefault(); newNote(); }
+    else if (key === "f") { event.preventDefault(); setPane("list"); search.focus(); search.select(); }
+    else if (key === "backspace" && selected && view === "notes" && document.activeElement?.closest(".nd-rows")) { event.preventDefault(); deleteNote(); }
+  });
+
+  editorHost.addEventListener("notestate", (event) => {
+    const { state, id, mtime, md, message } = event.detail || {};
+    if (state === "saving") status.textContent = "Saving…";
+    else if (state === "unsaved") status.textContent = "Edited";
+    else if (state === "saved") {
+      status.textContent = "Saved";
+      const note = (notes || []).find((n) => n.id === id);
+      if (note && typeof md === "string") {
+        Object.assign(note, { body: md.slice(0, 4000), title: describe({ body: md }).title });
+        if (Number.isFinite(mtime)) note.mtime = mtime;
+        render();
+      }
+    } else if (state === "error") { status.textContent = "Not saved"; toast(message || "Couldn't save this note."); }
+    else if (state === "copied") toast("Also edited elsewhere: that version is kept as its own note.");
+    else if (state === "removed") {
+      notes = (notes || []).filter((n) => n.id !== id);
+      if (created === id) created = null;
+      render();
+    } else if (state === "stuck") {
+      if (id) { selected = id; editorHost.setAttribute("note", id); }
+      toast("This note isn't saved yet. It stays open until it saves.");
+      render();
+    }
+  });
+
+  const ready = load().then(() => { if (!narrow() && !selected) select(rows()[0]?.id ?? null, { pane: false }); });
+  render();
+
+  return {
+    ready,
+    event(name, data) {
+      // A sync pass reports its state often; only changed notes need a new list.
+      if (name === "sync" && !data?.ids?.length) return undefined;
+      if (name === "sync" || name === "shown") return load();
+      if (name === "new") return newNote();
+      return undefined;
+    },
+    refresh: load,
+    flush: () => editor.flush(),
+  };
+}

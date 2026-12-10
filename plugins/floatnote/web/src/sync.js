@@ -1,7 +1,10 @@
 // Notes sync for the native Mote hosts. The Markdown files stay the working
-// copy; the hub keeps a revision per note. This mirrors apps/floatnote's Rust
-// engine: pull deltas, push dirty notes, long-poll for changes, and keep the
-// older draft as its own note when both sides changed at once.
+// copy; the hub keeps a revision per note. Pull deltas, push dirty notes,
+// long-poll for changes. A note changed on both sides settles without asking
+// (see merge.js): a version that contains the other wins; only real
+// divergence keeps the loser as its own `… conflict …` note.
+import { copyId, settle } from "./merge.js";
+
 const API = "/api/floatnote-device";
 const MAX_BACKOFF = 30_000;
 
@@ -13,25 +16,24 @@ async function sha256(text) {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function stamp(date = new Date()) {
-  const pad = (value) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}.${pad(date.getMinutes())}.${pad(date.getSeconds())}`;
-}
-
 /**
  * Start syncing the native editor's notes through the hub.
  *
  * `call` is the editor bridge; the host answers `hub`, `hubFetch`,
  * `syncLoad`, `syncSave`, `hash`, and the usual note commands. `hubFetch`
  * keeps the device key in the host so the web view never sees it.
+ *
+ * Edits are pushed once typing pauses (`quietMs`, at most `maxWaitMs` late),
+ * not on every keystroke.
  */
-export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 2000 }) {
+export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 10_000, quietMs = 1500, maxWaitMs = 6000 }) {
   let journal = { cursor: 0, notes: {} };
   let enabled = false;
   let stopped = false;
   let chain = Promise.resolve();
   let timer = null;
   let kickTimer = null;
+  let firstPoke = 0;
   let backoff = 2000;
   let last = null;
 
@@ -76,6 +78,10 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 2
     return !!state && !state.deleted && state.hash === hash;
   }
 
+  function remember(id, rev, hash, deleted = false) {
+    journal.notes[id] = { rev: Number(rev) || 0, hash: deleted ? "" : hash, deleted };
+  }
+
   async function readLocal(id) {
     try {
       const note = await call("read", { id });
@@ -86,11 +92,14 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 2
     }
   }
 
-  async function writeLocal(id, md) {
-    // No base mtime: sync is the writer here, and a racing local edit is
-    // caught by the next pass (it sees a clean note whose contents moved).
-    const result = await call("write", { id, md });
-    if (result?.conflict) throw new Error("The local note changed while it was being synced.");
+  /**
+   * Write what the hub has. With `mtime`, only over that exact local copy: the
+   * editor may have saved a keystroke since it was read, and that must not be
+   * overwritten. False when it was (the next pass sees the edit and settles it).
+   */
+  async function writeLocal(id, md, mtime) {
+    const result = await call("write", { id, md, ...(mtime ? { mtime } : {}) });
+    return !result?.conflict;
   }
 
   async function dropLocal(id, mtime) {
@@ -101,32 +110,50 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 2
     }
   }
 
-  async function conflictCopy(id, md) {
+  async function keepCopy(id, md) {
     if (!md.trim()) return;
-    const listed = await call("list").catch(() => []);
-    const existing = new Set((listed || []).map((note) => note.id));
-    const base = `${id} conflict ${stamp()}`.slice(0, 180);
-    let copy = base;
-    for (let n = 2; existing.has(copy); n++) copy = `${base} ${n}`;
-    await call("write", { id: copy, md });
+    await call("write", { id: await copyId(call, id), md });
   }
 
-  async function resolveConflict(id, localMd, remote) {
+  async function put(id, md, baseRev) {
+    return request("PUT", `/notes/${encodeURIComponent(id)}`, { body: { md, base_rev: baseRev || 0 } });
+  }
+
+  /**
+   * Both sides changed `id`: `local` is the file here (or null when it was
+   * deleted here), `remote` the hub's copy. Returns 1 when a conflict copy was
+   * kept, else 0.
+   */
+  async function reconcileNote(id, local, remote) {
     if (!remote) throw new Error("The hub sent an invalid conflict.");
+    const rev = Number(remote.rev) || 0;
     if (remote.deleted) {
-      if (localMd.trim()) await conflictCopy(id, localMd);
-      await dropLocal(id);
-      journal.notes[id] = { rev: Number(remote.rev) || 0, hash: "", deleted: true };
-      return 1;
+      // Deleted there, edited here: the edit wins and brings the note back.
+      if (!local?.md.trim()) {
+        if (local) await dropLocal(id, local.mtime);
+        remember(id, rev, "", true);
+        return 0;
+      }
+      const response = await put(id, local.md, rev);
+      if (response.status === 200) remember(id, response.body?.rev, response.body?.hash || await hashOf(local.md));
+      return 0;
     }
-    if (localMd.trim()) await conflictCopy(id, localMd);
-    await writeLocal(id, remote.md);
-    journal.notes[id] = {
-      rev: Number(remote.rev) || 0,
-      hash: remote.hash || await hashOf(remote.md),
-      deleted: false,
-    };
-    return 1;
+    const theirs = remote.md ?? "";
+    const mineNewer = !!local && (Number(local.mtime) || 0) >= (Number(remote.mtime) || 0);
+    const outcome = local ? settle(local.md, theirs, mineNewer) : { keep: "theirs", copy: false };
+    if (outcome.keep === "theirs") {
+      if (outcome.copy) await keepCopy(id, local.md);
+      if (!(await writeLocal(id, theirs, local?.mtime))) return 0;
+      remember(id, rev, remote.hash || await hashOf(theirs));
+      return outcome.copy ? 1 : 0;
+    }
+    if (outcome.copy) await keepCopy(id, theirs);
+    const response = await put(id, local.md, rev);
+    if (response.status === 200) {
+      remember(id, response.body?.rev, response.body?.hash || await hashOf(local.md));
+    }
+    // A 409 here means it moved again on the hub: the next pass settles it.
+    return outcome.copy ? 1 : 0;
   }
 
   async function apply(changes) {
@@ -134,50 +161,60 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 2
     let conflicts = 0;
     for (const change of changes) {
       if (!change || typeof change.id !== "string") continue;
+      const known = journal.notes[change.id];
+      // Our own push coming back (or one already applied): nothing new. Taking it as
+      // another device's edit is what used to copy and overwrite a note while typing.
+      if (known && (Number(change.rev) || 0) <= (Number(known.rev) || 0)) continue;
       if (change.deleted) {
         const local = await readLocal(change.id);
-        if (local && clean(change.id, local.hash || await hashOf(local.md))) {
-          await dropLocal(change.id, local.mtime);
+        if (!local) {
+          remember(change.id, change.rev, "", true);
+          continue;
         }
-        journal.notes[change.id] = { rev: Number(change.rev) || 0, hash: "", deleted: true };
-        ids.push(change.id);
+        if (clean(change.id, local.hash || await hashOf(local.md))) {
+          await dropLocal(change.id, local.mtime);
+          remember(change.id, change.rev, "", true);
+          ids.push(change.id);
+        } else {
+          conflicts += await reconcileNote(change.id, local, { rev: change.rev, deleted: true });
+        }
+        continue;
+      }
+      if (known && !known.deleted && change.hash && change.hash === known.hash) {
+        known.rev = Number(change.rev) || known.rev;
         continue;
       }
       const response = await request("GET", `/notes/${encodeURIComponent(change.id)}`);
       if (response.status === 404 || response.status === 410) {
-        journal.notes[change.id] = { rev: Number(change.rev) || 0, hash: "", deleted: true };
+        remember(change.id, change.rev, "", true);
         ids.push(change.id);
         continue;
       }
       if (response.status !== 200) throw new Error(response.body?.error || "The hub refused a note.");
       const remote = response.body;
       const remoteHash = remote.hash || await hashOf(remote.md);
+      const rev = Math.max(Number(remote.rev) || 0, Number(change.rev) || 0);
       const local = await readLocal(change.id);
-      const localHash = local ? local.hash || await hashOf(local.md) : "";
-      const wasClean = local && clean(change.id, localHash);
-      if (local) {
-        if (wasClean) {
-          if (local.md !== remote.md) {
-            await writeLocal(change.id, remote.md);
-            ids.push(change.id);
-          }
-        } else if (localHash === remoteHash) {
-          // Same content on both sides, usually the first sync: take the revision.
-        } else {
-          await conflictCopy(change.id, local.md);
-          await writeLocal(change.id, remote.md);
+      if (!local) {
+        if (await writeLocal(change.id, remote.md)) {
+          remember(change.id, rev, remoteHash);
           ids.push(change.id);
-          conflicts++;
+        }
+        continue;
+      }
+      const localHash = local.hash || await hashOf(local.md);
+      if (localHash === remoteHash) {
+        // Same content on both sides (usually the first sync): take the revision.
+        remember(change.id, rev, remoteHash);
+      } else if (clean(change.id, localHash)) {
+        if (await writeLocal(change.id, remote.md, local.mtime)) {
+          remember(change.id, rev, remoteHash);
+          ids.push(change.id);
         }
       } else {
-        await writeLocal(change.id, remote.md);
+        conflicts += await reconcileNote(change.id, local, { ...remote, rev, hash: remoteHash });
         ids.push(change.id);
       }
-      journal.notes[change.id] = {
-        rev: Math.max(Number(remote.rev) || 0, Number(change.rev) || 0),
-        hash: remoteHash,
-        deleted: false,
-      };
     }
     return { ids, conflicts };
   }
@@ -219,25 +256,21 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 2
       if (!note) continue;
       const hash = note.hash || await hashOf(note.md);
       if (state && !state.deleted && state.hash === hash) continue;
-      const response = await request("PUT", `/notes/${encodeURIComponent(summary.id)}`, {
-        body: { md: note.md, base_rev: state?.rev || 0 },
-      });
+      // A brand-new empty note (Mote's blank page) has nothing to share yet.
+      if (!state && !note.md.trim()) continue;
+      const response = await put(summary.id, note.md, state?.rev);
       if (response.status === 200) {
         const body = response.body || {};
-        journal.notes[summary.id] = {
-          rev: Number(body.rev) || 0,
-          hash: body.hash || hash,
-          deleted: !!body.deleted,
-        };
+        remember(summary.id, body.rev, body.hash || hash, !!body.deleted);
         if (body.deleted) await dropLocal(summary.id, note.mtime);
         continue;
       }
       if (response.status === 409) {
-        conflicts += await resolveConflict(summary.id, note.md, response.body?.note);
+        conflicts += await reconcileNote(summary.id, note, response.body?.note);
         continue;
       }
       if (response.status === 404 || response.status === 410) {
-        journal.notes[summary.id] = { ...(state || { rev: 0, hash: "", deleted: false }), deleted: true };
+        remember(summary.id, state?.rev, "", true);
         await dropLocal(summary.id, note.mtime);
         continue;
       }
@@ -247,11 +280,11 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 2
       if (state.deleted || local.has(id)) continue;
       const response = await request("DELETE", `/notes/${encodeURIComponent(id)}`, { query: { base_rev: state.rev } });
       if (response.status === 200 || response.status === 410) {
-        journal.notes[id] = { rev: Number(response.body?.rev) || 0, hash: "", deleted: true };
+        remember(id, response.body?.rev ?? state.rev, "", true);
         continue;
       }
       if (response.status === 409) {
-        conflicts += await resolveConflict(id, "", response.body?.note);
+        conflicts += await reconcileNote(id, null, response.body?.note);
         continue;
       }
       throw new Error(response.body?.error || "The hub refused a delete.");
@@ -272,12 +305,17 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 2
     return result;
   }
 
+  /** A note was saved here: push it once typing pauses. */
   function poke() {
     if (!enabled || stopped) return;
+    const now = Date.now();
+    if (!kickTimer) firstPoke = now;
     clearTimeout(kickTimer);
+    const wait = Math.max(0, Math.min(quietMs, firstPoke + maxWaitMs - now));
     kickTimer = setTimeout(() => {
+      kickTimer = null;
       runPass().catch(() => report("offline"));
-    }, 120);
+    }, wait);
   }
 
   async function loop() {
@@ -343,7 +381,8 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 2
     await runPass();
     if (!watch) return;
     loop();
-    timer = setInterval(poke, pollMs);
+    // Catches files changed outside the editor (Syncthing, another app).
+    timer = setInterval(() => runPass().catch(() => report("offline")), pollMs);
     if (typeof window !== "undefined") window.addEventListener("pagehide", stop, { once: true });
   }
 

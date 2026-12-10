@@ -218,16 +218,18 @@ async fn wait(State(app): State<App>, headers: HeaderMap, Query(q): Query<WaitQu
         if !delta.notes.is_empty() || delta.reset {
             return Ok(Json(delta));
         }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(Json(delta));
-        }
-        match tokio::time::timeout(left, events.recv()).await {
-            Ok(Ok(v)) if v["kind"] == "notes" => continue,
-            Ok(Ok(_)) => continue,
-            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
-            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => return Ok(Json(delta)),
-            Err(_) => return Ok(Json(delta)),
+        // Only a notes event is worth another look at the files; the hub emits many others.
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(Json(delta));
+            }
+            match tokio::time::timeout(left, events.recv()).await {
+                Ok(Ok(v)) if v["kind"] == "notes" => break,
+                Ok(Ok(_)) => {}
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => break,
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) | Err(_) => return Ok(Json(delta)),
+            }
         }
     }
 }
