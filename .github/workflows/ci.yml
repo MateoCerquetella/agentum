@@ -48,7 +48,9 @@ jobs:
             ~/.cargo/git/db
             target
           key: coverage-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/ci.yml') }}
-          restore-keys: coverage-${{ runner.os }}-
+          # Off main, an older cache beats none. On main a new key builds from scratch, so stale
+          # artifacts never pile up in what it saves.
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('coverage-{0}-', runner.os) || '' }}
       # The hub embeds the web app's assets; its tests need the Floatnote editor built.
       - run: bun install --frozen-lockfile
         working-directory: plugins/floatnote/web
@@ -59,6 +61,8 @@ jobs:
       # The workspace's tests, under coverage: fails if backend coverage drops under scripts/coverage-floor.
       # Twice as many tests as cores: many of them wait on fake servers and agents, not the CPU.
       - run: NEXTEST_TEST_THREADS=$(( $(nproc) * 2 )) scripts/coverage.sh --check
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-cache-prune.sh
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -88,10 +92,14 @@ jobs:
             ~/.cargo/git/db
             target
           key: clippy-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/ci.yml') }}
-          restore-keys: clippy-${{ runner.os }}-
+          # Off main, an older cache beats none. On main a new key builds from scratch, so stale
+          # artifacts never pile up in what it saves.
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('clippy-{0}-', runner.os) || '' }}
       # The hub embeds crates/agentum-web/dist; clippy only needs the folder to exist.
       - run: mkdir -p crates/agentum-web/dist/assets
       - run: cargo clippy --workspace --all-targets --locked
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-cache-prune.sh
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -124,8 +132,12 @@ jobs:
             ~/.cargo/git/db
             target
           key: wasm-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/ci.yml') }}
-          restore-keys: wasm-${{ runner.os }}-
+          # Off main, an older cache beats none. On main a new key builds from scratch, so stale
+          # artifacts never pile up in what it saves.
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('wasm-{0}-', runner.os) || '' }}
       - run: cargo check --locked -p agentum-web --target wasm32-unknown-unknown
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-cache-prune.sh
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -158,11 +170,15 @@ jobs:
             ~/.cargo/git/db
             target
           key: web-tests-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/ci.yml') }}
-          restore-keys: web-tests-${{ runner.os }}-
+          # Off main, an older cache beats none. On main a new key builds from scratch, so stale
+          # artifacts never pile up in what it saves.
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('web-tests-{0}-', runner.os) || '' }}
       - uses: taiki-e/install-action@41049aa56687c35e0afa74eed4f09cec4f9afabf # v2.85.2
         with:
           tool: cargo-nextest@0.9.152
       - run: cargo nextest run --locked -p agentum-web -p agentum-ui -p agentum-plugin -p 'agentum-plugin-*'
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: scripts/ci-cache-prune.sh
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
