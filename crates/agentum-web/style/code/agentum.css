@@ -95,7 +95,7 @@ pre.diff .diff-file { color: var(--hi); font-weight: 600; }
 .code-new .pickers { flex-wrap: wrap; }
 .code-new .pickers .pick { min-width: 0; flex: 0 1 auto; }
 /* Cards a command's output turns into (code/rich.rs): tests, changed files, commits, errors. */
-.work .rich-cards { margin-top: 6px; display: grid; gap: 6px; }
+.work .rich-cards, .job-focus .rich-cards { margin-top: 6px; display: grid; gap: 6px; }
 .rich { background: var(--widget); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; display: grid; gap: 6px; font-size: 12.5px; min-width: 0; animation: rich-in .25s ease-out; }
 .rich.bad { border-color: color-mix(in srgb, var(--negative) 45%, var(--border)); }
 .rich-head { display: flex; align-items: center; gap: 6px; color: var(--hi); }
