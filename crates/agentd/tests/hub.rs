@@ -279,7 +279,8 @@ async fn stop_cancels_a_pending_quota_retry() {
     c.events_until(|e| matches!(e.kind, EventKind::State { state: ThreadState::Error })).await;
     c.ok(Req::Stop { thread: THREAD.into() }).await;
     c.events_until(|e| matches!(&e.kind, EventKind::Notice { text } if text == "Automatic resume canceled.")).await;
-    let retry = tokio::time::timeout(Duration::from_secs(6), c.events_until(|e| matches!(e.kind, EventKind::TurnStarted { turn: 2 }))).await;
+    // The limit resets within 2 s (the fake's "quota"): a retry would have started by 3 s.
+    let retry = tokio::time::timeout(Duration::from_secs(3), c.events_until(|e| matches!(e.kind, EventKind::TurnStarted { turn: 2 }))).await;
     assert!(retry.is_err());
 }
 
