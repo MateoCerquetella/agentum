@@ -35,12 +35,16 @@ impl Db {
         &self,
         f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<T> + Send + 'static,
     ) -> anyhow::Result<T> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.run(Box::new(move |c| { let _ = tx.send(f(c)); })).await?;
+        Ok(rx.await??)
+    }
+    /// The blocking part of `call`, not generic: one copy of tokio's task code for the ~250 call
+    /// sites instead of one each (that was ~a fifth of the hub's generated code).
+    async fn run(&self, job: Box<dyn FnOnce(&mut rusqlite::Connection) + Send>) -> anyhow::Result<()> {
         let db = self.0.clone();
-        Ok(tokio::task::spawn_blocking(move || {
-            let mut c = db.lock().unwrap_or_else(|p| p.into_inner());
-            f(&mut c)
-        })
-        .await??)
+        tokio::task::spawn_blocking(move || job(&mut db.lock().unwrap_or_else(|p| p.into_inner()))).await?;
+        Ok(())
     }
     pub async fn kv_get(&self, k: &str) -> anyhow::Result<Option<Value>> {
         let k = k.to_string();
