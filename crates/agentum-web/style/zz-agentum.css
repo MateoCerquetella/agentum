@@ -144,6 +144,8 @@ button.dk-init:hover, button.dk-init[aria-expanded="true"] { transform: scale(1.
 .dk-agent.um-claude-code { color: #d97757; }
 .dk-kids-btn { display: inline-flex; align-items: center; gap: 2px; height: 16px; padding: 0 2px; border: 0; border-radius: 4px; background: transparent; color: var(--subdue); font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; box-shadow: none; }
 .dk-kids-btn:hover { background: var(--hl); color: var(--hi); }
+.dk-jobs-btn { gap: 3px; opacity: .6; }
+.dk-jobs-btn.on { color: var(--dk-working); opacity: 1; }
 /* The header's sub-agent toggle: gold while their rows show, quiet while hidden. */
 .dk-subs-btn { display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 4px; border: 0; border-radius: 5px; background: transparent; color: var(--subdue); font: inherit; font-weight: 500; font-variant-numeric: tabular-nums; letter-spacing: 0; text-transform: none; box-shadow: none; }
 .dk-subs-btn:hover { background: var(--hl); color: var(--hi); }
