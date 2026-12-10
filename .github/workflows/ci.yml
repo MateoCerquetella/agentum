@@ -105,6 +105,8 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup show
@@ -121,6 +123,9 @@ jobs:
           key: wasm-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: wasm-${{ runner.os }}-
       - run: cargo check --locked -p agentum-web --target wasm32-unknown-unknown
+      # The web side's tests (natively, with every plugin's "web" feature): the rust job leaves
+      # them out, see scripts/coverage.sh.
+      - run: cargo test --locked -p agentum-web -p agentum-ui -p agentum-plugin -p 'agentum-plugin-*'
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
