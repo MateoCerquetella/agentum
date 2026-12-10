@@ -514,7 +514,9 @@ mod tests {
         assert!(mark >= now);
         state::update(&t, |s| s.push_until = now - 100).await.unwrap();
         push_new(&t).await.unwrap();
-        assert_eq!(state::get(&t).await.push_until, now - 60);
+        // A minute before push_new's own clock, which may have ticked past `now`.
+        let mark = state::get(&t).await.push_until;
+        assert!((now - 60..=now_ts() - 60).contains(&mark), "{mark} vs {now}");
 
         let hits = device(&t, 201).await;
         state::update(&t, |s| s.push_until = now - 100).await.unwrap();

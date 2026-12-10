@@ -547,7 +547,8 @@ mod tests {
         srv.clear_log();
         let r = batch_action(&t, &[item(&m1)], "mark_read", &Action::default(), "Manual").await.unwrap();
         assert_eq!((r["done"].as_i64(), r["skipped"].as_i64()), (Some(0), Some(1)));
-        assert!(srv.log().is_empty());
+        // (The first batch's LOGOUT may still arrive: batches don't wait for the goodbye.)
+        assert!(!srv.log().iter().any(|l| l == "LOGIN"), "{:?}", srv.log());
         // Moves go one by one and leave the cache.
         let r = batch_action(&t, &[item(&m1), item(&m2)], "archive", &Action::default(), "Manual").await.unwrap();
         assert_eq!((r["ok"].as_bool(), r["done"].as_i64()), (Some(true), Some(2)));

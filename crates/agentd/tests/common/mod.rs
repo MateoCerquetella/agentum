@@ -276,6 +276,16 @@ pub async fn serve_json(body: &'static str) -> u16 {
 }
 
 /// The lines of a fake's JSON log.
+/// Waits (up to `T`) until `f` holds: for what a fake does on its own time, like logging an
+/// answer it doesn't wait for.
+pub async fn eventually(what: &str, mut f: impl FnMut() -> bool) {
+    let end = std::time::Instant::now() + T;
+    while !f() {
+        assert!(std::time::Instant::now() < end, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 pub fn json_log(path: &Path) -> Vec<Value> {
     std::fs::read_to_string(path).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
 }

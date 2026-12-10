@@ -111,7 +111,11 @@ async fn a_reconnected_machine_says_what_still_runs() {
     let mut h = hello("jupiter", &[]);
     h.threads = vec![LiveThread { thread: "t_reported01".into(), state: ThreadState::Running, last_seq: 3, jobs: vec![] }];
     k.machine_with(h).await;
-    eventually("the hello is applied", || k.summary("t_lostturn01").state == ThreadState::Interrupted).await;
+    // The hub applies the hello thread by thread: wait for both changes.
+    eventually("the hello is applied", || {
+        k.summary("t_lostturn01").state == ThreadState::Interrupted && k.summary("t_reported01").state == ThreadState::Running
+    })
+    .await;
     assert_eq!((k.summary("t_reported01").state, k.summary("t_reported01").attention), (ThreadState::Running, Attention::Working));
     assert_eq!(k.summary("t_lostturn01").queued, 0);
     assert_eq!(k.stored("t_lostturn01").await.unwrap().state, ThreadState::Interrupted);
