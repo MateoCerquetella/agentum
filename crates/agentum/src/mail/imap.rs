@@ -47,6 +47,9 @@ pub fn xoauth2(user: &str, token: &str) -> String { format!("user={user}\x01auth
 pub async fn connect(app: &App, a: &Account) -> anyhow::Result<Session> {
     let addr = (a.imap_host.as_str(), a.imap_port);
     let tcp = t(TcpStream::connect(addr)).await.with_context(|| format!("can't reach {}", a.imap_host))?;
+    // async-imap writes a command in several small pieces: with Nagle on, each round trip waited
+    // for the server's delayed ACK (~40 ms).
+    tcp.set_nodelay(true).ok();
     let client = if a.imap_port == 993 || !a.imap_starttls {
         let mut c = async_imap::Client::new(tls(&a.imap_host, tcp).await?);
         t(c.read_response()).await?.ok_or_else(|| anyhow!("no greeting from the server"))?;

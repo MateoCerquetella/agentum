@@ -31,6 +31,25 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = "0.3"
 
+# Tests hash passwords (bcrypt) and sign and encrypt web pushes (p256, AES-GCM): unoptimized,
+# a single bcrypt or push took seconds. These few crates build optimized even in dev and test.
+[profile.dev.package]
+bcrypt = { opt-level = 3 }
+blowfish = { opt-level = 3 }
+p256 = { opt-level = 3 }
+primeorder = { opt-level = 3 }
+elliptic-curve = { opt-level = 3 }
+crypto-bigint = { opt-level = 3 }
+ecdsa = { opt-level = 3 }
+sha2 = { opt-level = 3 }
+hmac = { opt-level = 3 }
+hkdf = { opt-level = 3 }
+aes = { opt-level = 3 }
+aes-gcm = { opt-level = 3 }
+ghash = { opt-level = 3 }
+polyval = { opt-level = 3 }
+ring = { opt-level = 3 }
+
 # The hub and agentd: thin LTO over 16 units builds the hub in ~1 min instead of ~3.5 (fat LTO,
 # one unit), for a binary ~15% bigger (29.5 MB instead of 25.5).
 [profile.release]
