@@ -14,6 +14,8 @@ struct Toast {
     expired: RwSignal<bool>,
     /// On its way out (a short fade before it's removed).
     leaving: RwSignal<bool>,
+    /// Owns the three signals above; they go when the last copy of the toast does.
+    _owner: Owner,
 }
 
 #[derive(Clone)]
@@ -29,6 +31,9 @@ thread_local! {
     static DIALOG: RwSignal<Option<Confirm>> = crate::global(None);
     static ANSWER: RefCell<Option<futures_channel::Sender>> = const { RefCell::new(None) };
     static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Toasts outlive whatever showed them (a context-menu entry, a view that's gone), so their
+    /// signals belong here rather than to the caller's owner.
+    static TOAST_ROOT: Owner = Owner::new_root(None);
 }
 
 mod futures_channel {
@@ -116,9 +121,10 @@ fn show(n: Notice, on_click: Option<Callback<()>>, ms: u32) {
         n.set(n.get() + 1);
         n.get()
     });
-    let (hover, expired, leaving) = (RwSignal::new(false), RwSignal::new(false), RwSignal::new(false));
+    let owner = TOAST_ROOT.with(Owner::child);
+    let (hover, expired, leaving) = owner.with(|| (RwSignal::new(false), RwSignal::new(false), RwSignal::new(false)));
     TOASTS.with(|t| t.update(|v| {
-        v.push(Toast { id, n, on_click, ms, hover, expired, leaving });
+        v.push(Toast { id, n, on_click, ms, hover, expired, leaving, _owner: owner });
         // Four at most: the oldest goes.
         if v.len() > 4 {
             v.remove(0);
@@ -239,7 +245,9 @@ pub fn UiLayer() -> impl IntoView {
         <div class=deck_class>
             <For each=move || toasts.get() key=|t| t.id let:t>
                 {
-                    let Toast { id, n, on_click, ms, hover, expired, leaving } = t;
+                    let Toast { id, n, on_click, ms, hover, expired, leaving, _owner } = t;
+                    // The toast's signals live until its card is gone, not only until it leaves the list.
+                    on_cleanup(move || drop(_owner));
                     let tone = if n.tone.is_empty() { "info" } else { n.tone };
                     let icon = match (n.icon, tone) {
                         ("", "good") => "check-circle",

@@ -1,4 +1,5 @@
 import { makeEditor } from "./editor.js";
+import { copyId, settle } from "./merge.js";
 
 import template from "./editor.html";
 import { palette } from "./palette.js";
@@ -150,7 +151,7 @@ function mountEditor(host, bridge) {
     if (md === lastSaved) return true;
     writing = (async () => {
       let base = note.mtime;
-      for (;;) {
+      for (let tries = 0; tries < 4; tries++) {
         const result = await call("write", { id: note.id, md, mtime: base });
         if (disposed) return false;
         if (!result.conflict) {
@@ -159,24 +160,31 @@ function mountEditor(host, bridge) {
           rememberDraft();
           return true;
         }
+        // The file moved under us (sync, another window). Settle it without a dialog:
+        // the version that contains the other wins; real divergence keeps both.
         const remote = result.conflict;
-        const choice = await chooseVersion();
-        if (disposed) return false;
-        if (choice === "mine") {
-          base = remote.mtime;
-          continue;
-        }
-        if (choice === "remote" && editor.getMarkdown() === md) {
+        const theirs = remote.md ?? "";
+        const outcome = remote.mtime === 0 ? { keep: "mine", copy: false } : settle(md, theirs, true);
+        // Taking theirs is only safe while nothing was typed since `md`; otherwise
+        // the typing wins and theirs is kept as its own note.
+        if (outcome.keep === "theirs" && editor.getMarkdown() === md) {
           note.mtime = remote.mtime;
-          editor.commands.setContent(remote.md, { contentType: "markdown", emitUpdate: false });
+          const at = editor.state.selection.from;
+          editor.commands.setContent(theirs, { contentType: "markdown", emitUpdate: false });
+          editor.commands.setTextSelection(Math.min(at, editor.state.doc.content.size));
           lastSaved = editor.getMarkdown();
-          rememberDraft();
           refreshChrome();
+          rememberDraft();
           return true;
         }
-        toast("Draft kept. Try saving again to resolve the conflict.");
-        return false;
+        if ((outcome.copy || outcome.keep === "theirs") && theirs.trim()) {
+          await call("write", { id: await copyId(call, note.id), md: theirs });
+          toast("Also edited elsewhere: kept that version as its own note");
+        }
+        base = remote.mtime;
       }
+      toast("Couldn't save: the note keeps changing elsewhere.");
+      return false;
     })();
     try {
       const saved = await writing;
@@ -191,15 +199,6 @@ function mountEditor(host, bridge) {
     if (!current || !storeDraft) return;
     const md = editor.getMarkdown();
     storeDraft(current.id, md === lastSaved ? null : { md, mtime: current.mtime });
-  }
-
-  function chooseVersion() {
-    const dialog = $("conflict");
-    return new Promise((resolve) => {
-      dialog.returnValue = "";
-      dialog.addEventListener("close", () => resolve(dialog.returnValue), { once: true });
-      dialog.showModal();
-    });
   }
 
   // --- notes -----------------------------------------------------------------
@@ -398,6 +397,7 @@ function mountEditor(host, bridge) {
       { label: "Zoom Out", kbd: "Ctrl −", run: () => setZoom(state.zoom - 0.1) },
       { label: "Actual Size", kbd: "Ctrl 0", run: () => setZoom(1) },
       ...(native ? [
+        { label: "Open Notes", sub: "The Notes window", run: async () => { if (await flush()) await call("showNotes"); } },
         { label: "Open Notes Folder", sub: notesDir, run: () => call("openFolder") },
         { label: "Quit Mote", run: async () => { if (await flush()) await call("quit"); } },
         { label: loginEnabled ? "Disable Start at Login" : "Start at Login", run: async () => {
@@ -570,7 +570,6 @@ function mountEditor(host, bridge) {
   });
 
   shadow.addEventListener("keydown", (e) => {
-    if ($("conflict").open) return;
     const k = e.key.toLowerCase();
     const ctrl = e.ctrlKey || e.metaKey;
     if (e.key === "Escape") {
@@ -719,6 +718,8 @@ function mountEditor(host, bridge) {
     refreshChrome();
   })();
   handlers.close = hideWindow;
+  // The Notes window asked to float one of its notes here.
+  handlers.open = async (payload) => { if (payload?.id) await openNote(payload.id); };
   handlers.preferences = (prefs) => {
     appearance = prefs.appearance || "system";
     applyScheme();
@@ -745,7 +746,6 @@ function mountEditor(host, bridge) {
       clearTimeout(toastTimer);
       clearTimeout(wordsTimer);
       cancelAnimationFrame(chromeFrame);
-      if ($("conflict").open) $("conflict").close();
       editor.destroy();
     },
   };

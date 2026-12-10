@@ -1,12 +1,20 @@
-//! Your floatnote notes (`/api/floatnotes`): the library as cards, and the editor (a textarea with
-//! a Markdown preview), saved half a second after you stop typing. A note changed on another
-//! device meanwhile (409) asks which version to keep.
+//! The Notes app: your notes (the Markdown files Mote edits, `/api/floatnotes`) laid out like
+//! Apple Notes. The list on the left (pinned first, then by date), the note on the right as rich
+//! text: `<agentum-note-editor>`, the TipTap editor from plugins/floatnote/web, which saves as you
+//! pause and settles edits from other devices itself. Pins live in the hub (`note_meta`); the
+//! files stay plain Markdown.
 use super::assist::{Suggest, Tidy};
 use crate::pages::chat::md;
+use agentum_ui::nav::PaneAction;
 use agentum_ui::prelude::*;
-use wasm_bindgen::JsCast;
+use wasm_bindgen::{JsCast, JsValue};
 
-/// `- [ ] ` / `1. [x] `: (the part before the mark, the mark).
+const NOTES: &str = "notes";
+const TRASH: &str = "trash";
+const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const DAYS: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/// `- [ ] ` / `1. [x] `: (the mark's byte offset, the mark).
 fn task_mark(line: &str) -> Option<(usize, char)> {
     let t = line.trim_start();
     let lead = line.len() - t.len();
@@ -40,28 +48,37 @@ fn plain(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
     while let Some(c) = rest.chars().next() {
-        if c == '\\' {
-            if let Some(n) = rest[1..].chars().next() {
-                out.push(n);
-                rest = &rest[1 + n.len_utf8()..];
-                continue;
-            }
+        if c == '\\'
+            && let Some(n) = rest[1..].chars().next()
+        {
+            out.push(n);
+            rest = &rest[1 + n.len_utf8()..];
+            continue;
         }
-        if rest.starts_with("**") || rest.starts_with("__") || rest.starts_with("~~") {
+        if rest.starts_with("**") || rest.starts_with("__") || rest.starts_with("~~") || rest.starts_with("==") {
             rest = &rest[2..];
             continue;
         }
-        if c == '`' {
+        if rest.starts_with("<u>") {
+            rest = &rest[3..];
+            continue;
+        }
+        if rest.starts_with("</u>") {
+            rest = &rest[4..];
+            continue;
+        }
+        if c == '`' || c == '*' {
             rest = &rest[1..];
             continue;
         }
-        if c == '[' {
-            if let Some(close) = rest.find("](") {
-                if let Some(end) = rest[close..].find(')') {
-                    out.push_str(&rest[1..close]);
-                    rest = &rest[close + end + 1..];
-                    continue;
-                }
+        if c == '[' || rest.starts_with("![") {
+            let open = if c == '!' { 1 } else { 0 };
+            if let Some(close) = rest.find("](")
+                && let Some(end) = rest[close..].find(')')
+            {
+                out.push_str(&rest[1 + open..close]);
+                rest = &rest[close + end + 1..];
+                continue;
             }
         }
         out.push(c);
@@ -78,79 +95,216 @@ fn strip_lead(l: &str) -> &str {
         }
     }
     let d = t.chars().take_while(|c| c.is_ascii_digit()).count();
-    if d > 0 {
-        if let Some(r) = t[d..].strip_prefix(". ").or_else(|| t[d..].strip_prefix(") ")) {
-            return r;
-        }
+    if d > 0
+        && let Some(r) = t[d..].strip_prefix(". ").or_else(|| t[d..].strip_prefix(") "))
+    {
+        return r;
     }
     t
 }
 
-fn when(mtime: f64) -> String {
-    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(mtime * 1000.0));
-    let now = js_sys::Date::new_0();
-    if d.to_date_string() == now.to_date_string() {
-        return format!("Today, {:02}:{:02}", d.get_hours(), d.get_minutes());
-    }
-    const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let y = if d.get_full_year() != now.get_full_year() { format!(" {}", d.get_full_year()) } else { String::new() };
-    format!("{} {}{y}", d.get_date(), M[d.get_month() as usize % 12])
+/// A note's title as the hub names it (floatnote_core::title_of): its first line with text,
+/// without Markdown marks.
+fn title_of(md: &str) -> String {
+    md.lines()
+        .map(|l| {
+            let l = strip_lead(l);
+            let l = match task_mark(&format!("- {l}")) {
+                Some(_) => l.get(4..).unwrap_or(""),
+                None => l,
+            };
+            plain(l).trim().to_string()
+        })
+        .find(|t| !t.is_empty())
+        .map(|t| t.chars().take(120).collect())
+        .unwrap_or_default()
 }
 
-fn card(n: &Value, query: &str, latest: bool, open: Callback<String>) -> AnyView {
-    let body = n["body"].as_str().unwrap_or("");
-    let lines: Vec<&str> = body.trim().lines().skip(1).collect();
-    let shown: Vec<&str> = lines.iter().copied().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with("---") && !l.trim_start().starts_with("```")).collect();
-    let tasks: Vec<char> = lines.iter().filter_map(|l| task_mark(l).map(|t| t.1)).collect();
-    let at = if query.is_empty() { 0 } else { shown.iter().position(|l| l.to_lowercase().contains(query)).unwrap_or(0) };
-    let preview: Vec<&str> = shown.iter().skip(at).take(if latest { 5 } else { 3 }).copied().collect();
-    let id = n["id"].as_str().unwrap_or("").to_string();
-    let title = plain(n["title"].as_str().unwrap_or(""));
-    view! {
-        <button type="button" class=if latest { "nf-card nf-featured" } else { "nf-card" } on:click=move |_| open.run(id.clone())>
-            {latest.then(|| view! { <span class="nf-recent"><Icon name="clock" size=13/>" Last edited"</span> })}
-            <span class="nf-title">{if title.is_empty() { "Untitled note".to_string() } else { title }}</span>
-            <span class="nf-body">{if preview.is_empty() {
-                view! { <span class="nf-line muted">"Title only"</span> }.into_any()
-            } else {
-                preview.into_iter().map(|l| {
-                    let task = task_mark(l);
-                    let text = match task { Some((at, _)) => plain(l[at + 1..].trim_start()), None => plain(strip_lead(l)) };
-                    let done = task.is_some_and(|t| t.1 != ' ');
-                    view! { <span class=if done { "nf-line done" } else { "nf-line" }>{task.map(|t| view! { <Icon name=if t.1 == ' ' { "dot" } else { "check" } size=13/> })}{text}</span> }
-                }).collect_view().into_any()
-            }}</span>
-            <span class="nf-meta"><span>{when(n["mtime"].as_f64().unwrap_or(0.0))}</span>
-                {(!tasks.is_empty()).then(|| view! { <span><Icon name="check" size=13/>{format!(" {}/{} tasks", tasks.iter().filter(|t| **t != ' ').count(), tasks.len())}</span> })}</span>
-        </button>
+/// The line under the title, as the list shows it ("Additional text" when there's none).
+fn preview(body: &str) -> String {
+    body.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .skip(1)
+        .find(|l| !l.starts_with("---") && !l.starts_with("```") && !l.chars().all(|c| "|-: ".contains(c)))
+        .map(|l| {
+            let text = match task_mark(l) {
+                Some((at, _)) => plain(l.get(at + 2..).unwrap_or("").trim_start()),
+                None => plain(strip_lead(l)),
+            };
+            text.replace('|', " ").split_whitespace().collect::<Vec<_>>().join(" ")
+        })
+        .unwrap_or_default()
+}
+
+fn midnight() -> f64 {
+    let d = js_sys::Date::new_0();
+    d.set_hours(0);
+    d.set_minutes(0);
+    d.set_seconds(0);
+    d.set_milliseconds(0);
+    d.get_time()
+}
+
+/// Calendar days before today (0: today).
+fn days_ago(mtime: f64, today: f64) -> i64 {
+    let ms = mtime * 1000.0;
+    if ms >= today { 0 } else { ((today - ms) / 86_400_000.0).floor() as i64 + 1 }
+}
+
+/// The list's date groups, as Apple Notes names them.
+fn section(mtime: f64, today: f64) -> String {
+    match days_ago(mtime, today) {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=7 => "Previous 7 Days".into(),
+        8..=30 => "Previous 30 Days".into(),
+        _ => {
+            let d = js_sys::Date::new(&JsValue::from_f64(mtime * 1000.0));
+            if d.get_full_year() == js_sys::Date::new_0().get_full_year() { MONTHS[d.get_month() as usize % 12].into() } else { d.get_full_year().to_string() }
+        }
     }
-    .into_any()
+}
+
+/// `{key: value, …}` for Intl options.
+fn options(pairs: &[(&str, &str)]) -> JsValue {
+    let o = js_sys::Object::new();
+    for (k, v) in pairs {
+        let _ = js_sys::Reflect::set(&o, &(*k).into(), &(*v).into());
+    }
+    o.into()
+}
+
+/// A row's date in this browser's format (as the editor's date line): the time today, then
+/// Yesterday, the weekday, the date.
+fn when(mtime: f64, today: f64) -> String {
+    let d = js_sys::Date::new(&JsValue::from_f64(mtime * 1000.0));
+    match days_ago(mtime, today) {
+        0 => d.to_locale_time_string_with_options("default", &options(&[("hour", "2-digit"), ("minute", "2-digit")])).into(),
+        1 => "Yesterday".into(),
+        2..=6 => DAYS[d.get_day() as usize % 7].into(),
+        _ => d.to_locale_date_string("default", &options(&[("day", "numeric"), ("month", "numeric"), ("year", "numeric")])).into(),
+    }
+}
+
+fn view_title(view: &str) -> &'static str {
+    if view == TRASH { "Recently Deleted" } else { "Notes" }
+}
+
+fn id_of(n: &Value) -> String {
+    n["id"].as_str().unwrap_or("").to_string()
+}
+
+fn has_text(n: &Value) -> bool {
+    !n["body"].as_str().unwrap_or("").trim().is_empty()
+}
+
+/// The notes listed, pinned first, newest first.
+fn ordered(all: &[Value], query: &str, open: Option<&str>) -> Vec<Value> {
+    let mut v: Vec<Value> = all
+        .iter()
+        .filter(|n| {
+            let id = n["id"].as_str().unwrap_or("");
+            if !has_text(n) && open != Some(id) {
+                return false;
+            }
+            query.is_empty() || format!("{}\n{}", n["title"].as_str().unwrap_or(""), n["body"].as_str().unwrap_or("")).to_lowercase().contains(query)
+        })
+        .cloned()
+        .collect();
+    v.sort_by(|a, b| (b["pinned"] == true).cmp(&(a["pinned"] == true)).then_with(|| b["mtime"].as_f64().unwrap_or(0.0).total_cmp(&a["mtime"].as_f64().unwrap_or(0.0))));
+    v
+}
+
+fn note_url(id: &str) -> String {
+    format!("/floatnotes/{}", js_sys::encode_uri_component(id))
+}
+
+fn js_error(e: JsValue) -> String {
+    js_sys::Reflect::get(&e, &"message".into()).ok().and_then(|m| m.as_string()).unwrap_or_else(|| "The editor failed.".into())
+}
+
+fn editor_el(root: NodeRef<leptos::html::Div>) -> Option<web_sys::Element> {
+    root.get_untracked()?.query_selector("agentum-note-editor").ok().flatten()
+}
+
+/// Call one of `<agentum-note-editor>`'s methods (browser.js) and wait for its promise.
+async fn editor_call(root: NodeRef<leptos::html::Div>, method: &str, arg: Option<JsValue>) -> Result<JsValue, String> {
+    let el = editor_el(root).ok_or("The editor isn't open.")?;
+    let f = js_sys::Reflect::get(&el, &method.into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok()).ok_or("The editor isn't ready yet.")?;
+    let out = match arg {
+        Some(a) => f.call1(&el, &a),
+        None => f.call0(&el),
+    }
+    .map_err(js_error)?;
+    match out.dyn_into::<js_sys::Promise>() {
+        Ok(p) => wasm_bindgen_futures::JsFuture::from(p).await.map_err(js_error),
+        Err(v) => Ok(v),
+    }
 }
 
 #[component]
-pub fn Files(q: Signal<String>) -> impl IntoView {
+pub fn Files() -> impl IntoView {
     let notes = RwSignal::new(None::<Vec<Value>>);
+    let trash = RwSignal::new(Vec::<Value>::new());
     let err = RwSignal::new(String::new());
-    let opening = RwSignal::new(false);
-    let open = RwSignal::new(None::<Value>);
+    // NOTES or TRASH (Recently Deleted).
+    let view_key = RwSignal::new(NOTES.to_string());
+    let selected = RwSignal::new(None::<String>);
+    let q = RwSignal::new(String::new());
+    // On a phone one column at a time: "list" or "note".
+    let pane = RwSignal::new("list");
+    let status = RwSignal::new(String::new());
+    let ai = RwSignal::new(None::<&'static str>);
+    let root = NodeRef::<leptos::html::Div>::new();
+    // Context menus are built under the page itself: a list row that owned them would be gone
+    // (re-rendered by a reload) by the time you click an entry.
+    let owner = StoredValue::new(Owner::current().expect("the Notes page has an owner"));
+    let menu = move |e: &web_sys::MouseEvent, build: &dyn Fn() -> Vec<PaneAction>| owner.get_value().with(|| context_menu(e, build()));
+    // A load running, and whether another was asked for meanwhile.
+    let busy = StoredValue::new((false, false));
+    // A note just created here, until a list from the hub includes it.
+    let created = StoredValue::new(None::<String>);
+
     let load = move || {
+        if busy.get_value().0 {
+            busy.set_value((true, true));
+            return;
+        }
+        busy.set_value((true, false));
         spawn_local(async move {
-            match api_get::<Vec<Value>>("/floatnotes").await {
-                Ok(n) => {
-                    notes.set(Some(n));
-                    err.set(String::new());
+            loop {
+                match api_get::<Vec<Value>>("/floatnotes").await {
+                    Ok(v) => {
+                        if created.get_value().is_some_and(|c| v.iter().any(|n| n["id"] == c.as_str())) {
+                            created.set_value(None);
+                        }
+                        let _ = notes.try_set(Some(v));
+                        let _ = err.try_set(String::new());
+                    }
+                    Err(e) => {
+                        let _ = err.try_set(e.message);
+                    }
                 }
-                Err(e) => err.set(e.message),
+                if let Ok(v) = api_get::<Vec<Value>>("/floatnotes-trash").await {
+                    let _ = trash.try_set(v);
+                }
+                if busy.try_get_value().is_some_and(|b| b.1) {
+                    busy.set_value((true, false));
+                    continue;
+                }
+                let _ = busy.try_set_value((false, false));
+                break;
             }
         })
     };
     load();
     subscribe(&["app"]);
     on_ws(move |m| {
-        if let agentum_proto::api::WsOut::App { payload } = m {
-            if payload["kind"] == "notes" {
-                load();
-            }
+        if let agentum_proto::api::WsOut::App { payload } = m
+            && payload["kind"] == "notes"
+        {
+            load();
         }
     });
     // Syncthing can change files between the hub's own events.
@@ -159,308 +313,396 @@ pub fn Files(q: Signal<String>) -> impl IntoView {
             load();
         }
     }));
-    let open_note = move |id: Option<String>| {
-        opening.set(true);
+
+    let rows = Memo::new(move |_| {
+        let v = view_key.get();
+        let query = q.get().trim().to_lowercase();
+        if v == TRASH {
+            return trash.get().into_iter().filter(|n| query.is_empty() || format!("{}\n{}", n["title"].as_str().unwrap_or(""), n["body"].as_str().unwrap_or("")).to_lowercase().contains(&query)).collect();
+        }
+        let open = selected.get();
+        notes.with(|all| ordered(all.as_deref().unwrap_or_default(), &query, open.as_deref()))
+    });
+    let first_in = move |v: &str| -> Option<String> {
+        if v == TRASH {
+            return None;
+        }
+        notes.with_untracked(|all| ordered(all.as_deref().unwrap_or_default(), "", None).first().map(id_of))
+    };
+    let current = Memo::new(move |_| {
+        let id = selected.get()?;
+        let list = if view_key.get() == TRASH { trash.get() } else { notes.get().unwrap_or_default() };
+        list.into_iter().find(|n| n["id"] == id.as_str())
+    });
+
+    // A note that's gone (deleted on another device) gives way to the first one; so does no
+    // selection at all on a wide screen, as in Apple Notes.
+    Effect::new(move |_| {
+        let Some(all) = notes.get() else { return };
+        if view_key.get_untracked() == TRASH {
+            return;
+        }
+        let sel = selected.get_untracked();
+        if sel.is_some() && created.get_value() == sel {
+            return;
+        }
+        let gone = sel.as_ref().is_none_or(|id| !all.iter().any(|n| n["id"] == id.as_str()));
+        if gone && (sel.is_some() || !agentum_ui::narrow()) {
+            selected.set(if agentum_ui::narrow() { None } else { first_in(&view_key.get_untracked()) });
+            if selected.get_untracked().is_none() && pane.get_untracked() == "note" {
+                pane.set("list");
+            }
+        }
+    });
+
+    let pick_view = move |v: String| {
+        ai.set(None);
+        q.set(String::new());
+        pane.set("list");
+        selected.set(if agentum_ui::narrow() { None } else { first_in(&v) });
+        view_key.set(v);
+    };
+    let pick = Callback::new(move |id: String| {
+        if selected.get_untracked().as_deref() != Some(id.as_str()) {
+            ai.set(None);
+            selected.set(Some(id));
+        }
+        pane.set("note");
+    });
+
+    let new_note = move || {
+        if view_key.get_untracked() == TRASH {
+            view_key.set(NOTES.into());
+        }
+        q.set(String::new());
         spawn_local(async move {
-            let r = match id {
-                Some(id) => api_get::<Value>(&format!("/floatnotes/{}", js_sys::encode_uri_component(&id))).await,
-                None => api_post::<Value>("/floatnotes", &json!({"md": ""})).await,
-            };
-            match r {
-                Ok(n) => open.set(Some(n)),
+            match api_post::<Value>("/floatnotes", &json!({"md": ""})).await {
+                Ok(n) => {
+                    let id = id_of(&n);
+                    created.set_value(Some(id.clone()));
+                    notes.update(|all| {
+                        if let Some(all) = all {
+                            all.insert(0, json!({"id": id, "title": "", "body": "", "mtime": n["mtime"], "pinned": false}));
+                        }
+                    });
+                    ai.set(None);
+                    selected.set(Some(id));
+                    pane.set("note");
+                    spawn_local(async move {
+                        let _ = editor_call(root, "focusEditor", None).await;
+                    });
+                }
                 Err(e) => toast_bad(e.message),
             }
-            opening.set(false);
         });
     };
+
+    let set_meta = move |id: String, body: Value| {
+        spawn_local(async move {
+            match api_put::<Value>(&format!("{}/meta", note_url(&id)), &body).await {
+                Ok(_) => load(),
+                Err(e) => toast_bad(e.message),
+            }
+        });
+    };
+    let toggle_pin = move |id: String| {
+        let pinned = notes.with_untracked(|all| all.as_ref().and_then(|v| v.iter().find(|n| n["id"] == id.as_str())).is_some_and(|n| n["pinned"] == true));
+        notes.update(|all| {
+            if let Some(n) = all.as_mut().and_then(|v| v.iter_mut().find(|n| n["id"] == id.as_str())) {
+                n["pinned"] = json!(!pinned);
+            }
+        });
+        set_meta(id, json!({"pinned": !pinned}));
+    };
+    let delete_note = move |id: String| {
+        spawn_local(async move {
+            let open = selected.get_untracked().as_deref() == Some(id.as_str());
+            let next = if open {
+                let list = rows.get_untracked();
+                let at = list.iter().position(|n| n["id"] == id.as_str()).unwrap_or(0);
+                list.iter().filter(|n| n["id"] != id.as_str()).nth(at.min(list.len().saturating_sub(2))).map(id_of)
+            } else {
+                None
+            };
+            let done = if open { editor_call(root, "trash", None).await.map(|_| ()) } else { api_delete::<Value>(&note_url(&id)).await.map(|_| ()).map_err(|e| e.message) };
+            match done {
+                Ok(()) => {
+                    notes.update(|all| {
+                        if let Some(v) = all {
+                            v.retain(|n| n["id"] != id.as_str());
+                        }
+                    });
+                    if open {
+                        ai.set(None);
+                        selected.set(if agentum_ui::narrow() { None } else { next });
+                        pane.set("list");
+                    }
+                    toast("Moved to Recently Deleted");
+                    load();
+                }
+                Err(e) => toast_bad(e),
+            }
+        });
+    };
+    let restore = move |id: String| {
+        spawn_local(async move {
+            match api_post::<Value>(&format!("/floatnotes-trash/{}/restore", js_sys::encode_uri_component(&id)), &json!({})).await {
+                Ok(_) => {
+                    selected.set(None);
+                    toast("Note recovered");
+                    load();
+                }
+                Err(e) => toast_bad(e.message),
+            }
+        });
+    };
+
+    // Right-click (or ⋯) on a note.
+    let note_menu = move |e: &web_sys::MouseEvent, id: String| {
+        menu(e, &|| {
+            let id = id.clone();
+            if view_key.get_untracked() == TRASH {
+                return vec![PaneAction::new("undo", "Recover", move || restore(id.clone()))];
+            }
+            let pinned = notes.with_untracked(|all| all.as_ref().and_then(|v| v.iter().find(|n| n["id"] == id.as_str())).is_some_and(|n| n["pinned"] == true));
+            let mut items = Vec::new();
+            let i = id.clone();
+            items.push(PaneAction::new("pin", if pinned { "Unpin Note" } else { "Pin Note" }, move || toggle_pin(i.clone())));
+            let i = id.clone();
+            let mut del = PaneAction::new("trash", "Delete", move || delete_note(i.clone()));
+            del.danger = true;
+            items.push(del);
+            items
+        });
+    };
+    // What the editor reports (only from this page's editor).
+    on_window(leptos::ev::Custom::<web_sys::Event>::new("notestate"), move |e: web_sys::Event| {
+        let Some(r) = root.get_untracked() else { return };
+        if !e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok()).is_some_and(|t| r.contains(Some(&t))) {
+            return;
+        }
+        let detail = js_sys::Reflect::get(&e, &"detail".into()).unwrap_or(JsValue::NULL);
+        let get = |k: &str| js_sys::Reflect::get(&detail, &k.into()).ok().and_then(|v| v.as_string());
+        match get("state").as_deref() {
+            Some("saving") => status.set("Saving…".into()),
+            Some("unsaved") => status.set("Edited".into()),
+            Some("saved") => {
+                status.set("Saved".into());
+                // What was just written: the list shows it before the hub's next list arrives.
+                if let (Some(id), Some(md)) = (get("id"), get("md")) {
+                    let mtime = js_sys::Reflect::get(&detail, &"mtime".into()).ok().and_then(|v| v.as_f64());
+                    notes.update(|all| {
+                        if let Some(n) = all.as_mut().and_then(|v| v.iter_mut().find(|n| n["id"] == id.as_str())) {
+                            n["title"] = json!(title_of(&md));
+                            n["body"] = json!(md.chars().take(4000).collect::<String>());
+                            if let Some(m) = mtime {
+                                n["mtime"] = json!(m);
+                            }
+                        }
+                    });
+                }
+            }
+            Some("error") => {
+                status.set("Not saved".into());
+                toast_bad(get("message").unwrap_or_else(|| "Couldn't save this note.".into()));
+            }
+            Some("copied") => toast("Also edited on another device: that version is kept as its own note."),
+            Some("removed") => {
+                if let Some(id) = get("id") {
+                    notes.update(|all| {
+                        if let Some(v) = all {
+                            v.retain(|n| n["id"] != id.as_str());
+                        }
+                    });
+                }
+            }
+            Some("stuck") => {
+                if let Some(id) = get("id") {
+                    selected.set(Some(id));
+                    pane.set("note");
+                }
+                toast_bad("This note isn't saved yet (are you offline?). It stays open until it saves.");
+            }
+            _ => {}
+        }
+    });
+
+    // ?note=<id> opens that note (search results, Today, links).
     let link = use_param("note");
     Effect::new(move |_| {
         if let Some(id) = link.get().filter(|l| !l.is_empty()) {
             set_param("note", None);
-            open_note(Some(id));
+            view_key.set(NOTES.into());
+            q.set(String::new());
+            selected.set(Some(id));
+            pane.set("note");
         }
     });
-    let pick = Callback::new(move |id: String| {
-        if !opening.get_untracked() {
-            open_note(Some(id))
-        }
-    });
-    move || {
-        if let Some(n) = open.get() {
-            let id = n["id"].as_str().unwrap_or("").to_string();
-            let latest = Signal::derive(move || notes.with(|v| v.as_ref().and_then(|v| v.iter().find(|x| x["id"] == id.as_str()).and_then(|x| x["mtime"].as_f64()))));
-            return view! { <Editor note=n latest=latest on_close=Callback::new(move |_| { open.set(None); load() })/> }.into_any();
-        }
-        let query = q.get().trim().to_lowercase();
-        view! {
-            <section class="nf-library" aria-label="Synced Markdown notes" aria-busy=move || opening.get().to_string()>
-                <header class="nf-library-head">
-                    <div><h1>"Notebook"</h1><p><Icon name="refresh" size=13/>" Mote · Agentum hub"</p></div>
-                    <button type="button" class="btn primary" disabled=move || opening.get() on:click=move |_| open_note(None)><Icon name="plus" size=16/>" New note"</button>
-                </header>
-                <Show when=move || !err.get().is_empty()>
-                    <div class="nf-library-state" role="alert"><span class="err">"Couldn’t load notes. "</span><button class="btn" on:click=move |_| load()>"Retry"</button></div>
+
+    let list = view! {
+        <section class="an-list" aria-label="Notes">
+            <header class="an-list-head">
+                <Show when=move || view_key.get() == TRASH>
+                    <button type="button" class="icon-btn" title="Back to Notes" aria-label="Back to Notes" on:click=move |_| pick_view(NOTES.into())><Icon name="chevron-left" size=18/></button>
                 </Show>
-                {move || match notes.get() {
-                    None => err.get().is_empty().then(|| view! { <div class="nf-library-state" role="status">"Loading notes…"</div> }).into_any(),
-                    Some(all) => {
-                        let shown: Vec<Value> = all.into_iter().filter(|n| query.is_empty() || format!("{}\n{}", n["title"].as_str().unwrap_or(""), n["body"].as_str().unwrap_or("")).to_lowercase().contains(&query)).collect();
-                        let count = shown.len();
+                <div class="an-list-title">
+                    <h2>{move || if q.get().trim().is_empty() { view_title(&view_key.get()) } else { "Search" }}</h2>
+                    <span>{move || { let n = rows.with(Vec::len); format!("{n} {}", if n == 1 { "note" } else { "notes" }) }}</span>
+                </div>
+                <Show when=move || view_key.get() != TRASH>
+                    <button type="button" class="icon-btn" title=move || format!("Recently Deleted ({})", trash.with(Vec::len)) aria-label="Recently Deleted" on:click=move |_| pick_view(TRASH.into())><Icon name="trash" size=16/></button>
+                    <Show when=move || crate::plugins::is_on("floatnote")>
+                        <button type="button" class="icon-btn" title="Quick panel: the floating note" aria-label="Open the quick panel" on:click=move |_| set_param("quick", Some("1"))><Icon name="panel-right" size=16/></button>
+                    </Show>
+                    <button type="button" class="icon-btn an-compose" title="New note" aria-label="New note" on:click=move |_| new_note()><Icon name="edit" size=17/></button>
+                </Show>
+            </header>
+            <label class="an-search"><Icon name="search" size=14/>
+                <input type="search" placeholder="Search" aria-label="Search all notes" prop:value=q on:input=move |e| q.set(event_target_value(&e))/>
+            </label>
+            <Show when=move || view_key.get() == TRASH>
+                <p class="an-trash-note">"Notes are kept here for 30 days, then deleted."</p>
+            </Show>
+            <Show when=move || !err.get().is_empty()>
+                <div class="an-state" role="alert">"Couldn’t load notes. "<button class="btn" on:click=move |_| load()>"Retry"</button></div>
+            </Show>
+            <div class="an-rows" role="listbox" aria-label="Notes">
+                {move || {
+                    if notes.with(Option::is_none) {
+                        return err.get().is_empty().then(|| view! { <div class="an-state" role="status">"Loading notes…"</div> }).into_any();
+                    }
+                    let list = rows.get();
+                    if list.is_empty() {
+                        let empty = if !q.get().trim().is_empty() { "No notes match your search." } else if view_key.get() == TRASH { "Nothing deleted recently." } else { "No notes yet." };
+                        return view! { <div class="an-empty">{empty}</div> }.into_any();
+                    }
+                    let today = midnight();
+                    let searching = !q.get().trim().is_empty();
+                    let in_trash = view_key.get() == TRASH;
+                    let mut last = String::new();
+                    list.into_iter().map(|n| {
+                        let mtime = n["mtime"].as_f64().unwrap_or(0.0);
+                        let pinned = n["pinned"] == true && !searching && !in_trash;
+                        let sec = if pinned { "Pinned".to_string() } else { section(mtime, today) };
+                        let head = (sec != last).then(|| view! { <h3 class="an-sec">{sec.clone()}</h3> });
+                        last = sec;
+                        let id = id_of(&n);
+                        let title = plain(n["title"].as_str().unwrap_or(""));
+                        let sub = preview(n["body"].as_str().unwrap_or(""));
+                        let (i1, i2, i3) = (id.clone(), id.clone(), id.clone());
                         view! {
-                            <div class="nf-list-head"><h2>{if query.is_empty() { "Recent notes" } else { "Search results" }}</h2><span>{format!("{count} {}", if count == 1 { "note" } else { "notes" })}</span></div>
-                            {if shown.is_empty() {
-                                view! { <div class="nf-library-state">{if query.is_empty() { "Start a note here, or add one in Mote and it will appear after sync." } else { "No notes match your search." }}</div> }.into_any()
-                            } else {
-                                view! { <div class="nf-grid">{shown.iter().enumerate().map(|(i, n)| card(n, &query, query.is_empty() && i == 0, pick)).collect_view()}</div> }.into_any()
-                            }}
-                        }.into_any()
-                    }
-                }}
-            </section>
-        }.into_any()
-    }
-}
-
-#[component]
-fn Editor(note: Value, latest: Signal<Option<f64>>, on_close: Callback<()>) -> impl IntoView {
-    let id = note["id"].as_str().unwrap_or("").to_string();
-    let url = format!("/floatnotes/{}", js_sys::encode_uri_component(&id));
-    let first = note["md"].as_str().unwrap_or("").to_string();
-    let md = RwSignal::new(first.clone());
-    let base = StoredValue::new((first.clone(), note["mtime"].as_f64().unwrap_or(0.0)));
-    let state = RwSignal::new("Saved".to_string());
-    let preview = RwSignal::new(false);
-    let ai = RwSignal::new(None::<&'static str>);
-    let writing = StoredValue::new(false);
-    let timer = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
-    let area = NodeRef::<leptos::html::Textarea>::new();
-    let url = StoredValue::new(url);
-
-    /// Write the draft (once any write in flight is done). Err: why it failed.
-    async fn save(md: RwSignal<String>, base: StoredValue<(String, f64)>, state: RwSignal<String>, writing: StoredValue<bool>, url: StoredValue<String>) -> Result<(), String> {
-        while writing.get_value() {
-            gloo_timers::future::TimeoutFuture::new(50).await;
-        }
-        let text = md.get_untracked();
-        if text == base.get_value().0 {
-            state.set("Saved".into());
-            return Ok(());
-        }
-        state.set("Saving…".into());
-        writing.set_value(true);
-        let u = url.get_value();
-        let put = |mtime: f64| {
-            let (u, text) = (u.clone(), text.clone());
-            async move { api_put::<Value>(&u, &json!({"md": text, "mtime": mtime})).await }
-        };
-        let res: Result<(), String> = async {
-            match put(base.get_value().1).await {
-                Ok(r) => base.set_value((text.clone(), r["mtime"].as_f64().unwrap_or(0.0))),
-                Err(e) if e.status == 409 => {
-                    let theirs = api_get::<Value>(&u).await.map_err(|e| e.message)?;
-                    let keep = confirm("This note changed on another device", "Keep your version, or Cancel to use the synced one.", "Keep mine", false).await;
-                    let (tmd, tm) = (theirs["md"].as_str().unwrap_or("").to_string(), theirs["mtime"].as_f64().unwrap_or(0.0));
-                    if keep {
-                        let r = put(tm).await.map_err(|e| e.message)?;
-                        base.set_value((text.clone(), r["mtime"].as_f64().unwrap_or(0.0)));
-                    } else {
-                        base.set_value((tmd.clone(), tm));
-                        if md.get_untracked() == text {
-                            md.set(tmd);
+                            {head}
+                            <button type="button" role="option" class="an-row" aria-selected=move || (selected.get().as_deref() == Some(i1.as_str())).to_string()
+                                on:click=move |_| pick.run(i2.clone())
+                                on:contextmenu=move |e| note_menu(&e, i3.clone())>
+                                <span class="an-row-title">{pinned.then(|| view! { <Icon name="pin" size=12/> })}{if title.is_empty() { "New Note".to_string() } else { title }}</span>
+                                <span class="an-row-sub"><span class="an-row-date">{when(mtime, today)}</span><span class="an-row-preview">{if sub.is_empty() { "No additional text".to_string() } else { sub }}</span></span>
+                            </button>
                         }
-                    }
-                }
-                Err(e) => return Err(e.message),
-            }
-            Ok(())
-        }
-        .await;
-        writing.set_value(false);
-        match res {
-            Ok(()) => {
-                state.set(if md.get_untracked() == base.get_value().0 { "Saved" } else { "Unsaved changes" }.into());
-                Ok(())
-            }
-            Err(e) => {
-                state.set("Save failed".into());
-                Err(e)
-            }
-        }
-    }
-    let flush = move || save(md, base, state, writing, url);
-    let change = move |text: String| {
-        md.set(text);
-        state.set("Unsaved changes".into());
-        timer.set_value(Some(gloo_timers::callback::Timeout::new(500, move || {
-            spawn_local(async move {
-                let _ = flush().await;
-            })
-        })));
+                    }).collect_view().into_any()
+                }}
+            </div>
+        </section>
     };
-    let close = move || {
-        timer.set_value(None);
-        spawn_local(async move {
-            for _ in 0..3 {
-                if let Err(e) = flush().await {
-                    toast_bad(e);
-                    return;
-                }
-                if md.get_untracked() == base.get_value().0 {
-                    break;
-                }
-            }
-            if md.get_untracked().trim().is_empty() {
-                let _ = api_delete::<Value>(&format!("{}?mtime={}", url.get_value(), base.get_value().1)).await;
-            }
-            on_close.run(());
-        });
-    };
-    let remove = move |_| {
-        spawn_local(async move {
-            if !confirm("Delete this note?", "It goes to Recently Deleted in Mote and is kept for 30 days.", "Delete", true).await {
-                return;
-            }
-            timer.set_value(None);
-            while writing.get_value() {
-                gloo_timers::future::TimeoutFuture::new(50).await;
-            }
-            match api_delete::<Value>(&format!("{}?mtime={}", url.get_value(), base.get_value().1)).await {
-                Ok(_) => on_close.run(()),
-                Err(e) => toast_bad(e.message),
-            }
-        });
-    };
-    // Changed by sync while open and not edited here: take the new version.
-    Effect::new(move |_| {
-        let Some(m) = latest.get() else { return };
-        let (bmd, bm) = base.get_value();
-        if (m - bm).abs() < 0.000001 || writing.get_value() || md.get_untracked() != bmd {
-            return;
-        }
-        spawn_local(async move {
-            if let Ok(n) = api_get::<Value>(&url.get_value()).await {
-                if writing.get_value() || md.get_untracked() != base.get_value().0 {
-                    return;
-                }
-                let t = n["md"].as_str().unwrap_or("").to_string();
-                base.set_value((t.clone(), n["mtime"].as_f64().unwrap_or(0.0)));
-                md.set(t);
-                state.set("Updated from sync".into());
-            }
-        });
-    });
-    let toggle = Callback::new(move |line: usize| {
-        let text = md.get_untracked();
-        let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-        if let Some((at, mark)) = lines.get(line).and_then(|l| task_mark(l)) {
-            lines[line].replace_range(at..at + 1, if mark == ' ' { "x" } else { " " });
-            change(lines.join("\n"));
-        }
-    });
-    let format = move |prefix: &'static str, suffix: &'static str| {
-        let Some(t) = area.get_untracked() else { return };
-        let text = md.get_untracked();
-        // Selection offsets are UTF-16; work in chars.
-        let chars: Vec<char> = text.chars().collect();
-        let u16_to_char = |u: u32| {
-            let mut n = 0u32;
-            for (i, c) in chars.iter().enumerate() {
-                if n >= u {
-                    return i;
-                }
-                n += c.len_utf16() as u32;
-            }
-            chars.len()
-        };
-        let (caret, end) = (u16_to_char(t.selection_start().ok().flatten().unwrap_or(0)), u16_to_char(t.selection_end().ok().flatten().unwrap_or(0)));
-        let start = if !suffix.is_empty() || caret == 0 { caret } else { chars[..caret].iter().rposition(|c| *c == '\n').map(|i| i + 1).unwrap_or(0) };
-        let s: String = chars[..start].iter().collect();
-        let sel: String = chars[start..end].iter().collect();
-        let rest: String = chars[end..].iter().collect();
-        change(format!("{s}{prefix}{sel}{suffix}{rest}"));
-        let p = prefix.encode_utf16().count() as u32;
-        let (c16, e16) = (t.selection_start().ok().flatten().unwrap_or(0), t.selection_end().ok().flatten().unwrap_or(0));
-        request_animation_frame(move || {
-            let _ = t.focus();
-            let _ = t.set_selection_range(c16 + p, e16 + p);
-        });
-    };
-    // Your model reads the note as saved: save first.
+
+    let is_pinned = move || current.with(|c| c.as_ref().is_some_and(|n| n["pinned"] == true));
+    let open_id = move || selected.get().unwrap_or_default();
+    let editing = move || view_key.get() != TRASH && selected.get().is_some();
     let pick_ai = move |which: &'static str| {
         if ai.get_untracked() == Some(which) {
             ai.set(None);
             return;
         }
+        // Your model reads the note as saved: save first.
         spawn_local(async move {
-            match flush().await {
-                Ok(()) => ai.set(Some(which)),
+            match editor_call(root, "flush", None).await {
+                Ok(_) => ai.set(Some(which)),
                 Err(e) => toast_bad(e),
             }
         });
     };
-    let title = move || {
-        let t = md.with(|m| m.trim_start().lines().next().map(|l| plain(l.trim_start_matches('#').trim())).unwrap_or_default());
-        if t.is_empty() { "Untitled note".to_string() } else { t }
-    };
-    view! {
-        <section class="nf-editor" on:keydown=move |e| if e.key() == "Escape" { e.prevent_default(); close() }>
-            <header class="nf-bar">
-                <button class="btn ghost" on:click=move |_| close()><Icon name="chevron-left" size=15/>" All notes"</button>
-                <span class="grow"/>
-                <span class=move || if state.get() == "Save failed" { "nf-save err" } else { "nf-save" } role="status">
-                    {move || (state.get() == "Saved").then(|| view! { <Icon name="check" size=14/> })}{move || state.get()}
-                </span>
-                <Show when=move || state.get() == "Save failed">
-                    <button class="btn ghost" on:click=move |_| spawn_local(async move { if let Err(e) = flush().await { toast_bad(e) } })>"Retry"</button>
+    let more_menu = move |e: web_sys::MouseEvent| menu(&e, &|| {
+        let id = open_id();
+        let mut items = vec![PaneAction::new("copy", "Copy as Markdown", move || {
+            let md = editor_el(root).and_then(|el| js_sys::Reflect::get(&el, &"markdown".into()).ok()).and_then(|v| v.as_string()).unwrap_or_default();
+            if agentum_ui::ui::copy_text(&md) { toast("Copied as Markdown") } else { toast_bad("Couldn't copy here.") }
+        })];
+        if crate::plugins::is_on("floatnote") {
+            let i = id.clone();
+            items.push(PaneAction::new("notes", "Open in Mote", move || {
+                set_param("note", Some(&i));
+                set_param("quick", Some("1"));
+            }));
+        }
+        let i = id.clone();
+        let mut del = PaneAction::new("trash", "Delete Note", move || delete_note(i.clone()));
+        del.danger = true;
+        items.push(del);
+        items
+    });
+
+    let note = view! {
+        <section class="an-note" aria-label="Note">
+            <header class="an-note-bar">
+                <button type="button" class="icon-btn an-back" title="Back" aria-label="Back to the list" on:click=move |_| pane.set("list")><Icon name="chevron-left" size=18/></button>
+                <Show when=editing>
+                    <span class=move || if status.get() == "Not saved" { "an-status err" } else { "an-status" } role="status">
+                        {move || (status.get() == "Saved").then(|| view! { <Icon name="check" size=13/> })}{move || status.get()}
+                    </span>
                 </Show>
-                <button class="icon-btn" title="Delete note" aria-label="Delete note" on:click=remove><Icon name="trash"/></button>
+                <span class="grow"/>
+                <Show when=editing>
+                    <button type="button" class="btn ghost an-ai" aria-pressed=move || (ai.get() == Some("suggest")).to_string() title="Find to-dos and events in this note" on:click=move |_| pick_ai("suggest")><Icon name="sparkle" size=13/><span>"To-dos & events"</span></button>
+                    <button type="button" class="btn ghost an-ai" aria-pressed=move || (ai.get() == Some("tidy")).to_string() title="Preview a tidier version of this note" on:click=move |_| pick_ai("tidy")><Icon name="sparkle" size=13/><span>"Tidy"</span></button>
+                    <button type="button" class=move || if is_pinned() { "icon-btn on" } else { "icon-btn" } title=move || if is_pinned() { "Unpin note" } else { "Pin note" } aria-pressed=move || is_pinned().to_string() on:click=move |_| toggle_pin(open_id())><Icon name="pin" size=16/></button>
+                    <button type="button" class="icon-btn" title="Delete note" aria-label="Delete note" on:click=move |_| delete_note(open_id())><Icon name="trash" size=16/></button>
+                    <button type="button" class="icon-btn" title="More" aria-label="More actions" on:click=more_menu><Icon name="more" size=16/></button>
+                </Show>
+                <Show when=move || view_key.get() == TRASH && selected.get().is_some()>
+                    <button type="button" class="btn" on:click=move |_| restore(open_id())><Icon name="undo" size=13/>"Recover"</button>
+                </Show>
             </header>
-            <Show when=move || !preview.get()><h1 class="nf-edit-title">{title}</h1></Show>
-            <div class="nf-editor-actions">
-                <div class="notes-tabs" role="group" aria-label="Note view">
-                    <button type="button" aria-pressed=move || (!preview.get()).to_string() on:click=move |_| preview.set(false)>"Write"</button>
-                    <button type="button" aria-pressed=move || preview.get().to_string() on:click=move |_| preview.set(true)>"Preview"</button>
-                </div>
-                <div class="nf-model-actions">
-                    <button class="btn ghost" aria-pressed=move || (ai.get() == Some("suggest")).to_string() disabled=move || md.with(|m| m.trim().is_empty()) title="Find to-dos and events in this note"
-                        on:click=move |_| pick_ai("suggest")><Icon name="sparkle" size=13/>" To-dos & events"</button>
-                    <button class="btn ghost" aria-pressed=move || (ai.get() == Some("tidy")).to_string() disabled=move || md.with(|m| m.trim().is_empty()) title="Preview a tidier version of this note"
-                        on:click=move |_| pick_ai("tidy")><Icon name="sparkle" size=13/>" Tidy"</button>
-                </div>
-            </div>
-            {move || match ai.get() {
-                Some("suggest") => view! { <Suggest url=url.get_value() close=Callback::new(move |_| ai.set(None))/> }.into_any(),
-                Some(_) => view! { <Tidy url=url.get_value() md=md.get_untracked() close=Callback::new(move |_| ai.set(None))
-                    accept=Callback::new(move |t: String| { ai.set(None); md.set(t); spawn_local(async move { let _ = flush().await; }) })/> }.into_any(),
-                None => ().into_any(),
+            {move || {
+                let url = note_url(&open_id());
+                match ai.get() {
+                    Some("suggest") if editing() => view! { <Suggest url=url close=Callback::new(move |_| ai.set(None))/> }.into_any(),
+                    Some(_) if editing() => {
+                        let md = editor_el(root).and_then(|el| js_sys::Reflect::get(&el, &"markdown".into()).ok()).and_then(|v| v.as_string()).unwrap_or_default();
+                        view! { <Tidy url=url md=md close=Callback::new(move |_| ai.set(None))
+                            accept=Callback::new(move |t: String| { ai.set(None); spawn_local(async move { if let Err(e) = editor_call(root, "setMarkdown", Some(JsValue::from_str(&t))).await { toast_bad(e) } }) })/> }.into_any()
+                    }
+                    _ => ().into_any(),
+                }
             }}
-            <div class="nf-sheet">
-                {move || if preview.get() {
-                    view! { <div class="nf-preview">{move || if md.with(|m| m.trim().is_empty()) { view! { <p class="muted">"Write something to preview it here."</p> }.into_any() } else { md::markdown(&md.get(), false, Some(toggle)) }}</div> }.into_any()
-                } else {
-                    view! {
-                        <div class="nf-format" role="group" aria-label="Markdown formatting">
-                            <button type="button" title="Heading" on:click=move |_| format("## ", "")>"Heading"</button>
-                            <button type="button" title="Bold" on:click=move |_| format("**", "**")><strong>"Bold"</strong></button>
-                            <button type="button" title="Bullet" on:click=move |_| format("- ", "")>"Bullet"</button>
-                            <button type="button" title="Checklist item" on:click=move |_| format("- [ ] ", "")><Icon name="check" size=14/>" Checklist"</button>
-                        </div>
-                        <textarea node_ref=area class="nf-text" aria-label="Note Markdown" placeholder="Title\n\nStart writing…" spellcheck="true" autofocus=first.is_empty()
-                            prop:value=move || md.get()
-                            on:input=move |e| change(event_target_value(&e))
-                            on:keydown=move |e| {
-                                if e.key() == "Enter" && (e.ctrl_key() || e.meta_key()) {
-                                    e.prevent_default();
-                                    let Some(t) = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlTextAreaElement>().ok()) else { return };
-                                    let caret = t.selection_start().ok().flatten().unwrap_or(0);
-                                    let before: String = String::from_utf16_lossy(&md.get_untracked().encode_utf16().take(caret as usize).collect::<Vec<u16>>());
-                                    toggle.run(before.matches('\n').count());
-                                    request_animation_frame(move || { let _ = t.set_selection_range(caret, caret); });
-                                }
-                            }/>
-                    }.into_any()
-                }}
+            // Always mounted (hidden when no note is open), so switching notes saves the last one.
+            // Plain attribute names: on a custom element Leptos would write `attr:note` literally.
+            <div class=move || if editing() { "an-editor" } else { "an-editor an-off" }>
+                <agentum-note-editor
+                    note=move || if view_key.get() == TRASH { String::new() } else { open_id() }
+                    mtime=move || current.with(|c| c.as_ref().and_then(|n| n["mtime"].as_f64()).map(|m| m.to_string()).unwrap_or_default())></agentum-note-editor>
             </div>
+            {move || (view_key.get() == TRASH).then(|| match current.get() {
+                Some(n) => view! {
+                    <div class="an-deleted">
+                        <p class="an-deleted-head">{format!("Deleted {}. Recover it to edit it.", when(n["mtime"].as_f64().unwrap_or(0.0), midnight()).to_lowercase())}</p>
+                        <div class="an-deleted-body">{md::markdown(n["body"].as_str().unwrap_or(""), false, None)}</div>
+                    </div>
+                }.into_any(),
+                None => view! { <div class="an-blank">"Pick a note to see it, or recover it."</div> }.into_any(),
+            })}
+            <Show when=move || view_key.get() != TRASH && selected.get().is_none()>
+                <div class="an-blank">
+                    <p>{move || if notes.with(|n| n.as_ref().is_some_and(|v| v.iter().any(has_text))) { "No note selected" } else { "No notes yet" }}</p>
+                    <button type="button" class="btn primary" on:click=move |_| new_note()><Icon name="edit" size=14/>"New Note"</button>
+                </div>
+            </Show>
         </section>
+    };
+
+    view! {
+        <div class="an" node_ref=root data-pane=move || pane.get()>
+            {list}
+            {note}
+        </div>
     }
 }

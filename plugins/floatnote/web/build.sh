@@ -8,11 +8,15 @@ if [[ "$platform" == webkit ]]; then
     bun build src/webkit.js --loader .html:text --minify --format=iife --outfile "$out/floatnote.js"
     sed 's/ type="module"//' src/native.html > "$out/index.html"
     cp src/style.css "$out/floatnote.css"
+    # The Notes window (app.js): the same bundle, its own page and styles.
+    cp src/notes-window.html "$out/notes.html"
+    cp src/app.css "$out/app.css"
+    cp src/notes.css "$out/notes.css"
 elif [[ "$platform" == browser ]]; then
     scratch=$(mktemp -d)
     trap 'rm -rf "$scratch"' EXIT
     hash() { sha256sum "$1" | cut -c1-10; }
-    bun build src/main.js --loader .html:text --minify --outfile "$scratch/editor.js" >&2
+    bun build src/web.js --loader .html:text --minify --outfile "$scratch/editor.js" >&2
     editor=floatnote-$(hash "$scratch/editor.js").js
     style=floatnote-$(hash src/style.css).css
     sed -e "s|./editor-main.js|./$editor|" -e "s|/assets/floatnote.css|/assets/$style|" src/browser.js > "$scratch/panel.js"

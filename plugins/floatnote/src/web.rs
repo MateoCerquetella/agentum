@@ -24,7 +24,8 @@ impl WebPlugin for Plugin {
 
 pub fn panel() -> AnyView {
     let note = use_param("note");
-    view! { <agentum-floatnote-panel attr:note=move || note.get().unwrap_or_default()>
+    // A plain attribute name: on a custom element Leptos writes `attr:note` literally.
+    view! { <agentum-floatnote-panel note=move || note.get().unwrap_or_default()>
         <p role="status">"Loading Mote…"</p>
     </agentum-floatnote-panel> }.into_any()
 }

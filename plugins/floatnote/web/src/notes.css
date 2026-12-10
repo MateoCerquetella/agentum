@@ -1,0 +1,77 @@
+/* The note editor (notes.js): Agentum's Notes page and the desktop Notes app (app.css) both use it.
+   Colours and sizes come from the page's variables (--border, --hi, --primary…). */
+.ne { --ne-pad: max(28px, calc((100% - 760px) / 2)); }
+.ne [hidden] { display: none !important; }
+.ne-toolbar { position: relative; display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+.ne-group { display: flex; align-items: center; gap: 1px; padding-right: 4px; }
+.ne-group + .ne-group { padding-left: 4px; border-left: 1px solid var(--border); }
+.ne-end { margin-left: auto; border-left: 0 !important; }
+.ne-toolbar button { display: inline-grid; place-items: center; min-width: 30px; height: 30px; padding: 0 6px; border: 0; border-radius: var(--radius); background: transparent; color: var(--base); font-size: 14px; white-space: nowrap; }
+.ne-toolbar button:hover:not(:disabled) { background: var(--hl); color: var(--hi); }
+.ne-toolbar button[aria-pressed="true"], .ne-toolbar button[aria-expanded="true"] { background: color-mix(in srgb, var(--primary) 18%, transparent); color: var(--hi); }
+.ne-toolbar button:disabled { opacity: .35; }
+.ne-toolbar svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.ne-toolbar svg circle[r="1.1"] { fill: currentColor; stroke: none; }
+.ne-aa { font-weight: 600; font-size: 15px; letter-spacing: -.02em; }
+.ne-table-tools button { font-size: 12px; }
+.ne-menu { position: fixed; z-index: 30; margin-top: 4px; min-width: 230px; padding: 6px; background: var(--popover, var(--widget)); border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px); box-shadow: var(--elevation-float, 0 10px 30px rgba(0,0,0,.25)); }
+.ne-menu-marks { display: flex; gap: 2px; padding: 2px 2px 6px; border-bottom: 1px solid var(--border); margin-bottom: 4px; }
+.ne-menu-marks button { flex: 1; }
+.ne-menu-marks button[aria-checked="true"] { background: color-mix(in srgb, var(--primary) 18%, transparent); color: var(--hi); }
+.ne-menu [data-style] { width: 100%; display: flex; align-items: center; gap: 8px; height: auto; padding: 5px 8px; text-align: left; color: var(--text); }
+.ne-menu [data-style]:focus-visible { outline: 2px solid var(--primary); }
+.ne-menu kbd { margin-left: auto; color: var(--base); font: 11px var(--font); background: none; }
+.ne-tick { width: 12px; color: var(--primary); visibility: hidden; }
+.ne-menu [aria-checked="true"] .ne-tick { visibility: visible; }
+.ne-menu hr { border: 0; border-top: 1px solid var(--border); margin: 4px 2px; }
+.ne-style-title { font-size: 18px; font-weight: 700; }
+.ne-style-heading { font-size: 15.5px; font-weight: 700; }
+.ne-style-subheading { font-size: 13.5px; font-weight: 600; }
+.ne-style-mono { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; }
+.ne-link { display: flex; gap: 6px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--border); background: var(--sidebar); }
+.ne-link input { flex: 1; min-width: 0; }
+.ne-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 14px var(--ne-pad) 80px; cursor: text; }
+.ne-date { text-align: center; color: var(--base); font-size: 12px; margin-bottom: 14px; min-height: 1em; user-select: none; }
+.ne-body .ProseMirror { outline: none; color: var(--hi); font-size: 15px; line-height: 1.6; min-height: 60vh; word-wrap: break-word; white-space: pre-wrap; caret-color: var(--primary); }
+.ne-body .ProseMirror > *, .ne-body .ProseMirror p { margin: 0; }
+.ne-body .ProseMirror > * + * { margin-top: .35em; }
+/* The first line is the note's title, as in Apple Notes. */
+.ne-body .ProseMirror > :first-child { font-size: 26px; line-height: 1.25; font-weight: 700; letter-spacing: -.015em; }
+.ne-body .ProseMirror h1 { font-size: 26px; line-height: 1.25; font-weight: 700; letter-spacing: -.015em; margin-top: .6em; }
+.ne-body .ProseMirror h2 { font-size: 20px; line-height: 1.3; font-weight: 700; margin-top: .7em; }
+.ne-body .ProseMirror h3 { font-size: 16px; font-weight: 650; margin-top: .6em; }
+.ne-body .ProseMirror > :first-child:is(h1, h2, h3) { margin-top: 0; }
+.ne-body .ProseMirror a { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
+.ne-body .ProseMirror code { font-family: var(--font-mono, ui-monospace, monospace); font-size: .88em; padding: .1em .35em; border-radius: 4px; background: var(--hl); }
+.ne-body .ProseMirror pre { font-family: var(--font-mono, ui-monospace, monospace); font-size: 13px; line-height: 1.55; padding: 10px 12px; border-radius: var(--radius); background: var(--sidebar); border: 1px solid var(--border); overflow-x: auto; white-space: pre; }
+.ne-body .ProseMirror pre code { background: none; padding: 0; font-size: inherit; }
+.ne-body .ProseMirror blockquote { padding-left: 12px; border-left: 3px solid var(--border-strong); color: var(--base); }
+.ne-body .ProseMirror hr { border: 0; border-top: 1px solid var(--border); margin: 1em 0; }
+.ne-body .ProseMirror ul, .ne-body .ProseMirror ol { padding-left: 1.4em; }
+.ne-body .ProseMirror li > p { margin: 0; }
+.ne-body .ProseMirror li::marker { color: var(--base); }
+.ne-body .ProseMirror mark { background: color-mix(in srgb, #f5c400 45%, transparent); color: inherit; border-radius: 2px; padding: 0 .1em; }
+.ne-body .ProseMirror img { max-width: 100%; height: auto; border-radius: var(--radius); display: block; }
+.ne-body .ProseMirror img.ProseMirror-selectednode { outline: 2px solid var(--primary); }
+/* Checklists: round boxes that fill when ticked. */
+.ne-body .ProseMirror ul[data-type="taskList"] { list-style: none; padding-left: 0; }
+.ne-body .ProseMirror ul[data-type="taskList"] li { display: flex; align-items: flex-start; gap: 9px; }
+.ne-body .ProseMirror ul[data-type="taskList"] li > label { flex: none; margin-top: .2em; user-select: none; }
+.ne-body .ProseMirror ul[data-type="taskList"] li > div { flex: 1; min-width: 0; }
+.ne-body .ProseMirror ul[data-type="taskList"] input[type="checkbox"] { appearance: none; -webkit-appearance: none; width: 19px; height: 19px; margin: 0; border-radius: 50%; border: 1.5px solid var(--base); background: transparent; display: grid; place-items: center; cursor: pointer; }
+.ne-body .ProseMirror ul[data-type="taskList"] input[type="checkbox"]:checked { background: var(--primary); border-color: var(--primary); }
+.ne-body .ProseMirror ul[data-type="taskList"] input[type="checkbox"]:checked::after { content: ""; width: 5px; height: 9px; margin-top: -2px; border: solid var(--on-primary, #fff); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.ne-body .ProseMirror ul[data-type="taskList"] li[data-checked="true"] > div { color: var(--base); text-decoration: line-through; }
+/* Tables. */
+.ne-body .ProseMirror .tableWrapper { overflow-x: auto; margin: .5em 0; }
+.ne-body .ProseMirror table { border-collapse: collapse; table-layout: fixed; width: 100%; }
+.ne-body .ProseMirror th, .ne-body .ProseMirror td { border: 1px solid var(--border-strong); padding: 6px 9px; vertical-align: top; min-width: 4em; font-size: 14px; }
+.ne-body .ProseMirror th { background: var(--sidebar); font-weight: 650; text-align: left; }
+.ne-body .ProseMirror :is(th, td) > p { margin: 0; }
+.ne-body .ProseMirror .selectedCell { background: color-mix(in srgb, var(--primary) 14%, transparent); }
+.ne-body .ProseMirror p.is-editor-empty:first-child::before { content: attr(data-placeholder); float: left; height: 0; color: var(--base); pointer-events: none; font-weight: 400; }
+@container notesapp (max-width: 600px) {
+  .ne { --ne-pad: 16px; }
+  .ne-toolbar button { min-width: 38px; height: 38px; }
+  .ne-body .ProseMirror { font-size: 16px; }
+}

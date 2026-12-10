@@ -1,0 +1,83 @@
+/* The desktop Notes app (app.js, notes.html): list | note, like Apple Notes. The note editor's
+   own styles are notes.css; these are the page's variables it uses, light and dark. */
+:root {
+  color-scheme: light dark;
+  --font: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "Cantarell", "Ubuntu", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", monospace;
+  --radius: 7px;
+  --bg: #ffffff; --widget: #ffffff; --sidebar: #f4f4f5; --popover: #ffffff;
+  --text: #2b2b2e; --hi: #111113; --base: #85858c;
+  --border: #e4e4e7; --border-strong: #d0d0d6; --hl: rgba(0, 0, 0, .055);
+  --primary: #0e8a7f; --on-primary: #ffffff;
+  --elevation-float: 0 10px 34px rgba(0, 0, 0, .16);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1c1e; --widget: #1c1c1e; --sidebar: #252528; --popover: #2a2a2d;
+    --text: #dcdce0; --hi: #f5f5f7; --base: #8e8e95;
+    --border: #333337; --border-strong: #46464b; --hl: rgba(255, 255, 255, .07);
+    --primary: #2fb5a8; --on-primary: #0b1514;
+    --elevation-float: 0 10px 34px rgba(0, 0, 0, .5);
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 14px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
+button, input { font: inherit; color: inherit; }
+svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--widget); color: var(--hi); cursor: pointer; }
+.btn:hover { background: var(--hl); }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.btn.ghost { border-color: transparent; background: transparent; }
+:focus-visible { outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent); outline-offset: 1px; }
+
+/* The body is the container: a container query can't restyle the container itself. */
+body { container: notesapp / inline-size; }
+.nd { height: 100%; display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); position: relative; }
+.nd-icon { display: inline-grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: var(--radius); background: transparent; color: var(--base); cursor: pointer; }
+.nd-icon:hover { background: var(--hl); color: var(--hi); }
+[hidden] { display: none !important; }
+
+.nd-list { display: flex; flex-direction: column; min-height: 0; background: var(--sidebar); border-right: 1px solid var(--border); }
+.nd-head { display: flex; align-items: center; gap: 4px; padding: 12px 10px 8px 16px; }
+.nd-title { flex: 1; min-width: 0; }
+.nd-title h1 { margin: 0; color: var(--hi); font-size: 19px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nd-count { color: var(--base); font-size: 12px; }
+.nd-compose { color: var(--primary); }
+.nd-search { display: flex; align-items: center; gap: 6px; margin: 0 12px 8px; padding: 0 9px; border-radius: var(--radius); background: var(--hl); color: var(--base); }
+.nd-search input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; padding: 6px 0; font-size: 13px; }
+.nd-search:focus-within { outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent); }
+.nd-trash-note { margin: 0 16px 6px; color: var(--base); font-size: 12px; }
+.nd-rows { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 14px; }
+.nd-sec { margin: 14px 8px 4px; color: var(--hi); font-size: 12.5px; font-weight: 700; }
+.nd-row { width: 100%; display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; position: relative; cursor: default; }
+.nd-row + .nd-row::before { content: ""; position: absolute; left: 10px; right: 10px; top: 0; border-top: 1px solid var(--border); }
+.nd-row:hover { background: var(--hl); }
+.nd-row[aria-selected="true"] { background: color-mix(in srgb, var(--primary) 24%, transparent); }
+.nd-row[aria-selected="true"]::before, .nd-row[aria-selected="true"] + .nd-row::before, .nd-row:hover::before, .nd-row:hover + .nd-row::before { border-color: transparent; }
+.nd-row-title { color: var(--hi); font-size: 13.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nd-row-sub { display: flex; gap: 8px; min-width: 0; font-size: 12.5px; }
+.nd-row-date { color: var(--hi); flex: none; }
+.nd-row-preview { color: var(--base); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nd-empty { padding: 28px 12px; color: var(--base); font-size: 13px; text-align: center; }
+
+.nd-note { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--widget); }
+.nd-bar { display: flex; align-items: center; gap: 2px; min-height: 46px; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+.nd-grow { flex: 1; }
+.nd-back { display: none; }
+.nd-status { padding: 0 6px; color: var(--base); font-size: 12px; }
+.nd-editor { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.nd-blank { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; color: var(--base); }
+.nd-blank p { margin: 0; }
+.nd-deleted { flex: 1; min-height: 0; overflow-y: auto; padding: 18px max(28px, calc((100% - 760px) / 2)); opacity: .9; }
+.nd-deleted-head { margin: 0 0 14px; text-align: center; color: var(--base); font-size: 12px; }
+.nd-deleted h2 { margin: 0 0 8px; color: var(--hi); font-size: 26px; line-height: 1.25; letter-spacing: -.015em; }
+.nd-deleted-body { white-space: pre-wrap; font-size: 15px; line-height: 1.6; }
+.nd-toast { position: absolute; right: 16px; bottom: 16px; max-width: 360px; padding: 9px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--popover); color: var(--hi); box-shadow: var(--elevation-float); font-size: 13px; }
+
+/* A narrow window: one column at a time (list → note). */
+@container notesapp (max-width: 600px) {
+  .nd-list, .nd-note { display: none; border: 0; }
+  .nd { grid-template-columns: minmax(0, 1fr); }
+  .nd[data-pane="list"] .nd-list, .nd[data-pane="note"] .nd-note { display: flex; }
+  .nd-back { display: inline-grid; }
+}

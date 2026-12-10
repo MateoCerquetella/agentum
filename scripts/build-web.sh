@@ -39,6 +39,8 @@ rm -rf "$DIST/tmp"
 CSSF=$(mktemp)
 cat "$WEB/style/fonts.css" "$WEB/style/index.css" > "$CSSF"
 find "$WEB/style" -name '*.css' ! -name index.css ! -name fonts.css | sort | xargs cat >> "$CSSF"
+# The note editor's styles live with it (plugins/floatnote/web): the desktop Notes app uses them too.
+cat plugins/floatnote/web/src/notes.css >> "$CSSF"
 CSS=agentum-$(hash "$CSSF").css
 mv "$CSSF" "$DIST/assets/$CSS" && chmod 644 "$DIST/assets/$CSS"
 cp -r crates/agentum/public/. "$DIST/"

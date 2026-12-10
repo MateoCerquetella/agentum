@@ -1,9 +1,11 @@
 # Agentum Mote
 
-Mote opens as a floating desktop window or as a quick panel in Agentum. Both
-use the same TipTap editor and Markdown files. The desktop app edits local files
-while offline. With a hub connection, Agentum syncs those edits between your
-machines; without one, Syncthing can carry them.
+Mote is the Notes app: **Notes** in Agentum, and a desktop app for macOS and
+Linux with a Notes window and, as an extra, a floating quick note on a global
+shortcut (a quick panel in Agentum). All of them use the same TipTap editor and
+Markdown files. The desktop app edits local files while offline. With a hub
+connection, Agentum syncs those edits between your machines; without one,
+Syncthing can carry them.
 
 ## Install the desktop app
 
@@ -26,14 +28,16 @@ The desktop shortcut is **Cmd+Shift+'** on macOS and **Ctrl+Shift+'** on X11 Lin
 On Hyprland, the compositor owns global shortcuts and floating-window rules.
 The Linux install puts `mote` and `mote-toggle` on your PATH. `mote` sends the
 toggle to the running app over the local session bus and starts it if it isn’t
-running.
+running; `mote --notes` opens the Notes window (the launcher's **Mote Notes**
+entry). On macOS Mote has a Dock icon: click it, or press Cmd+0, for Notes.
 
 For Hyprland 0.55 or newer, add this to your Lua configuration. The rule keeps
-Mote floating and skips the compositor animation.
+the quick note floating and skips the compositor animation; matching the title
+leaves the Notes window a normal window.
 
 ```lua
 hl.window_rule({
-    match = { class = "^mote$" },
+    match = { class = "^mote$", title = "^Mote$" },
     float = true,
     center = true,
     no_anim = true,
@@ -53,8 +57,21 @@ In Agentum, open **Settings → Plugins** and enable **Mote**. Use **Notes →
 Quick panel** or visit `/notes?quick=1`. Select **Open desktop app** to request
 the OS handoff, or **Use quick panel** to edit in Agentum. Mote mounts the
 editor only when you choose the panel. An acknowledged handoff opens the
-standalone window without mounting the quick editor. The regular Notes page
-and its to-dos also remain available.
+standalone window without mounting the quick editor.
+
+## The Notes app
+
+**Notes** in Agentum and the desktop app's Notes window are laid out like Apple
+Notes: the note list grouped by date, and a rich text editor (styles,
+checklists, lists, tables, links, highlight; Apple Notes shortcuts such as
+Cmd+Shift+T for a title and Cmd+Shift+L for a checklist). On a narrow window
+they show one column at a time. Notes save a moment after you stop typing, not on
+every keystroke, and deleted notes stay in **Recently Deleted** (the bin button
+above the list) for 30 days. In Agentum you can also pin notes to the top of the
+list; pins live in the hub's database beside the Markdown files. The floating
+quick note is the same app's other window: **Float** in a note's toolbar opens
+that note there, and **Open Notes** in its Actions palette brings the Notes
+window back.
 
 ## Use the same notes on both hosts
 
@@ -64,7 +81,9 @@ The desktop app uses `~/Documents/Notes` by default; the hub uses
 stay the working copy, and the hub keeps a revision of each note. An edit on one
 computer reaches the other in about a second. Offline edits queue and push when
 the hub is reachable; a note changed on both sides keeps the older draft as its
-own `… conflict …` note and shows the usual keep-mine / use-synced choice.
+own `… conflict …` note. No dialog asks you to choose: when one version
+already contains the other, the fuller one is kept, and otherwise the version
+you are editing stays and the other appears beside it.
 
 Syncthing is no longer needed for notes when the hub is connected. Without a hub
 connection it remains a fallback: point it at the same notes folder, keep the

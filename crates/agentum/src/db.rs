@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT, content TEXT,
 -- desktop app's delta sync. Bodies stay in <data>/notes/.
 CREATE TABLE IF NOT EXISTS note_sync (id TEXT PRIMARY KEY, rev INTEGER NOT NULL, mtime REAL NOT NULL,
   hash TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+-- The Notes app's pinned notes (the files themselves stay plain Markdown, so Mote and Syncthing
+-- never see them). A note without a row is unpinned.
+CREATE TABLE IF NOT EXISTS note_meta (id TEXT PRIMARY KEY, pinned INTEGER NOT NULL DEFAULT 0);
 
 -- Chat
 CREATE TABLE IF NOT EXISTS chat_sessions (id TEXT PRIMARY KEY, name TEXT, archived INTEGER DEFAULT 0, pinned INTEGER DEFAULT 0,

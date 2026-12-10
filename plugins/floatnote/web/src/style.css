@@ -113,6 +113,17 @@ kbd { font: calc(10.5 * var(--u)) var(--font); letter-spacing: 0.04em; color: va
 .ProseMirror ul[data-type="taskList"] input[type="checkbox"]:checked::after { content: ""; width: calc(6 * var(--u)); height: calc(6 * var(--u)); background: var(--ground); }
 .ProseMirror ul[data-type="taskList"] li[data-checked="true"] > div { color: var(--mute); text-decoration: line-through; text-decoration-color: var(--mute); }
 
+/* Tables, highlights and images: notes written in the Notes app show here too. */
+.ProseMirror .tableWrapper { overflow-x: auto; }
+.ProseMirror table { border-collapse: collapse; table-layout: fixed; width: 100%; margin: 0; }
+.ProseMirror th, .ProseMirror td { border: 1px solid var(--hair); padding: calc(4 * var(--u)) calc(8 * var(--u)); vertical-align: top; min-width: 3em; }
+.ProseMirror th { color: var(--bright); font-weight: 600; text-align: left; background: var(--cell); }
+.ProseMirror th > p, .ProseMirror td > p { margin: 0; }
+.ProseMirror .selectedCell { background: rgba(var(--signal-rgb), 0.14); }
+.ProseMirror mark { background: rgba(var(--alert-rgb), 0.32); color: inherit; padding: 0 0.1em; }
+.ProseMirror img { max-width: 100%; height: auto; display: block; }
+.ProseMirror img.ProseMirror-selectednode { outline: 1px solid var(--accent); }
+
 .ProseMirror p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: var(--mute); float: left; height: 0; pointer-events: none; }
 
 /* --- chamfered surfaces (cut top-right and bottom-left) ------------------- */

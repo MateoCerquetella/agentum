@@ -21,6 +21,7 @@ pub fn routes() -> Router<App> {
         .route("/api/floatnotes-trash/{id}/restore", axum::routing::post(restore))
         .route("/api/floatnotes/{id}/suggest", axum::routing::post(suggest))
         .route("/api/floatnotes/{id}/tidy", axum::routing::post(tidy))
+        .route("/api/floatnotes/{id}/meta", axum::routing::put(set_meta))
 }
 
 pub fn dir(app: &App) -> PathBuf {
@@ -29,15 +30,42 @@ pub fn dir(app: &App) -> PathBuf {
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> anyhow::Result<T> { Ok(tokio::task::spawn_blocking(f).await?) }
 
-async fn list(State(app): State<App>) -> R<Json<Vec<Summary>>> {
+/// The notes, newest first, each with the Notes app's `pinned`.
+async fn list(State(app): State<App>) -> R<Json<Vec<Value>>> {
     let d = dir(&app);
-    Ok(Json(blocking(move || list_in(&d)).await?))
+    let notes = blocking(move || list_in(&d)).await?;
+    let pinned = pins(&app).await?;
+    Ok(Json(notes.into_iter().map(|n| {
+        let pin = pinned.contains(&n.id);
+        json!({"id": n.id, "title": n.title, "body": n.body, "mtime": n.mtime, "pinned": pin})
+    }).collect()))
+}
+
+async fn pins(app: &App) -> anyhow::Result<std::collections::HashSet<String>> {
+    app.db.call(|c| {
+        let mut st = c.prepare("SELECT id FROM note_meta WHERE pinned=1")?;
+        st.query_map([], |r| r.get(0))?.collect()
+    }).await
+}
+
+/// Pin or unpin a note (`pinned`).
+async fn set_meta(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Value>) -> R<Json<Value>> {
+    if !valid_id(&id) { return Err(bad("bad note id")); }
+    let Some(pinned) = b.get("pinned").and_then(Value::as_bool) else { return Err(bad("expected pinned")) };
+    app.db.call(move |c| if pinned {
+        c.execute("INSERT INTO note_meta(id, pinned) VALUES(?1, 1) ON CONFLICT(id) DO UPDATE SET pinned=1", [&id])
+    } else {
+        c.execute("DELETE FROM note_meta WHERE id=?1", [&id])
+    }).await?;
+    app.emit(json!({"kind": "notes"}));
+    Ok(Json(json!({"ok": true})))
 }
 async fn read(State(app): State<App>, Path(id): Path<String>) -> R<Json<Note>> {
     if !valid_id(&id) { return Err(bad("bad note id")); }
     let d = dir(&app);
     Ok(Json(blocking(move || read_in(&d, &id)).await?.map_err(anyhow::Error::from)?))
 }
+/// A new note (`md`).
 async fn create(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Note>> {
     let _guard = floatnote_sync::lock().await;
     let (d, md) = (dir(&app), s(&b, "md"));
@@ -207,5 +235,33 @@ mod tests {
         let restore = format!("/api/floatnotes-trash/{encoded}/restore");
         assert_eq!(request(&router, Method::POST, &restore, json!({})).await.1, json!({"id": id}));
         assert_eq!(request(&router, Method::GET, &url, Value::Null).await.1["md"], "New");
+    }
+
+    #[tokio::test]
+    async fn pins_stay_beside_the_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = crate::state::Config { data_dir: temp.path().display().to_string(), bind: String::new(), searxng: String::new() };
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let app = App {
+            cfg: Arc::new(cfg), db: Db::open(":memory:").unwrap(), http: reqwest::Client::new(),
+            cache: Default::default(), events: tokio::sync::broadcast::channel(8).0,
+            gate: Default::default(), settings: Default::default(), code: Default::default(),
+        };
+        app.db.call(|c| crate::db::migrate(c)).await.unwrap();
+        assert_eq!(dir(&app), temp.path().join("notes"), "refusing to run against a configured notes directory");
+        let router = routes().with_state(app);
+
+        let (_, made) = request(&router, Method::POST, "/api/floatnotes", json!({"md": "# Mendoza"})).await;
+        let id = made["id"].as_str().unwrap().replace(' ', "%20");
+        assert_eq!(request(&router, Method::GET, "/api/floatnotes", Value::Null).await.1[0]["pinned"], false);
+        let meta = format!("/api/floatnotes/{id}/meta");
+        assert_eq!(request(&router, Method::PUT, &meta, json!({"pinned": true})).await.0, StatusCode::OK);
+        assert_eq!(request(&router, Method::PUT, &meta, json!({"pinned": true})).await.0, StatusCode::OK, "pinning twice is fine");
+        assert_eq!(request(&router, Method::GET, "/api/floatnotes", Value::Null).await.1[0]["pinned"], true);
+        // The file stays plain Markdown: the pin lives only in the hub.
+        assert_eq!(std::fs::read_to_string(temp.path().join("notes").join(format!("{}.md", made["id"].as_str().unwrap()))).unwrap(), "# Mendoza");
+        assert_eq!(request(&router, Method::PUT, &meta, json!({})).await.0, StatusCode::BAD_REQUEST);
+        request(&router, Method::PUT, &meta, json!({"pinned": false})).await;
+        assert_eq!(request(&router, Method::GET, "/api/floatnotes", Value::Null).await.1[0]["pinned"], false);
     }
 }
