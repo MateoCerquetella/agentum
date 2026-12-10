@@ -6,7 +6,8 @@ cd "$(dirname "$0")/.."
 # The tests, under coverage when cargo-llvm-cov is installed (as CI runs them), else plain.
 if cargo llvm-cov --version >/dev/null 2>&1; then
   scripts/coverage.sh --check
-  cargo test --locked -p agentum-web -p agentum-ui -p agentum-plugin -p 'agentum-plugin-*'
+  web=(-p agentum-web -p agentum-ui -p agentum-plugin -p 'agentum-plugin-*')
+  if cargo nextest --version >/dev/null 2>&1; then cargo nextest run --locked "${web[@]}"; else cargo test --locked "${web[@]}"; fi
 else
   cargo test --workspace --locked
 fi
