@@ -345,6 +345,14 @@ impl Actor {
                     None => std::future::pending().await,
                 }
             };
+            // A usage-limit retry wakes the thread when the limit resets, not at the next tick.
+            let retry = self.row.retry_at;
+            let retry_due = async move {
+                match retry {
+                    Some(at) => tokio::time::sleep(Duration::from_millis((at - now_ms()).max(0) as u64)).await,
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 cmd = rx.recv() => match cmd {
                     Some(c) => self.command(c).await,
@@ -354,6 +362,7 @@ impl Actor {
                     Some(o) => self.driver(o).await,
                     None => self.drv = None,
                 },
+                _ = retry_due => self.tick().await,
                 _ = tick.tick() => self.tick().await,
             }
         }

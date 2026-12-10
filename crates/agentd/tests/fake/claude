@@ -51,7 +51,7 @@ while IFS= read -r line; do
       init
       case "$text" in
         quota*)
-          reset=$(( $(date +%s) + 4 ))
+          reset=$(( $(date +%s) + 2 ))
           say '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":'"$reset"'}}'
           result error_during_execution "You have hit your limit" true ;;
         ask*)
@@ -95,7 +95,7 @@ while IFS= read -r line; do
           stopped=""
           for i in 1 2 3 4 5 6 7 8 9 10; do
             say '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"'"$i"' "}}}'
-            if IFS= read -r -t 0.25 l2; then
+            if IFS= read -r -t 0.1 l2; then
               case "$l2" in *'"subtype":"interrupt"'*) ok "$l2"; stopped=1; break ;; esac
             fi
           done
