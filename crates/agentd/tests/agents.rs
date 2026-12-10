@@ -257,7 +257,8 @@ async fn a_cursor_thread() {
     assert!(evs.iter().any(|e| matches!(&e.kind, EventKind::Tool { name, title, .. } if name == "task" && title == "Look around")));
     assert!(evs.iter().any(|e| matches!(&e.kind, EventKind::Tool { item, title, .. } if item == "ed-1" && title == "a.txt")));
     assert!(evs.iter().any(|e| matches!(&e.kind, EventKind::ToolDone { item, diffs, .. } if item == "ed-1" && diffs[0].new.as_deref() == Some("b"))));
-    assert!(json_log(&log).iter().any(|l| l["answer"] == "todo-5" && l["result"]["outcome"]["outcome"] == "accepted"));
+    // The fake ends the turn without waiting for this answer: it may log it a moment later.
+    eventually("the todos accepted", || json_log(&log).iter().any(|l| l["answer"] == "todo-5" && l["result"]["outcome"]["outcome"] == "accepted")).await;
 
     // A stop while a question is open: it is cancelled, the turn ends interrupted.
     c.ok(Req::Send { thread: THREAD.into(), input: input("ask again"), mode: SendMode::Queue }).await;
