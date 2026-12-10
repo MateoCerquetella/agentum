@@ -104,15 +104,11 @@ fn fold(events: &[EventView], known: &[agentum_proto::RateLimit]) -> Vec<Item> {
             }
             EventKind::ToolDone { item, ok, output, diffs } => {
                 if let Some(Item::Job { steps, .. }) = job_of.get(item).and_then(|j| jobs.get(j)).and_then(|i| out.get_mut(*i)) {
-                    if let Some(Item::Tool { done, .. }) = steps.iter_mut().find(|t| matches!(t, Item::Tool { item: x, .. } if x == item)) {
-                        *done = Some((*ok, output.clone(), diffs.clone()));
+                    if let Some(tool) = steps.iter_mut().find(|t| matches!(t, Item::Tool { item: x, .. } if x == item)) {
+                        set_done(tool, *ok, output.clone(), diffs.clone(), &mut shown);
                     }
-                } else if let Some(Item::Tool { done, kind, cards, .. }) = tools.get(item).and_then(|i| out.get_mut(*i)) {
-                    *done = Some((*ok, output.clone(), diffs.clone()));
-                    // Only commands: a file that was read can look like a test run or a git log.
-                    if *kind == ToolKind::Exec {
-                        *cards = rich_of(output.as_deref().unwrap_or_default()).into_iter().filter(|r| shown.insert(format!("{r:?}"))).collect();
-                    }
+                } else if let Some(tool) = tools.get(item).and_then(|i| out.get_mut(*i)) {
+                    set_done(tool, *ok, output.clone(), diffs.clone(), &mut shown);
                 }
             }
             EventKind::Plan { entries } => {
@@ -197,6 +193,16 @@ fn fold(events: &[EventView], known: &[agentum_proto::RateLimit]) -> Vec<Item> {
         }
     }
     grouped
+}
+
+/// A tool call ended: its result and diffs, and the cards a command's output came to (only commands:
+/// a file that was read can look like a test run or a git log).
+fn set_done(tool: &mut Item, ok: bool, output: Option<String>, diffs: Vec<FileDiff>, shown: &mut BTreeSet<String>) {
+    let Item::Tool { done, kind, cards, .. } = tool else { return };
+    if *kind == ToolKind::Exec {
+        *cards = rich_of(output.as_deref().unwrap_or_default()).into_iter().filter(|r| shown.insert(format!("{r:?}"))).collect();
+    }
+    *done = Some((ok, output, diffs));
 }
 
 /// A command's program, for the group's line: `cd x; D=y; grep …` is "grep".
@@ -338,6 +344,19 @@ fn ToolRow(item: Item, thread: String, live: Signal<Option<String>>) -> impl Int
     }.into_any()
 }
 
+/// The cards a run's output came to: one per kind, the newest one (a later test run replaces an older).
+fn cards_of(tools: &[Item]) -> Vec<Rich> {
+    let mut cards: Vec<Rich> = vec![];
+    for t in tools {
+        let Item::Tool { cards: c, .. } = t else { continue };
+        for r in c {
+            cards.retain(|x| std::mem::discriminant(x) != std::mem::discriminant(r));
+            cards.push(r.clone());
+        }
+    }
+    cards
+}
+
 /// "Worked · 5 steps · grep 3 · read 2 · 1 failed", which opens to the steps; the cards their output came
 /// to (the newest of each kind) stay below it, open or not. It reads its steps from the timeline, so it
 /// stays the same element while the run grows. Open while running, on its last few steps.
@@ -387,19 +406,7 @@ fn WorkGroup(seq: u64, items: Memo<Vec<Item>>, thread: String, partial: RwSignal
             (n, what)
         })
     };
-    let cards = move || {
-        let mut cards: Vec<Rich> = vec![];
-        tools.with(|t| {
-            for t in t {
-                let Item::Tool { cards: c, .. } = t else { continue };
-                for r in c {
-                    cards.retain(|x| std::mem::discriminant(x) != std::mem::discriminant(r));
-                    cards.push(r.clone());
-                }
-            }
-        });
-        cards
-    };
+    let cards = move || tools.with(|t| cards_of(t));
     let by_hand = move || opened.with(|o| o.contains(&seq));
     let open = move || running.get() || by_hand();
     // Open because it runs, not by you: only the newest steps.
@@ -551,6 +558,7 @@ fn JobCard(item: Item, live: Signal<Option<agentum_proto::Job>>, items: Memo<Vec
         }))
         .unwrap_or_default()
     });
+    let cards = Memo::new(move |_| steps.with(|s| cards_of(s)));
     let thread = StoredValue::new(thread);
     // The job's last event says it runs; the thread's summary says whether the agent still has it.
     let running = Signal::derive({ let s = state.clone(); move || s == "running" && live.with(Option::is_some) });
@@ -604,6 +612,10 @@ fn JobCard(item: Item, live: Signal<Option<agentum_proto::Job>>, items: Memo<Vec
                     </For>
                 </div>
             </Show>
+            {move || {
+                let c = cards.get();
+                (!c.is_empty()).then(|| view! { <div class="rich-cards">{c.into_iter().map(|r| view! { <RichCard r=r/> }).collect_view()}</div> })
+            }}
         </div>
     }
     .into_any()
@@ -686,6 +698,7 @@ fn JobFocus(job: String, items: Memo<Vec<Item>>, summary: Signal<Option<ThreadSu
                     let report = the_call.as_ref().and_then(|c| if let Item::Tool { done: Some((_, out, _)), .. } = c { out.clone() } else { None }).filter(|o| !o.trim().is_empty());
                     let work: Vec<Item> = steps.into_iter().filter(|t| !matches!(t, Item::Tool { item, .. } if Some(item) == call.as_ref())).collect();
                     let n = work.len();
+                    let cards = cards_of(&work);
                     let th = thread();
                     view! {
                         <div class="job-focus-head" class:failed=state == "error">
@@ -716,11 +729,12 @@ fn JobFocus(job: String, items: Memo<Vec<Item>>, summary: Signal<Option<ThreadSu
                                     view! { <ToolRow item=it thread=th.clone() live=live/> }
                                 }).collect_view()}
                             </div>
+                            {(!cards.is_empty()).then(|| view! { <div class="rich-cards">{cards.into_iter().map(|r| view! { <RichCard r=r/> }).collect_view()}</div> })}
                         </section>
                         {report.map(|r| view! {
                             <section class="job-focus-sec">
                                 <h4>"Reported"</h4>
-                                <div class="job-focus-text">{crate::pages::chat::md::markdown(&r, false, None)}</div>
+                                <div class="job-focus-text">{crate::pages::chat::md::markdown(&r, true, None)}</div>
                             </section>
                         })}
                     }.into_any()
@@ -936,4 +950,28 @@ fn when_label(ms: i64) -> String {
     const D: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     format!("{} {} {} {:02}:{:02}", D[d.get_day() as usize % 7], d.get_date(), M[d.get_month() as usize % 12], d.get_hours(), d.get_minutes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use agentum_proto::{Event, Job};
+
+    fn ev(seq: u64, kind: EventKind) -> EventView {
+        EventView { event: Event { seq, ts: seq as i64, kind }, html: None }
+    }
+
+    #[test]
+    fn a_job_steps_command_gets_its_card() {
+        let events = vec![
+            ev(1, EventKind::Job { job: Job { id: "j1".into(), kind: "subagent".into(), title: "Explore".into(), agent: None, state: "running".into(), now: None, call: None } }),
+            ev(2, EventKind::Tool { item: "t1".into(), name: "Bash".into(), kind: ToolKind::Exec, title: "cargo test".into(), input: json!({"command": "cargo test"}), job: Some("j1".into()) }),
+            ev(3, EventKind::ToolDone { item: "t1".into(), ok: true, output: Some("test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s".into()), diffs: vec![] }),
+        ];
+        let items = fold(&events, &[]);
+        let Item::Job { steps, .. } = &items[0] else { panic!("expected a job card") };
+        let Item::Tool { done, cards, .. } = &steps[0] else { panic!("expected the job's step") };
+        assert!(done.is_some());
+        assert!(matches!(cards.as_slice(), [Rich::Tests { pass: 3, fail: 0, .. }]));
+    }
 }

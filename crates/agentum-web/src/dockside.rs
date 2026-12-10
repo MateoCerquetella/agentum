@@ -393,7 +393,7 @@ fn row_click(e: leptos::ev::MouseEvent, id: &str) {
 
 /// One root thread (two lines) and its side chats.
 #[component]
-fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>) -> impl IntoView {
+fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>, subs: Signal<bool>) -> impl IntoView {
     let id = t.id.clone();
     let is_on = {
         let id = id.clone();
@@ -418,7 +418,8 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>) -> 
     let n_kids = kids.len();
     let mark = mark_of(&std::iter::once(&t).chain(kids.iter()).collect::<Vec<_>>(), agentum_ui::fmt::now_ms());
     let agent = t.agent;
-    let jobs = t.jobs.clone();
+    let has_jobs = !t.jobs.is_empty();
+    let (id_jobs, jobs_v) = (id.clone(), t.jobs.clone());
     view! {
         <li class="dk-li">
             <div class=move || format!("dk-card{}{}{}", if is_on.get() { " on" } else { "" }, if t.unread { " unread" } else { "" }, if mark.receded() { " receded" } else { "" })
@@ -463,7 +464,9 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>) -> 
                     (!views.is_empty()).then(|| view! { <div class="hover-card">{views}</div> })
                 })}
             </div>
-            {(!jobs.is_empty()).then(|| view! { <Jobs thread=id.clone() jobs=jobs.clone()/> })}
+            <Show when=move || subs.get() && has_jobs>
+                <Jobs thread=id_jobs.clone() jobs=jobs_v.clone()/>
+            </Show>
             {has_kids.then(|| view! {
                 <Show when=move || kids_open.get()>
                     <ul class="dk-kids">{kids.clone().into_iter().map(|k| view! { <Slim t=k on=on/> }).collect_view()}</ul>
@@ -539,7 +542,7 @@ fn Slim(t: ThreadSummary, on: Signal<Vec<String>>, #[prop(optional)] restore: Op
 }
 
 #[component]
-fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Signal<Vec<String>>, force: bool, shown: Vec<String>) -> impl IntoView {
+fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Signal<Vec<String>>, subs: Signal<bool>, force: bool, shown: Vec<String>) -> impl IntoView {
     // Drag the header to move the project; it lands before or after the one under the pointer.
     let drag_class = {
         let p = path.clone();
@@ -625,7 +628,7 @@ fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Sign
                     on:click=move |_| navigate("code", Where::Replace, &[("thread", ""), ("machine", &m2), ("project", &p2)])><Icon name="plus" size=13/></button>
             </div>
             <Show when=move || open.get() || force>
-                <ul class="dk-list">{fam.clone().into_iter().map(|(r, kids)| view! { <Card t=r kids=kids on=on/> }).collect_view()}</ul>
+                <ul class="dk-list">{fam.clone().into_iter().map(|(r, kids)| view! { <Card t=r kids=kids on=on subs=subs/> }).collect_view()}</ul>
             </Show>
         </section>
     }
@@ -659,6 +662,9 @@ fn Shelf(label: &'static str, items: Vec<ThreadSummary>, on: Signal<Vec<String>>
 pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>) -> impl IntoView {
     store::start();
     let live = overview();
+    // Sub-agent rows under a thread: on until you hide them (this device).
+    let subs = RwSignal::new(agentum_ui::store::get("agentum.dk.subs").as_deref() != Some("0"));
+    let subs_on = Signal::derive(move || subs.get());
     // Minute clock: snoozes wake on time.
     let clock = RwSignal::new(now_ms());
     let tick = StoredValue::new_local(Some(gloo_timers::callback::Interval::new(60_000, move || clock.set(now_ms()))));
@@ -678,6 +684,8 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
             now.set(clock.get());
         }
     });
+    // Inner agents and background commands running across the list, for the toggle's count.
+    let running = Signal::derive(move || ov.with(|o| o.as_ref().map_or(0, |o| o.threads.iter().map(|t| t.jobs.len()).sum())));
     let release_after = move |ms: u32| {
         gloo_timers::callback::Timeout::new(ms, move || {
             let _ = held.try_set(false);
@@ -736,7 +744,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                 v.sort_by(|a, b| b.pinned.cmp(&a.pinned).then(b.updated_at.cmp(&a.updated_at)));
                 let empty = v.is_empty();
                 return view! {
-                    <ul class="dk-list">{v.into_iter().map(|t| view! { <Card t=t kids=vec![] on=on/> }).collect_view()}</ul>
+                    <ul class="dk-list">{v.into_iter().map(|t| view! { <Card t=t kids=vec![] on=on subs=subs_on/> }).collect_view()}</ul>
                     {empty.then(|| view! { <p class="dk-empty">"No threads yet."</p> })}
                 }.into_any();
             }
@@ -745,7 +753,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
             view! {
                 {{
                     let shown: Vec<String> = g.projects.iter().map(|(p, _)| p.clone()).collect();
-                    g.projects.into_iter().map(|(p, fam)| view! { <Project path=p fam=fam on=on force=searching shown=shown.clone()/> }).collect_view()
+                    g.projects.into_iter().map(|(p, fam)| view! { <Project path=p fam=fam on=on subs=subs_on force=searching shown=shown.clone()/> }).collect_view()
                 }}
                 <Shelf label="Snoozed" items=g.snoozed on=on restore="snooze"/>
                 <Shelf label="Settled" items=g.settled on=on restore="settle"/>
@@ -770,6 +778,20 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                 </Show>
                 <div class="dk-head"><span>{move || if dock_on() { "Projects" } else { "Threads" }}</span>
                     <span class="dk-count">{move || ov.with(|o| o.as_ref().map(|o| group(&o.threads, now.get(), "").projects.len()).unwrap_or(0))}</span>
+                    <span class="grow"/>
+                    <button class=move || format!("dk-subs-btn{}", if subs.get() { " on" } else { " off" })
+                        aria-pressed=move || subs.get().to_string()
+                        title=move || format!("{} sub-agents{}", if subs.get() { "Hide" } else { "Show" },
+                            if running.get() > 0 { format!(" · {} running", running.get()) } else { String::new() })
+                        on:click=move |_| {
+                            let on = !subs.get_untracked();
+                            subs.set(on);
+                            agentum_ui::store::set("agentum.dk.subs", if on { "1" } else { "0" });
+                        }>
+                        <Icon name="bot" size=12/>
+                        <span>"Sub-agents"</span>
+                        {move || (running.get() > 0).then(|| view! { <span>{running.get()}</span> })}
+                    </button>
                 </div>
                 <div class="dk-scroll"
                     on:pointerdown=move |e| {
