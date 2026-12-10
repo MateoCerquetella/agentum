@@ -37,7 +37,7 @@ jobs:
         with:
           bun-version: 1.4.5
       - run: rustup show
-      # The whole target dir as cargo left it: deps rebuild only when Cargo.lock or the toolchain
+      # The whole target dir as cargo left it: deps rebuild only when Cargo.lock, Cargo.toml or the toolchain
       # changes. (Swatinem/rust-cache dropped target/debug/deps, so every run rebuilt from scratch.)
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
@@ -47,7 +47,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: coverage-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: coverage-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: coverage-${{ runner.os }}-
       # The hub embeds the web app's assets; its tests need the Floatnote editor built.
       - run: bun install --frozen-lockfile
@@ -66,7 +66,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: coverage-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: coverage-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
 
   clippy:
     runs-on: ubuntu-24.04
@@ -76,7 +76,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup show
-      # The whole target dir as cargo left it: deps rebuild only when Cargo.lock or the toolchain
+      # The whole target dir as cargo left it: deps rebuild only when Cargo.lock, Cargo.toml or the toolchain
       # changes. (Swatinem/rust-cache dropped target/debug/deps, so every run rebuilt from scratch.)
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
@@ -86,7 +86,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: clippy-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: clippy-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: clippy-${{ runner.os }}-
       # The hub embeds crates/agentum-web/dist; clippy only needs the folder to exist.
       - run: mkdir -p crates/agentum-web/dist/assets
@@ -99,7 +99,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: clippy-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: clippy-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
 
   wasm:
     runs-on: ubuntu-24.04
@@ -108,7 +108,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: rustup show
-      # The whole target dir as cargo left it: deps rebuild only when Cargo.lock or the toolchain
+      # The whole target dir as cargo left it: deps rebuild only when Cargo.lock, Cargo.toml or the toolchain
       # changes. (Swatinem/rust-cache dropped target/debug/deps, so every run rebuilt from scratch.)
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: cache
@@ -118,7 +118,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: wasm-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: wasm-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: wasm-${{ runner.os }}-
       - run: cargo check --locked -p agentum-web --target wasm32-unknown-unknown
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
@@ -129,7 +129,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: wasm-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: wasm-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
 
   whatsapp-sidecar:
     runs-on: ubuntu-24.04
