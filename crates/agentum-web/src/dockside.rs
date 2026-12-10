@@ -229,6 +229,9 @@ thread_local! {
     /// The project being dragged, and where it would land: (over, before it).
     static DRAG: RwSignal<Option<String>> = agentum_ui::global(None);
     static OVER: RwSignal<Option<(String, bool)>> = agentum_ui::global(None);
+    /// Threads whose sub-agent rows you showed or hid on the row itself, over the header's toggle
+    /// (the list rebuilds on every update, so not in the card).
+    static SUBS_OWN: RwSignal<std::collections::HashMap<String, bool>> = agentum_ui::global(Default::default());
 }
 
 /// app.rs hands over the hub's settings.
@@ -420,6 +423,13 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>, sub
     let agent = t.agent;
     let has_jobs = !t.jobs.is_empty();
     let (id_jobs, jobs_v) = (id.clone(), t.jobs.clone());
+    let n_jobs = t.jobs.len();
+    // This thread's sub-agents: as the header says, unless toggled here.
+    let subs_shown = {
+        let id = id.clone();
+        Signal::derive(move || SUBS_OWN.with(|m| m.with(|m| m.get(&id).copied())).unwrap_or_else(|| subs.get()))
+    };
+    let id_subs = id.clone();
     view! {
         <li class="dk-li">
             <div class=move || format!("dk-card{}{}{}", if is_on.get() { " on" } else { "" }, if t.unread { " unread" } else { "" }, if mark.receded() { " receded" } else { "" })
@@ -447,6 +457,18 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>, sub
                     })}
                     </div>
                     <div class="dk-r2">
+                        {has_jobs.then(|| view! {
+                            <button class=move || format!("dk-kids-btn dk-jobs-btn{}", if subs_shown.get() { " on" } else { "" })
+                                aria-pressed=move || subs_shown.get().to_string()
+                                title=move || format!("{} {n_jobs} sub-agent{}", if subs_shown.get() { "Hide" } else { "Show" }, if n_jobs == 1 { "" } else { "s" })
+                                on:click=move |_| {
+                                    let show = !subs_shown.get_untracked();
+                                    SUBS_OWN.with(|m| m.update(|m| { m.insert(id_subs.clone(), show); }));
+                                }>
+                                <Icon name="bot" size=12/>
+                                <span>{n_jobs}</span>
+                            </button>
+                        })}
                         {has_kids.then(|| view! {
                             <button class="dk-kids-btn" aria-expanded=move || kids_open.get().to_string() title=move || if kids_open.get() { format!("Hide {n_kids} side chats") } else { format!("Show {n_kids} side chats") }
                                 on:click=move |_| kids_open.update(|o| *o = !*o)>
@@ -464,7 +486,7 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>, sub
                     (!views.is_empty()).then(|| view! { <div class="hover-card">{views}</div> })
                 })}
             </div>
-            <Show when=move || subs.get() && has_jobs>
+            <Show when=move || has_jobs && subs_shown.get()>
                 <Jobs thread=id_jobs.clone() jobs=jobs_v.clone()/>
             </Show>
             {has_kids.then(|| view! {
@@ -786,6 +808,8 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                         on:click=move |_| {
                             let on = !subs.get_untracked();
                             subs.set(on);
+                            // The header sets every thread again.
+                            SUBS_OWN.with(|m| m.update(|m| m.clear()));
                             agentum_ui::store::set("agentum.dk.subs", if on { "1" } else { "0" });
                         }>
                         <Icon name="bot" size=12/>
