@@ -55,7 +55,7 @@ jobs:
       - run: plugins/floatnote/web/build.sh browser "$PWD/crates/agentum-web/dist/assets"
       - uses: taiki-e/install-action@41049aa56687c35e0afa74eed4f09cec4f9afabf # v2.85.2
         with:
-          tool: cargo-llvm-cov@0.9.4
+          tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.152
       # The workspace's tests, under coverage: fails if backend coverage drops under scripts/coverage-floor.
       - run: scripts/coverage.sh --check
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
@@ -123,9 +123,6 @@ jobs:
           key: wasm-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: wasm-${{ runner.os }}-
       - run: cargo check --locked -p agentum-web --target wasm32-unknown-unknown
-      # The web side's tests (natively, with every plugin's "web" feature): the rust job leaves
-      # them out, see scripts/coverage.sh.
-      - run: cargo test --locked -p agentum-web -p agentum-ui -p agentum-plugin -p 'agentum-plugin-*'
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -135,6 +132,41 @@ jobs:
             ~/.cargo/git/db
             target
           key: wasm-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+
+  # The web side's tests, natively with every plugin's "web" feature: the rust job leaves them out
+  # (see scripts/coverage.sh), and they'd make the wasm job the slowest.
+  web-tests:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: rustup show
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: web-tests-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: web-tests-${{ runner.os }}-
+      - uses: taiki-e/install-action@41049aa56687c35e0afa74eed4f09cec4f9afabf # v2.85.2
+        with:
+          tool: cargo-nextest@0.9.152
+      - run: cargo nextest run --locked -p agentum-web -p agentum-ui -p agentum-plugin -p 'agentum-plugin-*'
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: web-tests-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
 
   whatsapp-sidecar:
     runs-on: ubuntu-24.04
