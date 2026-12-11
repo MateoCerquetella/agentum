@@ -100,9 +100,9 @@ test("a newer copy from sync replaces an untouched note in place", async () => {
   const h = hub({ synced: "Before" });
   const { host, instance } = mount("synced");
   await until(() => host.querySelector(".ne-body p")?.textContent === "Before");
-  h.touch("synced", "After, from Mote");
+  h.touch("synced", "After, from the desktop app");
   instance.attribute("mtime", String(h.notes.get("synced").mtime));
-  await until(() => host.querySelector(".ne-body p")?.textContent === "After, from Mote", "the reload");
+  await until(() => host.querySelector(".ne-body p")?.textContent === "After, from the desktop app", "the reload");
   expect(h.calls.filter(([method]) => method === "PUT")).toHaveLength(0);
 });
 

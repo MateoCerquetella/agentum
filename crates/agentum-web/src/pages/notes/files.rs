@@ -1,4 +1,4 @@
-//! The Notes app: your notes (the Markdown files Mote edits, `/api/floatnotes`) laid out like
+//! The Notes app: your notes (the Markdown files the desktop app edits, `/api/floatnotes`) laid out like
 //! Apple Notes. The list on the left (pinned first, then by date), the note on the right as rich
 //! text: `<agentum-note-editor>`, the TipTap editor from plugins/floatnote/web, which saves as you
 //! pause and settles edits from other devices itself. Pins live in the hub (`note_meta`); the
@@ -552,7 +552,7 @@ pub fn Files() -> impl IntoView {
                 <Show when=move || view_key.get() != TRASH>
                     <button type="button" class="icon-btn" title=move || format!("Recently Deleted ({})", trash.with(Vec::len)) aria-label="Recently Deleted" on:click=move |_| pick_view(TRASH.into())><Icon name="trash" size=16/></button>
                     <Show when=move || crate::plugins::is_on("floatnote")>
-                        <button type="button" class="icon-btn" title="Quick panel: the floating note" aria-label="Open the quick panel" on:click=move |_| set_param("quick", Some("1"))><Icon name="panel-right" size=16/></button>
+                        <button type="button" class="icon-btn" title="Quick note: the floating note" aria-label="Open the quick note" on:click=move |_| set_param("quick", Some("1"))><Icon name="panel-right" size=16/></button>
                     </Show>
                     <button type="button" class="icon-btn an-compose" title="New note" aria-label="New note" on:click=move |_| new_note()><Icon name="edit" size=17/></button>
                 </Show>
@@ -629,7 +629,7 @@ pub fn Files() -> impl IntoView {
         })];
         if crate::plugins::is_on("floatnote") {
             let i = id.clone();
-            items.push(PaneAction::new("notes", "Open in Mote", move || {
+            items.push(PaneAction::new("notes", "Open as quick note", move || {
                 set_param("note", Some(&i));
                 set_param("quick", Some("1"));
             }));

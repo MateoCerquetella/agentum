@@ -5,8 +5,8 @@ pub struct Plugin;
 pub static WEB: Plugin = Plugin;
 
 use crate::INSTALL;
-/// Every Mote build, newest first, with its files.
-const DOWNLOADS: &str = "https://github.com/MateoCerquetella/Agentum-apps/releases?q=mote&expanded=true";
+/// Every Agentum Notes build, newest first, with its files.
+const DOWNLOADS: &str = "https://github.com/MateoCerquetella/Agentum-apps/releases?q=notes-&expanded=true";
 
 impl WebPlugin for Plugin {
     fn manifest(&self) -> &'static agentum_plugin::Manifest {
@@ -14,7 +14,7 @@ impl WebPlugin for Plugin {
     }
 
     fn nav(&self) -> Option<NavEntry> {
-        Some(NavEntry { path: "floatnote", title: "Mote", icon: "notes", view: panel })
+        Some(NavEntry { path: "floatnote", title: "Quick note", icon: "notes", view: panel })
     }
 
     fn settings(&self) -> Option<AnyView> {
@@ -26,7 +26,7 @@ pub fn panel() -> AnyView {
     let note = use_param("note");
     // A plain attribute name: on a custom element Leptos writes `attr:note` literally.
     view! { <agentum-floatnote-panel note=move || note.get().unwrap_or_default()>
-        <p role="status">"Loading Mote…"</p>
+        <p role="status">"Loading the quick note…"</p>
     </agentum-floatnote-panel> }.into_any()
 }
 
@@ -37,8 +37,8 @@ fn DesktopApp() -> impl IntoView {
     let command = INSTALL;
     let os = agentum_ui::ui::device_os();
     let file = match os {
-        "mac" => "Mote-macos-universal.dmg",
-        "linux" => "Mote-linux-x86_64.tar.gz",
+        "mac" => "Agentum-Notes-macos-universal.dmg",
+        "linux" => "Agentum-Notes-linux-x86_64.tar.gz",
         _ => "the file for your system",
     };
     view! {
@@ -58,9 +58,9 @@ fn DesktopApp() -> impl IntoView {
                 }><Icon name="copy" size=13/>"Copy"</button>
             </div>
             <a class="fn-file" href=DOWNLOADS target="_blank" rel="noopener">
-                <Icon name="download" size=13/>"Or download it: the newest Mote build, "{file}
+                <Icon name="download" size=13/>"Or download it: the newest Agentum Notes build, "{file}
             </a>
-            <div class="small subdue">"Mac shortcut: Cmd+Shift+'. Linux: Ctrl+Shift+' (on Hyprland, bind mote-toggle)."</div>
+            <div class="small subdue">"Quick note: Cmd+Shift+' on a Mac; Ctrl+Shift+' on Linux (on Hyprland, bind agentum-notes-toggle)."</div>
         </div>
     }
 }

@@ -1,4 +1,4 @@
-// The desktop Notes app (notes.html in Mote's Mac and Linux hosts): your notes listed like Apple
+// The desktop Notes app (notes.html in the Agentum Notes app for Mac and Linux): your notes listed like Apple
 // Notes, the open one in the rich editor (notes.js). The floating quick note (main.js) is the
 // same app's other window. The host owns the files; everything goes through its bridge (`call`).
 //

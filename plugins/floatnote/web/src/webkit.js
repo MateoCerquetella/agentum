@@ -69,7 +69,7 @@ const MUTATING = ["write", "create", "delete", "restore"];
   };
 
   if (notesWindow) {
-    console.log("Mote notes: mounting");
+    console.log("Agentum Notes: mounting the Notes window");
     const app = mountNotesApp(document.body, { call });
     deliver = (name, data) => {
       if (name === "changed") sync?.poke();
@@ -86,7 +86,7 @@ const MUTATING = ["write", "create", "delete", "restore"];
     await app.ready;
     // Tells the host this window can take events (File › New Note, `changed`).
     await post("ready").catch(() => {});
-    console.log("Mote notes: ready");
+    console.log("Agentum Notes: Notes window ready");
     sync.start().catch(() => {});
     return;
   }
@@ -95,12 +95,12 @@ const MUTATING = ["write", "create", "delete", "restore"];
   editor.stylesheet = "./floatnote.css";
   deliver = (name, data) => editor.hostEvent(name, data);
   editor.bridge = { native: true, call };
-  console.log("Mote webview: mounting");
+  console.log("Agentum Notes: mounting the quick note");
   document.body.append(editor);
   await editor.whenReady();
-  console.log("Mote webview: ready");
+  console.log("Agentum Notes: quick note ready");
 })().catch((error) => {
-  console.error("Mote webview failed", error);
+  console.error("Agentum Notes failed", error);
   try {
     window.webkit.messageHandlers.bridge.postMessage(JSON.stringify({ id: -1, cmd: "log", args: { msg: String(error) } }));
   } catch {

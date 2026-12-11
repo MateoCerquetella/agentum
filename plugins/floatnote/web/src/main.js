@@ -399,11 +399,11 @@ function mountEditor(host, bridge) {
       ...(native ? [
         { label: "Open Notes", sub: "The Notes window", run: async () => { if (await flush()) await call("showNotes"); } },
         { label: "Open Notes Folder", sub: notesDir, run: () => call("openFolder") },
-        { label: "Quit Mote", run: async () => { if (await flush()) await call("quit"); } },
+        { label: "Quit Agentum Notes", run: async () => { if (await flush()) await call("quit"); } },
         { label: loginEnabled ? "Disable Start at Login" : "Start at Login", run: async () => {
           await call(loginEnabled ? "disableAutostart" : "enableAutostart");
           loginEnabled = !loginEnabled;
-          toast(loginEnabled ? "Mote will start at login." : "Start at login disabled.");
+          toast(loginEnabled ? "Agentum Notes will start at login." : "Start at login disabled.");
         } },
       ] : []),
       { label: "Close Window", kbd: "Esc", run: hideWindow },
