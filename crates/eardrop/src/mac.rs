@@ -403,6 +403,7 @@ fn system(path: &Path) -> Result<Stream> {
             bail!("could not describe the system audio tap");
         }
         send_bool(desc, c"setPrivate:", true);
+        eprintln!("call audio: creating the tap");
         let status = create(desc, &mut stream.tap);
         objc_release(desc);
         check(status, "creating the system audio tap (allow eardrop under Privacy & Security → System Audio Recording)")?;
@@ -431,7 +432,9 @@ fn system(path: &Path) -> Result<Stream> {
         ("subdevices", subs.0),
         ("taps", taps.0),
     ]);
+    eprintln!("call audio: tap at {} Hz; creating its device", format.rate);
     check(unsafe { AudioHardwareCreateAggregateDevice(desc.0, &mut stream.aggregate) }, "creating the system audio device")?;
+    eprintln!("call audio: starting");
 
     let sink = Box::into_raw(Box::new(Sink::new("call audio", true, WavWriter::create(path, format.rate as u32)?)));
     stream.sink = sink;
@@ -439,6 +442,26 @@ fn system(path: &Path) -> Result<Stream> {
     check(unsafe { AudioDeviceCreateIOProcID(stream.aggregate, io_proc, sink.cast(), &mut stream.proc_id) }, "adding the system audio callback")?;
     check(unsafe { AudioDeviceStart(stream.aggregate, stream.proc_id) }, "starting the system audio")?;
     Ok(stream)
+}
+
+/// How long a stream may take to start. Core Audio can block while macOS waits on a permission
+/// (or forever, where it can't ask): the recording goes on without that stream, and one that
+/// starts late is stopped again.
+const OPEN_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn open(name: &'static str, f: impl FnOnce() -> Result<Stream> + Send + 'static) -> Result<Stream> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        if let Err(Ok(late)) = tx.send(f()) {
+            eprintln!("{name}: started too late; stopped");
+            late.stop();
+        }
+    });
+    match tokio::time::timeout(OPEN_WITHIN, rx).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => bail!("its thread died"),
+        Err(_) => bail!("didn't start within {} s (is macOS waiting for a permission?)", OPEN_WITHIN.as_secs()),
+    }
 }
 
 pub struct Recording {
@@ -451,7 +474,9 @@ impl Recording {
         no_run_loop();
         let mut streams = Vec::new();
         let mut errors = Vec::new();
-        for (name, res) in [("microphone", mic(&dir.join("mic.wav"))), ("call audio", system(&dir.join("sys.wav")))] {
+        let (mic_wav, sys_wav) = (dir.join("mic.wav"), dir.join("sys.wav"));
+        let opened = [open("microphone", move || mic(&mic_wav)).await, open("call audio", move || system(&sys_wav)).await];
+        for (name, res) in ["microphone", "call audio"].into_iter().zip(opened) {
             match res {
                 Ok(s) => streams.push(s),
                 Err(e) => {
