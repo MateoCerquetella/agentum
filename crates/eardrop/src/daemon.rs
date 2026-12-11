@@ -21,6 +21,36 @@ use crate::pending::{self, Meta};
 const DETECT_EVERY: Duration = Duration::from_millis(2500);
 const HEARTBEAT: Duration = Duration::from_secs(20);
 const RETRY_UPLOADS: Duration = Duration::from_secs(300);
+const CHECK_FOR: Duration = Duration::from_secs(4);
+
+/// What `eardrop check` says about each stream it recorded in `dir`.
+pub fn check_report(dir: &Path) -> String {
+    let mac = cfg!(target_os = "macos");
+    let log = if mac { "~/Library/Logs/eardrop.log" } else { "journalctl --user -u eardrop" };
+    let line = |name: &str, file: &str, hint: &str| {
+        let path = dir.join(file);
+        match crate::capture::peak_db(&path) {
+            // On a Mac, a stream that won't start is macOS waiting on its permission prompt.
+            _ if !path.is_file() && mac => format!(
+                "{name}: not recorded. If macOS asked about Eardrop, allow it, then run `eardrop check` again. (Log: {log})"
+            ),
+            _ if !path.is_file() => format!("{name}: not recorded (log: {log})"),
+            Some(db) => format!("{name}: ok (loudest {db:.0} dB)"),
+            None => format!("{name}: silent. {hint}"),
+        }
+    };
+    let mic_hint = if mac {
+        "If macOS asked, allow it; otherwise turn eardrop on under System Settings → Privacy & Security → Microphone. Then run `eardrop check` again."
+    } else {
+        "Is the right microphone the default input, and unmuted?"
+    };
+    let sys_hint = if mac {
+        "Normal if nothing was playing. If something was: allow eardrop under System Settings → Privacy & Security → Screen & System Audio Recording (System Audio Recording Only), then run `eardrop check` again."
+    } else {
+        "Normal if nothing was playing."
+    };
+    format!("{}\n{}", line("microphone", "mic.wav", mic_hint), line("call audio", "sys.wav", sys_hint))
+}
 
 /// A line on the control socket.
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -29,6 +59,9 @@ pub enum Request {
     Start { title: Option<String> },
     Stop,
     Status,
+    /// A few seconds of both streams, thrown away: is there sound? (The first time on a Mac, it
+    /// is also what makes macOS ask for the microphone and the system audio.)
+    Check,
 }
 
 impl From<Command> for Request {
@@ -122,6 +155,7 @@ impl Daemon {
             Request::Start { title } => self.start(title).await,
             Request::Stop => self.stop().await,
             Request::Status => Ok(self.status()),
+            Request::Check => self.check().await,
         };
         res.unwrap_or_else(|e| {
             eprintln!("{e:#}");
@@ -178,6 +212,25 @@ impl Daemon {
         self.report();
         self.kick.notify_one();
         Ok(format!("stopped {}; uploading", meta.id))
+    }
+
+    async fn check(&mut self) -> Result<String> {
+        if self.active.is_some() {
+            bail!("recording now; check again once it stops");
+        }
+        let dir = config::data_dir().join("check");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        let res = match Recording::start(&dir).await {
+            Ok(rec) => {
+                tokio::time::sleep(CHECK_FOR).await;
+                rec.stop().await;
+                Ok(check_report(&dir))
+            }
+            Err(e) => Err(e),
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        res
     }
 
     async fn detect(&mut self) {
@@ -314,9 +367,10 @@ async fn serve(listener: UnixListener, tx: mpsc::Sender<Envelope>) {
 /// `eardrop record|stop|status`: one request to the running daemon.
 pub async fn ask(req: &Request) -> Result<String> {
     let socket = config::socket_path();
-    let stream = UnixStream::connect(&socket).await.with_context(|| {
-        format!("the eardrop daemon is not running ({}); start it with `systemctl --user start eardrop`", socket.display())
-    })?;
+    let start = if cfg!(target_os = "macos") { "`eardrop setup` (or `launchctl kickstart gui/$UID/com.agentum.eardrop`)" } else { "`systemctl --user start eardrop`" };
+    let stream = UnixStream::connect(&socket)
+        .await
+        .with_context(|| format!("the eardrop daemon is not running ({}); start it with {start}", socket.display()))?;
     let (read, mut write) = stream.into_split();
     write.write_all(format!("{}\n", serde_json::to_string(req)?).as_bytes()).await?;
     let mut answer = String::new();
@@ -327,6 +381,20 @@ pub async fn ask(req: &Request) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::WavWriter;
+
+    #[test]
+    fn the_check_says_which_stream_has_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = WavWriter::create(&dir.path().join("mic.wav"), 48_000).unwrap();
+        w.push_interleaved(&[0.1, -0.2, 0.05], 1);
+        w.finish();
+        WavWriter::create(&dir.path().join("sys.wav"), 48_000).unwrap().finish();
+        let r = check_report(dir.path());
+        assert!(r.starts_with("microphone: ok (loudest -14 dB)\ncall audio: silent. "), "{r}");
+        std::fs::remove_file(dir.path().join("mic.wav")).unwrap();
+        assert!(check_report(dir.path()).starts_with("microphone: not recorded"));
+    }
 
     #[test]
     fn socket_requests_parse() {
@@ -334,6 +402,7 @@ mod tests {
         assert_eq!(r(r#"{"cmd":"start","title":"x"}"#), Request::Start { title: Some("x".into()) });
         assert_eq!(r(r#"{"cmd":"stop"}"#), Request::Stop);
         assert_eq!(r(r#"{"cmd":"status"}"#), Request::Status);
+        assert_eq!(r(r#"{"cmd":"check"}"#), Request::Check);
         assert_eq!(serde_json::to_string(&Request::Start { title: None }).unwrap(), r#"{"cmd":"start","title":null}"#);
     }
 }

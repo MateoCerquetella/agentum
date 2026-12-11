@@ -122,6 +122,45 @@ jobs:
             target
           key: clippy-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/ci.yml') }}
 
+  # The meetings recorder on a real Mac: links Core Audio, runs its tests, asks Core Audio which
+  # apps use the microphone, then records a few seconds through the daemon. The runner has no
+  # microphone and grants no permissions, so that recording only reports what it got.
+  eardrop-macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: eardrop-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/ci.yml') }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('eardrop-{0}-', runner.os) || '' }}
+      - run: scripts/ci-toolchain.sh -c clippy
+      - run: brew install --quiet ffmpeg
+      - run: cargo clippy -p eardrop --all-targets --locked -- -D warnings
+      - run: cargo test -p eardrop --locked
+      - run: ./target/debug/eardrop apps
+      - run: cargo test -p eardrop --locked -- --ignored --nocapture
+        continue-on-error: true
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: eardrop-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/ci.yml') }}
+
   wasm:
     runs-on: ubuntu-24.04
     env:

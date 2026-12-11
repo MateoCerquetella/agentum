@@ -7,6 +7,8 @@ mod daemon;
 mod detect;
 mod hub;
 mod import;
+#[cfg(target_os = "macos")]
+mod mac;
 mod pending;
 mod setup;
 
@@ -19,7 +21,9 @@ const USAGE: &str = "usage: eardrop setup --hub URL --token ear_… [--machine N
        eardrop record [--title T]   start recording (the daemon must be running)
        eardrop stop
        eardrop status
-       eardrop import [--dir ~/.local/share/so.eardrop.app] [--dry-run]
+       eardrop check                records a few seconds: is there sound?
+       eardrop apps                 the apps using the microphone now
+       eardrop import [--dir DIR] [--dry-run]   the old Eardrop app's meetings, once
 
 config: ~/.config/eardrop/config.toml (hub, token, machine, auto_record); EARDROP_HUB and
 EARDROP_TOKEN override it.";
@@ -63,6 +67,22 @@ async fn cli(args: Vec<String>) -> Result<()> {
         }
         "status" => {
             say(daemon::ask(&daemon::Request::Status).await?);
+            Ok(())
+        }
+        "check" => {
+            say(daemon::ask(&daemon::Request::Check).await?);
+            Ok(())
+        }
+        "apps" => {
+            #[cfg(target_os = "macos")]
+            for (pid, path) in mac::mic_processes().unwrap_or_default() {
+                println!("{pid} {path} → {}", detect::app_from_path(&path).unwrap_or_else(|| "(not a call)".into()));
+            }
+            match detect::probe().await {
+                None => bail!("could not read which apps use the microphone"),
+                Some(apps) if apps.is_empty() => println!("no app is using the microphone"),
+                Some(apps) => println!("using the microphone: {}", apps.join(", ")),
+            }
             Ok(())
         }
         "setup" => {

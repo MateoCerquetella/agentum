@@ -5,9 +5,10 @@
 use agentum_ui::prelude::*;
 
 /// Builds and installs the recorder on a Mac or Linux computer (needs Rust and access to the repo).
+const REC_MAC_DEPS: &str = "brew install rust ffmpeg";
 const REC_INSTALL: &str = "cargo install --locked --git https://github.com/MateoCerquetella/agentum eardrop";
 /// Moves the old Eardrop app's meetings, audio included, into Agentum (run once on that computer).
-const REC_IMPORT: &str = "eardrop import";
+const REC_IMPORT: &str = "~/.cargo/bin/eardrop import";
 
 fn copy(text: &str) {
     if agentum_ui::ui::copy_text(text) {
@@ -89,10 +90,12 @@ pub fn EardropCard() -> impl IntoView {
                         }.into_any(),
                         Some(tok) => view! {
                             <div class="col" style="gap:6px;border-top:1px solid var(--border);padding-top:10px">
-                                <div class="small subdue">"On each computer (Linux now; the Mac comes next), in a terminal: install it,"</div>
+                                <div class="small subdue">"On each computer (Linux, or a Mac on macOS 14.4 or later), in a terminal. A Mac needs Rust and ffmpeg first:"</div>
+                                {cmd(REC_MAC_DEPS.to_string())}
+                                <div class="small subdue">"Install it,"</div>
                                 {cmd(REC_INSTALL.to_string())}
-                                <div class="small subdue">"then connect it to this hub. It starts with your session from then on."</div>
-                                {cmd(format!("eardrop setup --hub {} --token {tok}", origin.get_value()))}
+                                <div class="small subdue">"then connect it to this hub. It starts with your session from then on. On a Mac it records a few seconds to check: allow Eardrop to use the microphone and to record system audio when macOS asks (never the screen)."</div>
+                                {cmd(format!("~/.cargo/bin/eardrop setup --hub {} --token {tok}", origin.get_value()))}
                                 <div class="small subdue">"Moving from the Eardrop app? Run this once on that computer: its meetings come here, audio included."</div>
                                 {cmd(REC_IMPORT.to_string())}
                                 <div class="row"><button class="btn ghost small danger" on:click=move |_| make(true)>"New token"</button></div>
