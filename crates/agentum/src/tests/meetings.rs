@@ -60,7 +60,16 @@ async fn eardrop_sends_meetings_with_its_token() {
     let setup = k.ok("/api/meetings/eardrop").await;
     assert_eq!((setup["path"].clone(), setup["token"].clone(), setup["meetings"].clone()), (json!("/hooks/eardrop"), json!(token), json!(1)));
     assert!(setup["last"].as_i64().is_some());
+    // Delete: to the Trash, back, then gone for good.
     assert_eq!(k.delete("/api/meetings/n1").await.1, json!({"ok": true}));
+    assert_eq!(k.ok("/api/meetings").await, json!([]));
+    assert_eq!(k.ok("/api/meetings?trash=1").await[0]["id"], "n1");
+    assert_eq!(k.ok("/api/meetings/facets").await, json!({"all": 0, "trash": 1, "folders": [], "clients": []}));
+    k.post("/api/meetings/n1/restore", json!({})).await;
+    assert_eq!(k.ok("/api/meetings/facets").await["folders"], json!([{"name": "Product", "count": 1}]));
+    assert_eq!(k.ok("/api/meetings?folder=Product").await[0]["id"], "n1");
+    assert_eq!(k.ok("/api/meetings?folder=").await, json!([]));
+    assert_eq!(k.delete("/api/meetings/n1?forever=1").await.1, json!({"ok": true}));
     assert_eq!(k.int("SELECT count(*) FROM meetings").await, 0);
     // A new token: the old one stops working.
     k.post("/api/meetings/eardrop/token", json!({})).await;
@@ -182,4 +191,89 @@ async fn the_sync_server_mirrors_meetings_and_takes_renames_back() {
     assert_eq!(crate::eardrop_sync::update(&k.app, "../x", json!({})).await.unwrap_err().to_string(), "bad id");
     assert_eq!(crate::eardrop_sync::audio(&k.app, "s1", "a'b", None).await.unwrap_err().to_string(), "bad file");
     crate::eardrop_sync::forget().await;
+}
+
+/// The recorder: a meeting in progress, the page asks it to stop, its takes' audio (mix, mic and
+/// call), then the hub transcribes them (you and them, without the echo) and summarizes.
+#[tokio::test]
+async fn the_recorder_uploads_and_the_hub_transcribes_and_summarizes() {
+    let k = Kit::new().await;
+    let token = k.post("/api/meetings/eardrop/token", json!({})).await.1["token"].as_str().unwrap().to_string();
+    let auth = format!("Bearer {token}");
+    let hook = |method: Method, url: String, body: Value| {
+        let (k, auth) = (&k, auth.clone());
+        async move { let (st, _, b) = k.send(method, &url, Some(body), &[("authorization", &auth)]).await; (st, as_json(&b)) }
+    };
+    let put = |url: String, ct: &'static str, body: Vec<u8>| {
+        let (k, auth) = (&k, auth.clone());
+        async move { let (st, _, b) = k.send_bytes(Method::PUT, &url, body, &[("authorization", &auth), ("content-type", ct)]).await; (st, as_json(&b)) }
+    };
+    let id = "6a1c0d6e-1111-4c2a-9d7e-000000000001";
+    // Without the token: nothing.
+    assert_eq!(k.send(Method::POST, "/hooks/eardrop/v2/state", Some(json!({"machine": "mars"})), &[]).await.0, StatusCode::UNAUTHORIZED);
+    // A call on mars: the page sees it and asks to record.
+    hook(Method::POST, "/hooks/eardrop/v2/state".into(), json!({"machine": "test-mars", "recording": false, "detected": "Google Chrome"})).await;
+    assert!(k.ok("/api/meetings/recorders").await.as_array().unwrap().iter().any(|r| r["machine"] == "test-mars" && r["detected"] == "Google Chrome"));
+    assert_eq!(k.post("/api/meetings/record", json!({"machine": "nope"})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(k.post("/api/meetings/record", json!({"machine": "test-mars", "title": "Northwind"})).await.1["machine"], "test-mars");
+    let (_, cmd) = hook(Method::GET, "/hooks/eardrop/v2/commands?machine=test-mars".into(), Value::Null).await;
+    assert_eq!(cmd, json!({"cmd": "start", "title": "Northwind"}));
+    // Recording, then stopped.
+    let (st, _) = hook(Method::POST, "/hooks/eardrop/v2/meetings".into(), json!({"id": id, "started_at": 1_796_720_400, "in_progress": true, "machine": "test-mars", "title": "Northwind"})).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(k.ok(&format!("/api/meetings/{id}")).await["status"], "recording");
+    hook(Method::POST, "/hooks/eardrop/v2/meetings".into(), json!({"id": id, "started_at": 1_796_720_400, "in_progress": false, "duration_ms": 600_000, "machine": "test-mars"})).await;
+    let m = k.ok(&format!("/api/meetings/{id}")).await;
+    assert_eq!((m["status"].clone(), m["title"].clone(), m["duration_ms"].clone(), m["machine"].clone()), (json!("uploading"), json!("Northwind"), json!(600_000), json!("test-mars")));
+    // The audio.
+    let ogg = |tag: &str| { let mut v = b"OggS".to_vec(); v.extend(tag.repeat(60).bytes()); v };
+    assert_eq!(put(format!("/hooks/eardrop/v2/meetings/{id}/takes/0/mix?started_at=1796720400&duration_ms=600000"), "audio/ogg", ogg("mix")).await.0, StatusCode::OK);
+    put(format!("/hooks/eardrop/v2/meetings/{id}/takes/0/mic"), "audio/ogg", ogg("mic")).await;
+    put(format!("/hooks/eardrop/v2/meetings/{id}/takes/0/sys"), "audio/ogg", ogg("sys")).await;
+    assert_eq!(put(format!("/hooks/eardrop/v2/meetings/{id}/takes/0/other"), "audio/ogg", ogg("x")).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(put(format!("/hooks/eardrop/v2/meetings/{id}/takes/0/mix"), "text/plain", ogg("x")).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(put("/hooks/eardrop/v2/meetings/nope/takes/0/mix".into(), "audio/ogg", ogg("x")).await.0, StatusCode::NOT_FOUND);
+    let c = k.cookie();
+    let (st, h, body) = k.send(Method::GET, &format!("/api/meetings/{id}/audio/0"), None, &[("cookie", &c), ("range", "bytes=0-3")]).await;
+    assert_eq!((st, body.as_slice(), h["content-type"].to_str().unwrap()), (StatusCode::PARTIAL_CONTENT, b"OggS".as_slice(), "audio/ogg"));
+    // Transcribed by the speech server (one file at a time), summarized and named by the model.
+    let speech = fake(|g| {
+        let body = String::from_utf8_lossy(&g.body).to_string();
+        assert!(body.contains("verbose_json"));
+        reply(200, if body.contains("micmic") {
+            json!({"text": "", "segments": [{"start": 0.4, "end": 3.0, "text": " we start Monday"}, {"start": 4.0, "end": 6.0, "text": " Who checks the data?"}]})
+        } else {
+            json!({"text": "", "segments": [{"start": 0.0, "end": 3.0, "text": "We start Monday."}, {"start": 7.0, "end": 9.0, "text": "Sara does."}]})
+        })
+    }).await;
+    k.set("AGENTUM_VOICE_URL", &format!("{}/v1", speech.url));
+    let _m = model(&k, |b| {
+        let sys = b["messages"][0]["content"].as_str().unwrap_or("");
+        Some(vec![json!({"role": "assistant", "content": if sys.starts_with("You write meeting notes") { "Kickoff.\n\n**Action items**\n- Sara checks the data" } else { "Northwind kickoff" }})])
+    }).await;
+    assert_eq!(hook(Method::POST, format!("/hooks/eardrop/v2/meetings/{id}/done"), json!({})).await.0, StatusCode::OK);
+    let mut m = Value::Null;
+    for _ in 0..100 {
+        m = k.ok(&format!("/api/meetings/{id}")).await;
+        if m["status"] == "" || m["status"] == "error" { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(m["status"], "", "{m}");
+    assert_eq!(m["transcript"], "Them: We start Monday.\nYou: Who checks the data?\nThem: Sara does.", "the mic's echo of the call is gone");
+    assert_eq!(m["speakers"], json!(["Them", "You"]));
+    assert_eq!(m["segments"][1], json!({"take": 0, "start": 4.0, "end": 6.0, "who": "You", "text": "Who checks the data?"}));
+    assert_eq!(m["summary"], "Kickoff.\n\n**Action items**\n- Sara checks the data");
+    assert_eq!(m["title"], "Northwind", "a title you gave stays");
+    // Naming a speaker; asking about it.
+    k.post(&format!("/api/meetings/{id}/speakers"), json!({"from": "Them", "to": "Sara"})).await;
+    let m = k.ok(&format!("/api/meetings/{id}")).await;
+    assert_eq!((m["speakers"].clone(), m["segments"][0]["who"].clone()), (json!(["Sara", "You"]), json!("Sara")));
+    assert_eq!(k.post(&format!("/api/meetings/{id}/chat"), json!({"messages": [{"role": "user", "content": "who checks?"}]})).await.1["answer"], "Northwind kickoff");
+    // Notes, folder and client from the page.
+    k.patch(&format!("/api/meetings/{id}"), json!({"notes": "Ask about mapping", "client": "Northwind", "folder": ""})).await;
+    let m = k.ok(&format!("/api/meetings/{id}")).await;
+    assert_eq!((m["notes"].clone(), m["client"].clone(), m["folder"].clone()), (json!("Ask about mapping"), json!("Northwind"), Value::Null));
+    // Gone for good: its audio too.
+    k.delete(&format!("/api/meetings/{id}?forever=1")).await;
+    assert!(!crate::meetings::dir(&k.app, id).exists());
 }
