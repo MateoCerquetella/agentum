@@ -93,8 +93,12 @@ pub fn socket_path() -> PathBuf {
     }
 }
 
-/// The old desktop app's data directory.
+/// The old desktop app's data directory (Tauri's app data dir for `so.eardrop.app`).
 pub fn old_app_dir() -> PathBuf {
+    if cfg!(target_os = "macos") {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        return home.join("Library/Application Support/so.eardrop.app");
+    }
     xdg("XDG_DATA_HOME", ".local/share").join("so.eardrop.app")
 }
 

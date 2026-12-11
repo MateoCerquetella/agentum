@@ -68,7 +68,13 @@ fn str_of(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or("").to_string()
 }
 fn title_of(v: &Value) -> String {
-    v["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or("Untitled meeting").to_string()
+    if let Some(t) = v["title"].as_str().filter(|t| !t.trim().is_empty()) {
+        return t.to_string();
+    }
+    match (v["status"].as_str(), v["app"].as_str().filter(|a| !a.is_empty())) {
+        (Some("recording" | "uploading" | "transcribing" | "summarizing"), Some(app)) => format!("Call in {app}"),
+        _ => "Untitled meeting".to_string(),
+    }
 }
 
 /// The transcript as turns: "Name: words" lines start a turn, other lines continue it.
@@ -280,6 +286,7 @@ fn Meetings() -> impl IntoView {
                 </button>
             </aside>
             <section class="md-main">
+                <Live/>
                 {move || match p_m.get() {
                     Some(id) => view! { <Meeting id=id on_back=Callback::new(move |_| set_param("m", None))/> }.into_any(),
                     None => view! { <Cards q=q/> }.into_any(),
@@ -316,8 +323,8 @@ fn Recorders() -> impl IntoView {
                     <div class="md-rec live">
                         <span class="md-dot"/>
                         <button class="md-rec-l" title="Open it" on:click=move |_| if let Some(id) = &id { set_param("m", Some(id)); }>
-                            <b>{format!("Recording on {m1}")}</b>
-                            <span>{move || started.map(|s| stamp(ctx.tick.get() / 1000.0 - s as f64)).unwrap_or_default()}</span>
+                            <b>{m1}</b>
+                            <span>{move || format!("Recording · {}", started.map(|s| stamp(ctx.tick.get() / 1000.0 - s as f64)).unwrap_or_default())}</span>
                         </button>
                         <button class="btn small danger" on:click=move |_| stop(m2.clone())><Icon name="stop" size=12/>"Stop"</button>
                     </div>
@@ -328,13 +335,71 @@ fn Recorders() -> impl IntoView {
                         <span class="md-dot"/>
                         <span class="md-rec-l">
                             <b>{machine.clone()}</b>
-                            <span>{detected.map(|d| format!("{d} is in a call")).unwrap_or_else(|| "Ready".into())}</span>
+                            <span title=detected.clone().unwrap_or_default()>{detected.as_ref().map(|_| "Call detected".to_string()).unwrap_or_else(|| "Ready".into())}</span>
                         </span>
                         <button class="btn small" class:primary=r["detected"].is_string() on:click=move |_| record(Some(m3.clone()), None)><Icon name="mic" size=12/>"Record"</button>
                     </div>
                 }.into_any()
             }
         }).collect_view().into_any()
+    }
+}
+
+/// Above the meetings: a call a recorder noticed and nothing is recording (Record it, or not this
+/// one), and each recording going on (its time, Open, Stop).
+#[component]
+fn Live() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    // "machine/app" calls you said no to, until that call ends.
+    let dismissed = RwSignal::new(Vec::<String>::new());
+    let p_m = use_param("m");
+    move || {
+        let recs = ctx.recs.get();
+        // The recording you have open says so itself.
+        let open = p_m.get();
+        let calls: Vec<String> = recs.iter().filter_map(|r| r["detected"].as_str().map(|d| format!("{}/{d}", str_of(r, "machine")))).collect();
+        dismissed.update_untracked(|d| d.retain(|k| calls.contains(k)));
+        recs.into_iter().filter_map(|r| {
+            let machine = str_of(&r, "machine");
+            let detected = r["detected"].as_str().map(str::to_string);
+            if r["recording"].as_bool().unwrap_or(false) {
+                let started = r["started_at"].as_i64();
+                let id = r["id"].as_str().map(str::to_string);
+                if id.is_some() && id == open {
+                    return None;
+                }
+                let m = machine.clone();
+                let what = detected.map(|d| format!(" · {d}")).unwrap_or_default();
+                return Some(view! {
+                    <div class="md-live rec">
+                        <span class="md-dot"/>
+                        <div class="md-live-l">
+                            <b>{format!("Recording on {machine}")}<span class="md-live-t">{move || started.map(|s| stamp(ctx.tick.get() / 1000.0 - s as f64)).unwrap_or_default()}</span></b>
+                            <span>{format!("Your microphone and the call{what}. The transcript and summary come when you stop.")}</span>
+                        </div>
+                        {id.map(|id| view! { <button class="btn small" on:click=move |_| set_param("m", Some(&id))>"Open"</button> })}
+                        <button class="btn small danger" on:click=move |_| stop(m.clone())><Icon name="stop" size=12/>"Stop"</button>
+                    </div>
+                }.into_any());
+            }
+            let app = detected?;
+            let key = format!("{machine}/{app}");
+            if dismissed.with(|d| d.contains(&key)) {
+                return None;
+            }
+            let m = machine.clone();
+            Some(view! {
+                <div class="md-live ask">
+                    <span class="md-dot"/>
+                    <div class="md-live-l">
+                        <b>{format!("Call detected on {machine}")}</b>
+                        <span>{format!("{app} is using the microphone. Record it?")}</span>
+                    </div>
+                    <button class="btn small" on:click=move |_| dismissed.update(|d| d.push(key.clone()))>"Not this one"</button>
+                    <button class="btn small primary" on:click=move |_| record(Some(m.clone()), None)><Icon name="mic" size=12/>"Record"</button>
+                </div>
+            }.into_any())
+        }).collect_view()
     }
 }
 

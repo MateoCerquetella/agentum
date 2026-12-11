@@ -136,7 +136,7 @@ async fn hook(State(app): State<App>, h: HeaderMap, Json(b): Json<Value>) -> R<J
 }
 
 const COLS: &str = "id, title, started_at, duration_ms, in_progress, folder, client, summary, speakers, source, takes, machine, status, error, deleted_at, \
-    substr(coalesce(nullif(notes,''), transcript, ''), 1, 400)";
+    substr(coalesce(nullif(notes,''), transcript, ''), 1, 400), app";
 fn row(r: &Row) -> rusqlite::Result<Value> {
     let takes = r.get::<_, Option<String>>(10)?.and_then(|s| serde_json::from_str::<Value>(&s).ok()).and_then(|v| v.as_array().cloned()).unwrap_or_default();
     let summary = r.get::<_, Option<String>>(7)?.unwrap_or_default();
@@ -150,6 +150,7 @@ fn row(r: &Row) -> rusqlite::Result<Value> {
         "synced": r.get::<_, Option<String>>(9)?.as_deref() == Some("sync"),
         "source": r.get::<_, Option<String>>(9)?,
         "machine": r.get::<_, Option<String>>(11)?,
+        "app": r.get::<_, Option<String>>(16)?,
         "status": if in_progress { "recording".to_string() } else { status },
         "error": r.get::<_, Option<String>>(13)?,
         "deleted_at": r.get::<_, Option<i64>>(14)?,
@@ -229,9 +230,9 @@ pub async fn get_one(app: &App, id: &str) -> anyhow::Result<Option<Value>> {
         .call(move |c| {
             c.query_row(&format!("SELECT {COLS}, notes, transcript, segments FROM meetings WHERE id=?1"), [id], |r| {
                 let mut v = row(r)?;
-                v["notes"] = json!(r.get::<_, Option<String>>(16)?.unwrap_or_default());
-                v["transcript"] = json!(r.get::<_, Option<String>>(17)?.unwrap_or_default());
-                v["segments"] = r.get::<_, Option<String>>(18)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!([]));
+                v["notes"] = json!(r.get::<_, Option<String>>(17)?.unwrap_or_default());
+                v["transcript"] = json!(r.get::<_, Option<String>>(18)?.unwrap_or_default());
+                v["segments"] = r.get::<_, Option<String>>(19)?.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(json!([]));
                 Ok(v)
             })
             .optional()

@@ -1,5 +1,6 @@
 //! Meeting detection: another app holding the microphone is a call. Linux reads PulseAudio/
-//! PipeWire's capture streams through `pactl`; elsewhere the probe just fails.
+//! PipeWire's capture streams through `pactl`; macOS asks Core Audio which processes are
+//! recording (see `mac.rs`) and names them by their app bundle.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -19,6 +20,7 @@ const NOT_A_MEETING: &[&str] =
 
 /// One entry of `pactl list source-outputs` or `pactl list sources`.
 #[derive(Debug, Default, PartialEq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub struct Entry {
     pub index: u64,
     pub source: Option<u64>,
@@ -26,6 +28,7 @@ pub struct Entry {
 }
 
 /// `pactl -f json list …`.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn parse_json(text: &str) -> Option<Vec<Entry>> {
     let list: Vec<serde_json::Value> = serde_json::from_str(text).ok()?;
     Some(
@@ -43,6 +46,7 @@ pub fn parse_json(text: &str) -> Option<Vec<Entry>> {
 }
 
 /// `pactl list …` in its text form, for a pactl older than `-f json`.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn parse_text(text: &str) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
     let mut in_props = false;
@@ -71,6 +75,7 @@ pub fn parse_text(text: &str) -> Vec<Entry> {
 
 /// The apps capturing from a real microphone: not a sink's monitor (a visualizer, our own system
 /// stream), not a PipeWire-internal stream without an application, not one of ours.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn mic_apps(outputs: &[Entry], sources: &[Entry]) -> Vec<String> {
     let monitors: Vec<u64> = sources
         .iter()
@@ -92,8 +97,41 @@ pub fn mic_apps(outputs: &[Entry], sources: &[Entry]) -> Vec<String> {
     apps
 }
 
+/// The app a macOS process belongs to: the outermost `.app` in its path ("Google Chrome" for
+/// Chrome's helper deep inside it). System services (Siri, dictation) and bare programs aren't
+/// calls.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn app_from_path(path: &str) -> Option<String> {
+    if ["/System/Library/", "/usr/", "/Library/Apple/"].iter().any(|p| path.starts_with(p)) {
+        return None;
+    }
+    let app = path.split('/').find_map(|c| c.strip_suffix(".app"))?;
+    (!app.is_empty()).then(|| app.to_owned())
+}
+
+/// macOS's recording processes as app names, ours and plain recorders left out.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn mac_apps(processes: &[(i32, String)]) -> Vec<String> {
+    let mut apps: Vec<String> = Vec::new();
+    for app in processes.iter().filter_map(|(_, path)| app_from_path(path)) {
+        if !NOT_A_MEETING.contains(&app.as_str()) && !apps.contains(&app) {
+            apps.push(app);
+        }
+    }
+    apps
+}
+
+/// The apps holding the microphone now; `None` when the probe failed, so a hiccup isn't read as
+/// the meeting ending.
+#[cfg(target_os = "macos")]
+pub async fn probe() -> Option<Vec<String>> {
+    let processes = tokio::task::spawn_blocking(crate::mac::mic_processes).await.ok()??;
+    Some(mac_apps(&processes))
+}
+
 /// The apps holding the microphone now; `None` when pactl failed, so a hiccup isn't read as the
 /// meeting ending.
+#[cfg(not(target_os = "macos"))]
 pub async fn probe() -> Option<Vec<String>> {
     async fn list(what: &str) -> Option<Vec<Entry>> {
         let run = |args: &'static [&'static str]| async move {
@@ -189,6 +227,30 @@ mod tests {
         assert_eq!(outputs[0].source, Some(53));
         assert_eq!(outputs[0].props["media.name"], "RecordStream");
         assert_eq!(mic_apps(&outputs, &parse_text(sources)), ["Google Chrome"]);
+    }
+
+    #[test]
+    fn mac_processes_are_named_by_their_app() {
+        let p = |s: &str| app_from_path(s);
+        assert_eq!(
+            p("/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/1/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper").as_deref(),
+            Some("Google Chrome")
+        );
+        assert_eq!(p("/Applications/zoom.us.app/Contents/MacOS/zoom.us").as_deref(), Some("zoom.us"));
+        assert_eq!(p("/System/Applications/FaceTime.app/Contents/MacOS/FaceTime").as_deref(), Some("FaceTime"));
+        assert_eq!(p("/Users/m/Applications/Slack.app/Contents/MacOS/Slack").as_deref(), Some("Slack"));
+        assert_eq!(p("/System/Library/PrivateFrameworks/CoreSpeech.framework/corespeechd"), None);
+        assert_eq!(p("/System/Library/CoreServices/Siri.app/Contents/MacOS/Siri"), None);
+        assert_eq!(p("/opt/homebrew/bin/ffmpeg"), None);
+        assert_eq!(p("/.app/x"), None);
+        assert_eq!(p(""), None);
+        let apps = mac_apps(&[
+            (1, "/Applications/Microsoft Teams.app/Contents/MacOS/MSTeams".into()),
+            (2, "/Applications/Microsoft Teams.app/Contents/Helpers/Teams Helper.app/x".into()),
+            (3, "/Applications/Eardrop.app/Contents/MacOS/eardrop".into()),
+            (4, "/Applications/zoom.us.app/Contents/MacOS/zoom.us".into()),
+        ]);
+        assert_eq!(apps, ["Microsoft Teams", "zoom.us"]);
     }
 
     #[test]

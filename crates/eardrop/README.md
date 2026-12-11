@@ -4,12 +4,14 @@ A small headless meeting recorder for Agentum. It notices a call holding the mic
 the microphone and the system audio, and uploads them to the hub, which transcribes, summarizes
 and shows them. No UI: Start/Stop come from the hub (or the CLI).
 
-Linux only for now (PipeWire). Needs `pw-record`, `pactl` and `ffmpeg` (with libopus) on PATH.
+Runs on Linux (PipeWire: needs `pw-record` and `pactl`) and macOS 14.4 or later (Core Audio,
+nothing to install). Both need `ffmpeg` (with libopus) on PATH.
 
 ## Install
 
 ```sh
-cargo install --path crates/eardrop --locked
+brew install rust ffmpeg        # a Mac, first
+cargo install --locked --git https://github.com/MateoCerquetella/agentum eardrop
 ```
 
 Then, with the token from Agentum's Settings:
@@ -18,9 +20,17 @@ Then, with the token from Agentum's Settings:
 eardrop setup --hub https://dash.cerq.lan --token ear_…   # [--machine NAME] [--auto-record] [--no-service]
 ```
 
-That writes the config (mode 0600), installs and starts the user service below (pointing at this
-binary; `SSL_CERT_FILE` on when `~/.local/share/cerq/ca-bundle.crt` exists), and checks the hub
-takes the token: "Connected to … as …".
+That writes the config (mode 0600), installs and starts the service (`SSL_CERT_FILE` on when
+`~/.local/share/cerq/ca-bundle.crt` exists), checks the hub takes the token ("Connected to … as
+…"), and records four seconds to check there's sound (`eardrop check` does it again).
+
+- Linux: the systemd user unit below, pointing at this binary.
+- macOS: the binary is copied into `~/Applications/Eardrop.app` (signed ad hoc), and the
+  LaunchAgent `~/Library/LaunchAgents/com.agentum.eardrop.plist` runs it at login, logging to
+  `~/Library/Logs/eardrop.log`. macOS asks once to let Eardrop use the microphone and record
+  system audio (Privacy & Security → Microphone, and Screen & System Audio Recording → System
+  Audio Recording Only; the screen is never captured). After updating eardrop, run `setup` again:
+  macOS may ask again for the new binary.
 
 By hand instead, `~/.config/eardrop/config.toml`:
 
@@ -34,7 +44,7 @@ token = "ear_…"
 `EARDROP_HUB` and `EARDROP_TOKEN` override the file. A hub behind a private CA: set
 `SSL_CERT_FILE` to the CA bundle.
 
-## Run it as a user service
+## Run it as a user service (Linux)
 
 ```sh
 cp deploy/eardrop.service ~/.config/systemd/user/
@@ -65,13 +75,21 @@ WantedBy=default.target
 ## Commands
 
 - `eardrop daemon` (the default): long-polls the hub for Start/Stop, reports its state every 20 s,
-  and watches `pactl` for another app holding the microphone. Once one has for 5 s the hub shows
-  "Meeting detected"; once it has let go for 20 s a recording stops by itself.
+  and watches for another app holding the microphone (`pactl` on Linux; on macOS Core Audio's
+  process list, named by app bundle: Chrome's helper is "Google Chrome", system services like Siri
+  don't count). Once one has for 5 s the hub shows "Call detected"; once it has let go for 20 s a
+  recording stops by itself.
+- How it records: Linux, two `pw-record`s (the default source, and the default sink's monitor);
+  macOS, an IOProc on the default input device, and a process tap on everything playing in a
+  private aggregate device.
+- `eardrop check`: records four seconds and says whether the microphone and the call audio had
+  sound. `eardrop apps`: the apps using the microphone now (on macOS, with their paths).
 - `eardrop record [--title T]`, `eardrop stop`, `eardrop status`: talk to the running daemon over
   `$XDG_RUNTIME_DIR/eardrop.sock`.
-- `eardrop import [--dir ~/.local/share/so.eardrop.app] [--dry-run]`: moves the old Eardrop desktop
+- `eardrop import [--dir DIR] [--dry-run]`: moves the old Eardrop desktop
   app's notes (title, notes, transcript, summary, folder, client) and their recordings into the hub,
-  once. Reads the old data read-only; `~/.local/share/eardrop/imported.json` lists what's done, so
+  once (from `~/.local/share/so.eardrop.app`, or `~/Library/Application Support/so.eardrop.app` on
+  a Mac). Reads the old data read-only; `~/.local/share/eardrop/imported.json` lists what's done, so
   it can be run again.
 
 A recording lives in `~/.local/share/eardrop/pending/<id>/` (two 48 kHz WAVs, then three Opus files:
@@ -82,4 +100,4 @@ and goes up on the next try (every 5 minutes, and when the daemon starts).
 
 `cargo test -p eardrop` runs the unit tests and an import against a mock hub.
 `cargo test -p eardrop -- --ignored` also records a few seconds of this machine's audio through the
-daemon and checks the uploads.
+daemon and checks the uploads. CI runs both on a macOS runner too.

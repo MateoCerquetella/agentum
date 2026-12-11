@@ -1,7 +1,8 @@
 //! End to end against a mock hub: the real binary, real ffmpeg, the hub's v2 endpoints. The daemon
-//! tests put a fake `pw-record` (silence) and `pactl` (a scripted call) first on PATH; the one
-//! that records through the real PipeWire captures a few seconds of this machine's audio, so it
-//! is `#[ignore]`d: `cargo test -p eardrop -- --ignored`. All of them skip without ffmpeg.
+//! tests put a fake `pw-record` (silence) and `pactl` (a scripted call) first on PATH, so they run
+//! on Linux only; the one that records through the real audio system (PipeWire, or Core Audio on
+//! a Mac) captures a few seconds of this machine's audio, so it is `#[ignore]`d:
+//! `cargo test -p eardrop -- --ignored`. All of them skip without ffmpeg.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -120,6 +121,7 @@ fn eardrop(home: &Path, hub: &str) -> Command {
     cmd
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 /// What `pactl list source-outputs` shows the fake.
 fn call_on_mic(home: &Path, app: Option<&str>) {
     let list = match app {
@@ -129,6 +131,7 @@ fn call_on_mic(home: &Path, app: Option<&str>) {
     std::fs::write(home.join("bin/source-outputs.json"), list.to_string()).unwrap();
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 /// A `pw-record` that writes silence until SIGINT (with the header a killed pw-record leaves), and
 /// a `pactl` that answers from `bin/<what>.json`.
 fn fakes(home: &Path) {
@@ -278,6 +281,7 @@ async fn wait_for(hub: &Shared, what: &str, f: impl Fn(&Hub) -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_daemon_records_on_the_hubs_word_and_uploads_later_if_it_must() {
     if has("ffmpeg") {
@@ -287,8 +291,8 @@ async fn the_daemon_records_on_the_hubs_word_and_uploads_later_if_it_must() {
 
 #[tokio::test]
 #[ignore = "records this machine's microphone and system audio for a few seconds"]
-async fn the_daemon_records_through_pipewire() {
-    if has("pw-record") && has("ffmpeg") {
+async fn the_daemon_records_through_the_real_audio_system() {
+    if (cfg!(target_os = "macos") || has("pw-record")) && has("ffmpeg") {
         records_on_the_hubs_word(false).await;
     }
 }
@@ -332,7 +336,13 @@ async fn records_on_the_hubs_word(fake: bool) {
         let hub = hub.lock().unwrap();
         let mut streams: Vec<&str> = hub.takes.iter().map(|t| t.2.as_str()).collect();
         streams.sort();
-        assert_eq!(streams, ["mic", "mix", "sys"]);
+        if fake {
+            assert_eq!(streams, ["mic", "mix", "sys"]);
+        } else {
+            // A machine without a microphone (a CI Mac) still records the call.
+            eprintln!("recorded: {streams:?}");
+            assert!(streams.contains(&"mix"), "{streams:?}");
+        }
         let id = &hub.done[0];
         assert!(hub.takes.iter().all(|t| &t.0 == id && t.1 == 0 && t.4 == "audio/ogg" && t.5.starts_with(b"OggS")));
         let last = hub.meetings.iter().rfind(|m| &m["id"] == id).unwrap();
@@ -343,6 +353,7 @@ async fn records_on_the_hubs_word(fake: bool) {
     assert_eq!(std::fs::read_dir(&pending).unwrap().count(), 0);
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_detected_call_records_itself_and_stops_when_it_lets_go_of_the_mic() {
     if !has("ffmpeg") {
