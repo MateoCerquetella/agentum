@@ -56,7 +56,8 @@ fn crates_depend_only_downward() {
     let plugins = plugins(&g);
     let allowed = |name: &str| -> Option<BTreeSet<&str>> {
         Some(match name {
-            "agentum-proto" | "floatnote-core" => BTreeSet::new(),
+            // eardrop, the meeting recorder, talks to the hub only over HTTP.
+            "agentum-proto" | "floatnote-core" | "eardrop" => BTreeSet::new(),
             // The machine daemon talks to the hub only through the protocol.
             "agentd" | "agentum-plugin" | "agentum-ui" => ["agentum-proto"].into(),
             // The two hosts (hub and web app) may use anything below them.
