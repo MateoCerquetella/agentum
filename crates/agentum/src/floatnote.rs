@@ -19,7 +19,6 @@ pub fn routes() -> Router<App> {
         .route("/api/floatnotes/{id}", get(read).put(write).delete(remove))
         .route("/api/floatnotes-trash", get(trash))
         .route("/api/floatnotes-trash/{id}/restore", axum::routing::post(restore))
-        .route("/api/floatnotes/{id}/suggest", axum::routing::post(suggest))
         .route("/api/floatnotes/{id}/tidy", axum::routing::post(tidy))
         .route("/api/floatnotes/{id}/meta", axum::routing::put(set_meta))
 }
@@ -131,39 +130,6 @@ fn note_text(app: &App, id: &str, max: usize) -> R<(String, f64)> {
     if md.trim().is_empty() { return Err(bad("This note is empty.")); }
     if md.chars().count() > max { return Err(bad(format!("This note is too long for your model (over {max} characters)."))); }
     Ok((md, mtime))
-}
-
-/// To-dos and events written in a note, found by your model: [{kind, title, date, time, end, line}].
-/// Only what's still to do (not ticked, not past); you add each one yourself.
-async fn suggest(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>> {
-    let (md, _) = note_text(&app, &id, 8000)?;
-    let today = crate::today::now(&app);
-    // Small models get weekdays wrong: spell out the coming week.
-    let days = (1..=7).map(|i| (today.date_naive() + chrono::Duration::days(i)).format("%A %Y-%m-%d").to_string()).collect::<Vec<_>>().join(", ");
-    let sys = format!("You find what the user still has to do in one of their notes. Today is {} ({}). A weekday name means the nearest one of these: {days} (\"next\" before it adds a week). \
-Return only a JSON array; each item: {{\"kind\": \"todo\" or \"event\", \"title\": short imperative in the note's language, \"date\": \"YYYY-MM-DD\" or null, \"time\": \"HH:MM\" or null, \"end\": \"HH:MM\" or null, \"line\": the note's line it comes from}}. \
-An event happens at a time with other people or at a place (a meeting, an appointment, a trip); everything else to do is a todo. \
-Resolve relative dates (friday, mañana, next week) from today. Skip ticked items ([x]), things already done or past, plain facts, ideas and secrets (keys, tokens, passwords). At most 12 items. Nothing to do: [].",
-        today.format("%Y-%m-%d"), today.format("%A"));
-    let out = crate::llm::complete_long(&app, vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": md})], 900, crate::llm::Prio::Fg).await;
-    let Some(out) = out else {
-        // No model: the unticked checklist items, as plain to-dos.
-        let items: Vec<Value> = md.lines().filter_map(|l| l.trim_start().strip_prefix("- [ ] ").or_else(|| l.trim_start().strip_prefix("* [ ] ")))
-            .map(|t| json!({"kind": "todo", "title": t.replace('\\', "").trim(), "date": null, "time": null, "end": null, "line": t})).take(12).collect();
-        return Ok(Json(json!({"items": items, "by_model": false})));
-    };
-    let raw = crate::llm::extract_json(&out).or_else(|| crate::llm::repair_json(&out)).unwrap_or(json!([]));
-    let date = regex::Regex::new(r"^\d{4}-\d{2}-\d{2}$").unwrap();
-    let time = regex::Regex::new(r"^\d{2}:\d{2}$").unwrap();
-    let pick = |v: &Value, re: &regex::Regex| v.as_str().filter(|x| re.is_match(x)).map(|x| json!(x)).unwrap_or(Value::Null);
-    let items: Vec<Value> = raw.as_array().cloned().unwrap_or_default().iter().filter_map(|x| {
-        let title: String = s(x, "title").trim().chars().take(120).collect();
-        if title.is_empty() { return None; }
-        let d = pick(&x["date"], &date);
-        let kind = if s(x, "kind") == "event" && !d.is_null() { "event" } else { "todo" };
-        Some(json!({"kind": kind, "title": title, "date": d, "time": pick(&x["time"], &time), "end": pick(&x["end"], &time), "line": s(x, "line").chars().take(200).collect::<String>()}))
-    }).take(12).collect();
-    Ok(Json(json!({"items": items, "by_model": true})))
 }
 
 /// Your model's tidier version of the note (structure, typos; same facts, links and ticks). Nothing is saved: you accept it.

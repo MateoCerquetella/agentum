@@ -1,35 +1,37 @@
-# Agentum Mote
+# Agentum Notes
 
-Mote is the Notes app: **Notes** in Agentum, and a desktop app for macOS and
-Linux with a Notes window and, as an extra, a floating quick note on a global
-shortcut (a quick panel in Agentum). All of them use the same TipTap editor and
-Markdown files. The desktop app edits local files while offline. With a hub
-connection, Agentum syncs those edits between your machines; without one,
-Syncthing can carry them.
+Agentum Notes is the Notes app: **Notes** in Agentum, and a desktop app for
+macOS and Linux with a Notes window and, as an extra, a floating quick note on a
+global shortcut (also a quick note panel in Agentum). All of them use the same
+TipTap editor and Markdown files. The desktop app edits local files while
+offline. With a hub connection, Agentum syncs those edits between your machines;
+without one, Syncthing can carry them.
 
 ## Install the desktop app
 
 The desktop app is an optional companion app in [Agentum-apps](https://github.com/MateoCerquetella/Agentum-apps)
-(`apps/mote`), installed separately from the core, with Eardrop. It pins this repo as a submodule for the
+(`apps/notes`), installed separately from the core, with Eardrop. It pins this repo as a submodule for the
 same notes core (`crates/floatnote-core`) and editor (`plugins/floatnote/web`). On a Mac or an
 x86_64 Linux machine, paste this in a terminal (fish works too). It picks the right build, checks it
-against `SHA256SUMS`, installs it and starts it. Run it again to update:
+against `SHA256SUMS`, installs it, removes the older Mote and Floatnote apps, and opens the Notes
+window. Run it again to update:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/Agentum-apps/main/install.sh | sh -s mote
+curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/Agentum-apps/main/install.sh | sh -s notes
 ```
 
-The same command and a link to the downloads are under **Plugins → Mote** in Agentum. Each
-change on Agentum-apps' main publishes a `mote-<build>` release (a universal Mac DMG and a Linux
-tarball); the script takes the newest. Installing by hand is described in that repo's
-`apps/mote/README.md`.
+The same command and a link to the downloads are under **Plugins → Agentum Notes** in Agentum.
+Each change on Agentum-apps' main publishes a `notes-<build>` release (a universal Mac DMG and a
+Linux tarball); the script takes the newest. Installing by hand is described in that repo's
+`apps/notes/README.md`.
 
-The desktop shortcut is **Cmd+Shift+'** on macOS and **Ctrl+Shift+'** on X11 Linux.
-On Hyprland, the compositor owns global shortcuts and floating-window rules.
-The Linux install puts `mote` and `mote-toggle` on your PATH. `mote` sends the
-toggle to the running app over the local session bus and starts it if it isn’t
-running; `mote --notes` opens the Notes window (the launcher's **Mote Notes**
-entry). On macOS Mote has a Dock icon: click it, or press Cmd+0, for Notes.
+On macOS, Agentum Notes has a Dock icon: click it, or press Cmd+0, for the Notes
+window. The quick note is **Cmd+Shift+'** on macOS and **Ctrl+Shift+'** on X11
+Linux. On Hyprland, the compositor owns global shortcuts and floating-window
+rules. The Linux install puts `agentum-notes` and `agentum-notes-toggle` on your
+PATH: `agentum-notes --notes` opens the Notes window (the launcher's **Agentum
+Notes** entry), and `agentum-notes` toggles the quick note over the local
+session bus, starting the app if it isn’t running.
 
 For Hyprland 0.55 or newer, add this to your Lua configuration. The rule keeps
 the quick note floating and skips the compositor animation; matching the title
@@ -37,27 +39,24 @@ leaves the Notes window a normal window.
 
 ```lua
 hl.window_rule({
-    match = { class = "^mote$", title = "^Mote$" },
+    match = { class = "^agentum-notes$", title = "^Quick Note$" },
     float = true,
     center = true,
     no_anim = true,
 })
-hl.bind("CTRL + SHIFT + apostrophe", hl.dsp.exec_cmd("mote-toggle"))
+hl.bind("CTRL + SHIFT + apostrophe", hl.dsp.exec_cmd("agentum-notes-toggle"))
 ```
 
-With a standalone AppImage, replace the command above with
-`/path/to/mote-toggle "/path/to/mote"`.
-
-Choose **Start at Login** from Mote’s Actions palette to keep its app window
+Choose **Start at Login** from the quick note's Actions palette to keep the app
 ready between uses. Choose **Disable Start at Login** to undo it.
 
-## Enable the quick panel
+## Enable the quick note panel
 
-In Agentum, open **Settings → Plugins** and enable **Mote**. Use **Notes →
-Quick panel** or visit `/notes?quick=1`. Select **Open desktop app** to request
-the OS handoff, or **Use quick panel** to edit in Agentum. Mote mounts the
-editor only when you choose the panel. An acknowledged handoff opens the
-standalone window without mounting the quick editor.
+In Agentum, open **Settings → Plugins** and enable **Agentum Notes**. Use the
+quick note button above the list in **Notes**, or visit `/notes?quick=1`.
+Select **Open desktop app** to request the OS handoff, or **Use quick panel** to
+edit in Agentum. The editor mounts only when you choose the panel. An
+acknowledged handoff opens the desktop quick note without mounting it here.
 
 ## The Notes app
 
@@ -77,7 +76,7 @@ window back.
 
 The desktop app uses `~/Documents/Notes` by default; the hub uses
 `AGENTUM_NOTES_DIR` or `<Agentum data directory>/notes`. With a hub connection in
-`device.json`, Mote syncs the two through the hub: the local Markdown files
+`device.json`, the desktop app syncs the two through the hub: the local Markdown files
 stay the working copy, and the hub keeps a revision of each note. An edit on one
 computer reaches the other in about a second. Offline edits queue and push when
 the hub is reachable; a note changed on both sides keeps the older draft as its
@@ -109,7 +108,7 @@ word count, and appearance with Agentum and confirm browser launches.
 Use a random device key of at least 32 characters. Set it as
 `AGENTUM_FLOATNOTE_DEVICE_KEY` in the hub’s protected environment and restart the
 hub. Store the matching key in the local file with owner-only permissions.
-The key grants access to Mote preferences, launch acknowledgments, and the
+The key grants access to the quick note's preferences, launch acknowledgments, and the
 notes sync API.
 Rotate it on the hub to revoke existing standalone connections.
 
@@ -118,7 +117,7 @@ Rotate it on the hub to revoke existing standalone connections.
   "notes_dir": "/absolute/path/to/Notes",
   "hub": {
     "origin": "https://dash.example.org",
-    "key": "<copy the hub's Mote device key here>",
+    "key": "<copy the hub's Agentum Notes device key here>",
     "ca": "/optional/local/path/to/hub-ca.pem"
   }
 }
@@ -130,7 +129,7 @@ preferences are still available; edits made offline sync when it returns.
 
 ## Verify a candidate
 
-Run the shared editor tests here; the Agentum-apps Mote workflow builds the installers. Use the
+Run the shared editor tests here; the Agentum-apps Agentum Notes workflow builds the installers. Use the
 workflow’s artifacts on the target machines. For each machine, time the
 shortcut from a different focused app to the visible floating window and to the
 first rendered note. Verify warm toggle under 100 ms, warm first paint under

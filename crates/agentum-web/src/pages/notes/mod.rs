@@ -1,4 +1,4 @@
-//! Notes: the Notes app over your Mote files ([`files`], laid out like Apple Notes).
+//! Notes: the Notes app over your notes files ([`files`], laid out like Apple Notes).
 //! `?note=<id>` opens a note; `?quick=1` opens the quick panel (the floating note).
 mod assist;
 mod files;

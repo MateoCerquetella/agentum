@@ -1,4 +1,4 @@
-// Notes sync for the native Mote hosts. The Markdown files stay the working
+// Notes sync for the Agentum Notes desktop app. The Markdown files stay the working
 // copy; the hub keeps a revision per note. Pull deltas, push dirty notes,
 // long-poll for changes. A note changed on both sides settles without asking
 // (see merge.js): a version that contains the other wins; only real
@@ -256,7 +256,7 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
       if (!note) continue;
       const hash = note.hash || await hashOf(note.md);
       if (state && !state.deleted && state.hash === hash) continue;
-      // A brand-new empty note (Mote's blank page) has nothing to share yet.
+      // A brand-new empty note (the quick note's blank page) has nothing to share yet.
       if (!state && !note.md.trim()) continue;
       const response = await put(summary.id, note.md, state?.rev);
       if (response.status === 200) {
