@@ -2,23 +2,23 @@ use agentum_plugin::{Group, Manifest, SettingDef, SettingKind};
 
 pub static MANIFEST: Manifest = Manifest {
     id: "floatnote",
-    name: "Mote",
-    description: "A floating Markdown note from Agentum.",
+    name: "Agentum Notes",
+    description: "The Notes app for your Mac and Linux, with a floating quick note.",
     icon: "notes",
     group: Group::Apps,
     default_on: false,
     settings: &[SettingDef {
         key: "appearance",
         label: "Appearance",
-        help: "Choose the Mote palette.",
+        help: "Choose the quick note's palette.",
         kind: SettingKind::Choice { options: &["system", "light", "dark"] },
         default: "\"system\"",
     }],
 };
 
-/// The installer (MateoCerquetella/Agentum-apps): it finds the newest mote-* release (CI publishes one per change on
+/// The installer (MateoCerquetella/Agentum-apps): it finds the newest notes-* release (CI publishes one per change on
 /// main there) and installs the right file from it.
-pub const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/Agentum-apps/main/install.sh | sh -s mote";
+pub const INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/Agentum-apps/main/install.sh | sh -s notes";
 
 #[cfg(feature = "hub")]
 pub mod hub;

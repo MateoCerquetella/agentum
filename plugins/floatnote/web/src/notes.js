@@ -1,4 +1,4 @@
-// The Notes app's editor: one note at a time, rich text over the same Markdown files Mote edits.
+// The Notes app's editor: one note at a time, rich text over the same Markdown files the desktop app edits.
 // It lives in the page's DOM (no shadow root) so the app's theme styles it (notes.css).
 //
 // In Agentum it is <agentum-note-editor note="<id>" mtime="<list mtime>"> (browser.js defines
@@ -367,7 +367,7 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
           if (note === current) lastSaved = md;
           return;
         }
-        // Changed elsewhere since it was opened (Mote, another tab): settle without asking.
+        // Changed elsewhere since it was opened (the desktop app, another tab): settle without asking.
         const remote = result.conflict;
         const theirs = remote.md ?? "";
         const outcome = remote.mtime === 0 ? { keep: "mine", copy: false } : settle(md, theirs, true);

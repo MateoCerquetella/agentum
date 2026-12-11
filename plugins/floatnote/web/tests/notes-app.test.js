@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 
-// The desktop Notes app (app.js) against a fake host bridge, as Mote's Mac and Linux hosts answer it.
-const w = new Window({ url: "file:///mote/notes.html" });
+// The desktop Notes app (app.js) against a fake host bridge, as the Agentum Notes Mac and Linux hosts answer it.
+const w = new Window({ url: "file:///agentum-notes/notes.html" });
 Object.assign(globalThis, {
   window: w, document: w.document, navigator: w.navigator, location: w.location, Node: w.Node, HTMLElement: w.HTMLElement,
   getComputedStyle: w.getComputedStyle.bind(w), MutationObserver: w.MutationObserver, DOMParser: w.DOMParser, Element: w.Element,
