@@ -51,7 +51,7 @@ where
 
 /// The common imports of a page or plugin.
 pub mod prelude {
-    pub use crate::api::{api, api_delete, api_get, api_post, api_put, rpc, ApiError};
+    pub use crate::api::{api, api_delete, api_get, api_post, api_put, api_upload, rpc, ApiError};
     pub use crate::fmt::{ago, ago_ms, clock, now_ms};
     pub use crate::icons::Icon;
     pub use crate::nav::{here, navigate, pane, set_param, use_param, use_params, PaneAction, PaneTool, Where};

@@ -74,6 +74,13 @@ async fn send<T: DeserializeOwned>(path: &str, method: &str, body: Option<&Value
         None => req.send().await,
     }
     .map_err(err0)?;
+    answer(res, path).await
+}
+
+/// The hub's answer: signed out → the login screen; an error → its message (and, when it said
+/// it's locked, its answer); else the JSON.
+async fn answer<T: DeserializeOwned>(res: gloo_net::http::Response, path: &str) -> Result<T, (ApiError, Option<Value>)> {
+    let err0 = |e: gloo_net::Error| (err0(e), None);
     let status = res.status();
     if status == 401 && !path.starts_with("/auth") {
         ON_LOGOUT.with(|c| {
@@ -107,6 +114,21 @@ pub async fn api_put<T: DeserializeOwned>(path: &str, body: &impl Serialize) -> 
 }
 pub async fn api_delete<T: DeserializeOwned>(path: &str) -> Result<T, ApiError> {
     api(path, "DELETE", None).await
+}
+
+/// A file as the request body (an audio file, an image): `POST /api<path>` with its own type.
+pub async fn api_upload<T: DeserializeOwned>(path: &str, content_type: &str, body: wasm_bindgen::JsValue) -> Result<T, ApiError> {
+    let url = format!("/api{path}");
+    let res = RequestBuilder::new(&url)
+        .method(Method::POST)
+        .credentials(web_sys::RequestCredentials::SameOrigin)
+        .header("Content-Type", content_type)
+        .body(body)
+        .map_err(err0)?
+        .send()
+        .await
+        .map_err(err0)?;
+    answer(res, path).await.map_err(|(e, _)| e)
 }
 
 /// A plugin's hub part: `POST /api/p/<plugin>/<method>`.

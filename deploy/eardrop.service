@@ -1,0 +1,19 @@
+# The meeting recorder, as a systemd user service. Copy to ~/.config/systemd/user/eardrop.service,
+# then `systemctl --user daemon-reload && systemctl --user enable --now eardrop`.
+# Config in ~/.config/eardrop/config.toml (see crates/eardrop/README.md).
+[Unit]
+Description=Eardrop meeting recorder (Agentum)
+After=pipewire.service pipewire-pulse.service network-online.target
+Wants=pipewire.service pipewire-pulse.service
+
+[Service]
+ExecStart=%h/.cargo/bin/eardrop daemon
+# Optional: the LAN hub's private CA, when it isn't in the system trust store.
+#Environment=SSL_CERT_FILE=%h/.local/share/cerq/ca-bundle.crt
+Restart=always
+RestartSec=5
+# SIGTERM stops a running capture cleanly; its audio uploads on the next start.
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

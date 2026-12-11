@@ -111,6 +111,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
             finance::start(a.clone());
             whatsapp::start(a.clone());
             eardrop_sync::start(a.clone());
+            meetings::work::resume(a.clone());
             wait(30).await; chat::start_prune(a.clone());
             wait(30).await; retention::start(a);
         });

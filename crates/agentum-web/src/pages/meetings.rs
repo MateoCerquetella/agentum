@@ -1,20 +1,35 @@
-//! Meetings: every meeting Eardrop recorded on any of your computers (synced through your Eardrop
-//! sync server, or sent by its webhook). A list by day with search; a meeting shows its takes'
-//! audio, the summary, your notes and the transcript by speaker. Renaming or deleting one here
-//! does the same in Eardrop everywhere. `?m=<id>` picks the meeting.
+//! Meetings, laid out like Eardrop: on the left, search, All meetings, Import audio, the recorder
+//! on each computer (Record / Stop), your folders and clients, and the Trash. In the middle, the
+//! meetings as cards, or one meeting: its title, date, folder and client, its audio, and your
+//! notes. On the right, its Summary, its Transcript (click a line to hear it; name the speakers)
+//! and a Chat about it with your own model.
+//!
+//! The small recorder (crates/eardrop) on each computer uploads the audio; the hub transcribes and
+//! summarizes it. URL params: `m` the meeting, `f` a folder, `c` a client, `trash=1`.
 use super::Pane;
 use agentum_proto::api::WsOut;
 use agentum_ui::prelude::*;
+use wasm_bindgen::JsCast;
 
 pub fn page(_pane: Pane) -> AnyView {
     view! { <Meetings/> }.into_any()
 }
 
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
 fn date_key(ts: i64) -> String {
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ts as f64 * 1000.0));
     format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
 }
-fn day_label(key: &str) -> String {
+/// "Mon, Nov 16 · 19:18" (with the year when it isn't this one).
+fn card_date(ts: i64) -> String {
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ts as f64 * 1000.0));
+    let year = if d.get_full_year() != js_sys::Date::new_0().get_full_year() { format!(" {}", d.get_full_year()) } else { String::new() };
+    format!("{}, {} {}{year} · {}", DAYS[d.get_day() as usize % 7], MONTHS[d.get_month() as usize % 12], d.get_date(), clock(ts * 1000))
+}
+fn day_label(ts: i64) -> String {
+    let key = date_key(ts);
     let today = super::journal::today();
     if key == today {
         return "Today".into();
@@ -22,21 +37,38 @@ fn day_label(key: &str) -> String {
     if key == super::journal::shift(&today, -1) {
         return "Yesterday".into();
     }
-    super::journal::label(key)
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ts as f64 * 1000.0));
+    format!("{}, {} {}", DAYS[d.get_day() as usize % 7], MONTHS[d.get_month() as usize % 12], d.get_date())
 }
 fn minutes(ms: i64) -> String {
     let m = (ms + 30_000) / 60_000;
     if m >= 60 { format!("{} h {:02} min", m / 60, m % 60) } else { format!("{} min", m.max(1)) }
 }
+/// 75.4 → "1:15".
+fn stamp(sec: f64) -> String {
+    let s = sec.max(0.0) as i64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
 fn copy(text: &str) {
-    if let Some(w) = web_sys::window() {
-        let _ = w.navigator().clipboard().write_text(text);
+    if agentum_ui::ui::copy_text(text) {
         toast("Copied.");
     }
 }
 /// A steady color per speaker.
 fn hue(name: &str) -> u32 {
+    if name == "You" {
+        return 210;
+    }
     name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360
+}
+fn enc(s: &str) -> String {
+    js_sys::encode_uri_component(s).into()
+}
+fn str_of(v: &Value, k: &str) -> String {
+    v[k].as_str().unwrap_or("").to_string()
+}
+fn title_of(v: &Value) -> String {
+    v["title"].as_str().filter(|t| !t.trim().is_empty()).unwrap_or("Untitled meeting").to_string()
 }
 
 /// The transcript as turns: "Name: words" lines start a turn, other lines continue it.
@@ -57,109 +89,365 @@ fn turns(t: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Where a meeting is, as its card says it: (label, tone).
+fn status_of(m: &Value) -> (&'static str, &'static str) {
+    match m["status"].as_str().unwrap_or("") {
+        "recording" => ("Recording", "live"),
+        "uploading" => ("Uploading", "busy"),
+        "transcribing" => ("Transcribing", "busy"),
+        "summarizing" => ("Summarizing", "busy"),
+        "error" => ("Needs a look", "bad"),
+        _ if !m["summary"].as_str().unwrap_or("").trim().is_empty() => ("Summarized", "ok"),
+        _ if m["speakers"].as_array().is_some_and(|a| !a.is_empty()) || m["takes"].as_array().is_some_and(|a| !a.is_empty()) => ("Transcribed", "ok"),
+        _ => ("Notes only", "plain"),
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Ctx {
+    list: RwSignal<Option<Vec<Value>>>,
+    facets: RwSignal<Value>,
+    recs: RwSignal<Vec<Value>>,
+    reload: RwSignal<u32>,
+    tick: RwSignal<f64>,
+}
+
+fn load_recs(recs: RwSignal<Vec<Value>>) {
+    spawn_local(async move {
+        if let Ok(v) = api_get::<Vec<Value>>("/meetings/recorders").await {
+            let _ = recs.try_set(v);
+        }
+    });
+}
+
+fn record(machine: Option<String>, title: Option<String>) {
+    spawn_local(async move {
+        match api_post::<Value>("/meetings/record", &json!({"machine": machine, "title": title})).await {
+            Ok(v) => toast(format!("Recording on {}…", v["machine"].as_str().unwrap_or("your computer"))),
+            Err(e) => toast_bad(e.message),
+        }
+    });
+}
+fn stop(machine: String) {
+    spawn_local(async move {
+        match api_post::<Value>("/meetings/stop", &json!({"machine": machine})).await {
+            Ok(_) => toast("Stopping. The transcript and summary come next."),
+            Err(e) => toast_bad(e.message),
+        }
+    });
+}
+
+/// An audio file from this browser: a new meeting.
+fn import_file(file: web_sys::File) {
+    let name = file.name();
+    let ty = if file.type_().is_empty() { "audio/mpeg".to_string() } else { file.type_() };
+    let started = (file.last_modified() / 1000.0) as i64;
+    spawn_local(async move {
+        toast(format!("Uploading {name}…"));
+        let path = format!("/meetings/import?name={}&started_at={started}", enc(&name));
+        match api_upload::<Value>(&path, &ty, file.into()).await {
+            Ok(v) => {
+                toast("Imported. Transcribing it now.");
+                if let Some(id) = v["id"].as_str() {
+                    set_param("m", Some(id));
+                }
+            }
+            Err(e) => toast_bad(e.message),
+        }
+    });
+}
+
 #[component]
 fn Meetings() -> impl IntoView {
     let p_m = use_param("m");
-    let list = RwSignal::new(None::<Vec<Value>>);
+    let p_f = use_param("f");
+    let p_c = use_param("c");
+    let p_t = use_param("trash");
+    let ctx = Ctx { list: RwSignal::new(None), facets: RwSignal::new(json!({})), recs: RwSignal::new(Vec::new()), reload: RwSignal::new(0), tick: RwSignal::new(js_sys::Date::now()) };
     let q = RwSignal::new(String::new());
     let load = move || {
-        let query = q.get_untracked();
+        let mut path = format!("/meetings?limit=1000&q={}", enc(&q.get_untracked()));
+        if let Some(f) = p_f.get_untracked() {
+            path.push_str(&format!("&folder={}", enc(&f)));
+        }
+        if let Some(c) = p_c.get_untracked() {
+            path.push_str(&format!("&client={}", enc(&c)));
+        }
+        if p_t.get_untracked().is_some() {
+            path.push_str("&trash=1");
+        }
         spawn_local(async move {
-            let path = format!("/meetings?limit=500&q={}", js_sys::encode_uri_component(&query));
             match api_get::<Vec<Value>>(&path).await {
                 Ok(v) => {
-                    let _ = list.try_set(Some(v));
+                    let _ = ctx.list.try_set(Some(v));
                 }
                 Err(e) => toast_bad(e.message),
             }
+            if let Ok(v) = api_get::<Value>("/meetings/facets").await {
+                let _ = ctx.facets.try_set(v);
+            }
         });
     };
-    load();
-    let reload = RwSignal::new(0u32);
+    Effect::new(move |_| {
+        p_f.track();
+        p_c.track();
+        p_t.track();
+        load();
+    });
+    load_recs(ctx.recs);
     subscribe(&["app"]);
     on_ws(move |m| {
         if let WsOut::App { payload } = m {
-            if payload["kind"] == "meetings" {
-                load();
-                reload.update(|n| *n += 1);
+            match payload["kind"].as_str() {
+                Some("meetings") => {
+                    load();
+                    ctx.reload.update(|n| *n += 1);
+                }
+                Some("meetings-rec") => load_recs(ctx.recs),
+                _ => {}
             }
         }
     });
-    let pick = move |id: Option<String>| set_param("m", id.as_deref());
+    if let Ok(h) = set_interval_with_handle(move || ctx.tick.set(js_sys::Date::now()), std::time::Duration::from_secs(1)) {
+        on_cleanup(move || h.clear());
+    }
+    if let Ok(h) = set_interval_with_handle(move || load_recs(ctx.recs), std::time::Duration::from_secs(30)) {
+        on_cleanup(move || h.clear());
+    }
+    provide_context(ctx);
 
-    let rows = move || {
-        let items = list.get().unwrap_or_default();
-        let mut days: Vec<(String, Vec<Value>)> = Vec::new();
-        for m in items {
-            let k = date_key(m["started_at"].as_i64().unwrap_or(0));
-            match days.last_mut() {
-                Some((d, v)) if *d == k => v.push(m),
-                _ => days.push((k, vec![m])),
+    let go = move |f: Option<String>, c: Option<String>, trash: bool| {
+        set_param("m", None);
+        set_param("f", f.as_deref());
+        set_param("c", c.as_deref());
+        set_param("trash", trash.then_some("1"));
+    };
+    let file_in = NodeRef::<leptos::html::Input>::new();
+    let is_all = move || p_f.get().is_none() && p_c.get().is_none() && p_t.get().is_none();
+    let facet_list = move |key: &'static str, icon: &'static str| {
+        let items = ctx.facets.with(|f| f[key].as_array().cloned().unwrap_or_default());
+        items.into_iter().map(|it| {
+            let name = str_of(&it, "name");
+            let (n1, n2) = (name.clone(), name.clone());
+            let on = move || if key == "folders" { p_f.get().as_deref() == Some(n1.as_str()) } else { p_c.get().as_deref() == Some(n1.as_str()) };
+            view! {
+                <button class="md-nav" class:on=on on:click=move |_| if key == "folders" { go(Some(n2.clone()), None, false) } else { go(None, Some(n2.clone()), false) }>
+                    <Icon name=icon size=15/><span class="md-nav-l">{name}</span><span class="md-count">{it["count"].as_i64().unwrap_or(0)}</span>
+                </button>
             }
-        }
-        days.into_iter().map(|(day, ms)| view! {
-            <div class="mt-day">{day_label(&day)}</div>
-            {ms.into_iter().map(|m| {
-                let id = m["id"].as_str().unwrap_or("").to_string();
-                let id2 = id.clone();
-                let at = m["started_at"].as_i64().unwrap_or(0) * 1000;
-                let meta = [Some(clock(at)), m["duration_ms"].as_i64().map(minutes), m["client"].as_str().map(str::to_string), m["folder"].as_str().map(str::to_string)]
-                    .into_iter().flatten().collect::<Vec<_>>().join(" · ");
-                let live = m["in_progress"].as_bool().unwrap_or(false);
-                let title = m["title"].as_str().filter(|t| !t.is_empty()).unwrap_or("Untitled meeting").to_string();
-                view! {
-                    <button class="mt-row" class:on=move || p_m.get().as_deref() == Some(id.as_str()) on:click=move |_| pick(Some(id2.clone()))>
-                        <span class="mt-row-t">{title}</span>
-                        <span class="mt-row-m">{live.then(|| view! { <span class="mt-live">"Recording"</span> })}{meta}</span>
-                    </button>
-                }
-            }).collect_view()}
         }).collect_view()
     };
 
     view! {
-        <div class="mt" class:picked=move || p_m.get().is_some()>
-            <aside class="mt-list">
-                <div class="mt-search">
+        <div class="mtg-wrap"><div class="mtg" class:picked=move || p_m.get().is_some()>
+            <aside class="md-side">
+                <div class="md-search">
                     <Icon name="search" size=14/>
-                    <input placeholder="Search meetings" prop:value=move || q.get()
+                    <input type="search" placeholder="Search meetings" prop:value=move || q.get()
                         on:input=move |e| { q.set(event_target_value(&e)); load(); }/>
                 </div>
-                <div class="mt-rows">
-                    {move || match list.get() {
-                        None => view! { <div class="muted small mt-pad">"Loading…"</div> }.into_any(),
-                        Some(v) if v.is_empty() && q.get().is_empty() => view! {
-                            <div class="mt-pad col" style="gap:8px">
-                                <b>"No meetings yet"</b>
-                                <div class="small muted">"Eardrop records and transcribes your calls on your computers. Connect it in Plugins → Meetings: every computer's meetings come here, with their audio."</div>
-                                <button class="btn" on:click=move |_| navigate("plugins", Where::Replace, &[])>"Open Plugins"</button>
-                            </div>
-                        }.into_any(),
-                        Some(v) if v.is_empty() => view! { <div class="muted small mt-pad">"Nothing matches."</div> }.into_any(),
-                        Some(_) => rows().into_any(),
-                    }}
-                </div>
+                <nav class="md-navs">
+                    <button class="md-nav" class:on=is_all on:click=move |_| go(None, None, false)>
+                        <Icon name="layers" size=15/><span class="md-nav-l">"All meetings"</span>
+                        <span class="md-count">{move || ctx.facets.with(|f| f["all"].as_i64().unwrap_or(0))}</span>
+                    </button>
+                    <button class="md-nav" title="Ask about all your meetings in Chat" on:click=move |_| navigate("chat", Where::Replace, &[])>
+                        <Icon name="chat" size=15/><span class="md-nav-l">"Chat"</span>
+                    </button>
+                    <button class="md-nav" on:click=move |_| { if let Some(i) = file_in.get() { i.click(); } }>
+                        <Icon name="download" size=15/><span class="md-nav-l">"Import audio"</span>
+                    </button>
+                    <input type="file" accept="audio/*,video/mp4,video/webm" node_ref=file_in style="display:none"
+                        on:change=move |e| {
+                            let input: web_sys::HtmlInputElement = event_target(&e);
+                            if let Some(f) = input.files().and_then(|l| l.get(0)) { import_file(f); }
+                            input.set_value("");
+                        }/>
+                </nav>
+                <Recorders/>
+                {move || ctx.facets.with(|f| f["folders"].as_array().is_some_and(|a| !a.is_empty())).then(|| view! {
+                    <div class="md-sec">"Folders"</div>
+                    {facet_list("folders", "folder")}
+                })}
+                {move || ctx.facets.with(|f| f["clients"].as_array().is_some_and(|a| !a.is_empty())).then(|| view! {
+                    <div class="md-sec">"Clients"</div>
+                    {facet_list("clients", "user")}
+                })}
+                <div class="grow"/>
+                <button class="md-nav md-trash" class:on=move || p_t.get().is_some() on:click=move |_| go(None, None, true)>
+                    <Icon name="trash" size=15/><span class="md-nav-l">"Trash"</span>
+                    <span class="md-count">{move || ctx.facets.with(|f| f["trash"].as_i64().filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default())}</span>
+                </button>
             </aside>
-            <section class="mt-detail">
+            <section class="md-main">
                 {move || match p_m.get() {
-                    None => view! { <div class="empty">"Pick a meeting."</div> }.into_any(),
-                    Some(id) => view! { <Meeting id=id reload=reload on_back=Callback::new(move |_| pick(None))/> }.into_any(),
+                    Some(id) => view! { <Meeting id=id on_back=Callback::new(move |_| set_param("m", None))/> }.into_any(),
+                    None => view! { <Cards q=q/> }.into_any(),
                 }}
             </section>
-        </div>
+        </div></div>
+    }
+}
+
+/// The recorders on your computers: Record, or the one recording with its time and Stop, or a
+/// call it noticed.
+#[component]
+fn Recorders() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    move || {
+        let recs = ctx.recs.get();
+        if recs.is_empty() {
+            return view! {
+                <div class="md-rec off" title="Install the recorder on your computer to record calls from here (Settings → Integrations → Eardrop).">
+                    <span class="md-dot"/><span class="grow">"No recorder running"</span>
+                </div>
+            }.into_any();
+        }
+        recs.into_iter().map(|r| {
+            let machine = str_of(&r, "machine");
+            let (m1, m2, m3) = (machine.clone(), machine.clone(), machine.clone());
+            let recording = r["recording"].as_bool().unwrap_or(false);
+            let detected = r["detected"].as_str().map(str::to_string);
+            let asking = detected.is_some();
+            let started = r["started_at"].as_i64();
+            let id = r["id"].as_str().map(str::to_string);
+            if recording {
+                view! {
+                    <div class="md-rec live">
+                        <span class="md-dot"/>
+                        <button class="md-rec-l" title="Open it" on:click=move |_| if let Some(id) = &id { set_param("m", Some(id)); }>
+                            <b>{format!("Recording on {m1}")}</b>
+                            <span>{move || started.map(|s| stamp(ctx.tick.get() / 1000.0 - s as f64)).unwrap_or_default()}</span>
+                        </button>
+                        <button class="btn small danger" on:click=move |_| stop(m2.clone())><Icon name="stop" size=12/>"Stop"</button>
+                    </div>
+                }.into_any()
+            } else {
+                view! {
+                    <div class="md-rec" class:ask=asking>
+                        <span class="md-dot"/>
+                        <span class="md-rec-l">
+                            <b>{machine.clone()}</b>
+                            <span>{detected.map(|d| format!("{d} is in a call")).unwrap_or_else(|| "Ready".into())}</span>
+                        </span>
+                        <button class="btn small" class:primary=r["detected"].is_string() on:click=move |_| record(Some(m3.clone()), None)><Icon name="mic" size=12/>"Record"</button>
+                    </div>
+                }.into_any()
+            }
+        }).collect_view().into_any()
     }
 }
 
 #[component]
-fn Meeting(id: String, reload: RwSignal<u32>, on_back: Callback<()>) -> impl IntoView {
+fn Cards(q: RwSignal<String>) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let p_f = use_param("f");
+    let p_c = use_param("c");
+    let p_t = use_param("trash");
+    let heading = move || {
+        if p_t.get().is_some() {
+            "Trash".to_string()
+        } else if let Some(f) = p_f.get() {
+            f
+        } else if let Some(c) = p_c.get() {
+            c
+        } else {
+            "All meetings".to_string()
+        }
+    };
+    let empty_all = move || q.get().is_empty() && p_f.get().is_none() && p_c.get().is_none() && p_t.get().is_none();
+    let can_record = move || ctx.recs.with(|r| r.iter().any(|r| !r["recording"].as_bool().unwrap_or(false)));
+    view! {
+        <div class="md-cards-wrap">
+            <div class="md-head">
+                <h2>{heading}<span class="md-head-n">{move || ctx.list.get().map(|v| v.len().to_string()).unwrap_or_default()}</span></h2>
+                <span class="grow"/>
+                {move || (p_t.get().is_none() && can_record()).then(|| view! {
+                    <button class="btn primary" on:click=move |_| record(None, None)><Icon name="mic" size=14/>"Record"</button>
+                })}
+            </div>
+            {move || p_t.get().is_some().then(|| view! { <div class="small muted md-trash-note">"Meetings in the Trash stay until you delete them for good."</div> })}
+            {move || match ctx.list.get() {
+                None => view! { <div class="md-cards">{(0..6).map(|_| view! { <div class="md-card skel"/> }).collect_view()}</div> }.into_any(),
+                Some(v) if v.is_empty() && empty_all() => view! {
+                    <div class="md-empty">
+                        <Icon name="mic" size=28/>
+                        <b>"No meetings yet"</b>
+                        <p>"Run the recorder on your computer: it notices calls, records your mic and the call, and sends them here. Agentum transcribes them with your speech server and summarizes them with your own model."</p>
+                        <p class="small muted">"Moving from the Eardrop app? On that computer, run " <code>"eardrop import"</code> " once and every meeting comes over, audio included."</p>
+                    </div>
+                }.into_any(),
+                Some(v) if v.is_empty() => view! { <div class="md-empty"><p>"Nothing here."</p></div> }.into_any(),
+                Some(v) => view! {
+                    <div class="md-cards">
+                        {v.into_iter().map(|m| {
+                            let id = str_of(&m, "id");
+                            let at = m["started_at"].as_i64().unwrap_or(0);
+                            let (label, tone) = status_of(&m);
+                            let preview = str_of(&m, "preview");
+                            let client = m["client"].as_str().map(str::to_string);
+                            let folder = m["folder"].as_str().map(str::to_string);
+                            let dur = m["duration_ms"].as_i64().filter(|d| *d > 0).map(minutes);
+                            view! {
+                                <button class="md-card" on:click=move |_| set_param("m", Some(&id))>
+                                    <span class="md-card-d">{card_date(at)}{dur.map(|d| format!(" · {d}"))}</span>
+                                    <span class="md-card-t">{title_of(&m)}</span>
+                                    <span class="md-card-p">{preview}</span>
+                                    <span class="md-card-f">
+                                        <span class=format!("md-st {tone}")>{label}</span>
+                                        {client.map(|c| view! { <span class="md-tag"><Icon name="user" size=11/>{c}</span> })}
+                                        {folder.map(|f| view! { <span class="md-tag"><Icon name="folder" size=11/>{f}</span> })}
+                                    </span>
+                                </button>
+                            }
+                        }).collect_view()}
+                    </div>
+                }.into_any(),
+            }}
+        </div>
+    }
+}
+
+/// A folder or client: type a new one or pick one you have; empty clears it.
+#[component]
+fn Facet(id: StoredValue<String>, key: &'static str, icon: &'static str, value: Option<String>, placeholder: &'static str) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let list_id = format!("md-{key}-opts");
+    let facet_key = if key == "folder" { "folders" } else { "clients" };
+    let save = move |v: String| {
+        let id = id.get_value();
+        spawn_local(async move {
+            if let Err(e) = api::<Value>(&format!("/meetings/{}", enc(&id)), "PATCH", Some(&json!({key: v.trim()}))).await {
+                toast_bad(e.message);
+            }
+        });
+    };
+    view! {
+        <label class="md-facet" class:set=value.is_some()>
+            <Icon name=icon size=13/>
+            <input list=list_id.clone() placeholder=placeholder prop:value=value.clone().unwrap_or_default() size=12
+                on:change=move |e| save(event_target_value(&e))/>
+            <datalist id=list_id>
+                {move || ctx.facets.with(|f| f[facet_key].as_array().cloned().unwrap_or_default()).into_iter().map(|x| view! { <option value=str_of(&x, "name")/> }).collect_view()}
+            </datalist>
+        </label>
+    }
+}
+
+#[component]
+fn Meeting(id: String, on_back: Callback<()>) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
     let m = RwSignal::new(None::<Value>);
-    let tab = RwSignal::new("summary");
     let id_s = StoredValue::new(id);
+    let panel = RwSignal::new(agentum_ui::store::get("agentum.meetings.panel").unwrap_or_else(|| "summary".into()));
+    let panel_open = RwSignal::new(agentum_ui::store::get("agentum.meetings.panel.open").as_deref() != Some("0"));
+    // The player: which take is playing and where.
+    let pos = RwSignal::new((0u64, -1.0f64));
     Effect::new(move |_| {
-        reload.track();
+        ctx.reload.track();
         let id = id_s.get_value();
         spawn_local(async move {
-            match api_get::<Value>(&format!("/meetings/{}", js_sys::encode_uri_component(&id))).await {
+            match api_get::<Value>(&format!("/meetings/{}", enc(&id))).await {
                 Ok(v) => {
                     let _ = m.try_set(Some(v));
                 }
@@ -168,128 +456,377 @@ fn Meeting(id: String, reload: RwSignal<u32>, on_back: Callback<()>) -> impl Int
             }
         });
     });
-    let rename = move |title: String| {
+    let patch = move |body: Value, ok: &'static str| {
         let id = id_s.get_value();
-        let old = m.with_untracked(|v| v.as_ref().map(|v| v["title"].as_str().unwrap_or("").to_string())).unwrap_or_default();
-        if title.trim().is_empty() || title.trim() == old {
-            return;
-        }
         spawn_local(async move {
-            match api::<Value>(&format!("/meetings/{}", js_sys::encode_uri_component(&id)), "PATCH", Some(&json!({"title": title.trim()}))).await {
-                Ok(_) => toast("Renamed."),
+            match api::<Value>(&format!("/meetings/{}", enc(&id)), "PATCH", Some(&body)).await {
+                Ok(_) if !ok.is_empty() => toast(ok),
+                Ok(_) => {}
                 Err(e) => toast_bad(e.message),
             }
         });
     };
-    let delete = move |synced: bool| {
+    let rename = move |title: String| {
+        let old = m.with_untracked(|v| v.as_ref().map(|v| str_of(v, "title"))).unwrap_or_default();
+        if title.trim().is_empty() || title.trim() == old {
+            return;
+        }
+        patch(json!({"title": title.trim()}), "");
+    };
+    // Notes save as you pause.
+    let notes_timer = StoredValue::new(None::<leptos::prelude::TimeoutHandle>);
+    let notes_changed = move |text: String| {
+        if let Some(h) = notes_timer.get_value() {
+            h.clear();
+        }
+        let h = set_timeout_with_handle(move || patch(json!({"notes": text}), ""), std::time::Duration::from_millis(900)).ok();
+        notes_timer.set_value(h);
+    };
+    let post = move |what: &'static str, ok: &'static str| {
         let id = id_s.get_value();
         spawn_local(async move {
-            let body = if synced { "It goes to Eardrop's Trash on every computer, where you can restore it." } else { "It's removed from Agentum. Eardrop keeps its copy." };
-            if !confirm("Delete this meeting?".to_string(), body, "Delete", true).await {
+            match api_post::<Value>(&format!("/meetings/{}/{what}", enc(&id)), &json!({})).await {
+                Ok(_) => toast(ok),
+                Err(e) => toast_bad(e.message),
+            }
+        });
+    };
+    let delete = move |forever: bool| {
+        let id = id_s.get_value();
+        let synced = m.with_untracked(|v| v.as_ref().is_some_and(|v| v["synced"].as_bool().unwrap_or(false)));
+        spawn_local(async move {
+            let (title, body) = if forever || synced {
+                ("Delete this meeting for good?", if synced { "It goes to Eardrop's Trash on every computer and leaves Agentum." } else { "Its audio, transcript and summary are gone for good." })
+            } else {
+                ("Move this meeting to the Trash?", "You can put it back from the Trash.")
+            };
+            if !confirm(title.to_string(), body, "Delete", true).await {
                 return;
             }
-            match api_delete::<Value>(&format!("/meetings/{}", js_sys::encode_uri_component(&id))).await {
+            let url = format!("/meetings/{}{}", enc(&id), if forever { "?forever=1" } else { "" });
+            match api_delete::<Value>(&url).await {
                 Ok(_) => on_back.run(()),
                 Err(e) => toast_bad(e.message),
             }
         });
     };
+    let restore = move || post("restore", "Back from the Trash.");
+    let set_panel = move |p: &'static str| {
+        panel.set(p.to_string());
+        panel_open.set(true);
+        agentum_ui::store::set("agentum.meetings.panel", p);
+        agentum_ui::store::set("agentum.meetings.panel.open", "1");
+    };
+    let toggle_panel = move || {
+        let open = !panel_open.get_untracked();
+        panel_open.set(open);
+        agentum_ui::store::set("agentum.meetings.panel.open", if open { "1" } else { "0" });
+    };
 
     move || m.get().map(|v| {
         let id = id_s.get_value();
-        let title = v["title"].as_str().unwrap_or("").to_string();
+        let title = str_of(&v, "title");
         let at = v["started_at"].as_i64().unwrap_or(0);
         let day = date_key(at);
-        let when = format!("{} · {}", day_label(&day), clock(at * 1000));
-        let mut chips: Vec<(&'static str, String)> = Vec::new();
-        if let Some(d) = v["duration_ms"].as_i64() { chips.push(("clock", minutes(d))); }
-        if let Some(c) = v["client"].as_str() { chips.push(("user", c.to_string())); }
-        if let Some(f) = v["folder"].as_str() { chips.push(("folder", f.to_string())); }
-        let speakers: Vec<String> = v["speakers"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+        let status = str_of(&v, "status");
+        let in_trash = !v["deleted_at"].is_null();
+        let machine = v["machine"].as_str().map(str::to_string);
         let takes = v["takes"].as_array().cloned().unwrap_or_default();
         let many = takes.len() > 1;
-        let synced = v["synced"].as_bool().unwrap_or(false);
-        let summary = v["summary"].as_str().unwrap_or("").to_string();
-        let notes = v["notes"].as_str().unwrap_or("").to_string();
-        let transcript = v["transcript"].as_str().unwrap_or("").to_string();
-        let (v_code, day_code, sum_copy) = (v.clone(), day.clone(), summary.clone());
+        let summary = str_of(&v, "summary");
+        let has_text = !str_of(&v, "transcript").trim().is_empty() || !str_of(&v, "notes").trim().is_empty();
+        let (v_code, day_code) = (v.clone(), day.clone());
+        let can_code = !summary.trim().is_empty();
+        let busy = matches!(status.as_str(), "transcribing" | "summarizing" | "uploading" | "recording");
+        let rec_machine = machine.clone().filter(|_| status == "recording");
         let audio = takes.iter().enumerate().map(|(i, t)| {
-            let src = format!("/api/meetings/{}/audio/{i}", js_sys::encode_uri_component(&id));
+            let src = format!("/api/meetings/{}/audio/{i}", enc(&id));
             let label = format!("Take {} · {} · {}", i + 1, clock(t["started_at"].as_i64().unwrap_or(0) * 1000), minutes(t["duration_ms"].as_i64().unwrap_or(0)));
+            let n = i as u64;
             view! {
-                <div class="mt-take">
+                <div class="md-take">
                     {many.then(|| view! { <span class="small subdue">{label}</span> })}
-                    <audio controls=true preload="metadata" src=src/>
+                    <audio id=format!("md-audio-{i}") controls=true preload="metadata" src=src
+                        on:timeupdate=move |e| {
+                            let a: web_sys::HtmlMediaElement = event_target(&e);
+                            pos.set((n, a.current_time()));
+                        }/>
                 </div>
             }
         }).collect_view();
-        let has = |s: &str| !s.trim().is_empty();
-        let tabs: Vec<(&'static str, &'static str, bool)> = vec![("summary", "Summary", has(&summary)), ("notes", "Notes", has(&notes)), ("transcript", "Transcript", has(&transcript))];
-        if !tabs.iter().any(|t| t.0 == tab.get_untracked() && t.2) {
-            if let Some(t) = tabs.iter().find(|t| t.2) { tab.set(t.0); }
-        }
-        let body = move || match tab.get() {
-            "notes" => view! { <pre class="mt-notes">{notes.clone()}</pre> }.into_any(),
-            "transcript" => {
-                let ts = turns(&transcript);
-                view! {
-                    <div class="mt-turns">
-                        {ts.into_iter().map(|(who, said)| {
-                            let style = format!("--sp: {}", hue(&who));
+        let banner = match status.as_str() {
+            "recording" => Some(("live", format!("Recording{}. The transcript and summary come when it stops.", machine.as_ref().map(|m| format!(" on {m}")).unwrap_or_default()))),
+            "uploading" => Some(("busy", "Waiting for the recording's audio…".to_string())),
+            "transcribing" => Some(("busy", "Transcribing with your speech server…".to_string())),
+            "summarizing" => Some(("busy", "Summarizing with your model…".to_string())),
+            "error" => Some(("bad", v["error"].as_str().unwrap_or("Something went wrong.").to_string())),
+            _ => None,
+        };
+        let v_panel = v.clone();
+        view! {
+            <div class="md-meeting" class:panel=move || panel_open.get()>
+                <div class="md-note">
+                    <div class="md-bar">
+                        <button class="btn ghost small" on:click=move |_| on_back.run(())><Icon name="chevron-left" size=14/>"Meetings"</button>
+                        <span class="grow"/>
+                        {rec_machine.map(|mm| view! { <button class="btn small danger" on:click=move |_| stop(mm.clone())><Icon name="stop" size=12/>"Stop"</button> })}
+                        {(!in_trash && has_text && !busy).then(|| view! {
+                            <button class="btn small primary" title="Summarize again with your model" on:click=move |_| { post("summarize", "Summarizing…"); set_panel("summary"); }>
+                                <Icon name="sparkle" size=13/>{if summary.trim().is_empty() { "Summarize" } else { "Resummarize" }}
+                            </button>
+                        })}
+                        {can_code.then(|| view! {
+                            <button class="btn small" title="Start a coding thread from this meeting's action items" on:click=move |_| super::journal::start_coding(&v_code, &day_code)><Icon name="bot" size=13/><span class="md-lbl">"Start coding"</span></button>
+                        })}
+                        <button class="icon-btn" class:on=move || panel_open.get() title="Summary, transcript and chat" on:click=move |_| toggle_panel()><Icon name="panel-right" size=16/></button>
+                        {if in_trash {
                             view! {
-                                <div class="mt-turn" style=style>
-                                    {(!who.is_empty()).then(|| view! { <span class="mt-who">{who}</span> })}
-                                    <span class="mt-said">{said}</span>
+                                <button class="btn small" on:click=move |_| restore()><Icon name="undo" size=13/>"Put back"</button>
+                                <button class="btn small ghost danger" on:click=move |_| delete(true)><Icon name="trash" size=13/>"Delete for good"</button>
+                            }.into_any()
+                        } else {
+                            view! { <button class="icon-btn danger" title="Move to the Trash" on:click=move |_| delete(false)><Icon name="trash" size=15/></button> }.into_any()
+                        }}
+                    </div>
+                    <div class="md-note-in">
+                        <input class="md-title" prop:value=title.clone() placeholder="Untitled meeting" aria-label="Title"
+                            on:change=move |e| rename(event_target_value(&e))
+                            on:keydown=move |e| if e.key() == "Enter" { let _ = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()).map(|t| t.blur()); }/>
+                        <div class="md-meta">
+                            <span class="md-chip"><Icon name="calendar" size=13/>{format!("{} · {}", day_label(at), clock(at * 1000))}</span>
+                            {v["duration_ms"].as_i64().filter(|d| *d > 0).map(|d| view! { <span class="md-chip"><Icon name="clock" size=13/>{minutes(d)}</span> })}
+                            <Facet id=id_s key="folder" icon="folder" value=v["folder"].as_str().map(str::to_string) placeholder="No folder"/>
+                            <Facet id=id_s key="client" icon="user" value=v["client"].as_str().map(str::to_string) placeholder="No client"/>
+                            {machine.map(|mm| view! { <span class="md-chip" title="Recorded on"><Icon name="monitor" size=13/>{mm}</span> })}
+                        </div>
+                        {banner.map(|(tone, text)| {
+                            let retry = tone == "bad";
+                            view! {
+                                <div class=format!("md-banner {tone}")>
+                                    {(tone == "busy").then(|| view! { <Icon name="loading" size=14/> })}
+                                    <span class="grow">{text}</span>
+                                    {retry.then(|| view! { <button class="btn small" on:click=move |_| post("transcribe", "Trying again…")>"Try again"</button> })}
                                 </div>
                             }
-                        }).collect_view()}
+                        })}
+                        {(!takes.is_empty()).then(|| view! { <div class="md-audio">{audio}</div> })}
+                        <textarea class="md-notes" placeholder="Your notes. They go into the summary." prop:value=str_of(&v, "notes")
+                            on:input=move |e| notes_changed(event_target_value(&e))/>
                     </div>
-                }.into_any()
-            }
-            _ if summary.trim().is_empty() => view! { <div class="muted small">"No summary yet."</div> }.into_any(),
-            _ => view! { <div class="mt-sum md">{super::chat::md::markdown(&summary, false, None)}</div> }.into_any(),
-        };
-        view! {
-            <div class="mt-in">
-                <div class="mt-head">
-                    <button class="btn ghost small mt-back" on:click=move |_| on_back.run(())><Icon name="chevron-left" size=14/>"Meetings"</button>
-                    <input class="mt-title" prop:value=title.clone() aria-label="Title"
-                        on:change=move |e| rename(event_target_value(&e))
-                        on:keydown=move |e| if e.key() == "Enter" { let _ = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::HtmlElement>(t).ok()).map(|t| t.blur()); }/>
-                    <div class="mt-meta">
-                        <span>{when}</span>
-                        {v["in_progress"].as_bool().unwrap_or(false).then(|| view! { <span class="mt-live">"Recording"</span> })}
-                        {chips.into_iter().map(|(icon, text)| view! { <span class="mt-chip"><Icon name=icon size=12/>{text}</span> }).collect_view()}
-                    </div>
-                    {(!speakers.is_empty()).then(|| view! {
-                        <div class="mt-speakers">
-                            {speakers.into_iter().map(|s| { let style = format!("--sp: {}", hue(&s)); view! { <span class="mt-sp" style=style>{s}</span> } }).collect_view()}
-                        </div>
-                    })}
                 </div>
-                {(!takes.is_empty()).then(|| view! { <div class="mt-audio">{audio}</div> })}
-                <div class="mt-bar">
-                    <div class="mt-tabs" role="tablist">
-                        {tabs.into_iter().filter(|t| t.2).map(|(k, label, _)| view! {
-                            <button role="tab" class:on=move || tab.get() == k aria-selected=move || (tab.get() == k).to_string() on:click=move |_| tab.set(k)>{label}</button>
-                        }).collect_view()}
-                    </div>
-                    <span class="grow"/>
-                    {(!sum_copy.trim().is_empty()).then(|| view! {
-                        <button class="btn small" title="Copy the summary" on:click=move |_| copy(&sum_copy)><Icon name="copy" size=13/></button>
-                        <button class="btn small" title="Start a coding thread from this meeting" on:click=move |_| super::journal::start_coding(&v_code, &day_code)><Icon name="bot" size=13/><span class="mt-lbl">"Start coding"</span></button>
-                    })}
-                    <button class="btn small ghost danger" title="Delete" on:click=move |_| delete(synced)><Icon name="trash" size=13/></button>
-                </div>
-                <div class="mt-body">{body}</div>
+                <Show when=move || panel_open.get()>
+                    <Panel v=v_panel.clone() id=id_s panel=panel set_panel=Callback::new(move |p: &'static str| set_panel(p)) pos=pos
+                        on_close=Callback::new(move |_| toggle_panel()) on_retranscribe=Callback::new(move |_| post("transcribe", "Transcribing again…"))/>
+                </Show>
             </div>
         }
     })
 }
 
+#[component]
+fn Panel(v: Value, id: StoredValue<String>, panel: RwSignal<String>, set_panel: Callback<&'static str>, pos: RwSignal<(u64, f64)>, on_close: Callback<()>, on_retranscribe: Callback<()>) -> impl IntoView {
+    let summary = str_of(&v, "summary");
+    let transcript = str_of(&v, "transcript");
+    let segments = v["segments"].as_array().cloned().unwrap_or_default();
+    let speakers: Vec<String> = v["speakers"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+    let has_audio = v["takes"].as_array().is_some_and(|a| !a.is_empty()) && !v["synced"].as_bool().unwrap_or(false);
+    let status = str_of(&v, "status");
+    let sum_copy = summary.clone();
+    let tr_copy = transcript.clone();
+    let tabs: [(&'static str, &'static str, &'static str); 3] = [("summary", "Summary", "file"), ("transcript", "Transcript", "chat"), ("chat", "Chat", "sparkle")];
+    let body = move || match panel.get().as_str() {
+        "transcript" => view! { <Transcript id=id transcript=transcript.clone() segments=segments.clone() speakers=speakers.clone() pos=pos/> }.into_any(),
+        "chat" => view! { <Chat id=id/> }.into_any(),
+        _ if summary.trim().is_empty() => view! {
+            <div class="md-pane-empty">{match status.as_str() {
+                "transcribing" | "summarizing" | "uploading" | "recording" => "The summary comes when the transcript is done.",
+                _ => "No summary yet. Press Summarize.",
+            }}</div>
+        }.into_any(),
+        _ => view! { <div class="md-sum md">{super::chat::md::markdown(&summary, false, None)}</div> }.into_any(),
+    };
+    view! {
+        <aside class="md-panel">
+            <div class="md-tabs" role="tablist">
+                {tabs.into_iter().map(|(k, label, icon)| view! {
+                    <button role="tab" class:on=move || panel.get() == k aria-selected=move || (panel.get() == k).to_string() on:click=move |_| set_panel.run(k)>
+                        <Icon name=icon size=13/>{label}
+                    </button>
+                }).collect_view()}
+                <span class="grow"/>
+                {move || match panel.get().as_str() {
+                    "summary" => { let t = sum_copy.clone(); (!t.trim().is_empty()).then(|| view! { <button class="icon-btn" title="Copy the summary" on:click=move |_| copy(&t)><Icon name="copy" size=14/></button> }.into_any()) }
+                    "transcript" => {
+                        let t = tr_copy.clone();
+                        Some(view! {
+                            {(!t.trim().is_empty()).then(|| { let t = t.clone(); view! { <button class="icon-btn" title="Copy the transcript" on:click=move |_| copy(&t)><Icon name="copy" size=14/></button> } })}
+                            {has_audio.then(|| view! { <button class="icon-btn" title="Transcribe the audio again" on:click=move |_| on_retranscribe.run(())><Icon name="refresh" size=14/></button> })}
+                        }.into_any())
+                    }
+                    _ => None,
+                }}
+                <button class="icon-btn" title="Close" on:click=move |_| on_close.run(())><Icon name="x" size=14/></button>
+            </div>
+            <div class="md-pane">{body}</div>
+        </aside>
+    }
+}
+
+/// A speaker's name, renamed in place (in the transcript and its timed lines).
+#[component]
+fn Speaker(id: StoredValue<String>, name: String) -> impl IntoView {
+    let editing = RwSignal::new(false);
+    let style = format!("--sp: {}", hue(&name));
+    let n = StoredValue::new(name);
+    let save = move |to: String| {
+        editing.set(false);
+        let from = n.get_value();
+        let to = to.trim().to_string();
+        if to.is_empty() || to == from {
+            return;
+        }
+        let id = id.get_value();
+        spawn_local(async move {
+            if let Err(e) = api_post::<Value>(&format!("/meetings/{}/speakers", enc(&id)), &json!({"from": from, "to": to})).await {
+                toast_bad(e.message);
+            }
+        });
+    };
+    view! {
+        <span class="md-sp" style=style title="Rename">
+            {move || if editing.get() {
+                view! {
+                    <input class="md-sp-in" prop:value=n.get_value() autofocus=true size=10
+                        on:change=move |e| save(event_target_value(&e))
+                        on:blur=move |_| editing.set(false)
+                        on:keydown=move |e| if e.key() == "Escape" { editing.set(false) }/>
+                }.into_any()
+            } else {
+                view! { <button on:click=move |_| editing.set(true)>{n.get_value()}</button> }.into_any()
+            }}
+        </span>
+    }
+}
+
+/// Seek take `n`'s player to `t` and play.
+fn play_at(n: u64, t: f64) {
+    let el = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(&format!("md-audio-{n}")));
+    if let Some(a) = el.and_then(|e| e.dyn_into::<web_sys::HtmlMediaElement>().ok()) {
+        a.set_current_time(t);
+        let _ = a.play();
+    }
+}
+
+#[component]
+fn Transcript(id: StoredValue<String>, transcript: String, segments: Vec<Value>, speakers: Vec<String>, pos: RwSignal<(u64, f64)>) -> impl IntoView {
+    if transcript.trim().is_empty() {
+        return view! { <div class="md-pane-empty">"No transcript yet."</div> }.into_any();
+    }
+    let names = (!speakers.is_empty()).then(|| view! {
+        <div class="md-speakers">
+            <span class="small subdue">"Speakers"</span>
+            {speakers.into_iter().map(|s| view! { <Speaker id=id name=s/> }).collect_view()}
+        </div>
+    });
+    // With times: one line per stretch of speech, a new turn when the speaker changes.
+    if !segments.is_empty() {
+        let mut prev = String::new();
+        let lines = segments.into_iter().map(|x| {
+            let who = str_of(&x, "who");
+            let first = who != prev;
+            prev = who.clone();
+            let (take, start, end) = (x["take"].as_u64().unwrap_or(0), x["start"].as_f64().unwrap_or(0.0), x["end"].as_f64().unwrap_or(0.0));
+            let style = format!("--sp: {}", hue(&who));
+            view! {
+                <div class="md-line" class:first=first class:now=move || { let (n, t) = pos.get(); n == take && t >= start && t < end } style=style
+                    on:click=move |_| play_at(take, start)>
+                    <span class="md-line-t">{stamp(start)}</span>
+                    <span class="md-line-b">
+                        {(first && !who.is_empty()).then(|| view! { <span class="md-who">{who.clone()}</span> })}
+                        <span class="md-said">{str_of(&x, "text")}</span>
+                    </span>
+                </div>
+            }
+        }).collect_view();
+        return view! { {names}<div class="md-lines">{lines}</div> }.into_any();
+    }
+    let ts = turns(&transcript);
+    view! {
+        {names}
+        <div class="md-turns">
+            {ts.into_iter().map(|(who, said)| {
+                let style = format!("--sp: {}", hue(&who));
+                view! {
+                    <div class="md-turn" style=style>
+                        {(!who.is_empty()).then(|| view! { <span class="md-who">{who}</span> })}
+                        <span class="md-said">{said}</span>
+                    </div>
+                }
+            }).collect_view()}
+        </div>
+    }.into_any()
+}
+
+/// Questions about this meeting, answered by your own model.
+#[component]
+fn Chat(id: StoredValue<String>) -> impl IntoView {
+    let msgs = RwSignal::new(Vec::<(String, String)>::new());
+    let input = RwSignal::new(String::new());
+    let waiting = RwSignal::new(false);
+    let log = NodeRef::<leptos::html::Div>::new();
+    let scroll = move || {
+        if let Some(el) = log.get_untracked() {
+            el.set_scroll_top(el.scroll_height());
+        }
+    };
+    let send = move |text: String| {
+        let text = text.trim().to_string();
+        if text.is_empty() || waiting.get_untracked() {
+            return;
+        }
+        msgs.update(|m| m.push(("user".into(), text)));
+        input.set(String::new());
+        waiting.set(true);
+        let history: Vec<Value> = msgs.get_untracked().into_iter().map(|(r, c)| json!({"role": r, "content": c})).collect();
+        let id = id.get_value();
+        spawn_local(async move {
+            match api_post::<Value>(&format!("/meetings/{}/chat", enc(&id)), &json!({"messages": history})).await {
+                Ok(v) => msgs.update(|m| m.push(("assistant".into(), str_of(&v, "answer")))),
+                Err(e) => toast_bad(e.message),
+            }
+            waiting.set(false);
+            scroll();
+        });
+        scroll();
+    };
+    let ideas = ["What did we decide?", "What do I have to do?", "What were the open questions?", "Write a follow-up email"];
+    view! {
+        <div class="md-chat">
+            <div class="md-chat-log" node_ref=log>
+                {move || msgs.get().is_empty().then(|| view! {
+                    <div class="md-chat-ideas">
+                        <span class="small subdue">"Ask about this meeting. Your own model answers."</span>
+                        {ideas.into_iter().map(|q| view! { <button class="md-idea" on:click=move |_| send(q.to_string())>{q}</button> }).collect_view()}
+                    </div>
+                })}
+                {move || msgs.get().into_iter().map(|(role, text)| if role == "user" {
+                    view! { <div class="md-msg me">{text}</div> }.into_any()
+                } else {
+                    view! { <div class="md-msg md">{super::chat::md::markdown(&text, false, None)}</div> }.into_any()
+                }).collect_view()}
+                {move || waiting.get().then(|| view! { <div class="md-msg wait"><Icon name="loading" size=14/></div> })}
+            </div>
+            <form class="md-chat-in" on:submit=move |e| { e.prevent_default(); send(input.get_untracked()); }>
+                <input placeholder="Ask about this meeting" prop:value=move || input.get() on:input=move |e| input.set(event_target_value(&e))/>
+                <button class="icon-btn" type="submit" title="Ask" disabled=move || waiting.get()><Icon name="send" size=15/></button>
+            </form>
+        </div>
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::turns;
+    use super::{stamp, turns};
 
     #[test]
     fn transcript_turns() {
@@ -297,5 +834,11 @@ mod tests {
         assert_eq!(t.len(), 2);
         assert_eq!(t[0], ("You".into(), "Are we ready? for the launch".into()));
         assert_eq!(t[1].1, "Yes. 12: not a name");
+    }
+
+    #[test]
+    fn stamps() {
+        assert_eq!(stamp(75.4), "1:15");
+        assert_eq!(stamp(3725.0), "1:02:05");
     }
 }

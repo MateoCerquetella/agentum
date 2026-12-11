@@ -1,0 +1,183 @@
+//! The hub's `/hooks/eardrop/v2` API, client side.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::config::Config;
+
+/// One meeting, upserted by `id`.
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct Meeting {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub started_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    pub in_progress: bool,
+    pub machine: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+}
+
+/// What this machine is doing, for the hub's "Recording" / "Meeting detected" line.
+#[derive(Debug, Clone, Serialize)]
+pub struct State {
+    pub machine: String,
+    pub recording: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detected: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(tag = "cmd", rename_all = "lowercase")]
+pub enum Command {
+    Start { title: Option<String> },
+    Stop,
+}
+
+#[derive(Deserialize)]
+struct Poll {
+    #[serde(flatten)]
+    cmd: Option<Command>,
+}
+
+pub struct Hub {
+    http: reqwest::Client,
+    base: String,
+    token: String,
+}
+
+impl Hub {
+    pub fn new(cfg: &Config) -> Result<Hub> {
+        let ca = std::env::var_os("SSL_CERT_FILE").map(std::path::PathBuf::from);
+        Hub::with_ca(cfg, ca.as_deref())
+    }
+
+    /// Trusting `ca` (a PEM bundle: the LAN hub's private CA) besides the system's roots. The
+    /// platform verifier reads SSL_CERT_FILE too; adding it here keeps that true wherever it doesn't.
+    pub fn with_ca(cfg: &Config, ca: Option<&Path>) -> Result<Hub> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(10));
+        if let Some(path) = ca {
+            let pem = std::fs::read(path).with_context(|| format!("CA bundle {}", path.display()))?;
+            builder = builder.tls_certs_merge(reqwest::Certificate::from_pem_bundle(&pem)?);
+        }
+        Ok(Hub { http: builder.build()?, base: format!("{}/hooks/eardrop/v2", cfg.hub), token: cfg.token.clone() })
+    }
+
+    fn req(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        self.http.request(method, format!("{}{path}", self.base)).bearer_auth(&self.token)
+    }
+
+    pub async fn meeting(&self, m: &Meeting) -> Result<()> {
+        send(self.req(reqwest::Method::POST, "/meetings").json(m).timeout(Duration::from_secs(60))).await
+    }
+
+    /// Streams the file up as take `n`'s `stream` (`mix`, `mic` or `sys`).
+    pub async fn take(&self, id: &str, n: u32, stream: &str, file: &Path, started_at: i64, duration_ms: u64) -> Result<()> {
+        let f = tokio::fs::File::open(file).await.with_context(|| file.display().to_string())?;
+        let len = f.metadata().await?.len();
+        let kind = if file.extension().is_some_and(|e| e == "wav") { "audio/wav" } else { "audio/ogg" };
+        let req = self
+            .req(reqwest::Method::PUT, &format!("/meetings/{id}/takes/{n}/{stream}"))
+            .query(&[("started_at", started_at.to_string()), ("duration_ms", duration_ms.to_string())])
+            .header(reqwest::header::CONTENT_TYPE, kind)
+            .header(reqwest::header::CONTENT_LENGTH, len)
+            .body(reqwest::Body::from(f));
+        send(req).await
+    }
+
+    pub async fn done(&self, id: &str) -> Result<()> {
+        send(self.req(reqwest::Method::POST, &format!("/meetings/{id}/done")).timeout(Duration::from_secs(60))).await
+    }
+
+    pub async fn state(&self, s: &State) -> Result<()> {
+        send(self.req(reqwest::Method::POST, "/state").json(s).timeout(Duration::from_secs(15))).await
+    }
+
+    /// Long-polls for the next command; `None` when the hub had nothing for 25 s.
+    pub async fn command(&self, machine: &str) -> Result<Option<Command>> {
+        let res = self
+            .req(reqwest::Method::GET, "/commands")
+            .query(&[("machine", machine)])
+            .timeout(Duration::from_secs(40))
+            .send()
+            .await?;
+        let res = check(res).await?;
+        Ok(serde_json::from_str::<Poll>(&res.text().await?)?.cmd)
+    }
+}
+
+async fn check(res: reqwest::Response) -> Result<reqwest::Response> {
+    let status = res.status();
+    if status.is_success() {
+        return Ok(res);
+    }
+    let body = res.text().await.unwrap_or_default();
+    bail!("hub said {status}: {}", body.chars().take(200).collect::<String>())
+}
+
+async fn send(req: reqwest::RequestBuilder) -> Result<()> {
+    check(req.send().await?).await.map(drop)
+}
+
+/// Runs `f` up to `tries` times, waiting 2, 4, 8… s between.
+pub async fn retry<T, F, Fut>(what: &str, tries: u32, mut f: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut wait = Duration::from_secs(2);
+    for attempt in 1.. {
+        match f().await {
+            Ok(v) => return Ok(v),
+            Err(e) if attempt >= tries => return Err(e.context(format!("{what} failed {tries} times"))),
+            Err(e) => eprintln!("{what}: {e:#}; retrying in {}s", wait.as_secs()),
+        }
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(60));
+    }
+    unreachable!()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn commands_parse() {
+        let p = |s| serde_json::from_str::<Poll>(s).unwrap().cmd;
+        assert_eq!(p(r#"{"cmd":null}"#), None);
+        assert_eq!(p(r#"{}"#), None);
+        assert_eq!(p(r#"{"cmd":"stop"}"#), Some(Command::Stop));
+        assert_eq!(p(r#"{"cmd":"start"}"#), Some(Command::Start { title: None }));
+        assert_eq!(p(r#"{"cmd":"start","title":"Standup"}"#), Some(Command::Start { title: Some("Standup".into()) }));
+    }
+
+    #[test]
+    fn a_meeting_leaves_out_what_it_lacks() {
+        let m = Meeting { id: "x".into(), started_at: 5, in_progress: true, machine: "mars".into(), ..Default::default() };
+        assert_eq!(
+            serde_json::to_value(&m).unwrap(),
+            serde_json::json!({"id": "x", "started_at": 5, "in_progress": true, "machine": "mars"})
+        );
+    }
+}

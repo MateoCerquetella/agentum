@@ -62,6 +62,10 @@ jobs:
           tool: cargo-llvm-cov@0.9.4,cargo-nextest@0.9.152
       # The workspace's tests, under coverage: fails if backend coverage drops under scripts/coverage-floor.
       # Twice as many tests as cores: many of them wait on fake servers and agents, not the CPU.
+      # The meetings recorder's end-to-end tests encode with ffmpeg (they skip without it).
+      - run: sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends ffmpeg
+      # Off main the cache may be an older one: its stale test binaries would count as uncovered code.
+      - run: cargo llvm-cov clean --workspace
       - run: NEXTEST_TEST_THREADS=$(( $(nproc) * 2 )) scripts/coverage.sh --check
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         run: scripts/ci-cache-prune.sh
