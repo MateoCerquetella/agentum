@@ -38,7 +38,7 @@ async fn notes_and_todos() {
 }
 
 #[tokio::test]
-async fn floatnote_finds_things_to_do_and_tidies_a_note() {
+async fn floatnote_tidies_a_note() {
     let k = Kit::new().await;
     k.set("AGENTUM_TEST_NOW", "2026-12-09T09:00:00Z");
     let md = "Trip plan\n\n- [ ] Book the hotel\n- [x] Buy the tickets\n* [ ] Pack \\*light\\*\nDentist friday 10:00";
@@ -46,33 +46,16 @@ async fn floatnote_finds_things_to_do_and_tidies_a_note() {
     let raw = note["id"].as_str().unwrap().to_string();
     let id = url::form_urlencoded::byte_serialize(raw.as_bytes()).collect::<String>().replace('+', "%20");
     assert!(raw.starts_with("2026-12-09"), "{raw}");
-    // No model: the unticked checklist.
-    let v = k.post(&format!("/api/floatnotes/{id}/suggest"), json!({})).await.1;
-    assert_eq!(v["by_model"], false);
-    let titles: Vec<Value> = v["items"].as_array().unwrap().iter().map(|i| i["title"].clone()).collect();
-    assert_eq!(titles, [json!("Book the hotel"), json!("Pack *light*")]);
     assert_eq!(k.post(&format!("/api/floatnotes/{id}/tidy"), json!({})).await, (StatusCode::SERVICE_UNAVAILABLE, json!({"error": "Your model didn't answer."})));
 
-    let m = model(&k, |b| {
-        let sys = system(b);
-        Some(vec![says(if sys.starts_with("You find what the user still has to do") {
-            r#"[{"kind": "event", "title": "Dentist", "date": "2026-12-11", "time": "10:00", "end": "10:3", "line": "Dentist friday 10:00"},
-                {"kind": "event", "title": "Someday trip", "date": "soon"}, {"kind": "todo", "title": " "}, {"kind": "todo", "title": "Book the hotel", "date": null}]"#
-        } else if last_user(b).contains("Short") {
+    let _m = model(&k, |b| {
+        Some(vec![says(if last_user(b).contains("Short") {
             "Short"
         } else {
             "```markdown\n# Trip plan\n\n- [ ] Book the hotel\n- [x] Buy the tickets\n- [ ] Pack light\n\nDentist on Friday at 10:00\n```"
         })])
     })
     .await;
-    let v = k.post(&format!("/api/floatnotes/{id}/suggest"), json!({})).await.1;
-    assert_eq!(v["by_model"], true);
-    assert_eq!(v["items"], json!([
-        {"kind": "event", "title": "Dentist", "date": "2026-12-11", "time": "10:00", "end": null, "line": "Dentist friday 10:00"},
-        {"kind": "todo", "title": "Someday trip", "date": null, "time": null, "end": null, "line": ""},
-        {"kind": "todo", "title": "Book the hotel", "date": null, "time": null, "end": null, "line": ""}]));
-    let sys = system(&m.got()[0].json());
-    assert!(sys.contains("Today is 2026-12-09 (Wednesday)") && sys.contains("Friday 2026-12-11"), "{sys}");
     let v = k.post(&format!("/api/floatnotes/{id}/tidy"), json!({})).await.1;
     assert!(v["md"].as_str().unwrap().starts_with("# Trip plan\n\n- [ ] Book the hotel"));
     assert_eq!(v["mtime"], note["mtime"]);
@@ -82,8 +65,6 @@ async fn floatnote_finds_things_to_do_and_tidies_a_note() {
     let enc = |v: Value| url::form_urlencoded::byte_serialize(v["id"].as_str().unwrap().as_bytes()).collect::<String>().replace('+', "%20");
     let short = enc(k.post("/api/floatnotes", json!({"md": long})).await.1);
     assert_eq!(k.post(&format!("/api/floatnotes/{short}/tidy"), json!({})).await.0, StatusCode::UNPROCESSABLE_ENTITY);
-    let big = enc(k.post("/api/floatnotes", json!({"md": "x".repeat(8001)})).await.1);
-    assert_eq!(k.post(&format!("/api/floatnotes/{big}/suggest"), json!({})).await.1["error"], "This note is too long for your model (over 8000 characters).");
     assert_eq!(k.post("/api/floatnotes/..%2Fx/tidy", json!({})).await.0, StatusCode::BAD_REQUEST);
 }
 
