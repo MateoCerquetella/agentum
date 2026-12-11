@@ -163,6 +163,10 @@ fn preview(summary: &str, rest: &str) -> String {
     let from = if summary.trim().is_empty() { rest } else { summary };
     let text: String = from
         .lines()
+        .enumerate()
+        // A model's preamble ("Here are the meeting notes…:") says nothing about the meeting.
+        .filter(|(i, l)| { let l = l.trim(); !(*i == 0 && (l.ends_with(':') || l.starts_with("Here are") || l.starts_with("Here is") || l.starts_with("Aquí"))) })
+        .map(|(_, l)| l)
         .map(|l| l.trim().trim_start_matches(['#', '-', '*', '•', '>', ' ']).replace("**", ""))
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
@@ -477,6 +481,7 @@ mod tests {
     fn card_preview() {
         assert_eq!(preview("## Overview\n**Northwind** wants it moved.\n- Batch one", ""), "Overview Northwind wants it moved. Batch one");
         assert_eq!(preview(" ", "You: hi"), "You: hi");
+        assert_eq!(preview("Here are the meeting notes based on the transcript:\n\nThe launch moved.", ""), "The launch moved.");
         assert_eq!(valid_id("4c9f923f-79cc"), true);
         assert_eq!(valid_id("../x"), false);
     }

@@ -277,3 +277,65 @@ async fn the_recorder_uploads_and_the_hub_transcribes_and_summarizes() {
     k.delete(&format!("/api/meetings/{id}?forever=1")).await;
     assert!(!crate::meetings::dir(&k.app, id).exists());
 }
+
+/// An audio file from the browser: a meeting of its own. The speech server is down: the meeting
+/// says why, and Try again works once it's back. Summarize again, rename checks, the stop button.
+#[tokio::test]
+async fn an_imported_file_is_transcribed_and_failures_say_why() {
+    let k = Kit::new().await;
+    let c = k.cookie();
+    k.set("AGENTUM_VOICE_URL", "http://127.0.0.1:9/v1");
+    let send = |path: &'static str, ct: &'static str, body: Vec<u8>| {
+        let (k, c) = (&k, c.clone());
+        async move { let (st, _, b) = k.send_bytes(Method::POST, path, body, &[("cookie", &c), ("content-type", ct)]).await; (st, as_json(&b)) }
+    };
+    assert_eq!(send("/api/meetings/import?name=x.txt", "text/plain", b"hello".repeat(40)).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send("/api/meetings/import?name=tiny.ogg", "audio/ogg", b"OggS".to_vec()).await.0, StatusCode::BAD_REQUEST, "nothing in it");
+    let (st, v) = send("/api/meetings/import?name=Standup.m4a&started_at=1796720400", "audio/mp4", b"ftyp".repeat(50)).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let wait = |want: &'static str| {
+        let (k, id) = (&k, id.clone());
+        async move {
+            let mut m = Value::Null;
+            for _ in 0..100 {
+                m = k.ok(&format!("/api/meetings/{id}")).await;
+                if m["status"] == want { break; }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            m
+        }
+    };
+    let m = wait("error").await;
+    assert_eq!((m["title"].clone(), m["source"].clone(), m["error"].clone()), (json!("Standup"), json!("import"), json!("The speech server didn't answer.")));
+    assert_eq!(k.post(&format!("/api/meetings/{id}/summarize"), json!({})).await.0, StatusCode::BAD_REQUEST, "nothing to summarize yet");
+    // Back up: Try again.
+    let speech = fake(|_| reply(200, json!({"text": "Hello team, the launch moved to Friday."}))).await;
+    k.set("AGENTUM_VOICE_URL", &format!("{}/v1", speech.url));
+    assert_eq!(k.post(&format!("/api/meetings/{id}/transcribe"), json!({})).await.0, StatusCode::OK);
+    let m = wait("error").await;
+    assert_eq!(m["transcript"], "Hello team, the launch moved to Friday.", "one piece, no names: only the mix");
+    assert_eq!(m["error"], "No model is set up for summaries (Settings → Your model).");
+    assert_eq!(k.post(&format!("/api/meetings/{id}/summarize"), json!({})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(k.post(&format!("/api/meetings/{id}/chat"), json!({"messages": []})).await.0, StatusCode::BAD_REQUEST);
+    let _m = model(&k, |b| {
+        let sys = b["messages"][0]["content"].as_str().unwrap_or("");
+        Some(vec![json!({"role": "assistant", "content": if sys.starts_with("You write meeting notes") { "The launch moved to Friday." } else { "Launch update" }})])
+    }).await;
+    assert_eq!(k.post(&format!("/api/meetings/{id}/summarize"), json!({})).await.0, StatusCode::OK);
+    let m = wait("").await;
+    assert_eq!((m["summary"].clone(), m["title"].clone()), (json!("The launch moved to Friday."), json!("Standup")), "a file's name is a title you gave");
+    // Speakers need a name; a meeting without its audio here can't be transcribed again.
+    assert_eq!(k.post(&format!("/api/meetings/{id}/speakers"), json!({"from": "Them", "to": " "})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(k.post(&format!("/api/meetings/{id}/speakers"), json!({"from": "Them", "to": "a:b"})).await.0, StatusCode::BAD_REQUEST);
+    k.sql("INSERT INTO meetings(id,title,started_at,in_progress) VALUES('plain','Notes only',1,0)").await;
+    assert_eq!(k.post("/api/meetings/plain/transcribe", json!({})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(k.post("/api/meetings/nope/transcribe", json!({})).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(k.patch("/api/meetings/plain", json!({})).await.0, StatusCode::BAD_REQUEST, "nothing to change");
+    assert_eq!(k.post("/api/meetings/nope/restore", json!({})).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(k.delete("/api/meetings/nope").await.0, StatusCode::NOT_FOUND);
+    // No recorder: Record and Stop say so.
+    let (st, v) = k.post("/api/meetings/stop", json!({"machine": "nowhere"})).await;
+    assert_eq!((st, v["error"].clone()), (StatusCode::BAD_REQUEST, json!("The recorder on nowhere isn't running.")));
+    assert_eq!(k.get("/api/meetings/recorders").await.0, StatusCode::OK);
+}

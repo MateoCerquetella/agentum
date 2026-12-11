@@ -1,12 +1,13 @@
-//! Integrations: apps that send things to Agentum. Eardrop (meeting notes, from
-//! MateoCerquetella/Agentum-apps) posts each note to `/hooks/eardrop` with a bearer token made
-//! here: paste the URL and the header into Eardrop's Settings → General → Integrations, and turn on
-//! "Send each note by itself". The same card is Meetings' on the Plugins page.
+//! Integrations: apps that send things to Agentum. Meetings come from the recorder (crates/eardrop),
+//! a small program on each computer that records calls and uploads them with a token made here; the
+//! hub transcribes and summarizes them. The older Eardrop app's sync server and webhook still work.
+//! The same card is Meetings' on the Plugins page.
 use agentum_ui::prelude::*;
 
-/// Installs Eardrop on a Mac or Linux computer, or updates it (the newest eardrop-* release).
-const EARDROP_INSTALL: &str = "curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/Agentum-apps/main/install.sh | sh -s eardrop";
-const EARDROP_DOWNLOADS: &str = "https://github.com/MateoCerquetella/Agentum-apps/releases?q=eardrop&expanded=true";
+/// Builds and installs the recorder on a Mac or Linux computer (needs Rust and access to the repo).
+const REC_INSTALL: &str = "cargo install --locked --git https://github.com/MateoCerquetella/agentum eardrop";
+/// Moves the old Eardrop app's meetings, audio included, into Agentum (run once on that computer).
+const REC_IMPORT: &str = "eardrop import";
 
 fn copy(text: &str) {
     if agentum_ui::ui::copy_text(text) {
@@ -26,8 +27,13 @@ pub fn Integrations() -> impl IntoView {
     }
 }
 
-/// Eardrop: install it, then connect it: through your sync server (every computer, audio included)
-/// when the hub has one, or by webhook (a token for /hooks/eardrop).
+fn cmd(text: String) -> impl IntoView {
+    let t2 = text.clone();
+    view! { <div class="row ag-cmd"><code class="grow">{text}</code><button class="btn" on:click=move |_| copy(&t2)><Icon name="copy" size=13/>"Copy"</button></div> }
+}
+
+/// The recorder: which computers have it running, and how to set it up on another (install, then
+/// `eardrop setup` with this hub's address and token). The older ways in a fold.
 #[component]
 pub fn EardropCard() -> impl IntoView {
     let info = RwSignal::new(None::<Value>);
@@ -42,7 +48,7 @@ pub fn EardropCard() -> impl IntoView {
     load();
     let make = move |again: bool| {
         spawn_local(async move {
-            if again && !confirm("Make a new token?".to_string(), "Eardrop stops sending until you paste the new one into it.", "New token", true).await {
+            if again && !confirm("Make a new token?".to_string(), "The recorders stop sending until you run eardrop setup again with the new one.", "New token", true).await {
                 return;
             }
             match api_post::<Value>("/meetings/eardrop/token", &json!({})).await {
@@ -51,52 +57,65 @@ pub fn EardropCard() -> impl IntoView {
             }
         })
     };
-    let origin = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
+    let origin = StoredValue::new(web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default());
     view! {
             <div class="card col" style="padding:14px;gap:10px">
-                <div class="row"><Icon name="mic" size=15/><b class="grow">"Eardrop · meeting notes"</b>
+                <div class="row"><Icon name="mic" size=15/><b class="grow">"Meetings recorder"</b>
                     {move || info.get().map(|v| {
                         let n = v["meetings"].as_i64().unwrap_or(0);
-                        let last = v["last"].as_i64().map(|t| format!(" · last {} ago", ago(t))).unwrap_or_default();
-                        view! { <span class="small subdue">{format!("{n} meeting{}{last}", if n == 1 { "" } else { "s" })}</span> }
+                        view! { <span class="small subdue">{format!("{n} meeting{}", if n == 1 { "" } else { "s" })}</span> }
                     })}
                 </div>
-                <div class="small muted">"Eardrop records and transcribes your calls on your computer. Connected, each note arrives here once its summary is written: in Meetings, the Journal, Today and the Secretary (your own model). Nothing reaches a coding agent until you start one from a meeting and read the brief."</div>
-                <div class="small subdue">"Install or update it on a Mac or Linux computer: paste this in a terminal there."</div>
-                <div class="row ag-cmd"><code class="grow">{EARDROP_INSTALL}</code><button class="btn" on:click=move |_| copy(EARDROP_INSTALL)><Icon name="copy" size=13/>"Copy"</button></div>
-                <a class="small" href=EARDROP_DOWNLOADS target="_blank" rel="noopener">"Or download it (a Mac DMG for Apple Silicon and Intel, a Linux AppImage)"</a>
+                <div class="small muted">"A small program on each computer notices calls, records your microphone and the call, and sends them here. Agentum transcribes them with your speech server and summarizes them with your own model: in Meetings, the Journal, Today and the Secretary. Nothing reaches a coding agent until you start one from a meeting and read the brief."</div>
                 {move || info.get().map(|v| {
-                    let sync = v["sync"].clone();
-                    if !sync["configured"].as_bool().unwrap_or(false) {
-                        return ().into_any();
+                    let recs = v["recorders"].as_array().cloned().unwrap_or_default();
+                    if recs.is_empty() {
+                        return view! { <div class="small subdue">"No recorder is running right now."</div> }.into_any();
                     }
-                    let server = format!("{origin}/eardrop");
-                    let s2 = server.clone();
-                    let state = match (sync["ok_at"].as_i64(), sync["error_at"].as_i64()) {
-                        (_, Some(e)) if sync["ok_at"].as_i64().is_none_or(|o| e > o) => view! {
-                            <span class="small" style="color:var(--destructive)">{format!("Can't reach it: {}", sync["error"].as_str().unwrap_or(""))}</span>
-                        }.into_any(),
-                        (Some(o), _) => view! { <span class="small subdue">{format!("Connected · checked {} ago", ago(o))}</span> }.into_any(),
-                        _ => view! { <span class="small subdue">"Starting…"</span> }.into_any(),
-                    };
                     view! {
-                        <div class="col" style="gap:6px;border-top:1px solid var(--border);padding-top:10px">
-                            <div class="row"><Icon name="refresh" size=14/><b class="grow">"Sync between your computers"</b>{state}</div>
-                            <div class="small">"Your notes, summaries, transcripts and audio sync through your own server: every computer's Eardrop gets them, and so does Meetings here. In Eardrop on each computer: Settings → General → Sync, set the server below and sign in (the first computer signs up; the account is the only one). Then make a workspace there and press Move my Personal notes here (their audio follows); new notes go to the workspace you're in."</div>
-                            <div class="row ag-cmd"><code class="grow">{server}</code><button class="btn" on:click=move |_| copy(&s2)><Icon name="copy" size=13/>"Copy"</button></div>
+                        <div class="col" style="gap:4px">
+                            {recs.into_iter().map(|r| view! {
+                                <div class="row small"><Icon name="monitor" size=13/><b>{r["machine"].as_str().unwrap_or("").to_string()}</b>
+                                    <span class="subdue">{if r["recording"].as_bool().unwrap_or(false) { "recording" } else { "ready" }}</span></div>
+                            }).collect_view()}
                         </div>
                     }.into_any()
                 })}
                 {move || match info.get() {
                     None => view! { <div class="muted small">"Loading…"</div> }.into_any(),
-                    Some(v) if v["sync"]["configured"].as_bool().unwrap_or(false) => view! {
-                        <details class="small">
-                            <summary class="subdue">"Or send notes by webhook (without syncing)"</summary>
-                            <WebhookSetup v=v make=Callback::new(move |again| make(again))/>
-                        </details>
-                    }.into_any(),
-                    Some(v) => view! { <WebhookSetup v=v make=Callback::new(move |again| make(again))/> }.into_any(),
+                    Some(v) => match v["token"].as_str().map(str::to_string) {
+                        None => view! {
+                            <div class="row"><button class="btn primary" on:click=move |_| make(false)><Icon name="link" size=13/>"Set up a recorder"</button></div>
+                        }.into_any(),
+                        Some(tok) => view! {
+                            <div class="col" style="gap:6px;border-top:1px solid var(--border);padding-top:10px">
+                                <div class="small subdue">"On each computer (Linux now; the Mac comes next), in a terminal: install it,"</div>
+                                {cmd(REC_INSTALL.to_string())}
+                                <div class="small subdue">"then connect it to this hub. It starts with your session from then on."</div>
+                                {cmd(format!("eardrop setup --hub {} --token {tok}", origin.get_value()))}
+                                <div class="small subdue">"Moving from the Eardrop app? Run this once on that computer: its meetings come here, audio included."</div>
+                                {cmd(REC_IMPORT.to_string())}
+                                <div class="row"><button class="btn ghost small danger" on:click=move |_| make(true)>"New token"</button></div>
+                            </div>
+                        }.into_any(),
+                    },
                 }}
+                {move || info.get().map(|v| {
+                    let sync = v["sync"].clone();
+                    let server = format!("{}/eardrop", origin.get_value());
+                    view! {
+                        <details class="small">
+                            <summary class="subdue">"The Eardrop app (older): sync server and webhook"</summary>
+                            <div class="col" style="gap:8px;padding-top:8px">
+                                {sync["configured"].as_bool().unwrap_or(false).then(|| view! {
+                                    <div class="small">"The hub still copies meetings from your Eardrop sync server. In Eardrop: Settings → General → Sync, with this server:"</div>
+                                    {cmd(server)}
+                                })}
+                                <WebhookSetup v=v make=Callback::new(move |again| make(again))/>
+                            </div>
+                        </details>
+                    }
+                })}
             </div>
     }
 }
