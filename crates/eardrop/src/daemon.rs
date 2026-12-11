@@ -26,10 +26,15 @@ const CHECK_FOR: Duration = Duration::from_secs(4);
 /// What `eardrop check` says about each stream it recorded in `dir`.
 pub fn check_report(dir: &Path) -> String {
     let mac = cfg!(target_os = "macos");
+    let log = if mac { "~/Library/Logs/eardrop.log" } else { "journalctl --user -u eardrop" };
     let line = |name: &str, file: &str, hint: &str| {
         let path = dir.join(file);
         match crate::capture::peak_db(&path) {
-            _ if !path.is_file() => format!("{name}: not recorded (see the log)"),
+            // On a Mac, a stream that won't start is macOS waiting on its permission prompt.
+            _ if !path.is_file() && mac => format!(
+                "{name}: not recorded. If macOS asked about Eardrop, allow it, then run `eardrop check` again. (Log: {log})"
+            ),
+            _ if !path.is_file() => format!("{name}: not recorded (log: {log})"),
             Some(db) => format!("{name}: ok (loudest {db:.0} dB)"),
             None => format!("{name}: silent. {hint}"),
         }
