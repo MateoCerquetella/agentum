@@ -430,6 +430,8 @@ fn Cards(q: RwSignal<String>) -> impl IntoView {
                 {move || (p_t.get().is_none() && can_record()).then(|| view! {
                     <button class="btn primary" on:click=move |_| record(None, None)><Icon name="mic" size=14/>"Record"</button>
                 })}
+                <button class="icon-btn" title="Meetings settings" aria-label="Meetings settings"
+                    on:click=move |_| navigate("settings", Where::Replace, &[("tab", "meetings")])><Icon name="settings" size=16/></button>
             </div>
             {move || p_t.get().is_some().then(|| view! { <div class="small muted md-trash-note">"Meetings in the Trash stay until you delete them for good."</div> })}
             {move || match ctx.list.get() {
@@ -625,6 +627,9 @@ fn Meeting(id: String, on_back: Callback<()>) -> impl IntoView {
             "transcribing" => Some(("busy", "Transcribing with your speech server…".to_string())),
             "summarizing" => Some(("busy", "Summarizing with your model…".to_string())),
             "error" => Some(("bad", v["error"].as_str().unwrap_or("Something went wrong.").to_string())),
+            // "Transcribe: When I ask" (Settings → Meetings) leaves a recording here.
+            "" if !in_trash && str_of(&v, "transcript").trim().is_empty() && !takes.is_empty() && !v["synced"].as_bool().unwrap_or(false) =>
+                Some(("todo", "Not transcribed yet.".to_string())),
             _ => None,
         };
         let v_panel = v.clone();
@@ -666,11 +671,13 @@ fn Meeting(id: String, on_back: Callback<()>) -> impl IntoView {
                         </div>
                         {banner.map(|(tone, text)| {
                             let retry = tone == "bad";
+                            let todo = tone == "todo";
                             view! {
                                 <div class=format!("md-banner {tone}")>
                                     {(tone == "busy").then(|| view! { <Icon name="loading" size=14/> })}
                                     <span class="grow">{text}</span>
                                     {retry.then(|| view! { <button class="btn small" on:click=move |_| post("transcribe", "Trying again…")>"Try again"</button> })}
+                                    {todo.then(|| view! { <button class="btn small primary" on:click=move |_| post("transcribe", "Transcribing…")><Icon name="file" size=13/>"Transcribe"</button> })}
                                 </div>
                             }
                         })}

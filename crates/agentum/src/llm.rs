@@ -54,7 +54,10 @@ pub fn base(app: &App) -> String {
 }
 pub fn model(app: &App) -> String { app.setting("AGENTUM_MAIL_LLM_MODEL") }
 pub fn thinking(app: &App, enabled: bool) -> Value {
-    let model = model(app);
+    think_for(&model(app), enabled)
+}
+/// Ollama's `think` for `model`: gpt-oss takes a level, the rest on or off.
+pub fn think_for(model: &str, enabled: bool) -> Value {
     let name = model.rsplit('/').next().unwrap_or(&model).split(':').next();
     if name == Some("gpt-oss") { json!(if enabled { "medium" } else { "low" }) } else { json!(enabled) }
 }
@@ -69,23 +72,36 @@ pub fn strip_think(s: &str) -> String {
 
 /// One answer (no streaming). Cached 5 min per identical prompt.
 pub async fn complete(app: &App, messages: Vec<Value>, max_tokens: u32, prio: Prio) -> Option<String> {
-    complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 15 } else { 5 }, 90, None).await
+    complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 15 } else { 5 }, 90, None, None).await
 }
 /// A long answer (the journal's standup, meeting prep, week review): waits up to `wait` s for the model and `run` s for the answer.
 pub async fn complete_long(app: &App, messages: Vec<Value>, max_tokens: u32, prio: Prio) -> Option<String> {
-    complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 30 } else { 120 }, 240, None).await
+    complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 30 } else { 120 }, 240, None, None).await
 }
 /// A long answer to a long prompt (a whole statement): asks the model for a context of `ctx` tokens.
 pub async fn complete_big(app: &App, messages: Vec<Value>, max_tokens: u32, prio: Prio, ctx: u32) -> Option<String> {
-    complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 30 } else { 120 }, 600, Some(ctx)).await
+    complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 30 } else { 120 }, 600, Some(ctx), None).await
 }
-async fn complete_with(app: &App, messages: Vec<Value>, max_tokens: u32, prio: Prio, wait: u64, run: u64, ctx: Option<u32>) -> Option<String> {
+/// `complete_big` with another model on the same server (`""`: your model), thinking first or not.
+pub async fn complete_big_as(app: &App, model: &str, think: bool, messages: Vec<Value>, max_tokens: u32, prio: Prio, ctx: u32) -> Option<String> {
+    let wait = if prio == Prio::Fg { 30 } else { 120 };
+    // Thinking spends tokens before the answer does.
+    let max = if think { max_tokens + 6000 } else { max_tokens };
+    complete_with(app, messages, max, prio, wait, if think { 1200 } else { 600 }, Some(ctx), Some((model.to_string(), think))).await
+}
+async fn complete_with(app: &App, messages: Vec<Value>, max_tokens: u32, prio: Prio, wait: u64, run: u64, ctx: Option<u32>, how: Option<(String, bool)>) -> Option<String> {
     if !configured(app) { return None; }
-    let key = format!("{}|{max_tokens}|{}", model(app), serde_json::to_string(&messages).unwrap_or_default());
+    let (name, think) = match how {
+        Some((m, t)) if !m.trim().is_empty() => (m.trim().to_string(), t),
+        Some((_, t)) => (model(app), t),
+        None => (model(app), false),
+    };
+    let key = format!("{name}|{think}|{max_tokens}|{}", serde_json::to_string(&messages).unwrap_or_default());
     let now = crate::util::now_ts();
     if let Some((_, _, a)) = app.gate.cache.lock().unwrap().iter().find(|(k, t, _)| *k == key && now - t < 300) { return Some(a.clone()); }
     let _slot = app.gate.acquire(prio, Duration::from_secs(wait)).await?;
-    let mut body = json!({"model": model(app), "messages": messages, "stream": false, "think": false, "options": {"temperature": 0, "num_predict": max_tokens}});
+    let think = if think { think_for(&name, true) } else { json!(false) };
+    let mut body = json!({"model": name, "messages": messages, "stream": false, "think": think, "options": {"temperature": 0, "num_predict": max_tokens}});
     if let Some(n) = ctx { body["options"]["num_ctx"] = json!(n); }
     let r = app.http.post(format!("{}/api/chat", base(app))).json(&body).timeout(Duration::from_secs(run)).send().await;
     let out = match r {

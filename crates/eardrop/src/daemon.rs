@@ -15,7 +15,7 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use crate::capture::Recording;
 use crate::config::{self, Config};
 use crate::detect::{self, Detector};
-use crate::hub::{self, Command, Hub, State};
+use crate::hub::{self, Command, Hub, Settings, State};
 use crate::pending::{self, Meta};
 use crate::prompt::Prompt;
 
@@ -63,6 +63,8 @@ pub enum Request {
     /// A few seconds of both streams, thrown away: is there sound? (The first time on a Mac, it
     /// is also what makes macOS ask for the microphone and the system audio.)
     Check,
+    /// From the hub's poll (Settings → Plugins → Meetings in Agentum).
+    Settings { auto_record: bool, keep_awake: bool },
 }
 
 impl From<Command> for Request {
@@ -93,6 +95,11 @@ struct Daemon {
     kick: Arc<Notify>,
     hub_ok: Arc<AtomicBool>,
     prompt: Prompt,
+    /// Records a call as soon as it's detected: config.toml's, until Agentum says.
+    auto_record: bool,
+    /// Keeps the computer awake while recording.
+    keep_awake: bool,
+    awake: Option<std::process::Child>,
 }
 
 pub async fn run(cfg: Config) -> Result<()> {
@@ -125,7 +132,11 @@ pub async fn run(cfg: Config) -> Result<()> {
         kick,
         hub_ok: Arc::new(AtomicBool::new(true)),
         prompt,
+        auto_record: false,
+        keep_awake: true,
+        awake: None,
     };
+    d.auto_record = d.cfg.auto_record;
     let mut detect_tick = tokio::time::interval(DETECT_EVERY);
     let mut beat = tokio::time::interval(HEARTBEAT);
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -150,6 +161,7 @@ pub async fn run(cfg: Config) -> Result<()> {
         let _ = tokio::time::timeout(Duration::from_secs(3), d.hub.state(&state)).await;
     }
     d.prompt.close();
+    d.sleep_again();
     let _ = std::fs::remove_file(&socket);
     Ok(())
 }
@@ -161,6 +173,17 @@ impl Daemon {
             Request::Stop => self.stop().await,
             Request::Status => Ok(self.status()),
             Request::Check => self.check().await,
+            Request::Settings { auto_record, keep_awake } => {
+                eprintln!("settings from Agentum: auto_record {auto_record}, keep_awake {keep_awake}");
+                (self.auto_record, self.keep_awake) = (auto_record, keep_awake);
+                if !keep_awake {
+                    self.sleep_again();
+                } else if self.active.is_some() && self.awake.is_none() {
+                    self.awake = stay_awake();
+                }
+                self.report();
+                Ok("ok".into())
+            }
         };
         res.unwrap_or_else(|e| {
             eprintln!("{e:#}");
@@ -200,6 +223,9 @@ impl Daemon {
         eprintln!("recording {id}");
         self.detector.forget_release();
         self.active = Some(Active { meta, dir, rec, since: Instant::now() });
+        if self.keep_awake {
+            self.awake = stay_awake();
+        }
         self.report();
         Ok(format!("recording {id}"))
     }
@@ -209,6 +235,7 @@ impl Daemon {
             return Ok("not recording".into());
         };
         rec.stop().await;
+        self.sleep_again();
         meta.finished = true;
         meta.duration_ms = Some(since.elapsed().as_millis() as u64);
         meta.save(&dir)?;
@@ -217,6 +244,13 @@ impl Daemon {
         self.report();
         self.kick.notify_one();
         Ok(format!("stopped {}; uploading", meta.id))
+    }
+
+    fn sleep_again(&mut self) {
+        if let Some(mut c) = self.awake.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
     }
 
     async fn check(&mut self) -> Result<String> {
@@ -247,7 +281,7 @@ impl Daemon {
             eprintln!("meeting: {:?} -> {detected:?}", self.detected);
             self.detected = detected;
             self.report();
-            if self.detected.is_some() && self.active.is_none() && self.cfg.auto_record {
+            if self.detected.is_some() && self.active.is_none() && self.auto_record {
                 let res = self.start(None).await;
                 eprintln!("auto-record: {}", res.unwrap_or_else(|e| format!("{e:#}")));
             }
@@ -272,7 +306,7 @@ impl Daemon {
     /// returns), and updates the prompt on screen.
     fn report(&mut self) {
         let recording = self.active.as_ref().map(|a| a.meta.app.as_deref());
-        self.prompt.update(recording, self.detected.as_deref(), self.cfg.auto_record);
+        self.prompt.update(recording, self.detected.as_deref(), self.auto_record);
         let (hub, state, ok) = (self.hub.clone(), self.state(), self.hub_ok.clone());
         tokio::spawn(async move {
             match hub.state(&state).await {
@@ -315,13 +349,34 @@ async fn uploader(hub: Arc<Hub>, root: PathBuf, kick: Arc<Notify>) {
     }
 }
 
+/// Keeps the computer from sleeping while it records, until the child is killed: `caffeinate` on a
+/// Mac (which also ends with this process), `systemd-inhibit` on Linux.
+fn stay_awake() -> Option<std::process::Child> {
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut c = std::process::Command::new("caffeinate");
+        c.args(["-i", "-w", &std::process::id().to_string()]);
+        c
+    } else {
+        let mut c = std::process::Command::new("systemd-inhibit");
+        c.args(["--what=sleep:idle", &format!("--who={}", crate::APP_NAME), "--why=Recording a meeting", "--mode=block", "sleep", "infinity"]);
+        c
+    };
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    cmd.spawn().map_err(|e| eprintln!("keeping the computer awake: {e}")).ok()
+}
+
 async fn poll_commands(hub: Arc<Hub>, machine: String, tx: mpsc::Sender<Envelope>) {
     let mut wait = Duration::from_secs(1);
+    let mut known: Option<Settings> = None;
     loop {
         let asked = Instant::now();
         match hub.command(&machine).await {
-            Ok(cmd) => {
+            Ok((cmd, settings)) => {
                 wait = Duration::from_secs(1);
+                if let Some(s) = settings.filter(|s| known != Some(*s)) {
+                    known = Some(s);
+                    let _ = tx.send((Request::Settings { auto_record: s.auto_record, keep_awake: s.keep_awake }, None)).await;
+                }
                 if let Some(cmd) = cmd {
                     eprintln!("hub says {cmd:?}");
                     let _ = tx.send((cmd.into(), None)).await;

@@ -40,3 +40,5 @@
 .set-nav .nav svg { flex: none; }
 .set-plugin { gap: 12px; }
 @media (max-width: 760px) { .set-nav-label { margin: 0 4px; align-self: center; } }
+.set-group h3 { margin: 0 0 2px; font-size: 14px; color: var(--hi); }
+.set-group > .muted { margin-bottom: 4px; }

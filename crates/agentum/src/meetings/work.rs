@@ -6,11 +6,12 @@
 //! a mic line that repeats what the call said at the same moment is dropped (the echo). Audio with
 //! only the mix (an import) gets a transcript without names.
 //!
-//! Also here: re-running either step, renaming a speaker, and asking about one meeting.
+//! Also here: re-running either step, renaming a speaker, asking about one meeting, and the audio
+//! kept (how much, and dropping it). What each step does follows Settings → Plugins → Meetings.
 use super::get_one;
 use crate::llm::Prio;
 use crate::{state::App, util::*};
-use axum::{extract::{Path, State}, routing::post, Json, Router};
+use axum::{extract::{Path, State}, routing::{get, post}, Json, Router};
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -27,6 +28,41 @@ pub fn routes() -> Router<App> {
         .route("/api/meetings/{id}/summarize", post(resummarize))
         .route("/api/meetings/{id}/speakers", post(rename_speaker))
         .route("/api/meetings/{id}/chat", post(chat))
+        .route("/api/meetings/storage", get(storage))
+        .route("/api/meetings/storage/clear", post(clear_storage))
+}
+
+// --- Settings ------------------------------------------------------------------------------------
+
+/// What your microphone's lines are called (Settings: "You're called"): "You" unless set.
+pub fn me(app: &App) -> String {
+    let n: String = app.setting("AGENTUM_MEET_YOU").replace([':', '\n'], " ").trim().chars().take(60).collect();
+    if n.is_empty() { "You".into() } else { n }
+}
+
+/// The speech server's language code for "Meetings are in"; none to let it detect.
+pub fn lang_code(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "English" => "en",
+        "Spanish" => "es",
+        "Portuguese" => "pt",
+        "French" => "fr",
+        "German" => "de",
+        "Italian" => "it",
+        "Dutch" => "nl",
+        _ => return None,
+    })
+}
+
+/// Whisper's prompt from "Words to spell right": names and terms, so it writes them that way.
+pub fn terms_prompt(terms: &str) -> Option<String> {
+    let t: Vec<&str> = terms.split([',', ';']).map(str::trim).filter(|t| !t.is_empty()).collect();
+    (!t.is_empty()).then(|| format!("Glossary: {}.", t.join(", ")))
+}
+
+/// Does a finished recording wait for you to press Transcribe?
+pub fn transcribe_by_hand(app: &App) -> bool {
+    app.setting("AGENTUM_MEET_TRANSCRIBE") == "When I ask"
 }
 
 /// Finish what a restart interrupted.
@@ -83,6 +119,9 @@ async fn process(app: &App, id: &str) -> anyhow::Result<()> {
         let speakers = json!(crate::eardrop_sync::speakers(&text)).to_string();
         let (id2, segs_json) = (id.to_string(), Value::Array(segs).to_string());
         app.db.call(move |c| c.execute("UPDATE meetings SET transcript=?2, segments=?3, speakers=?4 WHERE id=?1", params![id2, text, segs_json, speakers])).await?;
+        if app.setting("AGENTUM_MEET_AUDIO") == "Until it's transcribed" {
+            drop_audio(app, id).await?;
+        }
     }
     let m = get_one(app, id).await?.ok_or_else(|| anyhow::anyhow!("the meeting is gone"))?;
     if s(&m, "summary").trim().is_empty() && !s(&m, "transcript").trim().is_empty() {
@@ -120,11 +159,17 @@ async fn stt(app: &App, path: &std::path::Path) -> anyhow::Result<Vec<(f64, f64,
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("audio.ogg").to_string();
     let audio = tokio::fs::read(path).await?;
     let part = reqwest::multipart::Part::bytes(audio).file_name(name.clone()).mime_str(mime_of(&name))?;
-    let form = reqwest::multipart::Form::new()
+    let mut form = reqwest::multipart::Form::new()
         .part("file", part)
         .text("model", app.setting("AGENTUM_VOICE_STT"))
         .text("response_format", "verbose_json")
         .text("timestamp_granularities[]", "segment");
+    if let Some(code) = lang_code(&app.setting("AGENTUM_MEET_LANG")) {
+        form = form.text("language", code);
+    }
+    if let Some(p) = terms_prompt(&app.setting("AGENTUM_MEET_TERMS")) {
+        form = form.text("prompt", p);
+    }
     let r = app.http.post(format!("{url}/audio/transcriptions")).multipart(form).timeout(Duration::from_secs(3 * 3600)).send().await.map_err(|_| anyhow::anyhow!("The speech server didn't answer."))?;
     if !r.status().is_success() {
         let st = r.status();
@@ -181,13 +226,14 @@ async fn transcribe(app: &App, id: &str) -> anyhow::Result<Vec<Value>> {
     let takes = super::takes_of(app, id).await?.unwrap_or_default();
     let base = super::dir(app, id);
     let mut out: Vec<Value> = Vec::new();
+    let me = me(app);
     for t in takes.iter().filter(|t| t["files"].is_object()) {
         let n = t["n"].as_u64().unwrap_or(0);
         let f = |k: &str| t["files"][k].as_str().map(|f| base.join(f)).filter(|p| p.exists());
         match (f("mic"), f("sys")) {
             (Some(mic), Some(sys)) => {
                 let sys: Vec<Value> = stt(app, &sys).await?.into_iter().map(|(a, b, w)| seg(n, a, b, "Them", &w)).collect();
-                let mic: Vec<Value> = stt(app, &mic).await?.into_iter().map(|(a, b, w)| seg(n, a, b, "You", &w)).collect();
+                let mic: Vec<Value> = stt(app, &mic).await?.into_iter().map(|(a, b, w)| seg(n, a, b, &me, &w)).collect();
                 let mut both = drop_echo(mic, &sys);
                 both.extend(sys);
                 both.sort_by(|a, b| a["start"].as_f64().unwrap_or(0.0).total_cmp(&b["start"].as_f64().unwrap_or(0.0)));
@@ -224,10 +270,36 @@ pub fn transcript_of(segs: &[Value]) -> String {
 
 // --- Summaries -----------------------------------------------------------------------------------
 
-const SUMMARY: &str = "You write meeting notes from [Notes] (written by the user) and [Transcript] (automatic, may have errors; \"You\" is the user). \
-Start with two or three sentences on what the meeting was about and where it landed. Then group everything said about the same topic into one short section \
-with a **bold** heading, even when it came up at several points. End with **Decisions** and **Action items** (who does what, and by when if said) when there are any. \
-Be concrete and brief. No preamble. Reply in the same language as the transcript, in Markdown.";
+/// The summary's instructions: the style ("Summaries as"), who the user is, the language, and the
+/// user's own instructions last.
+pub fn summary_prompt(style: &str, me: &str, lang: &str, own: &str) -> String {
+    let shape = match style {
+        "Stand-up" => "For each person: what they did, what they'll do next, and what blocks them, as a short **bold**-named list. Then **Action items** (who does what) when there are any.",
+        "One-on-one" => "Start with one or two sentences on how it went. Then **Topics** (what was discussed, briefly), **Feedback** (given either way), **How they're doing**, and **Follow-ups** (who does what, and by when if said).",
+        "Interview" => "Start with who was interviewed and for what. Then **Background**, **Strengths**, **Concerns**, the answers to the main questions in a few bullets, and **Next steps**. Add a recommendation only if one was said.",
+        "Sales call" => "Start with who the customer is and where the deal stands. Then **Needs**, **Objections**, **Budget and timeline** (if said), **Competitors** (if mentioned), and **Next steps** (who does what, and by when).",
+        "Lecture" => "Start with the subject in one sentence. Then the main ideas in the order they came, each as a short section with a **bold** heading; key terms with their definitions; examples given; and **Questions** raised.",
+        _ => "Start with two or three sentences on what the meeting was about and where it landed. Then group everything said about the same topic into one short section \
+with a **bold** heading, even when it came up at several points. End with **Decisions** and **Action items** (who does what, and by when if said) when there are any.",
+    };
+    let lang = match lang {
+        "" | "The meeting's language" => "Reply in the same language as the transcript".to_string(),
+        l => format!("Reply in {l}"),
+    };
+    let mut p = format!(
+        "You write meeting notes from [Notes] (written by the user) and [Transcript] (automatic, may have errors; \"{me}\" is the user). {shape} \
+Be concrete and brief. No preamble. {lang}, in Markdown."
+    );
+    if !own.trim().is_empty() {
+        p.push_str(&format!("\n\nThe user's own instructions, which come first:\n{}", own.trim()));
+    }
+    p
+}
+
+/// The model and thinking Settings → Meetings asks for ("": your model).
+fn model_of(app: &App) -> (String, bool) {
+    (app.setting("AGENTUM_MEET_MODEL"), app.setting("AGENTUM_MEET_THINK") == "Yes")
+}
 
 /// The model's context, in characters: the transcript's start and end when it's longer.
 fn clip(t: &str, max: usize) -> String {
@@ -251,8 +323,10 @@ async fn summarize(app: &App, m: &Value) -> anyhow::Result<()> {
         anyhow::bail!("No model is set up for summaries (Settings → Your model).");
     }
     let user = format!("[Notes]\n{}\n\n[Transcript]\n{}", if s(m, "notes").trim().is_empty() { "(none)".into() } else { s(m, "notes") }, clip(&s(m, "transcript"), 90_000));
-    let msgs = vec![json!({"role": "system", "content": SUMMARY}), json!({"role": "user", "content": user})];
-    let summary = crate::llm::complete_big(app, msgs, 2000, Prio::Bg, 32_768).await.ok_or_else(|| anyhow::anyhow!("Your model didn't answer. Try Summarize again."))?;
+    let prompt = summary_prompt(&app.setting("AGENTUM_MEET_STYLE"), &me(app), &app.setting("AGENTUM_MEET_SUM_LANG"), &app.setting("AGENTUM_MEET_PROMPT"));
+    let msgs = vec![json!({"role": "system", "content": prompt}), json!({"role": "user", "content": user})];
+    let (model, think) = model_of(app);
+    let summary = crate::llm::complete_big_as(app, &model, think, msgs, 2000, Prio::Bg, 32_768).await.ok_or_else(|| anyhow::anyhow!("Your model didn't answer. Try Summarize again."))?;
     let mut title = None;
     if generic_title(&s(m, "title")) {
         let msgs = vec![
@@ -342,9 +416,10 @@ async fn chat(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Chat
         return Err(bad("No model is set up (Settings → Your model)."));
     }
     let ctx = format!(
-        "You answer questions about one meeting, from its notes, summary and transcript below. \"You\" in the transcript is the person asking. \
+        "You answer questions about one meeting, from its notes, summary and transcript below. \"{}\" in the transcript is the person asking. \
 Be brief and concrete; say who said it when that matters; if the meeting doesn't say, say so. Reply in the language of the question, in Markdown.\n\n\
 Meeting: {}\n\n[Notes]\n{}\n\n[Summary]\n{}\n\n[Transcript]\n{}",
+        me(&app),
         s(&m, "title"), s(&m, "notes"), s(&m, "summary"), clip(&s(&m, "transcript"), 80_000)
     );
     let mut msgs = vec![json!({"role": "system", "content": ctx})];
@@ -353,8 +428,68 @@ Meeting: {}\n\n[Notes]\n{}\n\n[Summary]\n{}\n\n[Transcript]\n{}",
         let content: String = s(&x, "content").chars().take(4000).collect();
         (matches!(role.as_str(), "user" | "assistant") && !content.trim().is_empty()).then(|| json!({"role": role, "content": content}))
     }));
-    let answer = crate::llm::complete_big(&app, msgs, 1200, Prio::Fg, 32_768).await.ok_or_else(|| bad("Your model didn't answer. Try again in a moment."))?;
+    let (model, think) = model_of(&app);
+    let answer = crate::llm::complete_big_as(&app, &model, think, msgs, 1200, Prio::Fg, 32_768).await.ok_or_else(|| bad("Your model didn't answer. Try again in a moment."))?;
     Ok(Json(json!({"answer": answer})))
+}
+
+// --- Stored audio ----------------------------------------------------------------------------
+
+fn size_of(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| match e.metadata() {
+        Ok(m) if m.is_dir() => size_of(&e.path()),
+        Ok(m) => m.len(),
+        Err(_) => 0,
+    }).sum()
+}
+
+/// A meeting's audio gone from Agentum (its transcript and summary stay); the bytes freed.
+pub async fn drop_audio(app: &App, id: &str) -> anyhow::Result<u64> {
+    let d = super::dir(app, id);
+    let freed = size_of(&d);
+    if d.exists() {
+        tokio::fs::remove_dir_all(&d).await?;
+    }
+    let takes = super::takes_of(app, id).await?.unwrap_or_default();
+    let kept: Vec<Value> = takes
+        .into_iter()
+        .map(|mut t| {
+            if let Some(o) = t.as_object_mut() {
+                o.remove("files");
+            }
+            t
+        })
+        .collect();
+    let (id, kept) = (id.to_string(), Value::Array(kept).to_string());
+    app.db.call(move |c| c.execute("UPDATE meetings SET takes=?2 WHERE id=?1 AND coalesce(source,'')<>'sync'", params![id, kept])).await?;
+    Ok(freed)
+}
+
+/// How much audio Agentum keeps, and in how many meetings.
+async fn storage(State(app): State<App>) -> R<Json<Value>> {
+    let root = std::path::PathBuf::from(&app.cfg.data_dir).join("meetings");
+    let dirs: Vec<std::path::PathBuf> = std::fs::read_dir(&root).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let bytes: u64 = dirs.iter().map(|d| size_of(d)).sum();
+    Ok(Json(json!({"bytes": bytes, "meetings": dirs.len()})))
+}
+
+/// Drops the audio of every meeting that has its transcript (never one still waiting for it).
+async fn clear_storage(State(app): State<App>) -> R<Json<Value>> {
+    let ids: Vec<String> = app
+        .db
+        .call(|c| {
+            let mut st = c.prepare("SELECT id FROM meetings WHERE coalesce(transcript,'')<>'' AND coalesce(in_progress,0)=0 AND coalesce(status,'') NOT IN ('recording','uploading','transcribing')")?;
+            let v = st.query_map([], |r| r.get(0))?.filter_map(Result::ok).collect();
+            Ok(v)
+        })
+        .await?;
+    let (mut freed, mut n) = (0u64, 0u64);
+    for id in ids.iter().filter(|id| super::dir(&app, id).exists()) {
+        freed += drop_audio(&app, id).await?;
+        n += 1;
+    }
+    app.emit(json!({"kind": "meetings"}));
+    Ok(Json(json!({"ok": true, "freed": freed, "meetings": n})))
 }
 
 #[cfg(test)]
@@ -378,6 +513,23 @@ mod tests {
         let v = json!({"text": "a b", "segments": [{"start": 0.0, "end": 1.2, "text": " a"}, {"start": 1.2, "end": 2.0, "text": " "}, {"start": 2.0, "end": 3.0, "text": "b"}]});
         assert_eq!(segments_of(&v), vec![(0.0, 1.2, "a".to_string()), (2.0, 3.0, "b".to_string())]);
         assert_eq!(segments_of(&json!({"text": "only", "duration": 4.0})), vec![(0.0, 4.0, "only".to_string())]);
+    }
+
+    #[test]
+    fn settings_shape_the_requests() {
+        assert_eq!(lang_code("Spanish"), Some("es"));
+        assert_eq!(lang_code("Auto-detect"), None);
+        assert_eq!(terms_prompt(" Agentum, Kubernetes ;Sara Núñez,, "), Some("Glossary: Agentum, Kubernetes, Sara Núñez.".into()));
+        assert_eq!(terms_prompt(" , "), None);
+        let p = summary_prompt("Meeting notes", "You", "The meeting's language", "");
+        assert!(p.contains("\"You\" is the user") && p.contains("**Action items**") && p.contains("same language as the transcript"));
+        assert!(!p.contains("own instructions"));
+        let p = summary_prompt("Stand-up", "Mateo", "Spanish", "Always list blockers first.");
+        assert!(p.contains("\"Mateo\" is the user") && p.contains("what blocks them") && p.contains("Reply in Spanish"));
+        assert!(p.ends_with("The user's own instructions, which come first:\nAlways list blockers first."));
+        for style in ["One-on-one", "Interview", "Sales call", "Lecture"] {
+            assert_ne!(summary_prompt(style, "You", "", ""), summary_prompt("Meeting notes", "You", "", ""), "{style}");
+        }
     }
 
     #[test]

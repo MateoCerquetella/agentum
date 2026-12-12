@@ -53,10 +53,19 @@ pub enum Command {
     Stop,
 }
 
+/// What the recorder follows from Agentum (Settings → Plugins → Meetings), with every poll.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+pub struct Settings {
+    pub auto_record: bool,
+    pub keep_awake: bool,
+}
+
 #[derive(Deserialize)]
 struct Poll {
     #[serde(flatten)]
     cmd: Option<Command>,
+    #[serde(default)]
+    settings: Option<Settings>,
 }
 
 pub struct Hub {
@@ -113,8 +122,8 @@ impl Hub {
         send(self.req(reqwest::Method::POST, "/state").json(s).timeout(Duration::from_secs(15))).await
     }
 
-    /// Long-polls for the next command; `None` when the hub had nothing for 25 s.
-    pub async fn command(&self, machine: &str) -> Result<Option<Command>> {
+    /// Long-polls for the next command (`None` when the hub had nothing for 25 s), and the settings.
+    pub async fn command(&self, machine: &str) -> Result<(Option<Command>, Option<Settings>)> {
         let res = self
             .req(reqwest::Method::GET, "/commands")
             .query(&[("machine", machine)])
@@ -122,7 +131,8 @@ impl Hub {
             .send()
             .await?;
         let res = check(res).await?;
-        Ok(serde_json::from_str::<Poll>(&res.text().await?)?.cmd)
+        let poll = serde_json::from_str::<Poll>(&res.text().await?)?;
+        Ok((poll.cmd, poll.settings))
     }
 }
 
@@ -170,6 +180,16 @@ mod tests {
         assert_eq!(p(r#"{"cmd":"stop"}"#), Some(Command::Stop));
         assert_eq!(p(r#"{"cmd":"start"}"#), Some(Command::Start { title: None }));
         assert_eq!(p(r#"{"cmd":"start","title":"Standup"}"#), Some(Command::Start { title: Some("Standup".into()) }));
+        // With the settings alongside (a hub from before them sends none).
+        let both = |s| {
+            let p = serde_json::from_str::<Poll>(s).unwrap();
+            (p.cmd, p.settings)
+        };
+        let on = Settings { auto_record: true, keep_awake: false };
+        assert_eq!(both(r#"{"cmd":null,"settings":{"auto_record":true,"keep_awake":false}}"#), (None, Some(on)));
+        assert_eq!(both(r#"{"cmd":"stop","settings":{"auto_record":true,"keep_awake":false}}"#), (Some(Command::Stop), Some(on)));
+        assert_eq!(both(r#"{"cmd":"start","title":"x","settings":{"auto_record":true,"keep_awake":false}}"#).0, Some(Command::Start { title: Some("x".into()) }));
+        assert_eq!(both(r#"{"cmd":null}"#), (None, None));
     }
 
     #[test]

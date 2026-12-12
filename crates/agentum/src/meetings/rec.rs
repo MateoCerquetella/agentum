@@ -192,11 +192,16 @@ async fn take(State(app): State<App>, h: HeaderMap, Path((id, n, stream)): Path<
 async fn done(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
     check(&app, &h).await?;
     let id2 = id.clone();
-    let n = app.db.call(move |c| c.execute("UPDATE meetings SET in_progress=0, status='transcribing', error=NULL WHERE id=?1", [id2])).await?;
+    // "Transcribe: When I ask" leaves it for the Transcribe button.
+    let by_hand = work::transcribe_by_hand(&app);
+    let status = if by_hand { "" } else { "transcribing" };
+    let n = app.db.call(move |c| c.execute("UPDATE meetings SET in_progress=0, status=?2, error=NULL WHERE id=?1", params![id2, status])).await?;
     if n == 0 {
         return Err(not_found());
     }
-    work::kick(&app, &id);
+    if !by_hand {
+        work::kick(&app, &id);
+    }
     app.emit(json!({"kind": "meetings"}));
     Ok(Json(json!({"ok": true})))
 }
@@ -206,7 +211,7 @@ async fn state(State(app): State<App>, h: HeaderMap, Json(b): Json<Value>) -> R<
     let machine = machine_name(&s(&b, "machine"))?;
     let detected = b["detected"].as_str().map(|d| d.chars().take(80).collect::<String>()).filter(|d| !d.is_empty());
     let now = json!({"machine": machine, "recording": b["recording"].as_bool().unwrap_or(false), "id": b["id"].as_str(), "detected": detected,
-        "started_at": b["started_at"].as_i64(), "auto_record": b["auto_record"].as_bool().unwrap_or(false)});
+        "started_at": b["started_at"].as_i64(), "auto_record": auto_record(&app)});
     let before = RECS.lock().unwrap().get(&machine).cloned();
     let changed = before.as_ref().map(|v| { let mut v = v.clone(); v.as_object_mut().map(|o| o.remove("seen_at")); v }) != Some(now.clone());
     let mut stored = now.clone();
@@ -230,18 +235,30 @@ async fn state(State(app): State<App>, h: HeaderMap, Json(b): Json<Value>) -> R<
 struct CmdQ {
     machine: String,
 }
-/// Held until the page asks for something or 25 s pass.
+/// "When a call starts: Record it".
+fn auto_record(app: &App) -> bool {
+    app.setting("AGENTUM_MEET_AUTO") == "Record it"
+}
+
+/// What the recorders follow from Settings → Plugins → Meetings, sent with every answer below.
+fn recorder_settings(app: &App) -> Value {
+    json!({"auto_record": auto_record(app), "keep_awake": app.setting("AGENTUM_MEET_AWAKE") != "Can sleep"})
+}
+
+/// Held until the page asks for something or 25 s pass. Each answer carries the recorder's settings.
 async fn commands(State(app): State<App>, h: HeaderMap, Query(q): Query<CmdQ>) -> R<Json<Value>> {
     check(&app, &h).await?;
     let machine = machine_name(&q.machine)?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(25);
     loop {
         let waiter = WAKE.notified();
-        if let Some(cmd) = CMDS.lock().unwrap().remove(&machine) {
+        let cmd = CMDS.lock().unwrap().remove(&machine);
+        if let Some(mut cmd) = cmd {
+            cmd["settings"] = recorder_settings(&app);
             return Ok(Json(cmd));
         }
         if tokio::time::timeout_at(deadline, waiter).await.is_err() {
-            return Ok(Json(json!({"cmd": null})));
+            return Ok(Json(json!({"cmd": null, "settings": recorder_settings(&app)})));
         }
     }
 }

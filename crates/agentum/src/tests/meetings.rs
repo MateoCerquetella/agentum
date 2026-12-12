@@ -217,7 +217,7 @@ async fn the_recorder_uploads_and_the_hub_transcribes_and_summarizes() {
     assert_eq!(k.post("/api/meetings/record", json!({"machine": "nope"})).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(k.post("/api/meetings/record", json!({"machine": "test-mars", "title": "Northwind"})).await.1["machine"], "test-mars");
     let (_, cmd) = hook(Method::GET, "/hooks/eardrop/v2/commands?machine=test-mars".into(), Value::Null).await;
-    assert_eq!(cmd, json!({"cmd": "start", "title": "Northwind"}));
+    assert_eq!(cmd, json!({"cmd": "start", "title": "Northwind", "settings": {"auto_record": false, "keep_awake": true}}));
     // Recording, then stopped.
     let (st, _) = hook(Method::POST, "/hooks/eardrop/v2/meetings".into(), json!({"id": id, "started_at": 1_796_720_400, "in_progress": true, "machine": "test-mars", "title": "Northwind"})).await;
     assert_eq!(st, StatusCode::OK);
@@ -276,6 +276,90 @@ async fn the_recorder_uploads_and_the_hub_transcribes_and_summarizes() {
     // Gone for good: its audio too.
     k.delete(&format!("/api/meetings/{id}?forever=1")).await;
     assert!(!crate::meetings::dir(&k.app, id).exists());
+}
+
+/// Settings → Meetings: the recorder gets auto-record and stay-awake with its commands; "When I
+/// ask" waits for Transcribe; the language, the words to spell, your name, the summary's style,
+/// language and your instructions reach the speech server and the model; the audio goes once
+/// transcribed; and the stored audio is counted.
+#[tokio::test]
+async fn meetings_follow_their_settings() {
+    let k = Kit::new().await;
+    let token = k.post("/api/meetings/eardrop/token", json!({})).await.1["token"].as_str().unwrap().to_string();
+    let auth = format!("Bearer {token}");
+    let hook = |method: Method, url: String, body: Value| {
+        let (k, auth) = (&k, auth.clone());
+        async move { let (st, _, b) = k.send(method, &url, Some(body), &[("authorization", &auth)]).await; (st, as_json(&b)) }
+    };
+    let put = |url: String, body: Vec<u8>| {
+        let (k, auth) = (&k, auth.clone());
+        async move { k.send_bytes(Method::PUT, &url, body, &[("authorization", &auth), ("content-type", "audio/ogg")]).await.0 }
+    };
+    for (key, v) in [
+        ("AGENTUM_MEET_AUTO", "Record it"),
+        ("AGENTUM_MEET_AWAKE", "Can sleep"),
+        ("AGENTUM_MEET_TRANSCRIBE", "When I ask"),
+        ("AGENTUM_MEET_LANG", "Spanish"),
+        ("AGENTUM_MEET_TERMS", "Northwind, Sara"),
+        ("AGENTUM_MEET_YOU", "Mateo"),
+        ("AGENTUM_MEET_AUDIO", "Until it's transcribed"),
+        ("AGENTUM_MEET_STYLE", "Stand-up"),
+        ("AGENTUM_MEET_SUM_LANG", "English"),
+        ("AGENTUM_MEET_PROMPT", "Blockers first.\nNo emojis."),
+    ] {
+        k.set(key, v);
+    }
+    assert_eq!(k.post("/api/settings", json!({"env": {"AGENTUM_MEET_PROMPT": "x".repeat(3001)}})).await.0, StatusCode::BAD_REQUEST, "at most 3000 characters");
+    k.post("/api/meetings/record", json!({"machine": "test-venus"})).await;
+    hook(Method::POST, "/hooks/eardrop/v2/state".into(), json!({"machine": "test-venus", "recording": false})).await;
+    k.post("/api/meetings/record", json!({"machine": "test-venus"})).await;
+    let (_, cmd) = hook(Method::GET, "/hooks/eardrop/v2/commands?machine=test-venus".into(), Value::Null).await;
+    assert_eq!(cmd["settings"], json!({"auto_record": true, "keep_awake": false}));
+    let rec = k.ok("/api/meetings/recorders").await;
+    assert!(rec.as_array().unwrap().iter().any(|r| r["machine"] == "test-venus" && r["auto_record"] == true), "{rec}");
+
+    let id = "6a1c0d6e-2222-4c2a-9d7e-000000000002";
+    hook(Method::POST, "/hooks/eardrop/v2/meetings".into(), json!({"id": id, "started_at": 1_796_720_400, "in_progress": false, "duration_ms": 60_000, "machine": "test-venus"})).await;
+    let ogg = |tag: &str| { let mut v = b"OggS".to_vec(); v.extend(tag.repeat(60).bytes()); v };
+    for s in ["mix", "mic", "sys"] {
+        assert_eq!(put(format!("/hooks/eardrop/v2/meetings/{id}/takes/0/{s}?started_at=1796720400&duration_ms=60000"), ogg(s)).await, StatusCode::OK);
+    }
+    let st = k.ok("/api/meetings/storage").await;
+    assert!(st["bytes"].as_u64().unwrap() >= 552 && st["meetings"].as_u64().unwrap() >= 1, "{st}");
+    assert_eq!(hook(Method::POST, format!("/hooks/eardrop/v2/meetings/{id}/done"), json!({})).await.0, StatusCode::OK);
+    let m = k.ok(&format!("/api/meetings/{id}")).await;
+    assert_eq!((m["status"].clone(), m["transcript"].clone()), (json!(""), json!("")), "waits for Transcribe");
+
+    let speech = fake(|g| {
+        let body = String::from_utf8_lossy(&g.body).to_string();
+        assert!(body.contains("name=\"language\"\r\n\r\nes\r\n"), "{body}");
+        assert!(body.contains("Glossary: Northwind, Sara."));
+        reply(200, if body.contains("micmic") {
+            json!({"segments": [{"start": 4.0, "end": 6.0, "text": "Who checks?"}]})
+        } else {
+            json!({"segments": [{"start": 0.0, "end": 3.0, "text": "Sara does."}]})
+        })
+    }).await;
+    k.set("AGENTUM_VOICE_URL", &format!("{}/v1", speech.url));
+    let _m = model(&k, |b| {
+        let sys = b["messages"][0]["content"].as_str().unwrap_or("");
+        Some(vec![json!({"role": "assistant", "content": if sys.starts_with("You write meeting notes") {
+            assert!(sys.contains("\"Mateo\" is the user") && sys.contains("what blocks them") && sys.contains("Reply in English") && sys.ends_with("Blockers first.\nNo emojis."), "{sys}");
+            "Stand-up."
+        } else { "Venus stand-up" }})])
+    }).await;
+    assert_eq!(k.post(&format!("/api/meetings/{id}/transcribe"), json!({})).await.0, StatusCode::OK);
+    let mut m = Value::Null;
+    for _ in 0..100 {
+        m = k.ok(&format!("/api/meetings/{id}")).await;
+        if m["status"] == "" || m["status"] == "error" { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!((m["status"].clone(), m["transcript"].clone(), m["summary"].clone()), (json!(""), json!("Them: Sara does.\nMateo: Who checks?"), json!("Stand-up.")), "{m}");
+    assert!(!crate::meetings::dir(&k.app, id).exists(), "the audio went once transcribed");
+    assert_eq!(m["takes"], json!([]));
+    assert_eq!(k.post(&format!("/api/meetings/{id}/transcribe"), json!({})).await.0, StatusCode::BAD_REQUEST, "nothing left to transcribe");
+    assert_eq!(k.post("/api/meetings/storage/clear", json!({})).await.1["ok"], true);
 }
 
 /// An audio file from the browser: a meeting of its own. The speech server is down: the meeting
