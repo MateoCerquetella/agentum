@@ -79,6 +79,13 @@ WantedBy=default.target
   process list, named by app bundle: Chrome's helper is "Google Chrome", system services like Siri
   don't count). Once one has for 5 s the hub shows "Call detected"; once it has let go for 20 s a
   recording stops by itself.
+- The prompt on screen, as the Eardrop app had: "Call in Google Chrome · Record / Not now" when a
+  call takes the microphone (unless `auto_record`), "Recording · Stop" while recording, "Saved"
+  once stopped. On macOS it's a Notification Center notification with buttons (macOS asks once
+  to allow Eardrop's notifications); on Linux, a desktop notification through `notify-send`
+  (libnotify 0.8 or later for the buttons), replaced in place, where a click on the bubble itself
+  records. `EARDROP_PROMPTS=0` turns it off. The hub's Meetings page shows the same, with Record
+  and Stop.
 - How it records: Linux, two `pw-record`s (the default source, and the default sink's monitor);
   macOS, an IOProc on the default input device, and a process tap on everything playing in a
   private aggregate device.

@@ -17,6 +17,7 @@ use crate::config::{self, Config};
 use crate::detect::{self, Detector};
 use crate::hub::{self, Command, Hub, State};
 use crate::pending::{self, Meta};
+use crate::prompt::Prompt;
 
 const DETECT_EVERY: Duration = Duration::from_millis(2500);
 const HEARTBEAT: Duration = Duration::from_secs(20);
@@ -73,7 +74,7 @@ impl From<Command> for Request {
     }
 }
 
-type Envelope = (Request, Option<oneshot::Sender<String>>);
+pub type Envelope = (Request, Option<oneshot::Sender<String>>);
 
 struct Active {
     meta: Meta,
@@ -91,6 +92,7 @@ struct Daemon {
     detected: Option<String>,
     kick: Arc<Notify>,
     hub_ok: Arc<AtomicBool>,
+    prompt: Prompt,
 }
 
 pub async fn run(cfg: Config) -> Result<()> {
@@ -107,6 +109,7 @@ pub async fn run(cfg: Config) -> Result<()> {
     eprintln!("eardrop: machine {} → {} (auto_record {})", cfg.machine, cfg.hub, cfg.auto_record);
 
     let (tx, mut rx) = mpsc::channel::<Envelope>(16);
+    let prompt = Prompt::new(tx.clone());
     let kick = Arc::new(Notify::new());
     tokio::spawn(uploader(hub.clone(), root.clone(), kick.clone()));
     tokio::spawn(poll_commands(hub.clone(), cfg.machine.clone(), tx.clone()));
@@ -121,6 +124,7 @@ pub async fn run(cfg: Config) -> Result<()> {
         detected: None,
         kick,
         hub_ok: Arc::new(AtomicBool::new(true)),
+        prompt,
     };
     let mut detect_tick = tokio::time::interval(DETECT_EVERY);
     let mut beat = tokio::time::interval(HEARTBEAT);
@@ -145,6 +149,7 @@ pub async fn run(cfg: Config) -> Result<()> {
         let state = d.state();
         let _ = tokio::time::timeout(Duration::from_secs(3), d.hub.state(&state)).await;
     }
+    d.prompt.close();
     let _ = std::fs::remove_file(&socket);
     Ok(())
 }
@@ -263,8 +268,11 @@ impl Daemon {
         }
     }
 
-    /// Tells the hub, without holding up the loop. Logs only when the hub goes away or returns.
-    fn report(&self) {
+    /// Tells the hub, without holding up the loop (logging only when the hub goes away or
+    /// returns), and updates the prompt on screen.
+    fn report(&mut self) {
+        let recording = self.active.as_ref().map(|a| a.meta.app.as_deref());
+        self.prompt.update(recording, self.detected.as_deref(), self.cfg.auto_record);
         let (hub, state, ok) = (self.hub.clone(), self.state(), self.hub_ok.clone());
         tokio::spawn(async move {
             match hub.state(&state).await {
