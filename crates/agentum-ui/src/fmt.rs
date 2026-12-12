@@ -42,9 +42,9 @@ pub fn bytes(n: u64) -> String {
     let f = n as f64;
     if f < 1024.0 {
         format!("{n} B")
-    } else if f < 1024.0 * 1024.0 {
+    } else if f / 1024.0 < 1023.5 {
         format!("{:.0} KB", f / 1024.0)
-    } else if f < 1024.0 * 1024.0 * 1024.0 {
+    } else if f / 1024.0 / 1024.0 < 1023.95 {
         format!("{:.1} MB", f / 1024.0 / 1024.0)
     } else {
         format!("{:.1} GB", f / 1024.0 / 1024.0 / 1024.0)
@@ -55,9 +55,29 @@ pub fn bytes(n: u64) -> String {
 pub fn tokens(n: u64) -> String {
     if n < 1000 {
         n.to_string()
-    } else if n < 1_000_000 {
+    } else if n < 999_950 {
         format!("{:.1}k", n as f64 / 1000.0)
     } else {
         format!("{:.2}M", n as f64 / 1_000_000.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bytes, tokens};
+
+    #[test]
+    fn bytes_roll_over_when_rounding_reaches_the_next_unit() {
+        assert_eq!(bytes(1023), "1023 B");
+        assert_eq!(bytes(1536), "2 KB");
+        assert_eq!(bytes(1_048_575), "1.0 MB");
+        assert_eq!(bytes(1_073_741_823), "1.0 GB");
+    }
+
+    #[test]
+    fn tokens_roll_over_when_rounding_reaches_the_next_unit() {
+        assert_eq!(tokens(999), "999");
+        assert_eq!(tokens(12_345), "12.3k");
+        assert_eq!(tokens(999_999), "1.00M");
     }
 }
