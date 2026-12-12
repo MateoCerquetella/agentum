@@ -9,7 +9,7 @@ const KINDS: [&str; 9] = ["personal", "to_reply", "receipt", "calendar", "notifi
 pub fn Fields(cx: Ctx, section: &'static str) -> impl IntoView {
     let fields = move || cx.d.with(|d| d.as_ref().and_then(|d| d["fields"].as_array().map(|a| a.iter().filter(|f| f["section"] == section).cloned().collect::<Vec<_>>())).unwrap_or_default());
     // Your model: list the server's models to pick from.
-    if section == "model" {
+    if section == "model" || section == "meet-sum" {
         let url = cx.val("AGENTUM_MAIL_LLM_URL");
         spawn_local(async move {
             if let Ok(r) = api_post::<Value>("/settings/test-model", &json!({"url": url})).await {
@@ -99,7 +99,7 @@ fn Control(cx: Ctx, f: Value) -> impl IntoView {
         "kinds" => multi(KINDS.iter().map(|k| (k.to_string(), k.replace('_', " "))).collect()),
         "model" => view! {
             <select style="width:280px" on:change=move |e| set(event_target_value(&e))>
-                <option value="" selected=move || v.get().is_empty()>"—"</option>
+                <option value="" selected=move || v.get().is_empty()>{if key == "AGENTUM_MEET_MODEL" { "Same as Your model" } else { "—" }}</option>
                 {move || {
                     let cur = v.get();
                     let mut all: Vec<String> = cx.models.get();
@@ -170,6 +170,10 @@ fn Control(cx: Ctx, f: Value) -> impl IntoView {
                 </div>
             }.into_any()
         }
+        "textarea" => view! {
+            <textarea style="width:100%;min-height:110px" prop:value=v on:input=move |e| set(event_target_value(&e))
+                placeholder="Say how you want them: what to always include, what to leave out, a format to follow."/>
+        }.into_any(),
         _ => view! { <input style="width:100%" prop:value=v on:input=move |e| set(event_target_value(&e))/> }.into_any(),
     }
 }

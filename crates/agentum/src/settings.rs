@@ -46,6 +46,19 @@ pub fn fields() -> Value {
       f("AGENTUM_VOICE_TTS", "voice", "Text to speech model", "text", "speaches-ai/Kokoro-82M-v1.0-ONNX"),
       f("AGENTUM_VOICE_EN", "voice", "English voice", "text", "af_heart"),
       f("AGENTUM_VOICE_ES", "voice", "Spanish voice", "text", "ef_dora"),
+      // Meetings (Settings → Plugins → Meetings), as the Eardrop app had them.
+      sel("AGENTUM_MEET_AUTO", "meet-rec", "When a call starts", "Ask me", &["Ask me", "Record it"]),
+      sel("AGENTUM_MEET_AWAKE", "meet-rec", "While recording, the computer", "Stays awake", &["Stays awake", "Can sleep"]),
+      sel("AGENTUM_MEET_TRANSCRIBE", "meet-text", "Transcribe", "When the call ends", &["When the call ends", "When I ask"]),
+      sel("AGENTUM_MEET_LANG", "meet-text", "Meetings are in", "Auto-detect", &["Auto-detect", "English", "Spanish", "Portuguese", "French", "German", "Italian", "Dutch"]),
+      f("AGENTUM_MEET_TERMS", "meet-text", "Words to spell right", "text", ""),
+      f("AGENTUM_MEET_YOU", "meet-text", "You're called, in transcripts", "text", "You"),
+      sel("AGENTUM_MEET_AUDIO", "meet-audio", "Keep the audio", "Yes", &["Yes", "Until it's transcribed"]),
+      f("AGENTUM_MEET_MODEL", "meet-sum", "Model", "model", ""),
+      sel("AGENTUM_MEET_THINK", "meet-sum", "Let the model think first", "No", &["No", "Yes"]),
+      sel("AGENTUM_MEET_STYLE", "meet-sum", "Summaries as", "Meeting notes", &["Meeting notes", "Stand-up", "One-on-one", "Interview", "Sales call", "Lecture"]),
+      sel("AGENTUM_MEET_SUM_LANG", "meet-sum", "Summaries in", "The meeting's language", &["The meeting's language", "English", "Spanish", "Portuguese", "French", "German", "Italian", "Dutch"]),
+      f("AGENTUM_MEET_PROMPT", "meet-sum", "Your instructions", "textarea", ""),
     ])
 }
 
@@ -81,6 +94,7 @@ fn validate(f: &Value, v: &str) -> Result<String, String> {
         "time" => { let ok = v.len() == 5 && chrono::NaiveTime::parse_from_str(v, "%H:%M").is_ok(); if ok { Ok(v.into()) } else { Err("use HH:MM".into()) } }
         "number" => { let n: f64 = v.parse().map_err(|_| "not a number")?; let (lo, hi) = (f["min"].as_f64().unwrap_or(f64::MIN), f["max"].as_f64().unwrap_or(f64::MAX)); if n < lo || n > hi { Err(format!("between {lo} and {hi}")) } else { Ok(v.into()) } }
         "select" => if f["options"].as_array().unwrap().iter().any(|o| o == v) { Ok(v.into()) } else { Err("not an option".into()) },
+        "textarea" => if v.chars().count() > 3000 { Err("at most 3000 characters".into()) } else { Ok(v.into()) },
         "url" => if v.starts_with("http://") || v.starts_with("https://") { Ok(v.trim_end_matches('/').into()) } else { Err("must start with http(s)://".into()) },
         _ => if s(f, "key") == "AGENTUM_TZ" && v.parse::<chrono_tz::Tz>().is_err() { Err("unknown time zone".into()) }
              else if v.len() > 400 || v.contains('\n') || v.contains('<') || v.contains('>') { Err("too long or has odd characters".into()) } else { Ok(v.into()) },

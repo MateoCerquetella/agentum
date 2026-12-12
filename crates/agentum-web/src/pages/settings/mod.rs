@@ -7,6 +7,7 @@ mod fields;
 mod finance;
 pub mod integrations;
 mod machines;
+mod meetings;
 mod passkey;
 pub mod plugins;
 mod prefs;
@@ -28,6 +29,7 @@ const TABS: &[(&str, &str, &str)] = &[
     ("writing", "Writing", "The second language of the writing tools."),
     ("model", "Your model", "The model server and model the Secretary, the brief and the writing tools use. Nothing leaves your machines unless you search the web."),
     ("memory", "Memory", "What the Secretary remembers about you, in every chat. It saves a fact when you tell it something worth keeping or ask it to remember; fix or remove anything here."),
+    ("meetings", "Meetings", "Recording your calls with Agentum Meet Recorder, their transcripts, the audio kept, and their summaries. The Eardrop app's settings, here."),
     ("voice", "Voice", "Talk to the Secretary and hear its replies, through your speech server (Whisper writes out what you say, Kokoro reads replies aloud)."),
     ("look", "Appearance", "How Agentum looks on this device. Each device keeps its own; a new one starts with your last pick."),
     ("sidebar", "Sidebar", "The app's name, the order of your pages and Home Assistant."),
@@ -200,6 +202,7 @@ fn Body() -> impl IntoView {
                         "security" => view! { <prefs::Security/> }.into_any(),
                         "machines" => view! { <machines::Machines/> }.into_any(),
                         "integrations" => view! { <integrations::Integrations/> }.into_any(),
+                        "meetings" => view! { <meetings::MeetingSettings cx=cx/> }.into_any(),
                         "finance" => view! { <finance::FinanceMail/> }.into_any(),
                         sec => view! {
                             <fields::Fields cx=cx section=TABS.iter().find(|t| t.0 == sec).map(|t| t.0).unwrap_or("accounts")/>
