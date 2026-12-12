@@ -11,7 +11,7 @@ pub struct Scheduled {
     pub at: Ms,
     #[serde(default)]
     pub created: Ms,
-    /// Failed sends so far (the machine was offline…); it retries a minute later.
+    /// Failed sends so far (the machine was offline…).
     #[serde(default)]
     pub tries: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -42,14 +42,22 @@ pub fn take_due(queue: Vec<Scheduled>, now: Ms) -> (Vec<Scheduled>, Vec<Schedule
     (due, rest)
 }
 
-/// After a failed send: try again in a minute, or give up (None).
+/// After a failed send: retry with increasing delays, or give up (None).
 pub fn retry(mut s: Scheduled, error: String, now: Ms) -> Option<Scheduled> {
     s.tries += 1;
     if s.tries >= MAX_TRIES {
         return None;
     }
     s.error = Some(error);
-    s.at = now + 60_000;
+    let delay = match s.tries {
+        1 => 60_000,
+        2 => 120_000,
+        3 => 240_000,
+        4 => 480_000,
+        5 => 960_000,
+        _ => 1_800_000,
+    };
+    s.at = now + delay;
     Some(s)
 }
 
@@ -66,8 +74,13 @@ mod tests {
         let (due, rest) = take_due(vec![s("b", 200), s("a", 100), s("c", 900)], 500);
         assert_eq!(due.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(rest.len(), 1);
-        let r = retry(s("a", 100), "offline".into(), 1_000).unwrap();
-        assert_eq!((r.tries, r.at, r.error.as_deref()), (1, 61_000, Some("offline")));
+        let delays = [60_000, 120_000, 240_000, 480_000, 960_000, 1_800_000, 1_800_000, 1_800_000, 1_800_000];
+        let mut item = s("a", 100);
+        for (attempt, delay) in delays.into_iter().enumerate() {
+            let r = retry(item, "offline".into(), 1_000).unwrap();
+            assert_eq!((r.tries, r.at, r.error.as_deref()), ((attempt + 1) as u32, 1_000 + delay, Some("offline")));
+            item = r;
+        }
         let mut last = s("z", 0);
         last.tries = MAX_TRIES - 1;
         assert!(retry(last, "offline".into(), 0).is_none());
