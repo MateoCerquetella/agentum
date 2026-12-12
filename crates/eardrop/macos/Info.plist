@@ -5,9 +5,9 @@
 	<key>CFBundleIdentifier</key>
 	<string>com.agentum.eardrop</string>
 	<key>CFBundleName</key>
-	<string>Eardrop</string>
+	<string>Agentum Meet Recorder</string>
 	<key>CFBundleDisplayName</key>
-	<string>Eardrop</string>
+	<string>Agentum Meet Recorder</string>
 	<key>CFBundleExecutable</key>
 	<string>eardrop</string>
 	<key>CFBundlePackageType</key>
@@ -16,11 +16,13 @@
 	<string>1</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Eardrop records your microphone during meetings so Agentum can transcribe and summarize them.</string>
+	<string>Agentum Meet Recorder records your microphone during meetings so Agentum can transcribe and summarize them.</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Eardrop records the other side of your calls (system audio only, never the screen) so Agentum can transcribe and summarize them.</string>
+	<string>Agentum Meet Recorder records the other side of your calls (system audio only, never the screen) so Agentum can transcribe and summarize them.</string>
 </dict>
 </plist>

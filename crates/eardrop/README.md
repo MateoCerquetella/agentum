@@ -1,4 +1,4 @@
-# eardrop
+# Agentum Meet Recorder (`eardrop`)
 
 A small headless meeting recorder for Agentum. It notices a call holding the microphone, records
 the microphone and the system audio, and uploads them to the hub, which transcribes, summarizes
@@ -25,9 +25,10 @@ That writes the config (mode 0600), installs and starts the service (`SSL_CERT_F
 …"), and records four seconds to check there's sound (`eardrop check` does it again).
 
 - Linux: the systemd user unit below, pointing at this binary.
-- macOS: the binary is copied into `~/Applications/Eardrop.app` (signed ad hoc), and the
+- macOS: the binary is copied into `~/Applications/Agentum Meet Recorder.app` (signed ad hoc,
+  with its icon; `macos/make-icon.sh` makes it from `macos/icon.svg`), and the
   LaunchAgent `~/Library/LaunchAgents/com.agentum.eardrop.plist` runs it at login, logging to
-  `~/Library/Logs/eardrop.log`. macOS asks once to let Eardrop use the microphone and record
+  `~/Library/Logs/eardrop.log`. macOS asks once to let Agentum Meet Recorder use the microphone and record
   system audio (Privacy & Security → Microphone, and Screen & System Audio Recording → System
   Audio Recording Only; the screen is never captured). After updating eardrop, run `setup` again:
   macOS may ask again for the new binary.
@@ -57,7 +58,7 @@ The unit (`deploy/eardrop.service`):
 
 ```ini
 [Unit]
-Description=Eardrop meeting recorder (Agentum)
+Description=Agentum Meet Recorder
 After=pipewire.service pipewire-pulse.service network-online.target
 Wants=pipewire.service pipewire-pulse.service
 
@@ -82,7 +83,7 @@ WantedBy=default.target
 - The prompt on screen, as the Eardrop app had: "Call in Google Chrome · Record / Not now" when a
   call takes the microphone (unless `auto_record`), "Recording · Stop" while recording, "Saved"
   once stopped. On macOS it's a Notification Center notification with buttons (macOS asks once
-  to allow Eardrop's notifications); on Linux, a desktop notification through `notify-send`
+  to allow Agentum Meet Recorder's notifications); on Linux, a desktop notification through `notify-send`
   (libnotify 0.8 or later for the buttons), replaced in place, where a click on the bubble itself
   records. `EARDROP_PROMPTS=0` turns it off. The hub's Meetings page shows the same, with Record
   and Stop.

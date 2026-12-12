@@ -1,7 +1,7 @@
 //! The prompt on macOS: Notification Center with buttons, as the Eardrop app posted it
 //! (UserNotifications; ported from its notifications/center.rs). UserNotifications raises for a
 //! process outside an app bundle, so there's a prompt only when running from the
-//! `Eardrop.app` that `eardrop setup` installs. Clicks come to the delegate on the main queue,
+//! `Agentum Meet Recorder.app` that `eardrop setup` installs. Clicks come to the delegate on the main queue,
 //! which `main` keeps serving (`dispatch_main`).
 
 use std::sync::{Mutex, OnceLock};
@@ -38,7 +38,7 @@ impl Center {
     pub fn new(tx: mpsc::Sender<Envelope>) -> Option<Center> {
         let bundled = std::env::current_exe().is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"));
         if !bundled {
-            eprintln!("prompt: off outside Eardrop.app (run `eardrop setup`)");
+            eprintln!("prompt: off outside the app (run `eardrop setup`)");
             return None;
         }
         let _ = CLICKS.set(tx);
@@ -51,10 +51,10 @@ impl Center {
             category("recording", &[("stop", "Stop")]),
         ];
         center().setNotificationCategories(&NSSet::from_retained_slice(&categories));
-        // macOS asks once ("Eardrop would like to send you notifications").
+        // macOS asks once ("Agentum Meet Recorder would like to send you notifications").
         let handler = RcBlock::new(|granted: Bool, _error: *mut NSError| {
             if !granted.as_bool() {
-                eprintln!("prompt: notifications are off for Eardrop (System Settings → Notifications)");
+                eprintln!("prompt: notifications are off for Agentum Meet Recorder (System Settings → Notifications)");
             }
         });
         center().requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound, &handler);

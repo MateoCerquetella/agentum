@@ -406,7 +406,7 @@ fn system(path: &Path) -> Result<Stream> {
         eprintln!("call audio: creating the tap");
         let status = create(desc, &mut stream.tap);
         objc_release(desc);
-        check(status, "creating the system audio tap (allow eardrop under Privacy & Security → System Audio Recording)")?;
+        check(status, "creating the system audio tap (allow Agentum Meet Recorder under Privacy & Security → System Audio Recording)")?;
     }
     let format: StreamFormat = get(stream.tap, TAP_FORMAT).context("reading the system audio format")?;
     if format.format_id != LINEAR_PCM || format.flags & FLAG_FLOAT == 0 || format.bits != 32 {
@@ -417,7 +417,7 @@ fn system(path: &Path) -> Result<Stream> {
     let output_uid = get_string(output, DEVICE_UID).context("reading the speakers' id")?;
 
     let (t, f) = unsafe { (kCFBooleanTrue, kCFBooleanFalse) };
-    let (name, uid, out_uid, tap_uid) = (cf_str("eardrop"), cf_str(&uuid::Uuid::new_v4().to_string()), cf_str(&output_uid), cf_str(&tap_uid));
+    let (name, uid, out_uid, tap_uid) = (cf_str(crate::APP_NAME), cf_str(&uuid::Uuid::new_v4().to_string()), cf_str(&output_uid), cf_str(&tap_uid));
     let sub = cf_dict(&[("uid", out_uid.0)]);
     let subs = cf_array(&[sub.0]);
     let tap = cf_dict(&[("uid", tap_uid.0), ("drift", t)]);

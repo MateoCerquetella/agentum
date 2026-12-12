@@ -33,7 +33,7 @@ pub fn check_report(dir: &Path) -> String {
         match crate::capture::peak_db(&path) {
             // On a Mac, a stream that won't start is macOS waiting on its permission prompt.
             _ if !path.is_file() && mac => format!(
-                "{name}: not recorded. If macOS asked about Eardrop, allow it, then run `eardrop check` again. (Log: {log})"
+                "{name}: not recorded. If macOS asked about Agentum Meet Recorder, allow it, then run `eardrop check` again. (Log: {log})"
             ),
             _ if !path.is_file() => format!("{name}: not recorded (log: {log})"),
             Some(db) => format!("{name}: ok (loudest {db:.0} dB)"),
@@ -41,12 +41,12 @@ pub fn check_report(dir: &Path) -> String {
         }
     };
     let mic_hint = if mac {
-        "If macOS asked, allow it; otherwise turn eardrop on under System Settings → Privacy & Security → Microphone. Then run `eardrop check` again."
+        "If macOS asked, allow it; otherwise turn Agentum Meet Recorder on under System Settings → Privacy & Security → Microphone. Then run `eardrop check` again."
     } else {
         "Is the right microphone the default input, and unmuted?"
     };
     let sys_hint = if mac {
-        "Normal if nothing was playing. If something was: allow eardrop under System Settings → Privacy & Security → Screen & System Audio Recording (System Audio Recording Only), then run `eardrop check` again."
+        "Normal if nothing was playing. If something was: allow Agentum Meet Recorder under System Settings → Privacy & Security → Screen & System Audio Recording (System Audio Recording Only), then run `eardrop check` again."
     } else {
         "Normal if nothing was playing."
     };

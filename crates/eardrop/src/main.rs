@@ -1,4 +1,4 @@
-//! Eardrop: a headless meeting recorder for Agentum. It notices a call, records the microphone
+//! Agentum Meet Recorder (`eardrop`): a headless meeting recorder for Agentum. It notices a call, records the microphone
 //! and the system audio, and uploads them to the hub, which transcribes and summarizes.
 
 mod capture;
@@ -14,6 +14,10 @@ mod prompt;
 #[cfg(target_os = "macos")]
 mod prompt_mac;
 mod setup;
+
+/// What people see: the Mac app, its notifications and permission prompts, Linux notifications.
+/// The command stays `eardrop`.
+pub const APP_NAME: &str = "Agentum Meet Recorder";
 
 use std::path::PathBuf;
 

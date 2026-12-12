@@ -305,7 +305,7 @@ fn Recorders() -> impl IntoView {
         let recs = ctx.recs.get();
         if recs.is_empty() {
             return view! {
-                <div class="md-rec off" title="Install the recorder on your computer to record calls from here (Settings → Integrations → Eardrop).">
+                <div class="md-rec off" title="Install the recorder on your computer to record calls from here (Settings → Integrations → Agentum Meet Recorder).">
                     <span class="md-dot"/><span class="grow">"No recorder running"</span>
                 </div>
             }.into_any();

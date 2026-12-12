@@ -61,7 +61,7 @@ pub fn EardropCard() -> impl IntoView {
     let origin = StoredValue::new(web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default());
     view! {
             <div class="card col" style="padding:14px;gap:10px">
-                <div class="row"><Icon name="mic" size=15/><b class="grow">"Meetings recorder"</b>
+                <div class="row"><Icon name="mic" size=15/><b class="grow">"Agentum Meet Recorder"</b>
                     {move || info.get().map(|v| {
                         let n = v["meetings"].as_i64().unwrap_or(0);
                         view! { <span class="small subdue">{format!("{n} meeting{}", if n == 1 { "" } else { "s" })}</span> }
@@ -94,7 +94,7 @@ pub fn EardropCard() -> impl IntoView {
                                 {cmd(REC_MAC_DEPS.to_string())}
                                 <div class="small subdue">"Install it,"</div>
                                 {cmd(REC_INSTALL.to_string())}
-                                <div class="small subdue">"then connect it to this hub. It starts with your session from then on. On a Mac it records a few seconds to check: allow Eardrop to use the microphone and to record system audio when macOS asks (never the screen)."</div>
+                                <div class="small subdue">"then connect it to this hub. It starts with your session from then on. On a Mac it records a few seconds to check: allow Agentum Meet Recorder to use the microphone and to record system audio when macOS asks (never the screen)."</div>
                                 {cmd(format!("~/.cargo/bin/eardrop setup --hub {} --token {tok}", origin.get_value()))}
                                 <div class="small subdue">"Moving from the Eardrop app? Run this once on that computer: its meetings come here, audio included."</div>
                                 {cmd(REC_IMPORT.to_string())}

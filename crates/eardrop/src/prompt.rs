@@ -145,19 +145,28 @@ mod linux {
         tx: mpsc::Sender<Envelope>,
         /// The `notify-send` waiting on the bubble's buttons.
         child: Option<Child>,
+        /// Agentum Meet Recorder's icon, written next to the recorder's data; a stock one if that fails.
+        icon: String,
         /// The bubble's id, so the next prompt replaces it.
         id: Arc<Mutex<Option<u32>>>,
     }
 
+    const ICON: &[u8] = include_bytes!("../macos/icon-256.png");
+
     impl NotifySend {
         pub fn new(tx: mpsc::Sender<Envelope>) -> Option<NotifySend> {
-            Some(NotifySend { tx, child: None, id: Arc::default() })
+            let png = crate::config::data_dir().join("icon.png");
+            let written = std::fs::create_dir_all(crate::config::data_dir()).and_then(|()| std::fs::write(&png, ICON));
+            let icon = if written.is_ok() { png.display().to_string() } else { "audio-input-microphone".into() };
+            Some(NotifySend { tx, child: None, icon, id: Arc::default() })
         }
 
         pub fn post(&mut self, n: &Note) {
             self.child.take();
             let mut cmd = Command::new("notify-send");
-            cmd.args(["--app-name=Eardrop", "--icon=audio-input-microphone", "--print-id"]);
+            cmd.arg(format!("--app-name={}", crate::APP_NAME));
+            cmd.arg(format!("--icon={}", self.icon));
+            cmd.arg("--print-id");
             if let Some(id) = *self.id.lock().unwrap() {
                 cmd.arg(format!("--replace-id={id}"));
             }

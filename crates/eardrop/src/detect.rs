@@ -16,7 +16,7 @@ pub const CLIENT_NAME: &str = "eardrop";
 
 /// Captures that are never a meeting: ours, plain recorders, mixers metering the microphone.
 const NOT_A_MEETING: &[&str] =
-    &[CLIENT_NAME, "Eardrop", "parec", "pacat", "pw-record", "pw-cat", "pavucontrol", "pwvucontrol", "cava"];
+    &[CLIENT_NAME, crate::APP_NAME, "Eardrop", "parec", "pacat", "pw-record", "pw-cat", "pavucontrol", "pwvucontrol", "cava"];
 
 /// One entry of `pactl list source-outputs` or `pactl list sources`.
 #[derive(Debug, Default, PartialEq)]
@@ -248,6 +248,7 @@ mod tests {
             (1, "/Applications/Microsoft Teams.app/Contents/MacOS/MSTeams".into()),
             (2, "/Applications/Microsoft Teams.app/Contents/Helpers/Teams Helper.app/x".into()),
             (3, "/Applications/Eardrop.app/Contents/MacOS/eardrop".into()),
+            (5, "/Users/m/Applications/Agentum Meet Recorder.app/Contents/MacOS/eardrop".into()),
             (4, "/Applications/zoom.us.app/Contents/MacOS/zoom.us".into()),
         ]);
         assert_eq!(apps, ["Microsoft Teams", "zoom.us"]);
