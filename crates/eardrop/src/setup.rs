@@ -1,6 +1,6 @@
 //! `eardrop setup --hub URL --token ear_… [--machine NAME] [--auto-record] [--no-service]`: writes
 //! the config, installs and starts the service (a systemd user unit on Linux; on macOS a
-//! LaunchAgent running `~/Applications/Eardrop.app`), checks the hub takes the token, and records
+//! LaunchAgent running `~/Applications/Agentum Meet Recorder.app`), checks the hub takes the token, and records
 //! a few seconds to check there's sound (on a Mac, what makes macOS ask for the permissions).
 
 use std::io::Write;
@@ -141,13 +141,13 @@ pub fn launch_agent(exe: &Path, log: &Path, path: &str, ca: Option<&Path>) -> St
     )
 }
 
-/// macOS keeps its permissions per app: the binary goes into `~/Applications/Eardrop.app` (signed
-/// ad hoc), and the LaunchAgent runs it from there. Run again after updating eardrop.
+/// macOS keeps its permissions per app: the binary goes into `~/Applications/Agentum Meet Recorder.app`
+/// (signed ad hoc, with its icon), and the LaunchAgent runs it from there. Run again after updating eardrop.
 #[cfg(target_os = "macos")]
 fn install_launch_agent(ca: Option<&Path>) -> Result<()> {
     let exe = std::env::current_exe().context("finding this executable")?;
     let home = std::env::var_os("HOME").map(PathBuf::from).context("no HOME")?;
-    let app = home.join("Applications/Eardrop.app");
+    let app = home.join(format!("Applications/{}.app", crate::APP_NAME));
     let bin = app.join("Contents/MacOS/eardrop");
     std::fs::create_dir_all(bin.parent().unwrap())?;
     if exe != bin {
@@ -157,11 +157,19 @@ fn install_launch_agent(ca: Option<&Path>) -> Result<()> {
         std::fs::rename(&tmp, &bin)?;
     }
     std::fs::write(app.join("Contents/Info.plist"), include_str!("../macos/Info.plist"))?;
+    std::fs::create_dir_all(app.join("Contents/Resources"))?;
+    std::fs::write(app.join("Contents/Resources/AppIcon.icns"), include_bytes!("../macos/AppIcon.icns"))?;
     let signed = std::process::Command::new("codesign").args(["--force", "--sign", "-"]).arg(&app).status().is_ok_and(|s| s.success());
     if !signed {
         println!("warning: could not sign {}; macOS may not keep its permissions", app.display());
     }
     println!("installed {}", app.display());
+    // The same app under its old name, from before the rename: the LaunchAgent below replaces it.
+    let old = home.join("Applications/Eardrop.app");
+    let ours = std::fs::read_to_string(old.join("Contents/Info.plist")).is_ok_and(|p| p.contains("com.agentum.eardrop"));
+    if ours && std::fs::remove_dir_all(&old).is_ok() {
+        println!("removed {} (renamed)", old.display());
+    }
 
     let agents = home.join("Library/LaunchAgents");
     std::fs::create_dir_all(&agents)?;
@@ -225,8 +233,8 @@ mod tests {
 
     #[test]
     fn the_launch_agent_runs_the_daemon_with_this_path() {
-        let a = launch_agent(Path::new("/Users/m/Applications/Eardrop.app/Contents/MacOS/eardrop"), Path::new("/Users/m/Library/Logs/eardrop.log"), "/opt/homebrew/bin:/usr/bin", None);
-        assert!(a.contains("<array><string>/Users/m/Applications/Eardrop.app/Contents/MacOS/eardrop</string><string>daemon</string></array>"));
+        let a = launch_agent(Path::new("/Users/m/Applications/Agentum Meet Recorder.app/Contents/MacOS/eardrop"), Path::new("/Users/m/Library/Logs/eardrop.log"), "/opt/homebrew/bin:/usr/bin", None);
+        assert!(a.contains("<array><string>/Users/m/Applications/Agentum Meet Recorder.app/Contents/MacOS/eardrop</string><string>daemon</string></array>"));
         assert!(a.contains("<key>PATH</key><string>/opt/homebrew/bin:/usr/bin</string>\n"));
         assert!(a.contains("<key>Label</key><string>com.agentum.eardrop</string>"));
         assert!(!a.contains("SSL_CERT_FILE"));

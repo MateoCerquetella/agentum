@@ -33,7 +33,7 @@ const TABS: &[(&str, &str, &str)] = &[
     ("sidebar", "Sidebar", "The app's name, the order of your pages and Home Assistant."),
     ("security", "Security", "Touch ID, what it guards, where you’re signed in, and your password."),
     ("finance", "Finance", "What your model reads in your mail for Finance: statements, purchases, transfers and bills."),
-    ("integrations", "Integrations", "Apps that send things to Agentum: the meetings recorder and WhatsApp."),
+    ("integrations", "Integrations", "Apps that send things to Agentum: Agentum Meet Recorder and WhatsApp."),
     ("machines", "Machines", "The computers your coding agents run on. Each runs agentd, which connects to this hub."),
 ];
 
