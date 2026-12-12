@@ -1,12 +1,12 @@
 //! Integrations: apps that send things to Agentum. Meetings come from the recorder (crates/eardrop),
 //! a small program on each computer that records calls and uploads them with a token made here; the
-//! hub transcribes and summarizes them. The older Eardrop app's sync server and webhook still work.
+//! hub transcribes and summarizes them.
 //! The same card is Meetings' on the Plugins page.
 use agentum_ui::prelude::*;
 
 /// Builds and installs the recorder on a Mac or Linux computer (needs Rust and access to the repo).
 const REC_MAC_DEPS: &str = "brew install rust ffmpeg";
-const REC_INSTALL: &str = "cargo install --locked --git https://github.com/MateoCerquetella/agentum eardrop";
+const REC_INSTALL: &str = "cargo install --locked --git https://github.com/MateoCerquetella/agentum --branch main eardrop";
 /// Moves the old Eardrop app's meetings, audio included, into Agentum (run once on that computer).
 const REC_IMPORT: &str = "~/.cargo/bin/eardrop import";
 
@@ -34,7 +34,7 @@ fn cmd(text: String) -> impl IntoView {
 }
 
 /// The recorder: which computers have it running, and how to set it up on another (install, then
-/// `eardrop setup` with this hub's address and token). The older ways in a fold.
+/// `eardrop setup` with this hub's address and token).
 #[component]
 pub fn EardropCard() -> impl IntoView {
     let info = RwSignal::new(None::<Value>);
@@ -103,49 +103,8 @@ pub fn EardropCard() -> impl IntoView {
                         }.into_any(),
                     },
                 }}
-                {move || info.get().map(|v| {
-                    let sync = v["sync"].clone();
-                    let server = format!("{}/eardrop", origin.get_value());
-                    view! {
-                        <details class="small">
-                            <summary class="subdue">"The Eardrop app (older): sync server and webhook"</summary>
-                            <div class="col" style="gap:8px;padding-top:8px">
-                                {sync["configured"].as_bool().unwrap_or(false).then(|| view! {
-                                    <div class="small">"The hub still copies meetings from your Eardrop sync server. In Eardrop: Settings → General → Sync, with this server:"</div>
-                                    {cmd(server)}
-                                })}
-                                <WebhookSetup v=v make=Callback::new(move |again| make(again))/>
-                            </div>
-                        </details>
-                    }
-                })}
             </div>
     }
 }
 
-/// The webhook way: a token for /hooks/eardrop, pasted into Eardrop's Integrations.
-#[component]
-fn WebhookSetup(v: Value, make: Callback<bool>) -> impl IntoView {
-    let origin = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
-    match v["token"].as_str().map(str::to_string) {
-        None => view! {
-            <div class="row"><button class="btn primary" on:click=move |_| make.run(false)><Icon name="link" size=13/>"Connect Eardrop"</button></div>
-        }.into_any(),
-        Some(tok) => {
-            let url = format!("{origin}{}", v["path"].as_str().unwrap_or("/hooks/eardrop"));
-            let header = format!("Bearer {tok}");
-            let (u2, h2) = (url.clone(), header.clone());
-            view! {
-                <div class="small">"In Eardrop: Settings → General → Integrations: turn on Send notes to a webhook and Send each note by itself, paste the URL and the header, and Save. A note's ⋯ menu → Send to webhook… sends one again."</div>
-                <div class="col" style="gap:6px">
-                    <div class="small subdue">"URL"</div>
-                    <div class="row ag-cmd"><code class="grow">{url}</code><button class="btn" on:click=move |_| copy(&u2)><Icon name="copy" size=13/>"Copy"</button></div>
-                    <div class="small subdue">"Header: Authorization"</div>
-                    <div class="row ag-cmd"><code class="grow">{header}</code><button class="btn" on:click=move |_| copy(&h2)><Icon name="copy" size=13/>"Copy"</button></div>
-                </div>
-                <div class="row"><button class="btn ghost small danger" on:click=move |_| make.run(true)>"New token"</button></div>
-            }.into_any()
-        }
-    }
-}
 
