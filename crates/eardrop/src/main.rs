@@ -10,6 +10,9 @@ mod import;
 #[cfg(target_os = "macos")]
 mod mac;
 mod pending;
+mod prompt;
+#[cfg(target_os = "macos")]
+mod prompt_mac;
 mod setup;
 
 use std::path::PathBuf;
@@ -28,12 +31,21 @@ const USAGE: &str = "usage: eardrop setup --hub URL --token ear_… [--machine N
 config: ~/.config/eardrop/config.toml (hub, token, machine, auto_record); EARDROP_HUB and
 EARDROP_TOKEN override it.";
 
-#[tokio::main]
-async fn main() {
-    if let Err(e) = cli(std::env::args().skip(1).collect()).await {
-        eprintln!("eardrop: {e:#}");
-        std::process::exit(1);
-    }
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let run = move || {
+        let rt = tokio::runtime::Runtime::new().expect("starting the async runtime");
+        if let Err(e) = rt.block_on(cli(args)) {
+            eprintln!("eardrop: {e:#}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    };
+    // macOS delivers notification clicks on the main queue: the main thread serves it.
+    #[cfg(target_os = "macos")]
+    prompt_mac::serve_main_queue(run);
+    #[cfg(not(target_os = "macos"))]
+    run();
 }
 
 async fn cli(args: Vec<String>) -> Result<()> {

@@ -114,6 +114,10 @@ fn eardrop(home: &Path, hub: &str) -> Command {
         .env("EARDROP_TOKEN", "ear_test")
         .env_remove("SSL_CERT_FILE");
     let fakes = home.join("bin");
+    if !fakes.is_dir() {
+        // No bubbles on the screen of whoever runs the tests.
+        cmd.env("EARDROP_PROMPTS", "0");
+    }
     if fakes.is_dir() {
         let path = std::env::var("PATH").unwrap_or_default();
         cmd.env("PATH", format!("{}:{path}", fakes.display()));
@@ -149,6 +153,19 @@ while :; do head -c 9600 /dev/zero >> $out; sleep 0.1; done
 ",
         ),
         ("pactl", "#!/bin/sh\nfor a; do last=$a; done\ncat \"$(dirname \"$0\")/$last.json\" 2>/dev/null || echo '[]'\n"),
+        // Logs each bubble, answers with its id, clicks Record when `click-record` exists, and
+        // waits on any other buttons until it's replaced.
+        (
+            "notify-send",
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$*" >> "$dir/notify.log"
+echo 41
+case "$*" in *--action=record=*) [ -f "$dir/click-record" ] && { echo record; exit 0; } ;; esac
+case "$*" in *--action=*) trap 'exit 0' TERM INT; while :; do sleep 0.2; done ;; esac
+"#,
+        ),
+        ("busctl", "#!/bin/sh\nprintf 'busctl %s\\n' \"$*\" >> \"$(dirname \"$0\")/notify.log\"\n"),
     ];
     for (name, text) in scripts {
         let path = bin.join(name);
@@ -378,6 +395,49 @@ async fn a_detected_call_records_itself_and_stops_when_it_lets_go_of_the_mic() {
     let hub = hub.lock().unwrap();
     assert_eq!(hub.takes.len(), 3);
     assert!(hub.states.last().unwrap()["recording"] == false);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_prompt_on_screen_records_and_stops() {
+    if !has("ffmpeg") {
+        return;
+    }
+    let (url, hub) = serve().await;
+    let home = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    fakes(home.path());
+    std::fs::create_dir_all(home.path().join("config/eardrop")).unwrap();
+    std::fs::write(home.path().join("config/eardrop/config.toml"), "machine = \"mars\"\n").unwrap();
+    std::fs::write(home.path().join("bin/click-record"), "").unwrap();
+    call_on_mic(home.path(), Some("zoom"));
+    let log = home.path().join("bin/notify.log");
+    let shown = |text: &str| std::fs::read_to_string(&log).unwrap_or_default().contains(text);
+    let daemon = Daemon(eardrop(home.path(), &url).arg("daemon").spawn().unwrap());
+
+    // "Call in zoom · Record", clicked: it records.
+    wait_for(&hub, "the recording from the prompt", |h| h.meetings.iter().any(|m| m["in_progress"] == true && m["app"] == "zoom")).await;
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("--action=default=Record --action=record=Record --action=dismiss=Not now -- Call in zoom"), "{text}");
+    for _ in 0..50 {
+        if shown("--replace-id=41 --expire-time=0 --action=stop=Stop -- Recording") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(shown("-- Recording Your microphone and the call in zoom."), "{}", std::fs::read_to_string(&log).unwrap());
+
+    hub.lock().unwrap().commands.push_back(json!({"cmd": "stop"}));
+    wait_for(&hub, "the upload", |h| h.done.len() == 1).await;
+    assert!(shown("--expire-time=8000 -- Saved"), "{}", std::fs::read_to_string(&log).unwrap());
+    drop(daemon);
+    // Stopping takes the bubble back (busctl runs on its own after the daemon is gone).
+    for _ in 0..30 {
+        if shown("CloseNotification") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(shown("busctl --user call org.freedesktop.Notifications /org/freedesktop/Notifications org.freedesktop.Notifications CloseNotification u 41"));
 }
 
 /// A daemon that gets SIGTERM, as systemd stops it, when the test ends or fails.
