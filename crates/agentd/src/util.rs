@@ -94,10 +94,43 @@ pub fn within(p: &Path, root: &Path) -> bool {
 
 /// The version number in a `--version` line ("2.1.3 (Claude Code)", "codex-cli 0.17.0", "v2.4.1").
 pub fn parse_version(s: &str) -> Option<String> {
-    s.split_whitespace()
-        .map(|w| w.trim_start_matches('v'))
-        .find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()) && w.contains('.'))
-        .map(str::to_string)
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if !bytes[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+
+        let start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == bytes.len() || bytes[i] != b'.' || i + 1 == bytes.len() || !bytes[i + 1].is_ascii_digit() {
+            i = start + 1;
+            continue;
+        }
+
+        while i < bytes.len() && bytes[i] == b'.' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit() {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+
+        if i < bytes.len() && bytes[i] == b'-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_alphanumeric() {
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'-') {
+                i += 1;
+            }
+            while i > start && matches!(bytes[i - 1], b'.' | b'-') {
+                i -= 1;
+            }
+        }
+
+        return Some(s[start..i].to_string());
+    }
+    None
 }
 
 #[cfg(test)]
@@ -108,6 +141,10 @@ mod tests {
         assert_eq!(parse_version("2.1.323 (Claude Code)").as_deref(), Some("2.1.323"));
         assert_eq!(parse_version("codex-cli 0.172.0").as_deref(), Some("0.172.0"));
         assert_eq!(parse_version("v2.4.1").as_deref(), Some("2.4.1"));
+        assert_eq!(parse_version("gemini-cli/0.3.0 linux-x64").as_deref(), Some("0.3.0"));
+        assert_eq!(parse_version("Kiro (v1.4.2)").as_deref(), Some("1.4.2"));
+        assert_eq!(parse_version("opencode 0.15.2,").as_deref(), Some("0.15.2"));
+        assert_eq!(parse_version("1.0.0-beta.2 (build 7)").as_deref(), Some("1.0.0-beta.2"));
         assert_eq!(parse_version("nothing here"), None);
     }
     #[test]
