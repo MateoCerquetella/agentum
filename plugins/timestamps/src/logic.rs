@@ -32,6 +32,7 @@ pub fn hm(h: u32, m: u32, twelve: bool) -> String {
 
 /// "$0.004", "$0.25", "$1.40".
 pub fn money(c: f64) -> String {
+    if c > 0.0 && c < 0.001 { return "<$0.001".into(); }
     if c < 0.1 { format!("${c:.3}") } else { format!("${c:.2}") }
 }
 
@@ -79,7 +80,10 @@ mod tests {
         assert_eq!(hm(14, 5, true), "2:05 PM");
         assert_eq!(hm(0, 7, true), "12:07 AM");
         assert_eq!(hm(12, 0, true), "12:00 PM");
+        assert_eq!(money(0.0004), "<$0.001");
+        assert_eq!(money(0.0), "$0.000");
         assert_eq!(money(0.0042), "$0.004");
+        assert_eq!(money(0.25), "$0.25");
         assert_eq!(money(1.4), "$1.40");
     }
 }
