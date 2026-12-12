@@ -11,7 +11,7 @@ nothing to install). Both need `ffmpeg` (with libopus) on PATH.
 
 ```sh
 brew install rust ffmpeg        # a Mac, first
-cargo install --locked --git https://github.com/MateoCerquetella/agentum eardrop
+cargo install --locked --git https://github.com/MateoCerquetella/agentum --branch main eardrop
 ```
 
 Then, with the token from Agentum's Settings:

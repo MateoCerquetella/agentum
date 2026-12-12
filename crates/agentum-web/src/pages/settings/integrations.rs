@@ -6,7 +6,7 @@ use agentum_ui::prelude::*;
 
 /// Builds and installs the recorder on a Mac or Linux computer (needs Rust and access to the repo).
 const REC_MAC_DEPS: &str = "brew install rust ffmpeg";
-const REC_INSTALL: &str = "cargo install --locked --git https://github.com/MateoCerquetella/agentum eardrop";
+const REC_INSTALL: &str = "cargo install --locked --git https://github.com/MateoCerquetella/agentum --branch main eardrop";
 /// Moves the old Eardrop app's meetings, audio included, into Agentum (run once on that computer).
 const REC_IMPORT: &str = "~/.cargo/bin/eardrop import";
 
