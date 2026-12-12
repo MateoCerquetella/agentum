@@ -1,7 +1,7 @@
 name: Floatnote
 
 # The hub's side of Floatnote: the notes core, the shared editor (plugins/floatnote/web) and the
-# hub's notes API. The desktop app is built and published from MateoCerquetella/Agentum-apps,
+# hub's notes API. The desktop app is built and published from MateoCerquetella/agentum-apps,
 # which pins this repo as a submodule for the same core and editor.
 on:
   workflow_dispatch:
