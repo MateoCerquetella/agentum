@@ -13,7 +13,10 @@ mod charts;
 mod manage;
 mod planning;
 mod reports;
+mod trend;
 mod tx;
+
+use trend::NetChart;
 
 pub fn page(_pane: Pane) -> AnyView {
     view! { <Finance/> }.into_any()
@@ -164,44 +167,32 @@ fn Finance() -> impl IntoView {
                 <budget::Budget currency=Signal::derive(cur)/>
             </Show>
             <Show when=move || on_overview() && data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
-                <div class="fin-top">
-                    <div class="fin-net">
-                        <div class="fin-label">"Net worth"</div>
-                        <div class="fin-big">{move || money(num("net_worth_e4"), &cur())}</div>
-                        {move || {
-                            let (from, to) = data.with(|d| {
-                                let s = d.as_ref().and_then(|d| d["series"].as_array().cloned()).unwrap_or_default();
-                                let cut = since(range.get());
-                                let first = s.iter().find(|p| cut.is_empty() || p[0].as_str().unwrap_or("") >= cut.as_str()).and_then(|p| p[1].as_i64());
-                                (first, s.last().and_then(|p| p[1].as_i64()))
-                            });
-                            from.zip(to).map(|(a, b)| {
-                                let dlt = b - a;
-                                // A percentage only when it means something: from a near-zero start it's in the thousands.
-                                let p = if a != 0 { dlt as f64 / a.abs() as f64 * 100.0 } else { f64::INFINITY };
-                                let pct = if p.abs() < 1000.0 { format!(" ({p:+.1}%)") } else { String::new() };
-                                let name = RANGES.iter().find(|r| r.1 == range.get()).map(|r| r.0).unwrap_or("");
-                                view! {
-                                    <div class={if dlt >= 0 { "fin-delta up" } else { "fin-delta down" }}>
-                                        {format!("{}{}{pct}", if dlt >= 0 { "+" } else { "" }, money(dlt, &cur()))}
-                                        <span class="subdue">{if name == "All" { " all time".to_string() } else { format!(" in {name}") }}</span>
-                                    </div>
-                                }
-                            })
-                        }}
-                    </div>
-                    <div class="fin-sides">
-                        <div><div class="fin-label">"Assets"</div><div class="fin-mid">{move || money(num("assets_e4"), &cur())}</div></div>
-                        <div><div class="fin-label">"Debts"</div><div class="fin-mid">{move || money(num("debts_e4"), &cur())}</div></div>
-                    </div>
-                </div>
-                <div class="fin-ranges" role="tablist" aria-label="Range">
-                    {RANGES.into_iter().map(|(name, m)| view! {
-                        <button role="tab" aria-selected=move || (range.get() == m).to_string() class=move || if range.get() == m { "on" } else { "" }
-                            on:click=move |_| { range.set(m); agentum_ui::store::set("agentum.finance.range", &m.to_string()) }>{name}</button>
-                    }).collect_view()}
-                </div>
-                <NetChart data=data range=range/>
+                <NetChart data=data range=range>
+                    <div class="fin-label">"Net worth"</div>
+                    <div class="fin-big">{move || money(num("net_worth_e4"), &cur())}</div>
+                    {move || {
+                        let (from, to) = data.with(|d| {
+                            let s = d.as_ref().and_then(|d| d["series"].as_array().cloned()).unwrap_or_default();
+                            let cut = since(range.get());
+                            let first = s.iter().find(|p| cut.is_empty() || p[0].as_str().unwrap_or("") >= cut.as_str()).and_then(|p| p[1].as_i64());
+                            (first, s.last().and_then(|p| p[1].as_i64()))
+                        });
+                        from.zip(to).map(|(a, b)| {
+                            let dlt = b - a;
+                            // A percentage only when it means something: from a near-zero start it's in the thousands.
+                            let p = if a != 0 { dlt as f64 / a.abs() as f64 * 100.0 } else { f64::INFINITY };
+                            let pct = if p.abs() < 1000.0 { format!(" ({p:+.1}%)") } else { String::new() };
+                            let name = RANGES.iter().find(|r| r.1 == range.get()).map(|r| r.0).unwrap_or("");
+                            view! {
+                                <div class={if dlt > 0 { "fin-delta up" } else if dlt < 0 { "fin-delta down" } else { "fin-delta" }}>
+                                    {(dlt != 0).then(|| { let icon = if dlt > 0 { "arrow-up" } else { "arrow-down" }; view! { <Icon name=icon size=12/> } })}
+                                    {format!("{}{}{pct}", if dlt > 0 { "+" } else { "" }, money(dlt, &cur()))}
+                                    <span class="subdue">{if name == "All" { " all time".to_string() } else { format!(" in {name}") }}</span>
+                                </div>
+                            }
+                        })
+                    }}
+                </NetChart>
                 <Rates/>
                 // The balance sheet, as Sure's: each side's mix as one bar, then its groups with their share.
                 {move || {
@@ -252,66 +243,6 @@ fn Finance() -> impl IntoView {
                 }}
             </Show>
         </div>
-        </div>
-    }
-}
-
-/// Net worth over the range: an area under a line, and the value under the pointer.
-#[component]
-fn NetChart(data: RwSignal<Option<Value>>, range: RwSignal<i32>) -> impl IntoView {
-    const W: f64 = 600.0;
-    const H: f64 = 150.0;
-    let points = Memo::new(move |_| {
-        let cut = since(range.get());
-        data.with(|d| d.as_ref().and_then(|d| d["series"].as_array().cloned()).unwrap_or_default())
-            .into_iter()
-            .filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_i64()?)))
-            .filter(|(day, _)| cut.is_empty() || *day >= cut)
-            .collect::<Vec<_>>()
-    });
-    let hover = RwSignal::new(None::<usize>);
-    let geom = move || {
-        let p = points.get();
-        let lo = p.iter().map(|x| x.1).min().unwrap_or(0) as f64;
-        let hi = p.iter().map(|x| x.1).max().unwrap_or(0) as f64;
-        let span = if hi > lo { hi - lo } else { 1.0 };
-        let n = p.len().max(2) - 1;
-        let xy: Vec<(f64, f64)> = p.iter().enumerate().map(|(i, x)| (i as f64 / n as f64 * W, H - 8.0 - (x.1 as f64 - lo) / span * (H - 16.0))).collect();
-        (p, xy)
-    };
-    let line = move || geom().1.iter().enumerate().map(|(i, (x, y))| format!("{}{x:.1},{y:.1}", if i == 0 { "M" } else { "L" })).collect::<String>();
-    let area = move || {
-        let l = line();
-        if l.is_empty() { String::new() } else { format!("{l}L{W},{H}L0,{H}Z") }
-    };
-    let on_move = move |e: leptos::ev::PointerEvent| {
-        let Some(el) = e.current_target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok()) else { return };
-        let r = el.get_bounding_client_rect();
-        let n = points.with(|p| p.len());
-        if n == 0 || r.width() <= 0.0 {
-            return;
-        }
-        let f = ((e.client_x() as f64 - r.left()) / r.width()).clamp(0.0, 1.0);
-        hover.set(Some((f * (n - 1) as f64).round() as usize));
-    };
-    let cur = move || data.with(|d| d.as_ref().map(|d| d["currency"].as_str().unwrap_or("USD").to_string()).unwrap_or_default());
-    view! {
-        <div class="fin-chart" on:pointermove=on_move on:pointerleave=move |_| hover.set(None)>
-            <svg viewBox=format!("0 0 {W} {H}") preserveAspectRatio="none" aria-label="Net worth over time" role="img">
-                <path class="fin-area" d=area/>
-                <path class="fin-line" d=line vector-effect="non-scaling-stroke"/>
-                {move || hover.get().and_then(|i| geom().1.get(i).copied()).map(|(x, y)| view! {
-                    <line class="fin-cross" x1=x x2=x y1="0" y2=H vector-effect="non-scaling-stroke"/>
-                    <circle class="fin-dot" cx=x cy=y r="3" vector-effect="non-scaling-stroke"/>
-                })}
-            </svg>
-            <div class="fin-readout">
-                {move || {
-                    let p = points.get();
-                    let i = hover.get().unwrap_or(p.len().saturating_sub(1));
-                    p.get(i).map(|(day, v)| format!("{} · {}", label(day), money(*v, &cur())))
-                }}
-            </div>
         </div>
     }
 }
