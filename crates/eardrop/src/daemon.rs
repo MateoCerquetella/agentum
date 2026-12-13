@@ -117,6 +117,8 @@ pub async fn run(cfg: Config) -> Result<()> {
 
     let (tx, mut rx) = mpsc::channel::<Envelope>(16);
     let prompt = Prompt::new(tx.clone());
+    #[cfg(target_os = "macos")]
+    crate::menubar_mac::start(tx.clone(), &cfg.hub);
     let kick = Arc::new(Notify::new());
     tokio::spawn(uploader(hub.clone(), root.clone(), kick.clone()));
     tokio::spawn(poll_commands(hub.clone(), cfg.machine.clone(), tx.clone()));
@@ -307,6 +309,11 @@ impl Daemon {
     fn report(&mut self) {
         let recording = self.active.as_ref().map(|a| a.meta.app.as_deref());
         self.prompt.update(recording, self.detected.as_deref(), self.auto_record);
+        #[cfg(target_os = "macos")]
+        crate::menubar_mac::update(crate::menubar::View {
+            recording: self.active.as_ref().map(|a| (a.meta.app.clone(), a.meta.started_at)),
+            detected: self.detected.clone(),
+        });
         let (hub, state, ok) = (self.hub.clone(), self.state(), self.hub_ok.clone());
         tokio::spawn(async move {
             match hub.state(&state).await {

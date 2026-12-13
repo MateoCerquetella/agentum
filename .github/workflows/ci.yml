@@ -149,6 +149,15 @@ jobs:
       - run: cargo clippy -p eardrop --all-targets --locked -- -D warnings
       - run: cargo test -p eardrop --locked
       - run: ./target/debug/eardrop apps
+      # The daemon as the LaunchAgent runs it: the app on the main thread, with its menu bar. It
+      # has to start, draw it, and answer on its socket.
+      - run: |
+          EARDROP_HUB=http://127.0.0.1:9 EARDROP_TOKEN=ear_ci ./target/debug/eardrop daemon > daemon.log 2>&1 &
+          for i in $(seq 1 30); do ./target/debug/eardrop status && break; sleep 1; done
+          sleep 2
+          kill %1
+          cat daemon.log
+          grep -q "menu bar: on" daemon.log
       - run: cargo test -p eardrop --locked -- --ignored --nocapture
         continue-on-error: true
       - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
