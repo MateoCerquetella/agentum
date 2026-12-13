@@ -7,6 +7,7 @@
 //   new                  File › New Note on the Mac
 //   shown                the window came back: list again
 import { mountNoteEditor } from "./notes.js";
+import { isLocked } from "./lock.js";
 
 const icon = (path, size = 18) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${path}</svg>`;
 const ICONS = {
@@ -16,6 +17,7 @@ const ICONS = {
   float: icon('<rect x="3" y="3" width="18" height="18" rx="3"/><rect x="12" y="12" width="7" height="7" rx="1.5"/>'),
   search: icon('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>', 14),
   recover: icon('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>', 15),
+  lock: icon('<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/>', 12),
 };
 
 const TEMPLATE = `
@@ -66,6 +68,11 @@ export function plain(text) {
 
 /** The first line with text, and a preview from the lines after it. */
 export function describe(note) {
+  // A locked note shows its title only.
+  if (isLocked(note.body ?? note.md ?? "")) {
+    const first = (note.body ?? note.md ?? "").split("\n").find((line) => line.trim()) || note.title || "";
+    return { title: plain(first), preview: "Locked", locked: true };
+  }
   const lines = (note.body ?? note.md ?? "").split("\n").map((line) => line.trim()).filter((line) => line && !/^```/.test(line));
   const title = plain((lines[0] || note.title || "").replace(/^\|\s*|\s*\|$/g, "").replace(/\s*\|\s*/g, " "));
   // Table rows aren't prose: the preview skips them, as Agentum's does.
@@ -130,7 +137,8 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     const q = query.trim().toLowerCase();
     const source = view === "trash" ? trash : (notes || []);
     return source.filter((note) => {
-      const text = `${note.title}\n${note.body ?? ""}`;
+      // A locked note is found by its title only.
+      const text = isLocked(note.body ?? "") ? note.title || describe(note).title : `${note.title}\n${note.body ?? ""}`;
       if (view === "notes" && !text.trim() && note.id !== selected && note.id !== created) return false;
       return !q || text.toLowerCase().includes(q);
     }).sort((a, b) => b.mtime - a.mtime);
@@ -155,10 +163,10 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
       let last = "";
       rowsEl.innerHTML = list.map((note) => {
         const head = section(note.mtime, today);
-        const { title, preview } = describe(note);
+        const { title, preview, locked } = describe(note);
         const out = `${head !== last ? `<h3 class="nd-sec">${escape(head)}</h3>` : ""}
           <button type="button" role="option" class="nd-row" data-id="${escape(note.id)}" aria-selected="${note.id === selected}">
-            <span class="nd-row-title">${escape(title || "New Note")}</span>
+            <span class="nd-row-title">${locked ? `<span class="nd-row-lock">${ICONS.lock}</span>` : ""}${escape(title || "New Note")}</span>
             <span class="nd-row-sub"><span class="nd-row-date">${escape(when(note.mtime, today))}</span><span class="nd-row-preview">${escape(preview || "No additional text")}</span></span>
           </button>`;
         last = head;
@@ -174,9 +182,10 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     $('[data-act="recover"]').hidden = !(trashView && open);
     deletedEl.hidden = !(trashView && open);
     if (trashView && open) {
-      const { title } = describe(open);
+      const { title, locked } = describe(open);
+      const body = locked ? "This note is locked. Recover it to open it." : (open.body || "").split("\n").slice(1).join("\n").trim();
       deletedEl.innerHTML = `<p class="nd-deleted-head">Deleted ${escape(when(open.mtime).toLowerCase())}. Recover it to edit it.</p>
-        <h2>${escape(title || "New Note")}</h2><div class="nd-deleted-body">${escape((open.body || "").split("\n").slice(1).join("\n").trim())}</div>`;
+        <h2>${escape(title || "New Note")}</h2><div class="nd-deleted-body">${escape(body)}</div>`;
     }
     blank.hidden = !!open || editing;
     blank.querySelector("p").textContent = trashView ? "Pick a note to see it, or recover it." : (notes || []).some((note) => (note.body || "").trim()) ? "No note selected" : "No notes yet";

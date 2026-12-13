@@ -1,5 +1,6 @@
 import { makeEditor } from "./editor.js";
 import { copyId, settle } from "./merge.js";
+import { isLocked, parseLock } from "./lock.js";
 
 import template from "./editor.html";
 import { palette } from "./palette.js";
@@ -61,6 +62,18 @@ function mountEditor(host, bridge) {
     return t;
   }
   function isEmpty() { return editor.state.doc.textContent.trim() === "" && !/\S/.test(editor.getMarkdown()); }
+  // A locked note opens only in the Notes window (with its password): here it's a read-only notice,
+  // and no note is current, so nothing can write over it.
+  function showLocked(md) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    current = null;
+    const title = parseLock(md)?.title || "This note";
+    editor.commands.setContent(`🔒 ${title.replace(/[\\`*_[\]#]/g, "")} is locked.\n\nOpen it in the Notes window to read it.`, { contentType: "markdown", emitUpdate: false });
+    editor.setEditable(false);
+    lastSaved = editor.getMarkdown();
+    refreshChrome();
+  }
   function ago(sec) {
     const d = Date.now() / 1000 - sec;
     if (d < 45) return "Just now";
@@ -164,6 +177,13 @@ function mountEditor(host, bridge) {
         // the version that contains the other wins; real divergence keeps both.
         const remote = result.conflict;
         const theirs = remote.md ?? "";
+        if (isLocked(theirs)) {
+          // Locked in the Notes window meanwhile: what's typed here becomes its own note.
+          await call("write", { id: await copyId(call, note.id), md });
+          toast("That note was locked: kept this text as its own note");
+          showLocked(theirs);
+          return true;
+        }
         const outcome = remote.mtime === 0 ? { keep: "mine", copy: false } : settle(md, theirs, true);
         // Taking theirs is only safe while nothing was typed since `md`; otherwise
         // the typing wins and theirs is kept as its own note.
@@ -215,6 +235,11 @@ function mountEditor(host, bridge) {
     if (!(await leaveCurrent())) return;
     const note = await call("read", { id });
     if (disposed) return;
+    if (isLocked(note.md)) {
+      showLocked(note.md);
+      persist();
+      return;
+    }
     const draft = readDraft?.(id);
     current = { id, mtime: draft?.mtime ?? note.mtime };
     editor.commands.setContent(note.md, { contentType: "markdown", emitUpdate: false });
@@ -633,6 +658,10 @@ function mountEditor(host, bridge) {
     const active = current;
     if (active && !writing && editor.getMarkdown() === lastSaved) {
       const note = await call("read", { id: active.id });
+      if (!disposed && active === current && !writing && editor.getMarkdown() === lastSaved && isLocked(note.md)) {
+        showLocked(note.md);
+        return;
+      }
       if (!disposed && active === current && !writing && editor.getMarkdown() === lastSaved && note.mtime !== active.mtime) {
         active.mtime = note.mtime;
         editor.commands.setContent(note.md, { contentType: "markdown", emitUpdate: false });
@@ -710,7 +739,7 @@ function mountEditor(host, bridge) {
     state.pinned = state.pinned.filter((id) => notes.some((n) => n.id === id));
     const want = boot.state && boot.state.current && notes.find((n) => n.id === boot.state.current);
     const target = host.getAttribute("note");
-    const pick = notes.find((n) => n.id === target) || want || notes.find((n) => n.body.trim()) || notes[0];
+    const pick = notes.find((n) => n.id === target) || want || notes.find((n) => n.body.trim() && !isLocked(n.body)) || notes[0];
     if (pick) await openNote(pick.id, { record: !want });
     else if (native) await openNote(await call("create"));
     else toast("Create a note to start writing.");

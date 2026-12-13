@@ -135,6 +135,12 @@ pub fn list_in(dir: &Path) -> Vec<Summary> {
     list_dir(dir, valid_id)
 }
 
+/// A locked note (the Notes app's lock, `lock.js`): the text is encrypted in an `agentum-lock` block
+/// and only the title is readable, so that's all search looks at.
+pub fn is_locked(md: &str) -> bool {
+    md.lines().any(|line| line.trim_end() == "```agentum-lock")
+}
+
 pub fn search_in(dir: &Path, q: &str, limit: usize) -> Vec<Hit> {
     let query = q.to_lowercase();
     let words: Vec<_> = query.split_whitespace().filter(|w| w.len() > 1).collect();
@@ -142,7 +148,8 @@ pub fn search_in(dir: &Path, q: &str, limit: usize) -> Vec<Hit> {
         .into_iter()
         .filter_map(|n| {
             let title = n.title.to_lowercase();
-            let body = n.body.to_lowercase();
+            let locked = is_locked(&n.body);
+            let body = if locked { String::new() } else { n.body.to_lowercase() };
             if !words.iter().all(|w| title.contains(w) || body.contains(w)) {
                 return None;
             }
@@ -150,8 +157,7 @@ pub fn search_in(dir: &Path, q: &str, limit: usize) -> Vec<Hit> {
                 .iter()
                 .map(|w| title.matches(w).count() * 3 + body.matches(w).count())
                 .sum();
-            let line = n
-                .body
+            let line = if locked { "" } else { n.body.as_str() }
                 .lines()
                 .find(|line| {
                     let lower = line.to_lowercase();
@@ -454,6 +460,21 @@ mod tests {
         assert!(restore_in(dir, STAMP).is_err());
         assert!(list_deleted(dir).is_empty());
         assert!(!old.exists());
+    }
+
+    #[test]
+    fn search_skips_what_a_locked_note_hides() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let locked = "# Bank\n\n🔒 Locked note\n\n```agentum-lock\n{\"v\":1}\nQmFua1BJTg==\n```\n";
+        let id = create_in(dir, STAMP, locked).unwrap();
+        assert!(is_locked(locked));
+        assert!(!is_locked("# Bank\n```js\nx\n```"));
+        assert!(search_in(dir, "QmFua1BJTg", 10).is_empty());
+        let hits = search_in(dir, "bank", 10);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, id);
+        assert_eq!(hits[0].line, "");
     }
 
     #[test]

@@ -72,6 +72,26 @@ quick note is the same app's other window: **Float** in a note's toolbar opens
 that note there, and **Open Notes** in its Actions palette brings the Notes
 window back.
 
+### Locked notes
+
+The padlock at the end of the editor's toolbar locks a note, as in Apple Notes.
+One notes password locks them all: the first time, you make it up (with an
+optional hint). After that, any device asks for the same password. A locked
+note's title stays visible in the list, and the rest is encrypted
+(AES-256-GCM, with a key derived from the password by PBKDF2-SHA256) inside the
+same Markdown file. That way it syncs like any other note, and the hub, search
+and Tidy only ever see the title. The encryption happens in the page, so the
+password never leaves the device.
+
+When you unlock one note, all locked notes open, until **Lock Now** (the open
+padlock's menu), ten minutes without using them, or a minute after the window
+closes. **Remove Lock** saves the note as plain text again. On a Mac with Touch
+ID, the desktop app keeps the password in the Keychain and opens locked notes
+with your fingerprint. After an app update it asks for the password once more.
+The quick note shows locked notes as locked; open them in the Notes window.
+Nobody can recover a forgotten password, so locked notes can't be opened
+without it.
+
 ## Use the same notes on both hosts
 
 The desktop app uses `~/Documents/Notes` by default; the hub uses

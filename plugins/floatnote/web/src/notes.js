@@ -8,8 +8,12 @@
 // it's doing as `notestate` events:
 //   saved {mtime, md after a write} | saving | unsaved | error {message} | copied {copy} |
 //   removed {id} | stuck {id}
+// A note can be locked (lock.js): it's encrypted here before it's written, and opens with the notes
+// password, or Touch ID where the host has it (the Mac app's `biometry`/`secretGet` commands).
 import { makeEditor } from "./editor.js";
 import { copyId, settle } from "./merge.js";
+import { WrongPassword, isLocked, parseLock, seal, unseal, vault } from "./lock.js";
+import { EditorState } from "@tiptap/pm/state";
 
 const API = "/api/floatnotes";
 const QUIET_MS = 800;
@@ -59,6 +63,8 @@ const ICONS = {
   code: icon('<path d="m9 7-5 5 5 5M15 7l5 5-5 5"/>'),
   undo: icon('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>'),
   redo: icon('<path d="m15 14 5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>'),
+  lock: icon('<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/>'),
+  unlocked: icon('<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 6.8-1.2"/>'),
 };
 
 // The Aa menu, as in Apple Notes: paragraph styles, then lists.
@@ -112,6 +118,11 @@ const TEMPLATE = `
     <div class="ne-group ne-end">
       ${btn("undo", "Undo (⌘Z)", ICONS.undo)}
       ${btn("redo", "Redo (⇧⌘Z)", ICONS.redo)}
+      ${btn("lock", "Lock note", ICONS.lock, 'aria-haspopup="menu" aria-expanded="false"')}
+    </div>
+    <div class="ne-menu ne-lock-menu" role="menu" hidden>
+      <button type="button" role="menuitem" data-lockact="lock-now">Lock Now</button>
+      <button type="button" role="menuitem" data-lockact="remove">Remove Lock</button>
     </div>
     <div class="ne-menu" role="menu" hidden>
       <div class="ne-menu-marks">${MARKS.map((m) => btn(m.key, m.label, m.html, 'role="menuitemcheckbox"')).join("")}</div>
@@ -127,6 +138,25 @@ const TEMPLATE = `
   <div class="ne-scroll">
     <div class="ne-date" aria-live="off"></div>
     <div class="ne-body"></div>
+  </div>
+  <div class="ne-locked" hidden>
+    <form class="ne-unlock" autocomplete="off">
+      <div class="ne-locked-icon">${ICONS.lock}</div>
+      <h2 class="ne-locked-title">This note is locked.</h2>
+      <p class="ne-locked-sub"></p>
+      <input type="password" name="password" placeholder="Password" aria-label="Notes password" autocomplete="current-password" spellcheck="false">
+      <input type="password" name="confirm" placeholder="Verify password" aria-label="Verify password" autocomplete="new-password" spellcheck="false" hidden>
+      <input type="text" name="hint" placeholder="Hint (recommended)" aria-label="Password hint" spellcheck="false" hidden>
+      <label class="ne-locked-touch" hidden><input type="checkbox" name="touch" checked> Use Touch ID</label>
+      <p class="ne-locked-error" role="alert"></p>
+      <div class="ne-locked-actions">
+        <button type="button" class="btn ghost" data-unlock="cancel" hidden>Cancel</button>
+        <button type="button" class="btn" data-unlock="touch" hidden>Use Touch ID</button>
+        <button type="submit" class="btn primary">Unlock</button>
+      </div>
+      <button type="button" class="ne-locked-hintbtn" data-unlock="hint" hidden>Show hint</button>
+      <p class="ne-locked-hint" hidden></p>
+    </form>
   </div>`;
 
 function dateLine(mtime) {
@@ -144,8 +174,12 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
   const toolbar = $(".ne-toolbar"), menu = $(".ne-menu"), stylesButton = toolbar.querySelector('[data-cmd="styles"]');
   const tableTools = $(".ne-table-tools"), linkForm = $(".ne-link"), linkInput = linkForm.querySelector("input");
   const dateEl = $(".ne-date"), scroll = $(".ne-scroll");
+  const lockButton = toolbar.querySelector('[data-cmd="lock"]'), lockMenu = $(".ne-lock-menu");
+  const lockedPane = $(".ne-locked"), unlockForm = $(".ne-unlock");
+  const field = (name) => unlockForm.elements.namedItem(name);
 
-  let current = null; // { id, mtime }
+  // { id, mtime, locked (a locked note), meta (its lock: salt…), closed (locked and not opened yet) }
+  let current = null;
   let lastSaved = "";
   let timer = null;
   let firstDirty = 0;
@@ -155,7 +189,7 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
 
   const editor = makeEditor($(".ne-body"), {
     placeholder: "Start typing…",
-    onUpdate: () => { refreshToolbar(); dirty(); },
+    onUpdate: () => { refreshToolbar(); dirty(); if (current?.locked) vault.touch(); },
     onSelection: () => refreshToolbar(),
   });
   editor.setEditable(false);
@@ -190,8 +224,15 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
       }
     }
     const undo = toolbar.querySelector('[data-cmd="undo"]'), redo = toolbar.querySelector('[data-cmd="redo"]');
-    undo.disabled = !editor.can().undo();
-    redo.disabled = !editor.can().redo();
+    undo.disabled = !!current?.closed || !editor.can().undo();
+    redo.disabled = !!current?.closed || !editor.can().redo();
+    const locked = !!current?.locked;
+    lockButton.innerHTML = locked && !current.closed ? ICONS.unlocked : ICONS.lock;
+    lockButton.title = !locked ? "Lock note" : current.closed ? "Locked" : "Locked note: open";
+    lockButton.setAttribute("aria-label", lockButton.title);
+    lockButton.setAttribute("aria-pressed", String(locked));
+    lockButton.disabled = !current || !!current.closed;
+    for (const b of toolbar.querySelectorAll(".ne-group:not(.ne-end) button")) b.disabled = !!current?.closed;
   }
 
   function toggleMenu(open = menu.hidden) {
@@ -227,6 +268,7 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
     table: () => editor.isActive("table") ? editor.chain().focus().deleteTable().run()
       : editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
     link: editLink,
+    lock: () => lockClicked(),
     highlight: () => editor.chain().focus().toggleHighlight().run(),
     undo: () => editor.chain().focus().undo().run(),
     redo: () => editor.chain().focus().redo().run(),
@@ -246,7 +288,7 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
       return;
     }
     const button = event.target.closest("button[data-cmd]");
-    if (!button || !current) return;
+    if (!button || !current || current.closed) return;
     commands[button.dataset.cmd]?.();
     if (button.dataset.cmd !== "styles" && menu.contains(button)) refreshToolbar();
   });
@@ -282,7 +324,7 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
 
   // Apple Notes' shortcuts (Cmd on a Mac, Ctrl elsewhere).
   host.addEventListener("keydown", (event) => {
-    if (!(event.metaKey || event.ctrlKey) || event.altKey || !current) return;
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || !current || current.closed) return;
     const key = event.key.toLowerCase();
     const style = (k) => STYLES.find((s) => s.key === k).run(editor);
     let handled = true;
@@ -319,7 +361,7 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
   });
   // A click below the text puts the caret at the end, like a sheet of paper.
   scroll.addEventListener("mousedown", (event) => {
-    if (current && (event.target === scroll || event.target === dateEl.nextElementSibling)) {
+    if (current && !current.closed && (event.target === scroll || event.target === dateEl.nextElementSibling)) {
       event.preventDefault();
       editor.commands.focus("end");
     }
@@ -327,7 +369,7 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
 
   // --- saving --------------------------------------------------------------------------------
   function dirty() {
-    if (!current) return;
+    if (!current || current.closed) return;
     emit("unsaved");
     const now = Date.now();
     if (!timer) firstDirty = now;
@@ -346,37 +388,71 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
     refreshToolbar();
   }
 
-  async function flush({ keepalive = false } = {}) {
+  /** What goes in the file for `md`: the text, or for a locked note the text encrypted. */
+  async function payloadOf(note, md, password = vault.password) {
+    if (!note.locked) return md;
+    // Never write a locked note's text in the clear.
+    if (password === null) throw new Error("Unlock the note to save it.");
+    return seal(md, password, { like: note.meta || vault.like });
+  }
+
+  async function flush({ keepalive = false, force = false } = {}) {
     clearTimeout(timer);
     timer = null;
     while (writing) await writing;
-    if (!current) return true;
+    if (!current || current.closed) return true;
     const note = current;
     const md = editor.getMarkdown();
-    if (md === lastSaved) {
+    if (md === lastSaved && !force) {
       emit("saved");
       return true;
     }
     emit("saving");
+    let written = md;
     writing = (async () => {
       let base = note.mtime;
       for (let tries = 0; tries < 4; tries++) {
-        const result = await call("write", { id: note.id, md, mtime: base, keepalive });
+        const payload = await payloadOf(note, md);
+        const result = await call("write", { id: note.id, md: payload, mtime: base, keepalive });
         if (!result.conflict) {
           note.mtime = result.mtime;
+          if (note.locked) note.meta = parseLock(payload)?.meta || note.meta;
+          written = payload;
           if (note === current) lastSaved = md;
           return;
         }
         // Changed elsewhere since it was opened (the desktop app, another tab): settle without asking.
         const remote = result.conflict;
         const theirs = remote.md ?? "";
-        const outcome = remote.mtime === 0 ? { keep: "mine", copy: false } : settle(md, theirs, true);
-        if (outcome.keep === "theirs" && note === current && editor.getMarkdown() === md) {
-          note.mtime = remote.mtime;
-          replace(theirs);
+        const theirsLocked = isLocked(theirs);
+        // Their text, opened with the notes password when it's locked (null: it can't be).
+        const plain = !theirsLocked ? theirs : vault.unlocked ? await unseal(theirs, vault.password).catch(() => null) : null;
+        if (plain === null) {
+          // Locked elsewhere, with a password this session doesn't have: keep this text as its own
+          // note (locked too, if it was) and show theirs.
+          const copy = await copyId(call, note.id);
+          await call("write", { id: copy, md: await payloadOf(note, md).catch(() => md) });
+          emit("copied", { copy });
+          if (note === current) {
+            lastSaved = md;
+            note.mtime = remote.mtime;
+            showLocked(note, theirs);
+          }
           return;
         }
-        if ((outcome.copy || outcome.keep === "theirs") && theirs.trim()) {
+        // Locked there since: so is this one from now on.
+        if (theirsLocked && !note.locked) {
+          note.locked = true;
+          note.meta = parseLock(theirs)?.meta;
+        }
+        const outcome = remote.mtime === 0 ? { keep: "mine", copy: false } : settle(md, plain, true);
+        if (outcome.keep === "theirs" && note === current && editor.getMarkdown() === md) {
+          note.mtime = remote.mtime;
+          replace(plain);
+          written = theirs;
+          return;
+        }
+        if ((outcome.copy || outcome.keep === "theirs") && plain.trim()) {
           const copy = await copyId(call, note.id);
           await call("write", { id: copy, md: theirs });
           emit("copied", { copy });
@@ -393,11 +469,13 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
     } finally {
       writing = null;
     }
-    if (note !== current) return true;
+    if (note !== current || note.closed) return true;
     dateEl.textContent = dateLine(note.mtime);
     if (editor.getMarkdown() !== lastSaved) return flush({ keepalive });
-    // The text too, so the list can show the new title and preview at once.
-    emit("saved", { mtime: note.mtime, md: lastSaved });
+    // What's in the file too, so the list can show the new title and preview at once (for a
+    // locked note, the locked text: lists never show what's in it).
+    emit("saved", { mtime: note.mtime, md: note.locked ? written : lastSaved });
+    refreshToolbar();
     return true;
   }
 
@@ -409,7 +487,7 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
     } catch {
       return false;
     }
-    if (current && isEmpty()) {
+    if (current && !current.closed && isEmpty()) {
       const { id, mtime } = current;
       await call("delete", { id, mtime }).catch(() => {});
       emit("removed", { id });
@@ -428,11 +506,15 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
     current = null;
     linkForm.hidden = true;
     toggleMenu(false);
+    showLockMenu(false);
+    lockedPane.hidden = true;
+    scroll.hidden = false;
     if (!id) {
       editor.commands.clearContent();
       editor.setEditable(false);
       dateEl.textContent = "";
       lastSaved = editor.getMarkdown();
+      refreshToolbar();
       return;
     }
     let note;
@@ -443,7 +525,22 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
       return;
     }
     if (disposed || (host.getAttribute("note") || "") !== id) return;
-    current = { id, mtime: note.mtime };
+    if (isLocked(note.md)) {
+      const locked = { id, mtime: note.mtime, locked: true, meta: parseLock(note.md)?.meta, closed: true };
+      current = locked;
+      dateEl.textContent = dateLine(note.mtime);
+      // Unlocked this session: open it straight away, as Apple Notes does.
+      const plain = vault.unlocked ? await unseal(note.md, vault.password).catch(() => null) : null;
+      if (disposed || current !== locked) return;
+      if (plain === null) {
+        showLocked(locked, note.md, { prompt: true });
+        return;
+      }
+      showOpen(locked, plain);
+      emit("saved", { mtime: note.mtime });
+      return;
+    }
+    current = { id, mtime: note.mtime, locked: false };
     editor.setEditable(true);
     editor.commands.setContent(note.md, { contentType: "markdown", emitUpdate: false });
     editor.commands.setTextSelection(1);
@@ -465,11 +562,266 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
     if (writing || editor.getMarkdown() !== lastSaved) return;
     const fresh = await call("read", { id: note.id }).catch(() => null);
     if (!fresh || note !== current || writing || editor.getMarkdown() !== lastSaved) return;
-    note.mtime = fresh.mtime;
-    replace(fresh.md);
+    if (isLocked(fresh.md)) {
+      note.locked = true;
+      note.meta = parseLock(fresh.md)?.meta;
+      const plain = !note.closed && vault.unlocked ? await unseal(fresh.md, vault.password).catch(() => null) : null;
+      if (note !== current || writing || editor.getMarkdown() !== lastSaved) return;
+      note.mtime = fresh.mtime;
+      if (plain === null) showLocked(note, fresh.md);
+      else replace(plain);
+    } else {
+      // The lock was removed elsewhere.
+      if (note.closed) showOpen(note, fresh.md);
+      note.locked = false;
+      note.meta = null;
+      note.mtime = fresh.mtime;
+      replace(fresh.md);
+    }
     dateEl.textContent = dateLine(fresh.mtime);
     emit("saved", { mtime: fresh.mtime });
   }
+
+  // --- locking -------------------------------------------------------------------------------
+  let lockedMd = ""; // the locked note on screen, as it is in the file
+  let mode = "unlock"; // unlock | set (the first locked note) | enter (lock one, notes locked)
+  let lockOther = null; // in "enter": a locked note to check the password against
+
+  /** Show `note` closed: its title and the password field (Touch ID on a Mac). */
+  function showLocked(note, md, { prompt = false } = {}) {
+    note.closed = true;
+    lockedMd = md;
+    clearTimeout(timer);
+    timer = null;
+    editor.commands.clearContent(false);
+    forgetHistory();
+    editor.setEditable(false);
+    lastSaved = editor.getMarkdown();
+    emit("saved", { mtime: note.mtime });
+    showPane("unlock", parseLock(md), { prompt });
+    refreshToolbar();
+  }
+
+  /** Show `note` open with its text. */
+  function showOpen(note, plain) {
+    note.closed = false;
+    lockedPane.hidden = true;
+    scroll.hidden = false;
+    editor.setEditable(true);
+    editor.commands.setContent(plain, { contentType: "markdown", emitUpdate: false });
+    editor.commands.setTextSelection(1);
+    forgetHistory();
+    clearTimeout(timer);
+    timer = null;
+    lastSaved = editor.getMarkdown();
+    scroll.scrollTop = 0;
+    refreshToolbar();
+    emit("saved", { mtime: note.mtime });
+  }
+
+  /** Start undo afresh: a closed note's text must not come back with Undo. */
+  function forgetHistory() {
+    const { doc, plugins, selection } = editor.state;
+    editor.view.updateState(EditorState.create({ doc, plugins, selection }));
+  }
+
+  function showPane(next, lock = null, { prompt = false } = {}) {
+    mode = next;
+    scroll.hidden = true;
+    lockedPane.hidden = false;
+    const setting = mode === "set";
+    $(".ne-locked-title").textContent = mode === "unlock" ? "This note is locked." : setting ? "Create a password for locked notes" : "Lock this note";
+    $(".ne-locked-sub").textContent = mode === "unlock" ? "Enter the notes password to view locked notes."
+      : setting ? "The same password locks and opens notes on every device. If you forget it, locked notes can't be opened."
+      : "Enter the notes password to lock this note.";
+    unlockForm.querySelector('[type="submit"]').textContent = mode === "unlock" ? "Unlock" : "Lock Note";
+    field("confirm").hidden = !setting;
+    field("hint").hidden = !setting;
+    unlockForm.querySelector('[data-unlock="cancel"]').hidden = mode === "unlock";
+    const hint = lock?.meta?.hint || "";
+    const hintButton = unlockForm.querySelector('[data-unlock="hint"]'), hintText = $(".ne-locked-hint");
+    hintButton.hidden = !hint;
+    hintText.hidden = true;
+    hintText.textContent = hint ? `Hint: ${hint}` : "";
+    for (const name of ["password", "confirm", "hint"]) field(name).value = "";
+    $(".ne-locked-error").textContent = "";
+    refreshToolbar();
+    offerTouch(prompt).catch(() => {});
+    field("password").focus();
+  }
+
+  // Touch ID, where the host has it: the Mac app keeps the password in the Keychain and asks for a
+  // fingerprint before giving it back.
+  let biometry = null;
+  async function offerTouch(prompt) {
+    biometry ??= await Promise.resolve(call("biometry")).then((b) => b || {}).catch(() => ({}));
+    const touch = unlockForm.querySelector('[data-unlock="touch"]');
+    $(".ne-locked-touch").hidden = !biometry.available;
+    touch.hidden = !(biometry.available && biometry.stored);
+    if (prompt && mode === "unlock" && !touch.hidden) useTouch();
+  }
+  async function useTouch() {
+    const note = current;
+    let password;
+    try {
+      password = await call("secretGet", { reason: "open your locked notes" });
+    } catch {
+      return; // Cancelled, or no fingerprint: the password field is right there.
+    }
+    if (!password || note !== current) return;
+    const done = await tryPassword(password, { remember: false });
+    if (!done) {
+      // The notes password changed since it was saved: forget it, type the new one.
+      call("secretClear").catch(() => {});
+      biometry = { ...biometry, stored: false };
+      unlockForm.querySelector('[data-unlock="touch"]').hidden = true;
+    }
+  }
+
+  /** A locked note (other than the open one) to check a typed password against, or null. */
+  async function findLocked() {
+    const notes = await call("list").catch(() => []);
+    for (const n of notes || []) {
+      if (n.id === current?.id || !isLocked(n.body ?? n.md ?? "")) continue;
+      const full = await call("read", { id: n.id }).catch(() => null);
+      if (full && parseLock(full.md)) return full.md;
+    }
+    return null;
+  }
+
+  async function tryPassword(password, { remember = true } = {}) {
+    const note = current;
+    const error = $(".ne-locked-error");
+    error.textContent = "";
+    try {
+      if (mode === "unlock") {
+        const plain = await unseal(lockedMd, password);
+        vault.like = parseLock(lockedMd)?.meta || vault.like;
+        if (vault.password !== password) await vault.open(password);
+        if (note === current) showOpen(note, plain);
+      } else if (mode === "enter") {
+        await unseal(lockOther, password);
+        vault.like = parseLock(lockOther)?.meta || vault.like;
+        await vault.open(password);
+        await lockCurrent();
+      } else {
+        if (password !== field("confirm").value) {
+          error.textContent = "The passwords don't match.";
+          return false;
+        }
+        vault.like = { hint: field("hint").value.trim() };
+        await vault.open(password);
+        await lockCurrent();
+      }
+    } catch (failure) {
+      error.textContent = failure instanceof WrongPassword ? failure.message : failure?.message || String(failure);
+      field("password").select();
+      return false;
+    }
+    if (remember && biometry?.available && field("touch").checked) {
+      call("secretSet", { password }).then(() => { biometry = { ...biometry, stored: true }; }).catch(() => {});
+    }
+    return true;
+  }
+
+  unlockForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const password = field("password").value;
+    if (!password) {
+      field("password").focus();
+      return;
+    }
+    tryPassword(password).catch(report);
+  });
+  unlockForm.addEventListener("click", (event) => {
+    const action = event.target.closest("[data-unlock]")?.dataset.unlock;
+    if (action === "touch") useTouch().catch(report);
+    else if (action === "hint") { event.target.hidden = true; $(".ne-locked-hint").hidden = false; }
+    else if (action === "cancel") {
+      lockedPane.hidden = true;
+      scroll.hidden = false;
+      refreshToolbar();
+      editor.commands.focus();
+    }
+  });
+  unlockForm.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && mode !== "unlock") unlockForm.querySelector('[data-unlock="cancel"]').click();
+  });
+
+  /** Lock the open note with the session's password, and save it locked. */
+  async function lockCurrent() {
+    const note = current;
+    if (!note || note.locked || !vault.unlocked) return;
+    note.locked = true;
+    note.meta = vault.like?.salt ? vault.like : null;
+    lockedPane.hidden = true;
+    scroll.hidden = false;
+    editor.setEditable(true);
+    await flush({ force: true });
+    if (note.meta?.salt) vault.like = note.meta;
+    refreshToolbar();
+  }
+
+  async function lockClicked() {
+    if (!current || current.closed) return;
+    if (current.locked) {
+      showLockMenu(lockMenu.hidden);
+      return;
+    }
+    if (vault.unlocked) {
+      await lockCurrent();
+      return;
+    }
+    // The notes password: checked against a locked note when there is one, made up otherwise.
+    lockOther = await findLocked();
+    showPane(lockOther ? "enter" : "set", lockOther ? parseLock(lockOther) : null);
+  }
+
+  function showLockMenu(open) {
+    lockMenu.hidden = !open;
+    lockButton.setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    const at = lockButton.getBoundingClientRect();
+    lockMenu.style.top = `${at.bottom}px`;
+    lockMenu.style.left = `${Math.max(8, Math.min(at.right - 200, window.innerWidth - 220))}px`;
+    lockMenu.querySelector("button").focus();
+  }
+  lockMenu.addEventListener("mousedown", (event) => event.preventDefault());
+  lockMenu.addEventListener("click", (event) => {
+    const action = event.target.closest("[data-lockact]")?.dataset.lockact;
+    showLockMenu(false);
+    if (action === "lock-now") vault.lock().catch(report);
+    else if (action === "remove") enqueue(async () => {
+      if (!current?.locked || current.closed) return;
+      current.locked = false;
+      current.meta = null;
+      await flush({ force: true });
+    });
+  });
+  lockMenu.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") { event.preventDefault(); showLockMenu(false); lockButton.focus(); }
+  });
+  const closeLockMenu = (event) => {
+    if (!lockMenu.hidden && !lockMenu.contains(event.target) && !lockButton.contains(event.target)) showLockMenu(false);
+  };
+  host.ownerDocument.addEventListener("mousedown", closeLockMenu);
+
+  // Locking (Lock Now, or the vault timing out): save the open locked note first, then close it.
+  // Unlocking elsewhere (another note) opens this one too.
+  const offVault = vault.on(async (event) => {
+    if (event === "locking" && current?.locked && !current.closed) {
+      await queue;
+      await flush().catch(() => {});
+    } else if (event === "locked" && current?.locked && !current.closed) {
+      const note = current;
+      const fresh = await call("read", { id: note.id }).catch(() => null);
+      if (note === current) showLocked(note, fresh?.md && isLocked(fresh.md) ? fresh.md : lockedMd);
+    } else if (event === "unlocked" && current?.locked && current.closed) {
+      const note = current;
+      const plain = await unseal(lockedMd, vault.password).catch(() => null);
+      if (plain !== null && note === current) showOpen(note, plain);
+    }
+  });
 
   function enqueue(work) {
     queue = queue.then(work).catch(report);
@@ -492,12 +844,14 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
     /** Replace the whole note (an accepted Tidy) and save it. */
     setMarkdown(md) {
       return enqueue(async () => {
-        if (!current) return;
+        if (!current || current.closed) return;
         editor.commands.setContent(md, { contentType: "markdown" });
         await flush();
       });
     },
     get markdown() { return editor.getMarkdown(); },
+    /** The open note is locked (Agentum hides Tidy for it: its text stays on this device). */
+    get locked() { return !!current?.locked; },
     /** Delete the open note (it goes to Recently Deleted) without saving what's pending. */
     trash() {
       return queue.then(async () => {
@@ -513,13 +867,14 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
         emit("removed", { id });
       });
     },
-    focus() { editor.commands.focus("end"); },
+    focus() { if (current?.closed) field("password").focus(); else editor.commands.focus("end"); },
     dispose() {
       // Leaving the page: save what's typed, or drop the note if it's still empty.
-      const left = current;
+      const left = current?.closed ? null : current;
       const md = editor.getMarkdown();
       const pending = left && md !== lastSaved;
       const empty = left && isEmpty();
+      const password = vault.password;
       disposed = true;
       current = null;
       clearTimeout(timer);
@@ -530,21 +885,26 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
             await call("delete", { id: left.id, mtime: left.mtime, keepalive });
             return;
           }
-          const result = await call("write", { id: left.id, md, mtime: left.mtime, keepalive });
+          const payload = await payloadOf(left, md, password);
+          const result = await call("write", { id: left.id, md: payload, mtime: left.mtime, keepalive });
           // Changed elsewhere in the meantime: keep this text as its own note rather than lose it.
           if (!result.conflict) return;
-          const outcome = settle(md, result.conflict.md, true);
+          const theirs = result.conflict.md ?? "";
+          const plain = isLocked(theirs) ? (password === null ? null : await unseal(theirs, password).catch(() => null)) : theirs;
+          const outcome = plain === null ? { copy: true } : settle(md, plain, true);
           if (outcome.copy) {
             const copy = await copyId(call, left.id);
-            await call("write", { id: copy, md, keepalive });
+            await call("write", { id: copy, md: payload, keepalive });
           } else if (outcome.keep === "mine") {
-            await call("write", { id: left.id, md, mtime: result.conflict.mtime, keepalive });
+            await call("write", { id: left.id, md: payload, mtime: result.conflict.mtime, keepalive });
           }
         }).catch(() => {});
       }
       window.removeEventListener("pagehide", onPageHide);
       document.removeEventListener("visibilitychange", onHidden);
       host.ownerDocument.removeEventListener("mousedown", closeMenuOutside);
+      host.ownerDocument.removeEventListener("mousedown", closeLockMenu);
+      offVault();
       editor.destroy();
     },
   };
