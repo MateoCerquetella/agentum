@@ -718,8 +718,11 @@ function mountEditor(host, bridge) {
     if (!native) look = pageLook() || look;
     const dark = appearance === "dark" || (appearance !== "light" && isDark(look, systemScheme.matches));
     host.toggleAttribute("dark", dark);
-    applyTheme({ colors: quickNoteColors(look, dark) });
+    const colors = quickNoteColors(look, dark);
+    applyTheme({ colors });
     host.style.setProperty("--font", tokens(look, dark).font);
+    // The app's window behind the note, in the same colour (an older app doesn't know "look").
+    if (native) Promise.resolve().then(() => call("look", { ground: colors.ground })).catch(() => {});
   };
   systemScheme.addEventListener("change", applyScheme);
   applyScheme();
