@@ -195,6 +195,17 @@ fn id_of(n: &Value) -> String {
     n["id"].as_str().unwrap_or("").to_string()
 }
 
+/// A locked note (the Notes app's lock): only its title is readable; the rest is encrypted.
+fn is_locked(n: &Value) -> bool {
+    n["body"].as_str().unwrap_or("").lines().any(|l| l.trim_end() == "```agentum-lock")
+}
+
+/// What search looks through: the title and text, or just the title of a locked note.
+fn searchable(n: &Value) -> String {
+    let title = n["title"].as_str().unwrap_or("");
+    if is_locked(n) { title.to_lowercase() } else { format!("{title}\n{}", n["body"].as_str().unwrap_or("")).to_lowercase() }
+}
+
 fn has_text(n: &Value) -> bool {
     !n["body"].as_str().unwrap_or("").trim().is_empty()
 }
@@ -208,7 +219,7 @@ fn ordered(all: &[Value], query: &str, open: Option<&str>) -> Vec<Value> {
             if !has_text(n) && open != Some(id) {
                 return false;
             }
-            query.is_empty() || format!("{}\n{}", n["title"].as_str().unwrap_or(""), n["body"].as_str().unwrap_or("")).to_lowercase().contains(query)
+            query.is_empty() || searchable(n).contains(query)
         })
         .cloned()
         .collect();
@@ -318,7 +329,7 @@ pub fn Files() -> impl IntoView {
         let v = view_key.get();
         let query = q.get().trim().to_lowercase();
         if v == TRASH {
-            return trash.get().into_iter().filter(|n| query.is_empty() || format!("{}\n{}", n["title"].as_str().unwrap_or(""), n["body"].as_str().unwrap_or("")).to_lowercase().contains(&query)).collect();
+            return trash.get().into_iter().filter(|n| query.is_empty() || searchable(n).contains(&query)).collect();
         }
         let open = selected.get();
         notes.with(|all| ordered(all.as_deref().unwrap_or_default(), &query, open.as_deref()))
@@ -588,14 +599,15 @@ pub fn Files() -> impl IntoView {
                         last = sec;
                         let id = id_of(&n);
                         let title = plain(n["title"].as_str().unwrap_or(""));
-                        let sub = preview(n["body"].as_str().unwrap_or(""));
+                        let locked = is_locked(&n);
+                        let sub = if locked { "Locked".to_string() } else { preview(n["body"].as_str().unwrap_or("")) };
                         let (i1, i2, i3) = (id.clone(), id.clone(), id.clone());
                         view! {
                             {head}
                             <button type="button" role="option" class="an-row" aria-selected=move || (selected.get().as_deref() == Some(i1.as_str())).to_string()
                                 on:click=move |_| pick.run(i2.clone())
                                 on:contextmenu=move |e| note_menu(&e, i3.clone())>
-                                <span class="an-row-title">{pinned.then(|| view! { <Icon name="pin" size=12/> })}{if title.is_empty() { "New Note".to_string() } else { title }}</span>
+                                <span class="an-row-title">{pinned.then(|| view! { <Icon name="pin" size=12/> })}{locked.then(|| view! { <Icon name="lock" size=12/> })}{if title.is_empty() { "New Note".to_string() } else { title }}</span>
                                 <span class="an-row-sub"><span class="an-row-date">{when(mtime, today)}</span><span class="an-row-preview">{if sub.is_empty() { "No additional text".to_string() } else { sub }}</span></span>
                             </button>
                         }
@@ -608,6 +620,11 @@ pub fn Files() -> impl IntoView {
     let is_pinned = move || current.with(|c| c.as_ref().is_some_and(|n| n["pinned"] == true));
     let open_id = move || selected.get().unwrap_or_default();
     let editing = move || view_key.get() != TRASH && selected.get().is_some();
+    // Tidy sends the note's text to a model: never a locked note's.
+    let open_locked = move || {
+        let id = open_id();
+        notes.with(|all| all.as_ref().and_then(|v| v.iter().find(|n| n["id"] == id.as_str())).is_some_and(is_locked))
+    };
     let pick_ai = move |which: &'static str| {
         if ai.get_untracked() == Some(which) {
             ai.set(None);
@@ -652,7 +669,9 @@ pub fn Files() -> impl IntoView {
                 </Show>
                 <span class="grow"/>
                 <Show when=editing>
-                    <button type="button" class="btn ghost an-ai" aria-pressed=move || (ai.get() == Some("tidy")).to_string() title="Preview a tidier version of this note" on:click=move |_| pick_ai("tidy")><Icon name="sparkle" size=13/><span>"Tidy"</span></button>
+                    <Show when=move || !open_locked()>
+                        <button type="button" class="btn ghost an-ai" aria-pressed=move || (ai.get() == Some("tidy")).to_string() title="Preview a tidier version of this note" on:click=move |_| pick_ai("tidy")><Icon name="sparkle" size=13/><span>"Tidy"</span></button>
+                    </Show>
                     <button type="button" class=move || if is_pinned() { "icon-btn on" } else { "icon-btn" } title=move || if is_pinned() { "Unpin note" } else { "Pin note" } aria-pressed=move || is_pinned().to_string() on:click=move |_| toggle_pin(open_id())><Icon name="pin" size=16/></button>
                     <button type="button" class="icon-btn" title="Delete note" aria-label="Delete note" on:click=move |_| delete_note(open_id())><Icon name="trash" size=16/></button>
                     <button type="button" class="icon-btn" title="More" aria-label="More actions" on:click=more_menu><Icon name="more" size=16/></button>
@@ -664,7 +683,7 @@ pub fn Files() -> impl IntoView {
             {move || {
                 let url = note_url(&open_id());
                 match ai.get() {
-                    Some(_) if editing() => {
+                    Some(_) if editing() && !open_locked() => {
                         let md = editor_el(root).and_then(|el| js_sys::Reflect::get(&el, &"markdown".into()).ok()).and_then(|v| v.as_string()).unwrap_or_default();
                         view! { <Tidy url=url md=md close=Callback::new(move |_| ai.set(None))
                             accept=Callback::new(move |t: String| { ai.set(None); spawn_local(async move { if let Err(e) = editor_call(root, "setMarkdown", Some(JsValue::from_str(&t))).await { toast_bad(e) } }) })/> }.into_any()
@@ -683,7 +702,7 @@ pub fn Files() -> impl IntoView {
                 Some(n) => view! {
                     <div class="an-deleted">
                         <p class="an-deleted-head">{format!("Deleted {}. Recover it to edit it.", when(n["mtime"].as_f64().unwrap_or(0.0), midnight()).to_lowercase())}</p>
-                        <div class="an-deleted-body">{md::markdown(n["body"].as_str().unwrap_or(""), false, None)}</div>
+                        <div class="an-deleted-body">{if is_locked(&n) { view! { <p>"This note is locked. Recover it to open it."</p> }.into_any() } else { md::markdown(n["body"].as_str().unwrap_or(""), false, None) }}</div>
                     </div>
                 }.into_any(),
                 None => view! { <div class="an-blank">"Pick a note to see it, or recover it."</div> }.into_any(),

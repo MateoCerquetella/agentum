@@ -55,6 +55,7 @@ body { container: notesapp / inline-size; }
 .nd-row[aria-selected="true"] { background: color-mix(in srgb, var(--primary) 24%, transparent); }
 .nd-row[aria-selected="true"]::before, .nd-row[aria-selected="true"] + .nd-row::before, .nd-row:hover::before, .nd-row:hover + .nd-row::before { border-color: transparent; }
 .nd-row-title { color: var(--hi); font-size: 13.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nd-row-lock svg { display: inline-block; vertical-align: -1px; margin-right: 5px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .nd-row-sub { display: flex; gap: 8px; min-width: 0; font-size: 12.5px; }
 .nd-row-date { color: var(--hi); flex: none; }
 .nd-row-preview { color: var(--base); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
