@@ -49,6 +49,9 @@ pub fn fields() -> Value {
       // Meetings (Settings → Plugins → Meetings), as the Eardrop app had them.
       sel("AGENTUM_MEET_AUTO", "meet-rec", "When a call starts", "Ask me", &["Ask me", "Record it"]),
       sel("AGENTUM_MEET_AWAKE", "meet-rec", "While recording, the computer", "Stays awake", &["Stays awake", "Can sleep"]),
+      sel("AGENTUM_MEET_FLOAT", "meet-rec", "While recording, on the Mac", "The live box", &["The live box", "Just the menu bar"]),
+      sel("AGENTUM_MEET_LIVE", "meet-rec", "Transcribe during the call", "Yes", &["Yes", "No"]),
+      sel("AGENTUM_MEET_LIVE_NOTES", "meet-rec", "Find action items during the call", "Yes", &["Yes", "No"]),
       sel("AGENTUM_MEET_TRANSCRIBE", "meet-text", "Transcribe", "When the call ends", &["When the call ends", "When I ask"]),
       sel("AGENTUM_MEET_LANG", "meet-text", "Meetings are in", "Auto-detect", &["Auto-detect", "English", "Spanish", "Portuguese", "French", "German", "Italian", "Dutch"]),
       f("AGENTUM_MEET_TERMS", "meet-text", "Words to spell right", "text", ""),

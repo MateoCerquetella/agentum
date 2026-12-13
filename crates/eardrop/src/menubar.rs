@@ -13,6 +13,8 @@ pub struct View {
     /// Agentum's colour (`#rrggbb`) for the record dot; none: the system's (black or white, as the
     /// menu bar is light or dark).
     pub accent: Option<String>,
+    /// The live box is on (Settings → Meetings): the menu can bring it back while recording.
+    pub live_box: bool,
 }
 
 /// `#rrggbb` as sRGB components from 0 to 1.
@@ -29,7 +31,7 @@ pub fn rgb(hex: &str) -> Option<[f64; 3]> {
 #[derive(Debug, PartialEq)]
 pub enum Line {
     Text(String),
-    /// A click: `record`, `stop`, `meetings` or `settings`.
+    /// A click: `record`, `stop`, `livebox`, `meetings` or `settings`.
     Action(&'static str, String),
     Separator,
 }
@@ -51,10 +53,16 @@ pub fn title(v: &View, now: i64) -> String {
 /// The menu. `since` is when the recording started, as the clock on the wall says it.
 pub fn lines(v: &View, since: &str) -> Vec<Line> {
     let mut out = match &v.recording {
-        Some((app, _)) => vec![
-            Line::Text(format!("Recording{} since {since}", app.as_ref().map(|a| format!(" {a}")).unwrap_or_default())),
-            Line::Action("stop", "Stop recording".into()),
-        ],
+        Some((app, _)) => {
+            let mut l = vec![
+                Line::Text(format!("Recording{} since {since}", app.as_ref().map(|a| format!(" {a}")).unwrap_or_default())),
+                Line::Action("stop", "Stop recording".into()),
+            ];
+            if v.live_box {
+                l.push(Line::Action("livebox", "Show the live box".into()));
+            }
+            l
+        }
         None => match &v.detected {
             Some(app) => vec![Line::Text(format!("Call in {app}")), Line::Action("record", "Record this call".into())],
             None => vec![Line::Text("Ready for your next call".into()), Line::Action("record", "Record now".into())],
@@ -86,11 +94,14 @@ mod tests {
         assert_eq!(lines(&idle, "")[..2], [Line::Text("Ready for your next call".into()), Line::Action("record", "Record now".into())]);
         let call = View { detected: Some("zoom.us".into()), ..Default::default() };
         assert_eq!(lines(&call, "")[..2], [Line::Text("Call in zoom.us".into()), Line::Action("record", "Record this call".into())]);
-        let rec = View { recording: Some((Some("zoom.us".into()), 1000)), detected: Some("zoom.us".into()), accent: None };
+        let rec = View { recording: Some((Some("zoom.us".into()), 1000)), detected: Some("zoom.us".into()), accent: None, live_box: false };
         assert_eq!(title(&rec, 1754), " 12:34");
         let l = lines(&rec, "10:05");
         assert_eq!(l[..2], [Line::Text("Recording zoom.us since 10:05".into()), Line::Action("stop", "Stop recording".into())]);
         assert_eq!(l[2..], [Line::Separator, Line::Action("meetings", "Open Meetings".into()), Line::Action("settings", "Meetings settings…".into())]);
+        let boxed = View { live_box: true, ..rec.clone() };
+        assert_eq!(lines(&boxed, "10:05")[2], Line::Action("livebox", "Show the live box".into()));
+        assert_eq!(lines(&View { live_box: true, ..idle }, "")[2], Line::Separator);
         assert_eq!(url("https://dash.cerq.lan/", "settings").as_deref(), Some("https://dash.cerq.lan/settings?tab=meetings"));
         assert_eq!(url("https://dash.cerq.lan", "stop"), None);
         assert_eq!(rgb("#ff8000"), Some([1.0, 128.0 / 255.0, 0.0]));

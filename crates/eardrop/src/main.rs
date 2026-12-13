@@ -7,6 +7,9 @@ mod daemon;
 mod detect;
 mod hub;
 mod import;
+mod live;
+#[cfg(target_os = "macos")]
+mod livebox_mac;
 #[cfg(target_os = "macos")]
 mod mac;
 mod menubar;

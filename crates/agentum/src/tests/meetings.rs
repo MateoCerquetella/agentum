@@ -217,7 +217,7 @@ async fn the_recorder_uploads_and_the_hub_transcribes_and_summarizes() {
     assert_eq!(k.post("/api/meetings/record", json!({"machine": "nope"})).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(k.post("/api/meetings/record", json!({"machine": "test-mars", "title": "Northwind"})).await.1["machine"], "test-mars");
     let (_, cmd) = hook(Method::GET, "/hooks/eardrop/v2/commands?machine=test-mars".into(), Value::Null).await;
-    assert_eq!(cmd, json!({"cmd": "start", "title": "Northwind", "settings": {"auto_record": false, "keep_awake": true, "accent": "#14b8a6"}}));
+    assert_eq!(cmd, json!({"cmd": "start", "title": "Northwind", "settings": {"auto_record": false, "keep_awake": true, "accent": "#14b8a6", "live": true, "float": true}}));
     // Recording, then stopped.
     let (st, _) = hook(Method::POST, "/hooks/eardrop/v2/meetings".into(), json!({"id": id, "started_at": 1_796_720_400, "in_progress": true, "machine": "test-mars", "title": "Northwind"})).await;
     assert_eq!(st, StatusCode::OK);
@@ -298,6 +298,8 @@ async fn meetings_follow_their_settings() {
     for (key, v) in [
         ("AGENTUM_MEET_AUTO", "Record it"),
         ("AGENTUM_MEET_AWAKE", "Can sleep"),
+        ("AGENTUM_MEET_FLOAT", "Just the menu bar"),
+        ("AGENTUM_MEET_LIVE", "No"),
         ("AGENTUM_MEET_TRANSCRIBE", "When I ask"),
         ("AGENTUM_MEET_LANG", "Spanish"),
         ("AGENTUM_MEET_TERMS", "Northwind, Sara"),
@@ -314,7 +316,7 @@ async fn meetings_follow_their_settings() {
     hook(Method::POST, "/hooks/eardrop/v2/state".into(), json!({"machine": "test-venus", "recording": false})).await;
     k.post("/api/meetings/record", json!({"machine": "test-venus"})).await;
     let (_, cmd) = hook(Method::GET, "/hooks/eardrop/v2/commands?machine=test-venus".into(), Value::Null).await;
-    assert_eq!(cmd["settings"], json!({"auto_record": true, "keep_awake": false, "accent": "#14b8a6"}));
+    assert_eq!(cmd["settings"], json!({"auto_record": true, "keep_awake": false, "accent": "#14b8a6", "live": false, "float": false}));
     let rec = k.ok("/api/meetings/recorders").await;
     assert!(rec.as_array().unwrap().iter().any(|r| r["machine"] == "test-venus" && r["auto_record"] == true), "{rec}");
 
@@ -360,6 +362,80 @@ async fn meetings_follow_their_settings() {
     assert_eq!(m["takes"], json!([]));
     assert_eq!(k.post(&format!("/api/meetings/{id}/transcribe"), json!({})).await.0, StatusCode::BAD_REQUEST, "nothing left to transcribe");
     assert_eq!(k.post("/api/meetings/storage/clear", json!({})).await.1["ok"], true);
+}
+
+/// During a call: the recorder's last seconds of the call, then of you, come in as text (your
+/// speakers' echo of the call dropped), the model finds the action items and decisions, and the
+/// floating box's page (a ticket, no sign-in) shows them and stops the recording.
+#[tokio::test]
+async fn the_call_is_transcribed_live() {
+    let k = Kit::new().await;
+    let token = k.post("/api/meetings/eardrop/token", json!({})).await.1["token"].as_str().unwrap().to_string();
+    let auth = format!("Bearer {token}");
+    let hook = |method: Method, url: String, body: Value| {
+        let (k, auth) = (&k, auth.clone());
+        async move { let (st, _, b) = k.send(method, &url, Some(body), &[("authorization", &auth)]).await; (st, as_json(&b)) }
+    };
+    let put = |url: String, body: &'static [u8]| {
+        let (k, auth) = (&k, auth.clone());
+        async move { let (st, _, b) = k.send_bytes(Method::PUT, &url, body.to_vec(), &[("authorization", &auth), ("content-type", "audio/wav")]).await; (st, as_json(&b)) }
+    };
+    let id = "6a1c0d6e-3333-4c2a-9d7e-000000000003";
+    hook(Method::POST, "/hooks/eardrop/v2/meetings".into(), json!({"id": id, "started_at": 1_796_720_400, "in_progress": true, "machine": "test-luna"})).await;
+    let long = "We start the migration on Monday and the data team checks every table before we switch the traffic over, ".repeat(4);
+    let long2 = long.clone();
+    let speech = fake(move |g| {
+        let body = String::from_utf8_lossy(&g.body).to_string();
+        reply(200, if body.contains("MICAUDIO") {
+            json!({"segments": [{"start": 0.2, "end": 2.0, "text": "we start the migration on monday and the data team checks every table"}, {"start": 12.0, "end": 14.0, "text": "Who checks the data?"}]})
+        } else {
+            json!({"segments": [{"start": 0.0, "end": 9.0, "text": long2.clone()}]})
+        })
+    }).await;
+    k.set("AGENTUM_VOICE_URL", &format!("{}/v1", speech.url));
+    let _m = model(&k, |b| {
+        let sys = b["messages"][0]["content"].as_str().unwrap_or("");
+        Some(vec![json!({"role": "assistant", "content": if sys.starts_with("From a meeting's transcript") { r#"{"actions": ["Data team checks every table"], "decisions": ["Start the migration Monday"]}"# } else { "x" }})])
+    }).await;
+    assert_eq!(put(format!("/hooks/eardrop/v2/meetings/{id}/live/sys?start_ms=20000"), b"RIFFSYSAUDIO").await.1["lines"], 1);
+    assert_eq!(put(format!("/hooks/eardrop/v2/meetings/{id}/live/mic?start_ms=20000"), b"RIFFMICAUDIO").await.1["lines"], 1, "the echo of the call is dropped");
+    assert_eq!(put(format!("/hooks/eardrop/v2/meetings/{id}/live/other"), b"RIFF").await.0, StatusCode::BAD_REQUEST);
+    let mut v = Value::Null;
+    for _ in 0..100 {
+        v = k.ok(&format!("/api/meetings/{id}/live")).await;
+        if v["notes"]["actions"].as_array().is_some_and(|a| !a.is_empty()) { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(v["status"], "recording");
+    assert_eq!((v["lines"][0]["who"].clone(), v["lines"][0]["start"].clone()), (json!("Them"), json!(20.0)));
+    assert_eq!((v["lines"][1]["who"].clone(), v["lines"][1]["text"].clone(), v["lines"][1]["start"].clone()), (json!("You"), json!("Who checks the data?"), json!(32.0)));
+    assert_eq!(v["notes"], json!({"actions": ["Data team checks every table"], "decisions": ["Start the migration Monday"]}));
+
+    // The floating box: its page and data with the ticket only, and its Stop reaches the recorder.
+    let url = hook(Method::POST, format!("/hooks/eardrop/v2/meetings/{id}/live-link"), json!({})).await.1["url"].as_str().unwrap().to_string();
+    let t = url.split("t=").nth(1).unwrap().to_string();
+    let (st, _, html) = k.send(Method::GET, &url, None, &[]).await;
+    let html = String::from_utf8_lossy(&html).to_string();
+    assert_eq!(st, StatusCode::OK);
+    assert!(html.contains(&format!("/hooks/eardrop/v2/live/{id}/data?t={t}")) && html.contains("#14b8a6") && !html.contains("{{"), "{html}");
+    assert_eq!(k.send(Method::GET, &format!("/hooks/eardrop/v2/live/{id}/data?t=nope"), None, &[]).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(k.send(Method::GET, &format!("/hooks/eardrop/v2/live/{id}?t=nope"), None, &[]).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(k.send(Method::POST, &format!("/hooks/eardrop/v2/live/{id}/stop?t=nope"), None, &[]).await.0, StatusCode::UNAUTHORIZED);
+    // In Agentum's look: light or dark as it's set, and its colour.
+    for (mode, icon, strong, soft) in [("dark", "violet", "#8b5cf6", "#c4b5fd"), ("light", "blue", "#3b82f6", "#93c5fd"), ("system", "pink", "#ec4899", "#fbcfe8"),
+        ("dark", "orange", "#f97316", "#fed7aa"), ("dark", "amber", "#f59e0b", "#fef08a"), ("dark", "lime", "#84cc16", "#d9f99d"), ("dark", "red", "#ef4444", "#fecaca"), ("dark", "mono", "#8a8f98", "#eef0f8")] {
+        k.app.db.kv_set("settings", &json!({"ui": {"look": {"mode": mode, "icon": icon}}})).await.unwrap();
+        let html = String::from_utf8_lossy(&k.send(Method::GET, &url, None, &[]).await.2).to_string();
+        assert!(html.contains(&format!("data-mode=\"{mode}\"")) && html.contains(&format!("--strong: {strong}; --soft: {soft}")), "{icon}");
+    }
+    let (st, _, b) = k.send(Method::GET, &format!("/hooks/eardrop/v2/live/{id}/data?t={t}"), None, &[]).await;
+    assert_eq!((st, as_json(&b)["lines"].as_array().map(Vec::len)), (StatusCode::OK, Some(2)));
+    assert_eq!(k.send(Method::POST, &format!("/hooks/eardrop/v2/live/{id}/stop?t={t}"), None, &[]).await.0, StatusCode::OK);
+    let (_, cmd) = hook(Method::GET, "/hooks/eardrop/v2/commands?machine=test-luna".into(), Value::Null).await;
+    assert_eq!(cmd["cmd"], "stop");
+    // Off in Settings → Meetings: nothing is transcribed.
+    k.set("AGENTUM_MEET_LIVE", "No");
+    assert_eq!(put(format!("/hooks/eardrop/v2/meetings/{id}/live/sys?start_ms=40000"), b"RIFFSYSAUDIO").await.1["off"], true);
 }
 
 /// An audio file from the browser: a meeting of its own. The speech server is down: the meeting

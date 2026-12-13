@@ -69,6 +69,10 @@ pub enum Request {
         keep_awake: bool,
         #[serde(default)]
         accent: Option<String>,
+        #[serde(default = "yes")]
+        live: bool,
+        #[serde(default = "yes")]
+        float: bool,
     },
 }
 
@@ -83,11 +87,17 @@ impl From<Command> for Request {
 
 pub type Envelope = (Request, Option<oneshot::Sender<String>>);
 
+fn yes() -> bool {
+    true
+}
+
 struct Active {
     meta: Meta,
     dir: PathBuf,
     rec: Recording,
     since: Instant,
+    /// Sends the call to the hub as it goes (live.rs).
+    live: tokio::task::JoinHandle<()>,
 }
 
 struct Daemon {
@@ -107,6 +117,10 @@ struct Daemon {
     awake: Option<std::process::Child>,
     /// Agentum's colour, for the menu bar.
     accent: Option<String>,
+    /// The live transcript (Settings → Meetings), read by the task sending the call.
+    live: Arc<AtomicBool>,
+    /// The live box over the call (a Mac).
+    float: bool,
 }
 
 pub async fn run(cfg: Config) -> Result<()> {
@@ -145,6 +159,8 @@ pub async fn run(cfg: Config) -> Result<()> {
         keep_awake: true,
         awake: None,
         accent: None,
+        live: Arc::new(AtomicBool::new(true)),
+        float: true,
     };
     d.auto_record = d.cfg.auto_record;
     let mut detect_tick = tokio::time::interval(DETECT_EVERY);
@@ -183,9 +199,13 @@ impl Daemon {
             Request::Stop => self.stop().await,
             Request::Status => Ok(self.status()),
             Request::Check => self.check().await,
-            Request::Settings { auto_record, keep_awake, accent } => {
-                eprintln!("settings from Agentum: auto_record {auto_record}, keep_awake {keep_awake}, colour {}", accent.as_deref().unwrap_or("system"));
-                (self.auto_record, self.keep_awake, self.accent) = (auto_record, keep_awake, accent);
+            Request::Settings { auto_record, keep_awake, accent, live, float } => {
+                eprintln!(
+                    "settings from Agentum: auto_record {auto_record}, keep_awake {keep_awake}, colour {}, live {live}, live box {float}",
+                    accent.as_deref().unwrap_or("system")
+                );
+                (self.auto_record, self.keep_awake, self.accent, self.float) = (auto_record, keep_awake, accent, float);
+                self.live.store(live, Ordering::Relaxed);
                 if !keep_awake {
                     self.sleep_again();
                 } else if self.active.is_some() && self.awake.is_none() {
@@ -232,7 +252,18 @@ impl Daemon {
         });
         eprintln!("recording {id}");
         self.detector.forget_release();
-        self.active = Some(Active { meta, dir, rec, since: Instant::now() });
+        let live = tokio::spawn(crate::live::run(self.hub.clone(), dir.clone(), id.clone(), self.live.clone()));
+        #[cfg(target_os = "macos")]
+        if self.float {
+            let (hub, id) = (self.hub.clone(), id.clone());
+            tokio::spawn(async move {
+                match hub.live_link(&id).await {
+                    Ok(url) => crate::livebox_mac::show(&url),
+                    Err(e) => eprintln!("live box: {e:#}"),
+                }
+            });
+        }
+        self.active = Some(Active { meta, dir, rec, since: Instant::now(), live });
         if self.keep_awake {
             self.awake = stay_awake();
         }
@@ -241,9 +272,12 @@ impl Daemon {
     }
 
     async fn stop(&mut self) -> Result<String> {
-        let Some(Active { mut meta, dir, rec, since }) = self.active.take() else {
+        let Some(Active { mut meta, dir, rec, since, live }) = self.active.take() else {
             return Ok("not recording".into());
         };
+        live.abort();
+        #[cfg(target_os = "macos")]
+        crate::livebox_mac::ended();
         rec.stop().await;
         self.sleep_again();
         meta.finished = true;
@@ -322,6 +356,7 @@ impl Daemon {
             recording: self.active.as_ref().map(|a| (a.meta.app.clone(), a.meta.started_at)),
             detected: self.detected.clone(),
             accent: self.accent.clone(),
+            live_box: self.float,
         });
         let (hub, state, ok) = (self.hub.clone(), self.state(), self.hub_ok.clone());
         tokio::spawn(async move {
@@ -391,7 +426,8 @@ async fn poll_commands(hub: Arc<Hub>, machine: String, tx: mpsc::Sender<Envelope
                 wait = Duration::from_secs(1);
                 if let Some(s) = settings.filter(|s| known.as_ref() != Some(s)) {
                     known = Some(s.clone());
-                    let _ = tx.send((Request::Settings { auto_record: s.auto_record, keep_awake: s.keep_awake, accent: s.accent }, None)).await;
+                    let req = Request::Settings { auto_record: s.auto_record, keep_awake: s.keep_awake, accent: s.accent, live: s.live, float: s.float };
+                    let _ = tx.send((req, None)).await;
                 }
                 if let Some(cmd) = cmd {
                     eprintln!("hub says {cmd:?}");

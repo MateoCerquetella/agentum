@@ -34,8 +34,7 @@ pub fn peak_db(path: &Path) -> Option<f32> {
     (peak > 0).then(|| 20.0 * (peak as f32 / 32768.0).log10())
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn wav_header(rate: u32, data: u32) -> [u8; 44] {
+pub fn wav_header(rate: u32, data: u32) -> [u8; 44] {
     let mut h = [0u8; 44];
     h[0..4].copy_from_slice(b"RIFF");
     h[4..8].copy_from_slice(&data.saturating_add(36).to_le_bytes());

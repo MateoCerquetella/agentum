@@ -622,7 +622,7 @@ fn Meeting(id: String, on_back: Callback<()>) -> impl IntoView {
             }
         }).collect_view();
         let banner = match status.as_str() {
-            "recording" => Some(("live", format!("Recording{}. The transcript and summary come when it stops.", machine.as_ref().map(|m| format!(" on {m}")).unwrap_or_default()))),
+            "recording" => Some(("live", format!("Recording{}. The full transcript and summary come when it stops.", machine.as_ref().map(|m| format!(" on {m}")).unwrap_or_default()))),
             "uploading" => Some(("busy", "Waiting for the recording's audio…".to_string())),
             "transcribing" => Some(("busy", "Transcribing with your speech server…".to_string())),
             "summarizing" => Some(("busy", "Summarizing with your model…".to_string())),
@@ -681,6 +681,7 @@ fn Meeting(id: String, on_back: Callback<()>) -> impl IntoView {
                                 </div>
                             }
                         })}
+                        {(status == "recording").then(|| view! { <LiveNow id=id_s/> })}
                         {(!takes.is_empty()).then(|| view! { <div class="md-audio">{audio}</div> })}
                         <textarea class="md-notes" placeholder="Your notes. They go into the summary." prop:value=str_of(&v, "notes")
                             on:input=move |e| notes_changed(event_target_value(&e))/>
@@ -693,6 +694,74 @@ fn Meeting(id: String, on_back: Callback<()>) -> impl IntoView {
             </div>
         }
     })
+}
+
+/// While it records: what has been said so far and the action items found in it. The recorder
+/// sends the call every 20 seconds; Agentum transcribes it and says so ("meetings-live").
+#[component]
+fn LiveNow(id: StoredValue<String>) -> impl IntoView {
+    let data = RwSignal::new(None::<Value>);
+    let load = move || {
+        let id = id.get_value();
+        spawn_local(async move {
+            if let Ok(v) = api_get::<Value>(&format!("/meetings/{}/live", enc(&id))).await {
+                let _ = data.try_set(Some(v));
+            }
+        });
+    };
+    load();
+    on_ws(move |m| {
+        if let WsOut::App { payload } = m
+            && payload["kind"] == "meetings-live"
+            && payload["id"].as_str() == Some(id.get_value().as_str())
+        {
+            load();
+        }
+    });
+    move || {
+        let v = data.get().unwrap_or_default();
+        let lines = v["lines"].as_array().cloned().unwrap_or_default();
+        let list = |k: &str| -> Vec<String> { v["notes"][k].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect() };
+        let (actions, decisions) = (list("actions"), list("decisions"));
+        let notes = (!actions.is_empty() || !decisions.is_empty()).then(|| {
+            let group = |title: &'static str, items: Vec<String>| {
+                (!items.is_empty()).then(|| view! {
+                    <div class="md-live-group">
+                        <span class="small subdue">{title}</span>
+                        <ul>{items.into_iter().map(|i| view! { <li>{i}</li> }).collect_view()}</ul>
+                    </div>
+                })
+            };
+            view! { <div class="md-live-notes">{group("Action items", actions)}{group("Decisions", decisions)}</div> }
+        });
+        let mut prev = String::new();
+        let said = lines.into_iter().map(|x| {
+            let who = str_of(&x, "who");
+            let first = who != prev;
+            prev = who.clone();
+            let style = format!("--sp: {}", hue(&who));
+            view! {
+                <div class="md-line" class:first=first style=style>
+                    <span class="md-line-t">{stamp(x["start"].as_f64().unwrap_or(0.0))}</span>
+                    <span class="md-line-b">
+                        {(first && !who.is_empty()).then(|| view! { <span class="md-who">{who.clone()}</span> })}
+                        <span class="md-said">{str_of(&x, "text")}</span>
+                    </span>
+                </div>
+            }
+        }).collect_view();
+        let empty = v["lines"].as_array().is_none_or(|l| l.is_empty());
+        view! {
+            <div class="md-livenow">
+                {notes}
+                {if empty {
+                    view! { <div class="small subdue">"What's said shows here as the call goes on (every 20 seconds or so)."</div> }.into_any()
+                } else {
+                    view! { <div class="md-lines">{said}</div> }.into_any()
+                }}
+            </div>
+        }
+    }
 }
 
 #[component]

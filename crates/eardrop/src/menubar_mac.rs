@@ -27,7 +27,7 @@ static APP: AtomicBool = AtomicBool::new(false);
 static VIEW: Mutex<Option<View>> = Mutex::new(None);
 static CLICKS: OnceLock<mpsc::Sender<Envelope>> = OnceLock::new();
 static HUB: OnceLock<String> = OnceLock::new();
-const ACTIONS: [&str; 4] = ["record", "stop", "meetings", "settings"];
+const ACTIONS: [&str; 5] = ["record", "stop", "livebox", "meetings", "settings"];
 
 struct Bar {
     item: Retained<NSStatusItem>,
@@ -50,6 +50,11 @@ pub fn run_app(run: impl FnOnce() + Send + 'static) -> ! {
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
     app.run();
     std::process::exit(0)
+}
+
+/// The app is running (`run_app`): there are windows to show.
+pub fn running() -> bool {
+    APP.load(Ordering::Relaxed)
 }
 
 /// The daemon's menu bar, from now on: clicks come to `tx`, links go to `hub`.
@@ -173,6 +178,7 @@ fn clicked(action: &str) {
                 let _ = tx.try_send((req, None));
             }
         }
+        "livebox" => crate::livebox_mac::reshow(),
         _ => {
             if let Some(link) = HUB.get().and_then(|h| url(h, action)) {
                 let _ = std::process::Command::new("open").arg(link).spawn();
