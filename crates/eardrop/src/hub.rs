@@ -229,6 +229,39 @@ mod tests {
         assert_eq!(both(r#"{"cmd":null,"settings":{"auto_record":true,"keep_awake":false,"live":false,"float":false}}"#).1, Some(quiet));
     }
 
+    /// The live transcript's audio goes up with the token and where it starts; the live box's
+    /// link comes back whole.
+    #[tokio::test]
+    async fn live_audio_and_the_box_link() {
+        use axum::extract::{Path as P, Query};
+        use axum::http::HeaderMap;
+        use axum::routing::{post, put};
+        use std::collections::HashMap;
+        type Got = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+        let got: Got = Default::default();
+        let g = got.clone();
+        let app = axum::Router::new()
+            .route(
+                "/hooks/eardrop/v2/meetings/{id}/live/{stream}",
+                put(move |P((id, stream)): P<(String, String)>, Query(q): Query<HashMap<String, String>>, h: HeaderMap, body: axum::body::Bytes| async move {
+                    let auth = h.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+                    g.lock().unwrap().push(format!("{id} {stream} {} {auth} {}", q["start_ms"], body.len()));
+                    axum::Json(serde_json::json!({"ok": true}))
+                }),
+            )
+            .route("/hooks/eardrop/v2/meetings/{id}/live-link", post(|P(id): P<String>| async move { axum::Json(serde_json::json!({"url": format!("/hooks/eardrop/v2/live/{id}?t=abc")})) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let base = format!("http://{addr}");
+        let cfg = Config { hub: base.clone(), token: "ear_x".into(), machine: "m".into(), auto_record: false };
+        let hub = Hub::with_ca(&cfg, None).unwrap();
+        hub.live("m1", "sys", 20_000, vec![0; 44]).await.unwrap();
+        assert_eq!(*got.lock().unwrap(), ["m1 sys 20000 Bearer ear_x 44"]);
+        assert_eq!(hub.live_link("m1").await.unwrap(), format!("{base}/hooks/eardrop/v2/live/m1?t=abc"));
+        assert!(hub.live_link("../nope").await.is_err());
+    }
+
     #[test]
     fn a_meeting_leaves_out_what_it_lacks() {
         let m = Meeting { id: "x".into(), started_at: 5, in_progress: true, machine: "mars".into(), ..Default::default() };

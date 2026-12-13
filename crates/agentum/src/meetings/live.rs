@@ -239,11 +239,6 @@ async fn page(State(app): State<App>, Path(id): Path<String>, Query(q): Query<Ti
 const PAGE: &str = include_str!("live.html");
 
 #[cfg(test)]
-pub fn reset() {
-    LIVE.lock().unwrap().clear();
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 

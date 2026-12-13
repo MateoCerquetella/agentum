@@ -419,6 +419,15 @@ async fn the_call_is_transcribed_live() {
     assert_eq!(st, StatusCode::OK);
     assert!(html.contains(&format!("/hooks/eardrop/v2/live/{id}/data?t={t}")) && html.contains("#14b8a6") && !html.contains("{{"), "{html}");
     assert_eq!(k.send(Method::GET, &format!("/hooks/eardrop/v2/live/{id}/data?t=nope"), None, &[]).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(k.send(Method::GET, &format!("/hooks/eardrop/v2/live/{id}?t=nope"), None, &[]).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(k.send(Method::POST, &format!("/hooks/eardrop/v2/live/{id}/stop?t=nope"), None, &[]).await.0, StatusCode::UNAUTHORIZED);
+    // In Agentum's look: light or dark as it's set, and its colour.
+    for (mode, icon, strong, soft) in [("dark", "violet", "#8b5cf6", "#c4b5fd"), ("light", "blue", "#3b82f6", "#93c5fd"), ("system", "pink", "#ec4899", "#fbcfe8"),
+        ("dark", "orange", "#f97316", "#fed7aa"), ("dark", "amber", "#f59e0b", "#fef08a"), ("dark", "lime", "#84cc16", "#d9f99d"), ("dark", "red", "#ef4444", "#fecaca"), ("dark", "mono", "#8a8f98", "#eef0f8")] {
+        k.app.db.kv_set("settings", &json!({"ui": {"look": {"mode": mode, "icon": icon}}})).await.unwrap();
+        let html = String::from_utf8_lossy(&k.send(Method::GET, &url, None, &[]).await.2).to_string();
+        assert!(html.contains(&format!("data-mode=\"{mode}\"")) && html.contains(&format!("--strong: {strong}; --soft: {soft}")), "{icon}");
+    }
     let (st, _, b) = k.send(Method::GET, &format!("/hooks/eardrop/v2/live/{id}/data?t={t}"), None, &[]).await;
     assert_eq!((st, as_json(&b)["lines"].as_array().map(Vec::len)), (StatusCode::OK, Some(2)));
     assert_eq!(k.send(Method::POST, &format!("/hooks/eardrop/v2/live/{id}/stop?t={t}"), None, &[]).await.0, StatusCode::OK);
