@@ -152,12 +152,19 @@ fn mime_of(file: &str) -> &'static str {
 
 /// A file's speech with times, through the speech server.
 async fn stt(app: &App, path: &std::path::Path) -> anyhow::Result<Vec<(f64, f64, String)>> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("audio.ogg").to_string();
+    let audio = tokio::fs::read(path).await?;
+    stt_bytes(app, &name, audio, Duration::from_secs(3 * 3600)).await
+}
+
+/// Audio's speech with times (`name` gives its type), in the meetings' language and with their
+/// words to spell right.
+pub async fn stt_bytes(app: &App, name: &str, audio: Vec<u8>, timeout: Duration) -> anyhow::Result<Vec<(f64, f64, String)>> {
     let url = app.setting("AGENTUM_VOICE_URL").trim().trim_end_matches('/').to_string();
     if url.is_empty() {
         anyhow::bail!("No speech server is set up (Settings → Voice).");
     }
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("audio.ogg").to_string();
-    let audio = tokio::fs::read(path).await?;
+    let name = name.to_string();
     let part = reqwest::multipart::Part::bytes(audio).file_name(name.clone()).mime_str(mime_of(&name))?;
     let mut form = reqwest::multipart::Form::new()
         .part("file", part)
@@ -170,7 +177,7 @@ async fn stt(app: &App, path: &std::path::Path) -> anyhow::Result<Vec<(f64, f64,
     if let Some(p) = terms_prompt(&app.setting("AGENTUM_MEET_TERMS")) {
         form = form.text("prompt", p);
     }
-    let r = app.http.post(format!("{url}/audio/transcriptions")).multipart(form).timeout(Duration::from_secs(3 * 3600)).send().await.map_err(|_| anyhow::anyhow!("The speech server didn't answer."))?;
+    let r = app.http.post(format!("{url}/audio/transcriptions")).multipart(form).timeout(timeout).send().await.map_err(|_| anyhow::anyhow!("The speech server didn't answer."))?;
     if !r.status().is_success() {
         let st = r.status();
         tracing::warn!("meetings stt: {st} {}", r.text().await.unwrap_or_default().chars().take(300).collect::<String>());
@@ -297,7 +304,7 @@ Be concrete and brief. No preamble. {lang}, in Markdown."
 }
 
 /// The model and thinking Settings → Meetings asks for ("": your model).
-fn model_of(app: &App) -> (String, bool) {
+pub fn model_of(app: &App) -> (String, bool) {
     (app.setting("AGENTUM_MEET_MODEL"), app.setting("AGENTUM_MEET_THINK") == "Yes")
 }
 

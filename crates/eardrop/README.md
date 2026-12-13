@@ -92,6 +92,17 @@ WantedBy=default.target
   notification's buttons only for a few seconds (unless its style is Alerts in System Settings →
   Notifications), so this is where Stop stays. The daemon runs the app on the main thread for it
   (`menubar_mac::run_app`).
+- Live, during the call: every 20 s it sends what the call and the microphone recorded since the
+  last time (16 kHz mono; quiet stretches left out) to `PUT …/meetings/{id}/live/{stream}`, and
+  Agentum transcribes it at once and has your model pick out action items and decisions as it goes
+  (Settings → Meetings: "Transcribe during the call", "Find action items during the call"). The
+  full transcript and summary still come from the whole recording when it stops.
+- The live box (macOS), as the Eardrop app had it: a small window over every other one while
+  recording, with the time, Stop, Open in Agentum, the action items, and the transcript as it
+  comes. Drag it by its header; tuck it into a pill, or close it (the menu bar's "Show the live
+  box" brings it back). It's Agentum's page (`/hooks/eardrop/v2/live/{id}?t=…`, a link only the
+  recorder gets) in a WebKit view (`livebox_mac`); it goes a few seconds after the call ends.
+  Settings → Meetings: "While recording, on the Mac": The live box, or Just the menu bar.
 - How it records: Linux, two `pw-record`s (the default source, and the default sink's monitor);
   macOS, an IOProc on the default input device, and a process tap on everything playing in a
   private aggregate device.

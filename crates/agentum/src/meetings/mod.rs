@@ -9,6 +9,7 @@
 //!
 //! Meetings are private: the speech server and the model are yours (local). Only "Start coding",
 //! where the person reads and edits the brief first, sends any of it to an agent.
+pub mod live;
 pub mod rec;
 pub mod work;
 
@@ -52,6 +53,7 @@ pub fn routes() -> Router<App> {
         .route("/api/meetings/eardrop", get(setup))
         .route("/api/meetings/eardrop/token", post(rotate))
         .merge(rec::routes())
+        .merge(live::routes())
         .merge(work::routes())
 }
 
@@ -95,7 +97,7 @@ pub(crate) fn bearer(h: &HeaderMap) -> Option<&str> {
     h.get("authorization")?.to_str().ok()?.strip_prefix("Bearer ").map(str::trim)
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 

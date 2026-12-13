@@ -260,7 +260,8 @@ pub fn accent_of(color: &str) -> Option<&'static str> {
 /// answer below.
 async fn recorder_settings(app: &App) -> Value {
     let color = app.db.kv_get("settings").await.ok().flatten().and_then(|s| s["ui"]["look"]["icon"].as_str().map(str::to_string)).unwrap_or_default();
-    json!({"auto_record": auto_record(app), "keep_awake": app.setting("AGENTUM_MEET_AWAKE") != "Can sleep", "accent": accent_of(&color)})
+    json!({"auto_record": auto_record(app), "keep_awake": app.setting("AGENTUM_MEET_AWAKE") != "Can sleep", "accent": accent_of(&color),
+        "live": app.setting("AGENTUM_MEET_LIVE") != "No", "float": app.setting("AGENTUM_MEET_FLOAT") != "Just the menu bar"})
 }
 
 /// Held until the page asks for something or 25 s pass. Each answer carries the recorder's settings.
@@ -301,7 +302,7 @@ fn pick(machine: Option<String>) -> R<String> {
     }
 }
 
-fn send(machine: &str, cmd: Value) {
+pub(super) fn send(machine: &str, cmd: Value) {
     CMDS.lock().unwrap().insert(machine.to_string(), cmd);
     WAKE.notify_waiters();
 }

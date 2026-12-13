@@ -61,6 +61,16 @@ pub struct Settings {
     /// Agentum's colour (`#rrggbb`) for the menu bar; none: the system's.
     #[serde(default)]
     pub accent: Option<String>,
+    /// Sends the call to the hub as it goes, for the live transcript.
+    #[serde(default = "yes")]
+    pub live: bool,
+    /// Shows the live box while recording (a Mac).
+    #[serde(default = "yes")]
+    pub float: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -115,6 +125,26 @@ impl Hub {
             .header(reqwest::header::CONTENT_LENGTH, len)
             .body(reqwest::Body::from(f));
         send(req).await
+    }
+
+    /// A stretch of `stream` (a WAV) starting `start_ms` into the recording, for the live transcript.
+    pub async fn live(&self, id: &str, stream: &str, start_ms: u64, wav: Vec<u8>) -> Result<()> {
+        let req = self
+            .req(reqwest::Method::PUT, &format!("/meetings/{id}/live/{stream}"))
+            .query(&[("start_ms", start_ms.to_string())])
+            .header(reqwest::header::CONTENT_TYPE, "audio/wav")
+            .body(wav)
+            .timeout(Duration::from_secs(120));
+        send(req).await
+    }
+
+    /// The live box's address (on the hub, with a ticket of its own).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub async fn live_link(&self, id: &str) -> Result<String> {
+        let res = self.req(reqwest::Method::POST, &format!("/meetings/{id}/live-link")).timeout(Duration::from_secs(15)).send().await?;
+        let v: serde_json::Value = check(res).await?.json().await?;
+        let path = v["url"].as_str().context("no url")?;
+        Ok(format!("{}{path}", self.base.trim_end_matches("/hooks/eardrop/v2")))
     }
 
     pub async fn done(&self, id: &str) -> Result<()> {
@@ -188,13 +218,15 @@ mod tests {
             let p = serde_json::from_str::<Poll>(s).unwrap();
             (p.cmd, p.settings)
         };
-        let on = Settings { auto_record: true, keep_awake: false, accent: None };
+        let on = Settings { auto_record: true, keep_awake: false, accent: None, live: true, float: true };
         assert_eq!(both(r#"{"cmd":null,"settings":{"auto_record":true,"keep_awake":false}}"#), (None, Some(on.clone())));
         assert_eq!(both(r#"{"cmd":"stop","settings":{"auto_record":true,"keep_awake":false}}"#), (Some(Command::Stop), Some(on.clone())));
         assert_eq!(both(r#"{"cmd":"start","title":"x","settings":{"auto_record":true,"keep_awake":false}}"#).0, Some(Command::Start { title: Some("x".into()) }));
         assert_eq!(both(r#"{"cmd":null}"#), (None, None));
         let violet = Settings { accent: Some("#8b5cf6".into()), ..on.clone() };
         assert_eq!(both(r##"{"cmd":null,"settings":{"auto_record":true,"keep_awake":false,"accent":"#8b5cf6"}}"##).1, Some(violet));
+        let quiet = Settings { live: false, float: false, ..on.clone() };
+        assert_eq!(both(r#"{"cmd":null,"settings":{"auto_record":true,"keep_awake":false,"live":false,"float":false}}"#).1, Some(quiet));
     }
 
     #[test]
