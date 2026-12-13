@@ -1,0 +1,33 @@
+{
+  "_": "Agentum's looks (index.css) as plain colours, for what draws outside the web app: the recorder's live box (crates/agentum/src/look.rs) and Agentum Notes (plugins/floatnote/web/src/look.js). Glance is copied from index.css (a test checks it); Studio's oklch tokens are resolved to sRGB.",
+  "glance": {
+    "font": "'JetBrains Mono', 'Fira Code', ui-monospace, monospace",
+    "mono": "'JetBrains Mono', 'Fira Code', ui-monospace, monospace",
+    "radius": "6px",
+    "light": {
+      "bg": "#f4f5fa", "sidebar": "#e8eaf3", "widget": "#ffffff", "popover": "#ffffff", "hl": "#e2e5f0", "border": "#d5d9e7", "border-strong": "#c0c5d9",
+      "hi": "#1e2131", "text": "#31354d", "base": "#575c78", "subdue": "#8288a5",
+      "primary": "#4766c4", "primary-hover": "#3854ad", "on-primary": "#ffffff", "positive": "#3d8b37", "negative": "#c4465a", "warm": "#a8721a"
+    },
+    "dark": {
+      "bg": "#232638", "sidebar": "#1e2131", "widget": "#25283c", "popover": "#25283c", "hl": "#2d3148", "border": "#31354e", "border-strong": "#3b405e",
+      "hi": "#eff0f5", "text": "#d8dae7", "base": "#a0a4c3", "subdue": "#6a719c",
+      "primary": "#8aaef4", "primary-hover": "#abc4f7", "on-primary": "#1e2131", "positive": "#a6da95", "negative": "#ed8796", "warm": "#f5c88a"
+    }
+  },
+  "studio": {
+    "font": "'Geist Variable', ui-sans-serif, system-ui, sans-serif",
+    "mono": "'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "radius": "8px",
+    "light": {
+      "bg": "#fdfefe", "sidebar": "#f2f3f4", "widget": "#fdfefe", "popover": "#fdfefe", "hl": "#e9ebeb", "border": "#dddfdf", "border-strong": "#c8caca",
+      "hi": "#222829", "text": "#222829", "base": "#65696a", "subdue": "#878b8c",
+      "primary": "#007576", "primary-hover": "#368f92", "on-primary": "#f3fcfc", "positive": "#2a75ba", "negative": "#b71920", "warm": "#ad7300"
+    },
+    "dark": {
+      "bg": "#17191a", "sidebar": "#0d0f10", "widget": "#1d2020", "popover": "#1f2122", "hl": "#282b2c", "border": "#2c2f2f", "border-strong": "#383b3c",
+      "hi": "#dadfe0", "text": "#dadfe0", "base": "#a1a6a7", "subdue": "#707475",
+      "primary": "#007b7b", "primary-hover": "#006569", "on-primary": "#ecf8f8", "positive": "#67aaed", "negative": "#f66c69", "warm": "#e9b452"
+    }
+  }
+}

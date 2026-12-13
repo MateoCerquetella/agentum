@@ -1,27 +1,28 @@
 /* The desktop Notes app (app.js, notes.html): list | note, like Apple Notes. The note editor's
-   own styles are notes.css; these are the page's variables it uses, light and dark. */
+   own styles are notes.css; these are the page's variables it uses. They are Agentum's (Glance,
+   light and dark, until the hub says which look Agentum wears: look.js sets them on <html>). */
 :root {
   color-scheme: light dark;
-  --font: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "Cantarell", "Ubuntu", system-ui, sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", monospace;
-  --radius: 7px;
-  --bg: #ffffff; --widget: #ffffff; --sidebar: #f4f4f5; --popover: #ffffff;
-  --text: #2b2b2e; --hi: #111113; --base: #85858c;
-  --border: #e4e4e7; --border-strong: #d0d0d6; --hl: rgba(0, 0, 0, .055);
-  --primary: #0e8a7f; --on-primary: #ffffff;
+  --font: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
+  --font-mono: var(--font);
+  --radius: 6px;
+  --bg: #f4f5fa; --sidebar: #e8eaf3; --widget: #ffffff; --popover: #ffffff; --hl: #e2e5f0; --border: #d5d9e7; --border-strong: #c0c5d9;
+  --hi: #1e2131; --text: #31354d; --base: #575c78; --subdue: #8288a5;
+  --primary: #4766c4; --on-primary: #ffffff;
   --elevation-float: 0 10px 34px rgba(0, 0, 0, .16);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #1c1c1e; --widget: #1c1c1e; --sidebar: #252528; --popover: #2a2a2d;
-    --text: #dcdce0; --hi: #f5f5f7; --base: #8e8e95;
-    --border: #333337; --border-strong: #46464b; --hl: rgba(255, 255, 255, .07);
-    --primary: #2fb5a8; --on-primary: #0b1514;
+    --bg: #232638; --sidebar: #1e2131; --widget: #25283c; --popover: #25283c; --hl: #2d3148; --border: #31354e; --border-strong: #3b405e;
+    --hi: #eff0f5; --text: #d8dae7; --base: #a0a4c3; --subdue: #6a719c;
+    --primary: #8aaef4; --on-primary: #1e2131;
     --elevation-float: 0 10px 34px rgba(0, 0, 0, .5);
   }
 }
+html[data-scheme="dark"] { --elevation-float: 0 10px 34px rgba(0, 0, 0, .5); }
+html[data-scheme="light"] { --elevation-float: 0 10px 34px rgba(0, 0, 0, .16); }
 * { box-sizing: border-box; }
-html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 14px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 13.5px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
 button, input { font: inherit; color: inherit; }
 svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--widget); color: var(--hi); cursor: pointer; }

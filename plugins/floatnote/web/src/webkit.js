@@ -12,6 +12,7 @@
 import "./main.js";
 import { mountNotesApp } from "./app.js";
 import { createSync } from "./sync.js";
+import { applyPageLook, fetchLook, isDark, savedLook } from "./look.js";
 
 const MUTATING = ["write", "create", "delete", "restore"];
 
@@ -69,6 +70,15 @@ const MUTATING = ["write", "create", "delete", "restore"];
   };
 
   if (notesWindow) {
+    // Agentum's look: the one kept from last time at once, then the hub's (on start and on focus).
+    const system = matchMedia("(prefers-color-scheme: dark)");
+    let look = savedLook();
+    const wear = () => applyPageLook(look, isDark(look, system.matches));
+    wear();
+    system.addEventListener("change", wear);
+    const refreshLook = () => fetchLook(call).then((l) => { if (l) { look = l; wear(); } }, () => {});
+    refreshLook();
+    window.addEventListener("focus", refreshLook);
     console.log("Agentum Notes: mounting the Notes window");
     const app = mountNotesApp(document.body, { call });
     deliver = (name, data) => {

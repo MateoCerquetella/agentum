@@ -8,6 +8,7 @@ mod db;
 mod genui;
 mod legacy;
 mod llm;
+mod look;
 mod mail;
 mod notes;
 mod finance;

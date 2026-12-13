@@ -7,10 +7,14 @@ mkdir -p "$out"
 if [[ "$platform" == webkit ]]; then
     bun build src/webkit.js --loader .html:text --minify --format=iife --outfile "$out/floatnote.js"
     sed 's/ type="module"//' src/native.html > "$out/index.html"
-    cp src/style.css "$out/floatnote.css"
+    cat src/fonts.css src/style.css > "$out/floatnote.css"
     # The Notes window (app.js): the same bundle, its own page and styles.
     cp src/notes-window.html "$out/notes.html"
-    cp src/app.css "$out/app.css"
+    cat src/fonts.css src/app.css > "$out/app.css"
+    # Agentum's fonts (fonts.css), from the hub's public files.
+    mkdir -p "$out/fonts"
+    cp ../../../crates/agentum/public/JetBrainsMono-Regular.woff2 ../../../crates/agentum/public/fonts/geist-latin-wght-normal.woff2 \
+        ../../../crates/agentum/public/fonts/geist-mono-latin-wght-normal.woff2 "$out/fonts/"
     cp src/notes.css "$out/notes.css"
 elif [[ "$platform" == browser ]]; then
     scratch=$(mktemp -d)
