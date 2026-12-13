@@ -10,6 +10,19 @@ pub struct View {
     pub recording: Option<(Option<String>, i64)>,
     /// A call holding the microphone.
     pub detected: Option<String>,
+    /// Agentum's colour (`#rrggbb`) for the record dot; none: the system's (black or white, as the
+    /// menu bar is light or dark).
+    pub accent: Option<String>,
+}
+
+/// `#rrggbb` as sRGB components from 0 to 1.
+pub fn rgb(hex: &str) -> Option<[f64; 3]> {
+    let h = hex.strip_prefix('#')?;
+    if h.len() != 6 || !h.is_ascii() {
+        return None;
+    }
+    let c = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok().map(|v| f64::from(v) / 255.0);
+    Some([c(0)?, c(2)?, c(4)?])
 }
 
 /// One line of the menu.
@@ -73,12 +86,14 @@ mod tests {
         assert_eq!(lines(&idle, "")[..2], [Line::Text("Ready for your next call".into()), Line::Action("record", "Record now".into())]);
         let call = View { detected: Some("zoom.us".into()), ..Default::default() };
         assert_eq!(lines(&call, "")[..2], [Line::Text("Call in zoom.us".into()), Line::Action("record", "Record this call".into())]);
-        let rec = View { recording: Some((Some("zoom.us".into()), 1000)), detected: Some("zoom.us".into()) };
+        let rec = View { recording: Some((Some("zoom.us".into()), 1000)), detected: Some("zoom.us".into()), accent: None };
         assert_eq!(title(&rec, 1754), " 12:34");
         let l = lines(&rec, "10:05");
         assert_eq!(l[..2], [Line::Text("Recording zoom.us since 10:05".into()), Line::Action("stop", "Stop recording".into())]);
         assert_eq!(l[2..], [Line::Separator, Line::Action("meetings", "Open Meetings".into()), Line::Action("settings", "Meetings settings…".into())]);
         assert_eq!(url("https://dash.cerq.lan/", "settings").as_deref(), Some("https://dash.cerq.lan/settings?tab=meetings"));
         assert_eq!(url("https://dash.cerq.lan", "stop"), None);
+        assert_eq!(rgb("#ff8000"), Some([1.0, 128.0 / 255.0, 0.0]));
+        assert_eq!((rgb("ff8000"), rgb("#ff80"), rgb("#gg0000")), (None, None, None));
     }
 }

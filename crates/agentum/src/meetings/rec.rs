@@ -240,9 +240,27 @@ fn auto_record(app: &App) -> bool {
     app.setting("AGENTUM_MEET_AUTO") == "Record it"
 }
 
-/// What the recorders follow from Settings → Plugins → Meetings, sent with every answer below.
-fn recorder_settings(app: &App) -> Value {
-    json!({"auto_record": auto_record(app), "keep_awake": app.setting("AGENTUM_MEET_AWAKE") != "Can sleep"})
+/// Agentum's colour (Settings → Appearance, the icon's) for the recorder's menu bar, strong enough
+/// for a light or a dark bar; none for mono, which follows the system.
+pub fn accent_of(color: &str) -> Option<&'static str> {
+    Some(match color {
+        "violet" => "#8b5cf6",
+        "blue" => "#3b82f6",
+        "pink" => "#ec4899",
+        "orange" => "#f97316",
+        "amber" => "#f59e0b",
+        "lime" => "#84cc16",
+        "red" => "#ef4444",
+        "mono" => return None,
+        _ => "#14b8a6",
+    })
+}
+
+/// What the recorders follow from Settings → Meetings (and Agentum's colour), sent with every
+/// answer below.
+async fn recorder_settings(app: &App) -> Value {
+    let color = app.db.kv_get("settings").await.ok().flatten().and_then(|s| s["ui"]["look"]["icon"].as_str().map(str::to_string)).unwrap_or_default();
+    json!({"auto_record": auto_record(app), "keep_awake": app.setting("AGENTUM_MEET_AWAKE") != "Can sleep", "accent": accent_of(&color)})
 }
 
 /// Held until the page asks for something or 25 s pass. Each answer carries the recorder's settings.
@@ -254,11 +272,11 @@ async fn commands(State(app): State<App>, h: HeaderMap, Query(q): Query<CmdQ>) -
         let waiter = WAKE.notified();
         let cmd = CMDS.lock().unwrap().remove(&machine);
         if let Some(mut cmd) = cmd {
-            cmd["settings"] = recorder_settings(&app);
+            cmd["settings"] = recorder_settings(&app).await;
             return Ok(Json(cmd));
         }
         if tokio::time::timeout_at(deadline, waiter).await.is_err() {
-            return Ok(Json(json!({"cmd": null, "settings": recorder_settings(&app)})));
+            return Ok(Json(json!({"cmd": null, "settings": recorder_settings(&app).await})));
         }
     }
 }
@@ -330,6 +348,13 @@ async fn import(State(app): State<App>, h: HeaderMap, Query(q): Query<ImportQ>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_menu_bar_takes_agentums_colour() {
+        assert_eq!(accent_of("violet"), Some("#8b5cf6"));
+        assert_eq!((accent_of("teal"), accent_of("")), (Some("#14b8a6"), Some("#14b8a6")));
+        assert_eq!(accent_of("mono"), None);
+    }
 
     #[test]
     fn audio_types() {

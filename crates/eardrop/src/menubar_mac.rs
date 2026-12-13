@@ -12,14 +12,14 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSCellImagePosition, NSImage, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
+    NSApplication, NSApplicationActivationPolicy, NSCellImagePosition, NSColor, NSImage, NSImageSymbolConfiguration, NSMenu, NSMenuItem, NSStatusBar, NSStatusItem,
     NSVariableStatusItemLength,
 };
 use objc2_foundation::NSString;
 use tokio::sync::mpsc;
 
 use crate::daemon::{Envelope, Request};
-use crate::menubar::{Line, View, lines, title, url};
+use crate::menubar::{Line, View, lines, rgb, title, url};
 
 /// The app runs on the main thread (`run_app`): only then is there a menu bar to draw in.
 static APP: AtomicBool = AtomicBool::new(false);
@@ -100,10 +100,21 @@ fn draw(mtm: MainThreadMarker, v: &View) {
         });
         let now = chrono::Utc::now().timestamp();
         if let Some(button) = bar.item.button(mtm) {
-            let symbol = if v.recording.is_some() { "record.circle.fill" } else { "mic" };
-            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), Some(&NSString::from_str(crate::APP_NAME)));
+            // Waiting: a template image, which macOS draws black or white to suit the menu bar.
+            // Recording: the dot in Agentum's colour (the system's for mono).
+            let symbol = match (&v.recording, &v.detected) {
+                (Some(_), _) => "record.circle.fill",
+                (None, Some(_)) => "mic.fill",
+                _ => "mic",
+            };
+            let mut image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), Some(&NSString::from_str(crate::APP_NAME)));
+            let colour = v.recording.as_ref().and(v.accent.as_deref()).and_then(rgb);
+            if let (Some(i), Some([r, g, b])) = (&image, colour) {
+                let config = NSImageSymbolConfiguration::configurationWithHierarchicalColor(&NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0));
+                image = i.imageWithSymbolConfiguration(&config);
+            }
             if let Some(i) = &image {
-                i.setTemplate(true);
+                i.setTemplate(colour.is_none());
             }
             button.setImage(image.as_deref());
             button.setImagePosition(NSCellImagePosition::ImageLeft);
