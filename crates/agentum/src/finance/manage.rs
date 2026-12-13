@@ -152,7 +152,7 @@ async fn account_detail(State(app): State<App>, Path(id): Path<String>) -> R<Jso
             let flows = load_flows(c)?.into_iter().find(|x| x.0 == id).map(|x| x.4).unwrap_or_default();
             let kind = s(&a, "kind");
             let daily = daily_balances(&kind, &flows, today);
-            let series = net_worth_series(&[("Depository".to_string(), daily.clone())], today, 7);
+            let series = net_worth_series(&[("Depository".to_string(), daily.clone())], today, 1);
             let mut months: BTreeMap<String, (i64, i64)> = BTreeMap::new();
             for f in flows.iter().filter(|f| f.valuation.is_none()) {
                 let m = months.entry(f.date.format("%Y-%m").to_string()).or_default();

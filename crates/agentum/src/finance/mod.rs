@@ -289,6 +289,12 @@ pub fn group(kind: &str) -> (u8, &'static str) {
 /// Net worth (assets minus debts) at the end of every `step` days from the first balance to
 /// `today`, then today. Each account carries its last balance forward.
 pub fn net_worth_series(accounts: &[(String, Vec<(NaiveDate, i64)>)], today: NaiveDate, step: i64) -> Vec<(NaiveDate, i64)> {
+    sheet_series(accounts, today, step).into_iter().map(|(d, a, l)| (d, a - l)).collect()
+}
+
+/// What you own and what you owe at the end of every `step` days from the first balance to
+/// `today`, then today: (day, assets, debts), debts positive.
+pub fn sheet_series(accounts: &[(String, Vec<(NaiveDate, i64)>)], today: NaiveDate, step: i64) -> Vec<(NaiveDate, i64, i64)> {
     let Some(first) = accounts.iter().filter_map(|(_, s)| s.first().map(|x| x.0)).min() else { return vec![] };
     let mut days = vec![];
     let mut d = first;
@@ -299,16 +305,14 @@ pub fn net_worth_series(accounts: &[(String, Vec<(NaiveDate, i64)>)], today: Nai
     days.push(today);
     days.into_iter()
         .map(|day| {
-            let net = accounts
-                .iter()
-                .map(|(kind, s)| {
-                    // The balance at the end of `day`: the last one on or before it.
-                    let i = s.partition_point(|x| x.0 <= day);
-                    let b = if i == 0 { 0 } else { s[i - 1].1 };
-                    if is_liability(kind) { -b } else { b }
-                })
-                .sum();
-            (day, net)
+            let (mut own, mut owe) = (0, 0);
+            for (kind, s) in accounts {
+                // The balance at the end of `day`: the last one on or before it.
+                let i = s.partition_point(|x| x.0 <= day);
+                let b = if i == 0 { 0 } else { s[i - 1].1 };
+                if is_liability(kind) { owe += b } else { own += b }
+            }
+            (day, own, owe)
         })
         .collect()
 }
@@ -343,7 +347,8 @@ async fn summary(State(app): State<App>) -> R<Json<Value>> {
                     all.push((kind, s));
                 }
             }
-            Ok((accounts, net_worth_series(&all, today, 7), fx.base))
+            // A point a day: the chart's short ranges need them; it thins the long ones itself.
+            Ok((accounts, sheet_series(&all, today, 1), fx.base))
         })
         .await?;
     let sum = |liab: bool| accounts.iter().filter(|a| a["liability"] == liab && a["archived"] != true).map(|a| a["base_e4"].as_i64().unwrap_or(0)).sum::<i64>();
@@ -351,7 +356,8 @@ async fn summary(State(app): State<App>) -> R<Json<Value>> {
     let currency = base;
     Ok(Json(json!({
         "currency": currency, "assets_e4": assets, "debts_e4": debts, "net_worth_e4": assets - debts, "accounts": accounts,
-        "series": series.into_iter().map(|(d, v)| json!([d.to_string(), v])).collect::<Vec<_>>(),
+        // [day, net worth, assets, debts]
+        "series": series.into_iter().map(|(d, a, l)| json!([d.to_string(), a - l, a, l])).collect::<Vec<_>>(),
     })))
 }
 
@@ -898,6 +904,17 @@ mod tests {
         assert_eq!(s[1], (d("2026-01-08"), 8_000_000));
         assert_eq!(s[2], (d("2026-01-15"), 5_000_000));
         assert_eq!(s.last().unwrap(), &(d("2026-01-20"), 5_000_000));
+    }
+
+    #[test]
+    fn the_sheet_series_keeps_assets_and_debts_apart_a_point_a_day() {
+        let checking = daily_balances("Depository", &[val("2026-01-01", "1000", "opening_anchor"), tx("2026-01-03", "300")], d("2026-01-04"));
+        let card = daily_balances("CreditCard", &[val("2026-01-02", "200", "opening_anchor")], d("2026-01-04"));
+        let s = sheet_series(&[("Depository".into(), checking), ("CreditCard".into(), card)], d("2026-01-04"), 1);
+        assert_eq!(
+            s,
+            vec![(d("2026-01-01"), 10_000_000, 0), (d("2026-01-02"), 10_000_000, 2_000_000), (d("2026-01-03"), 7_000_000, 2_000_000), (d("2026-01-04"), 7_000_000, 2_000_000)]
+        );
     }
 
     #[test]

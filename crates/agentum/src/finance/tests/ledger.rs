@@ -51,7 +51,8 @@ async fn balances_net_worth_and_pickers_follow_the_entries() {
     assert_eq!(s_car["spark"].as_array().unwrap().len(), 13);
     assert_eq!(s_car["spark"][12], 140_000_000);
     let last = sum["series"].as_array().unwrap().last().unwrap().clone();
-    assert_eq!(last, json!([k.today().to_string(), 149_375_000]));
+    // [day, net worth, assets, debts]
+    assert_eq!(last, json!([k.today().to_string(), 149_375_000, 151_775_000, 2_400_000]));
 
     // Archived: out of net worth and the pickers, still listed.
     k.put(&format!("/api/finance/accounts/{car}"), json!({"status": "disabled"})).await;

@@ -2,7 +2,7 @@
 //! balance over time, money in and out by month, its activity; update the balance, edit, archive,
 //! delete). `?account=<id>` opens the page.
 use super::charts::{Bars, Series};
-use super::{money, NetChart, RANGES};
+use super::{money, NetChart};
 use agentum_proto::api::WsOut;
 use agentum_ui::prelude::*;
 
@@ -11,15 +11,44 @@ fn today() -> String {
     format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
 }
 
-/// The "Add account" form.
+/// Each kind of account in the picker: its icon, what goes in it, a name to suggest.
+fn kind_info(kind: &str) -> (&'static str, &'static str, &'static str) {
+    match kind {
+        "Depository" => ("landmark", "Checking, savings, cash", "Checking account"),
+        "Investment" => ("trending-up", "Brokerage, retirement, crypto", "Brokerage"),
+        "Property" => ("house", "A home, land", "Home"),
+        "Vehicle" => ("car", "A car, a motorbike", "Car"),
+        "OtherAsset" => ("gem", "Anything else worth something", "Watch, art…"),
+        "CreditCard" => ("credit-card", "What's on the card", "Visa"),
+        "Loan" => ("percent", "Mortgage, student, personal", "Mortgage"),
+        _ => ("receipt", "Anything else you owe", "Owed to a friend"),
+    }
+}
+
+/// "New asset" / "New debt": a dialog with the kinds as tiles, then the name, what it's worth (or
+/// owes) in which currency and since when, and the bank for the kinds that have one.
 #[component]
 pub fn AddAccount(meta: RwSignal<Option<Value>>, on_done: Callback<()>, #[prop(optional)] debt: bool) -> impl IntoView {
     let (name, kind, balance, date, inst) = (RwSignal::new(String::new()), RwSignal::new(if debt { "CreditCard" } else { "Depository" }.to_string()), RwSignal::new(String::new()), RwSignal::new(today()), RwSignal::new(String::new()));
+    // The currencies in use first (the first account's is the default, as the hub's), then the usual ones.
+    let currencies = Memo::new(move |_| {
+        let mut c: Vec<String> = meta.with(|m| m.as_ref().and_then(|m| m["accounts"].as_array().map(|a| a.iter().filter_map(|x| x["currency"].as_str().map(str::to_string)).collect())).unwrap_or_default());
+        c.extend(["USD", "EUR", "ARS"].map(String::from));
+        let mut seen = std::collections::HashSet::new();
+        c.retain(|x| seen.insert(x.clone()));
+        c
+    });
+    let currency = RwSignal::new(currencies.get_untracked().first().cloned().unwrap_or_else(|| "USD".into()));
     let busy = RwSignal::new(false);
-    let kinds = move || meta.with(|m| m.as_ref().and_then(|m| m["kinds"].as_array().cloned()).unwrap_or_default());
-    let owes = move || kinds().into_iter().find(|k| k["kind"].as_str() == Some(kind.get().as_str())).is_some_and(|k| k["liability"] == true);
+    let kinds = move || meta.with(|m| m.as_ref().and_then(|m| m["kinds"].as_array().cloned()).unwrap_or_default()).into_iter().filter(|k| (k["liability"] == true) == debt).collect::<Vec<_>>();
     let save = move || {
-        let body = json!({"name": name.get_untracked(), "kind": kind.get_untracked(), "balance": balance.get_untracked().trim().replace(',', ""), "date": date.get_untracked(), "institution": inst.get_untracked()});
+        if busy.get_untracked() || name.get_untracked().trim().is_empty() {
+            return;
+        }
+        // The bank only for the kinds that show the field (typed, then another kind picked: dropped).
+        let k = kind.get_untracked();
+        let bank = if matches!(k.as_str(), "Depository" | "Investment" | "CreditCard" | "Loan") { inst.get_untracked().trim().to_string() } else { String::new() };
+        let body = json!({"name": name.get_untracked().trim(), "kind": k, "currency": currency.get_untracked(), "balance": balance.get_untracked().trim().replace(',', ""), "date": date.get_untracked(), "institution": bank});
         busy.set(true);
         spawn_local(async move {
             match api_post::<Value>("/finance/accounts/new", &body).await {
@@ -32,24 +61,85 @@ pub fn AddAccount(meta: RwSignal<Option<Value>>, on_done: Callback<()>, #[prop(o
             busy.set(false);
         });
     };
+    on_window(leptos::ev::keydown, move |e| {
+        if e.key() == "Escape" {
+            on_done.run(())
+        }
+    });
+    let name_ref = NodeRef::<leptos::html::Input>::new();
+    Effect::new(move |_| {
+        if let Some(el) = name_ref.get() {
+            let _ = el.focus();
+        }
+    });
+    let enter = move |e: leptos::ev::KeyboardEvent| {
+        if e.key() == "Enter" {
+            save()
+        }
+    };
+    let amount_label = move || match kind.get().as_str() {
+        "Depository" | "Investment" => "Balance",
+        "CreditCard" | "Loan" | "OtherLiability" => "What you owe",
+        _ => "What it's worth",
+    };
+    let banked = move || matches!(kind.get().as_str(), "Depository" | "Investment" | "CreditCard" | "Loan");
     view! {
-        <div class="fin-form">
-            <div class="fin-form-h"><b>{if debt { "New debt" } else { "New asset" }}</b><span class="grow"/><button class="icon-btn" aria-label="Close" on:click=move |_| on_done.run(())><Icon name="x" size=14/></button></div>
-            <div class="fin-form-grid">
-                <label class="fin-f"><span>"Name"</span><input placeholder="Checking, Visa, Car…" prop:value=name on:input=move |e| name.set(event_target_value(&e))/></label>
-                <label class="fin-f"><span>"Kind"</span>
-                    <select prop:value=kind on:change=move |e| kind.set(event_target_value(&e))>
-                        {move || kinds().into_iter().map(|k| view! { <option value=k["kind"].as_str().unwrap_or("").to_string()>{k["label"].as_str().unwrap_or("").to_string()}</option> }).collect_view()}
-                    </select></label>
-                <label class="fin-f"><span>{move || if owes() { "What it owes" } else { "What it's worth" }}</span>
-                    <input inputmode="decimal" placeholder="0.00" prop:value=balance on:input=move |e| balance.set(event_target_value(&e)) on:keydown=move |e: leptos::ev::KeyboardEvent| if e.key() == "Enter" { save() }/></label>
-                <label class="fin-f"><span>"On"</span><input type="date" prop:value=date on:input=move |e| date.set(event_target_value(&e))/></label>
-                <label class="fin-f"><span>"Bank or institution (optional)"</span><input prop:value=inst on:input=move |e| inst.set(event_target_value(&e))/></label>
-            </div>
-            <div class="small subdue">"Transactions you add after that day move the balance from there."</div>
-            <div class="row fin-form-bar"><span class="grow"/>
-                <button class="btn" on:click=move |_| on_done.run(())>"Cancel"</button>
-                <button class="btn primary" disabled=move || busy.get() || name.get().trim().is_empty() on:click=move |_| save()>"Add account"</button>
+        <div class="dialog-bg" on:mousedown=move |e| { if e.target() == e.current_target() { on_done.run(()) } }>
+            <div class=if debt { "dialog fin-new debt" } else { "dialog fin-new" } role="dialog" aria-modal="true" aria-labelledby="fin-new-title">
+                <div class="fin-new-h">
+                    <span class="fin-new-badge"><Icon name=if debt { "credit-card" } else { "money" } size=18/></span>
+                    <div class="grow">
+                        <h3 id="fin-new-title">{if debt { "New debt" } else { "New asset" }}</h3>
+                        <div class="fin-new-sub">{if debt { "Something you owe: it comes off your net worth." } else { "Something you own: it adds to your net worth." }}</div>
+                    </div>
+                    <button class="icon-btn" aria-label="Close" on:click=move |_| on_done.run(())><Icon name="x" size=16/></button>
+                </div>
+                <div class="fin-kinds" role="radiogroup" aria-label="Kind">
+                    {move || kinds().into_iter().map(|k| {
+                        let id = k["kind"].as_str().unwrap_or("").to_string();
+                        let (icon, hint, _) = kind_info(&id);
+                        let (i1, i2) = (id.clone(), id.clone());
+                        view! {
+                            <button type="button" role="radio" class="fin-kind" aria-checked=move || (kind.get() == i1).to_string() on:click=move |_| kind.set(i2.clone())>
+                                <span class="fin-kind-ic"><Icon name=icon size=16/></span>
+                                <span class="fin-kind-t">{k["label"].as_str().unwrap_or("").to_string()}</span>
+                                <span class="fin-kind-d">{hint}</span>
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+                <label class="fin-f">
+                    <span>"Name"</span>
+                    <input node_ref=name_ref placeholder=move || kind_info(&kind.get()).2 prop:value=name on:input=move |e| name.set(event_target_value(&e)) on:keydown=enter/>
+                </label>
+                <div class="fin-new-row">
+                    <label class="fin-f">
+                        <span>{amount_label}</span>
+                        <div class="fin-money">
+                            <select aria-label="Currency" prop:value=currency on:change=move |e| currency.set(event_target_value(&e))>
+                                {move || currencies.get().into_iter().map(|c| view! { <option value=c.clone()>{c.clone()}</option> }).collect_view()}
+                            </select>
+                            <input inputmode="decimal" placeholder="0.00" prop:value=balance on:input=move |e| balance.set(event_target_value(&e)) on:keydown=enter/>
+                        </div>
+                    </label>
+                    <label class="fin-f">
+                        <span>"As of"</span>
+                        <input type="date" prop:value=date on:input=move |e| date.set(event_target_value(&e))/>
+                    </label>
+                </div>
+                <Show when=banked>
+                    <label class="fin-f">
+                        <span>"Bank or institution "<em>"optional"</em></span>
+                        <input placeholder="Chase, Galicia, Schwab…" prop:value=inst on:input=move |e| inst.set(event_target_value(&e)) on:keydown=enter/>
+                    </label>
+                </Show>
+                <div class="fin-new-foot">
+                    <span class="fin-new-note"><Icon name="info" size=13/>{move || if matches!(kind.get().as_str(), "Property" | "Vehicle" | "OtherAsset" | "OtherLiability") { "Update what it's worth from its page whenever it changes." } else { "Transactions after that day move the balance from there." }}</span>
+                    <button class="btn" on:click=move |_| on_done.run(())>"Cancel"</button>
+                    <button class="btn primary" disabled=move || busy.get() || name.get().trim().is_empty() on:click=move |_| save()>
+                        {move || if busy.get() { "Adding…" } else if debt { "Add debt" } else { "Add asset" }}
+                    </button>
+                </div>
             </div>
         </div>
     }
@@ -82,7 +172,7 @@ pub fn AccountPage(id: String, meta: RwSignal<Option<Value>>) -> impl IntoView {
             }
         });
     }
-    let range = RwSignal::new(12);
+    let range = RwSignal::new(agentum_ui::store::get("agentum.finance.range").and_then(|r| r.parse::<i32>().ok()).unwrap_or(12));
     let mode = RwSignal::new(None::<&'static str>);
     let (f_name, f_kind, f_inst, f_notes, f_amount, f_date) = (RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(today()));
     let get = move |k: &'static str| data.with(|d| d.as_ref().map(|d| d[k].clone()).unwrap_or(Value::Null));
@@ -227,12 +317,7 @@ pub fn AccountPage(id: String, meta: RwSignal<Option<Value>>) -> impl IntoView {
                 }.into_any(),
                 None => ().into_any(),
             }}
-            <div class="fin-ranges" role="tablist" aria-label="Range">
-                {RANGES.into_iter().map(|(name, m)| view! {
-                    <button role="tab" aria-selected=move || (range.get() == m).to_string() class=move || { if range.get() == m { "on" } else { "" } } on:click=move |_| range.set(m)>{name}</button>
-                }).collect_view()}
-            </div>
-            <NetChart data=data range=range/>
+            <NetChart data=data range=range title="Balance"/>
             <Show when=move || get("valued") != true && flows.with(|f| !f.0.is_empty())>
                 <section class="rep-card"><h3>"Money in and out"</h3>
                     <Bars labels=Signal::derive(move || flows.get().0) series=Signal::derive(move || flows.get().1) currency=cur/>
