@@ -12,7 +12,7 @@
 import "./main.js";
 import { mountNotesApp } from "./app.js";
 import { createSync } from "./sync.js";
-import { applyPageLook, fetchLook, isDark, savedLook } from "./look.js";
+import { applyPageLook, fetchLook, isDark, savedLook, tokens } from "./look.js";
 
 const MUTATING = ["write", "create", "delete", "restore"];
 
@@ -73,7 +73,12 @@ const MUTATING = ["write", "create", "delete", "restore"];
     // Agentum's look: the one kept from last time at once, then the hub's (on start and on focus).
     const system = matchMedia("(prefers-color-scheme: dark)");
     let look = savedLook();
-    const wear = () => applyPageLook(look, isDark(look, system.matches));
+    const wear = () => {
+      const dark = isDark(look, system.matches);
+      applyPageLook(look, dark);
+      // The window behind the page (the Mac app paints it before the page does) in the same colour.
+      post("look", { ground: tokens(look, dark).bg }).catch(() => {});
+    };
     wear();
     system.addEventListener("change", wear);
     const refreshLook = () => fetchLook(call).then((l) => { if (l) { look = l; wear(); } }, () => {});
