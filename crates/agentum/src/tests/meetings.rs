@@ -217,7 +217,7 @@ async fn the_recorder_uploads_and_the_hub_transcribes_and_summarizes() {
     assert_eq!(k.post("/api/meetings/record", json!({"machine": "nope"})).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(k.post("/api/meetings/record", json!({"machine": "test-mars", "title": "Northwind"})).await.1["machine"], "test-mars");
     let (_, cmd) = hook(Method::GET, "/hooks/eardrop/v2/commands?machine=test-mars".into(), Value::Null).await;
-    assert_eq!(cmd, json!({"cmd": "start", "title": "Northwind", "settings": {"auto_record": false, "keep_awake": true}}));
+    assert_eq!(cmd, json!({"cmd": "start", "title": "Northwind", "settings": {"auto_record": false, "keep_awake": true, "accent": "#14b8a6"}}));
     // Recording, then stopped.
     let (st, _) = hook(Method::POST, "/hooks/eardrop/v2/meetings".into(), json!({"id": id, "started_at": 1_796_720_400, "in_progress": true, "machine": "test-mars", "title": "Northwind"})).await;
     assert_eq!(st, StatusCode::OK);
@@ -314,7 +314,7 @@ async fn meetings_follow_their_settings() {
     hook(Method::POST, "/hooks/eardrop/v2/state".into(), json!({"machine": "test-venus", "recording": false})).await;
     k.post("/api/meetings/record", json!({"machine": "test-venus"})).await;
     let (_, cmd) = hook(Method::GET, "/hooks/eardrop/v2/commands?machine=test-venus".into(), Value::Null).await;
-    assert_eq!(cmd["settings"], json!({"auto_record": true, "keep_awake": false}));
+    assert_eq!(cmd["settings"], json!({"auto_record": true, "keep_awake": false, "accent": "#14b8a6"}));
     let rec = k.ok("/api/meetings/recorders").await;
     assert!(rec.as_array().unwrap().iter().any(|r| r["machine"] == "test-venus" && r["auto_record"] == true), "{rec}");
 

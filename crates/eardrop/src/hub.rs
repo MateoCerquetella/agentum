@@ -54,10 +54,13 @@ pub enum Command {
 }
 
 /// What the recorder follows from Agentum (Settings → Plugins → Meetings), with every poll.
-#[derive(Debug, Clone, Copy, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Settings {
     pub auto_record: bool,
     pub keep_awake: bool,
+    /// Agentum's colour (`#rrggbb`) for the menu bar; none: the system's.
+    #[serde(default)]
+    pub accent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -185,11 +188,13 @@ mod tests {
             let p = serde_json::from_str::<Poll>(s).unwrap();
             (p.cmd, p.settings)
         };
-        let on = Settings { auto_record: true, keep_awake: false };
-        assert_eq!(both(r#"{"cmd":null,"settings":{"auto_record":true,"keep_awake":false}}"#), (None, Some(on)));
-        assert_eq!(both(r#"{"cmd":"stop","settings":{"auto_record":true,"keep_awake":false}}"#), (Some(Command::Stop), Some(on)));
+        let on = Settings { auto_record: true, keep_awake: false, accent: None };
+        assert_eq!(both(r#"{"cmd":null,"settings":{"auto_record":true,"keep_awake":false}}"#), (None, Some(on.clone())));
+        assert_eq!(both(r#"{"cmd":"stop","settings":{"auto_record":true,"keep_awake":false}}"#), (Some(Command::Stop), Some(on.clone())));
         assert_eq!(both(r#"{"cmd":"start","title":"x","settings":{"auto_record":true,"keep_awake":false}}"#).0, Some(Command::Start { title: Some("x".into()) }));
         assert_eq!(both(r#"{"cmd":null}"#), (None, None));
+        let violet = Settings { accent: Some("#8b5cf6".into()), ..on.clone() };
+        assert_eq!(both(r##"{"cmd":null,"settings":{"auto_record":true,"keep_awake":false,"accent":"#8b5cf6"}}"##).1, Some(violet));
     }
 
     #[test]

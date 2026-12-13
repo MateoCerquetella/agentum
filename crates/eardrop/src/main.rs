@@ -9,6 +9,9 @@ mod hub;
 mod import;
 #[cfg(target_os = "macos")]
 mod mac;
+mod menubar;
+#[cfg(target_os = "macos")]
+mod menubar_mac;
 mod pending;
 mod prompt;
 #[cfg(target_os = "macos")]
@@ -45,11 +48,24 @@ fn main() {
         }
         std::process::exit(0);
     };
-    // macOS delivers notification clicks on the main queue: the main thread serves it.
+    // macOS delivers notification clicks on the main queue, and draws the menu bar on the main
+    // thread: the daemon runs the app there, other commands just serve the queue.
     #[cfg(target_os = "macos")]
-    prompt_mac::serve_main_queue(run);
+    {
+        let daemon = args_daemon();
+        if daemon && std::env::var("EARDROP_PROMPTS").map_or(true, |v| v != "0") {
+            menubar_mac::run_app(run);
+        }
+        prompt_mac::serve_main_queue(run);
+    }
     #[cfg(not(target_os = "macos"))]
     run();
+}
+
+/// Is this run the daemon (`eardrop` or `eardrop daemon`)?
+#[cfg(target_os = "macos")]
+fn args_daemon() -> bool {
+    matches!(std::env::args().nth(1).as_deref(), None | Some("daemon"))
 }
 
 async fn cli(args: Vec<String>) -> Result<()> {

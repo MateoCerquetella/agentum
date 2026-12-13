@@ -64,7 +64,12 @@ pub enum Request {
     /// is also what makes macOS ask for the microphone and the system audio.)
     Check,
     /// From the hub's poll (Settings → Plugins → Meetings in Agentum).
-    Settings { auto_record: bool, keep_awake: bool },
+    Settings {
+        auto_record: bool,
+        keep_awake: bool,
+        #[serde(default)]
+        accent: Option<String>,
+    },
 }
 
 impl From<Command> for Request {
@@ -100,6 +105,8 @@ struct Daemon {
     /// Keeps the computer awake while recording.
     keep_awake: bool,
     awake: Option<std::process::Child>,
+    /// Agentum's colour, for the menu bar.
+    accent: Option<String>,
 }
 
 pub async fn run(cfg: Config) -> Result<()> {
@@ -117,6 +124,8 @@ pub async fn run(cfg: Config) -> Result<()> {
 
     let (tx, mut rx) = mpsc::channel::<Envelope>(16);
     let prompt = Prompt::new(tx.clone());
+    #[cfg(target_os = "macos")]
+    crate::menubar_mac::start(tx.clone(), &cfg.hub);
     let kick = Arc::new(Notify::new());
     tokio::spawn(uploader(hub.clone(), root.clone(), kick.clone()));
     tokio::spawn(poll_commands(hub.clone(), cfg.machine.clone(), tx.clone()));
@@ -135,6 +144,7 @@ pub async fn run(cfg: Config) -> Result<()> {
         auto_record: false,
         keep_awake: true,
         awake: None,
+        accent: None,
     };
     d.auto_record = d.cfg.auto_record;
     let mut detect_tick = tokio::time::interval(DETECT_EVERY);
@@ -173,9 +183,9 @@ impl Daemon {
             Request::Stop => self.stop().await,
             Request::Status => Ok(self.status()),
             Request::Check => self.check().await,
-            Request::Settings { auto_record, keep_awake } => {
-                eprintln!("settings from Agentum: auto_record {auto_record}, keep_awake {keep_awake}");
-                (self.auto_record, self.keep_awake) = (auto_record, keep_awake);
+            Request::Settings { auto_record, keep_awake, accent } => {
+                eprintln!("settings from Agentum: auto_record {auto_record}, keep_awake {keep_awake}, colour {}", accent.as_deref().unwrap_or("system"));
+                (self.auto_record, self.keep_awake, self.accent) = (auto_record, keep_awake, accent);
                 if !keep_awake {
                     self.sleep_again();
                 } else if self.active.is_some() && self.awake.is_none() {
@@ -307,6 +317,12 @@ impl Daemon {
     fn report(&mut self) {
         let recording = self.active.as_ref().map(|a| a.meta.app.as_deref());
         self.prompt.update(recording, self.detected.as_deref(), self.auto_record);
+        #[cfg(target_os = "macos")]
+        crate::menubar_mac::update(crate::menubar::View {
+            recording: self.active.as_ref().map(|a| (a.meta.app.clone(), a.meta.started_at)),
+            detected: self.detected.clone(),
+            accent: self.accent.clone(),
+        });
         let (hub, state, ok) = (self.hub.clone(), self.state(), self.hub_ok.clone());
         tokio::spawn(async move {
             match hub.state(&state).await {
@@ -373,9 +389,9 @@ async fn poll_commands(hub: Arc<Hub>, machine: String, tx: mpsc::Sender<Envelope
         match hub.command(&machine).await {
             Ok((cmd, settings)) => {
                 wait = Duration::from_secs(1);
-                if let Some(s) = settings.filter(|s| known != Some(*s)) {
-                    known = Some(s);
-                    let _ = tx.send((Request::Settings { auto_record: s.auto_record, keep_awake: s.keep_awake }, None)).await;
+                if let Some(s) = settings.filter(|s| known.as_ref() != Some(s)) {
+                    known = Some(s.clone());
+                    let _ = tx.send((Request::Settings { auto_record: s.auto_record, keep_awake: s.keep_awake, accent: s.accent }, None)).await;
                 }
                 if let Some(cmd) = cmd {
                     eprintln!("hub says {cmd:?}");

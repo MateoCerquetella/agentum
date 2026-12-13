@@ -85,8 +85,13 @@ WantedBy=default.target
   once stopped. On macOS it's a Notification Center notification with buttons (macOS asks once
   to allow Agentum Meet Recorder's notifications); on Linux, a desktop notification through `notify-send`
   (libnotify 0.8 or later for the buttons), replaced in place, where a click on the bubble itself
-  records. `EARDROP_PROMPTS=0` turns it off. The hub's Meetings page shows the same, with Record
-  and Stop.
+  records. `EARDROP_PROMPTS=0` turns it off (and the menu bar). The hub's Meetings page shows the
+  same, with Record and Stop.
+- The menu bar (macOS): a microphone while it waits, a record dot and the time while it records;
+  its menu records, stops, and opens Meetings and its settings in Agentum. A Mac shows a
+  notification's buttons only for a few seconds (unless its style is Alerts in System Settings →
+  Notifications), so this is where Stop stays. The daemon runs the app on the main thread for it
+  (`menubar_mac::run_app`).
 - How it records: Linux, two `pw-record`s (the default source, and the default sink's monitor);
   macOS, an IOProc on the default input device, and a process tap on everything playing in a
   private aggregate device.
