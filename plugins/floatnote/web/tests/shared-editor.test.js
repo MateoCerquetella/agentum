@@ -66,7 +66,7 @@ async function fixture(stylesheet) {
 test("a note that diverged elsewhere keeps the draft and the other version, with no dialog", async () => {
   const { host, note, writes, others, content } = await fixture();
   expect(content.textContent).toBe("Before");
-  expect(host.style.getPropertyValue("--ground")).toBe("#F7F8FA");
+  expect(host.style.getPropertyValue("--ground")).toBe("#f4f5fa"); // Agentum's Glance, light
   expect(writes).toHaveLength(0);
 
   note.md = "# Synced edit";

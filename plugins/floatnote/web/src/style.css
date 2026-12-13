@@ -1,6 +1,6 @@
-/* floatnote — Raycast Notes layout in the Wrayth look.
-   Colours come live from the active Wrayth profile (see applyTheme in main.js);
-   the values below are the Circuit fallback. 70/20/10: neutral base, `signal`
+/* floatnote — Raycast Notes layout.
+   Colours and font are Agentum's look (look.js, applied by applyTheme in main.js);
+   the values below are only the fallback before it runs. 70/20/10: neutral base, `signal`
    for data, `accent` only for what is active or selected. No rounded corners,
    no glow, hairline borders, chamfered panels, translucent fills over blur.
    Sizes are design pixels (--u) so Ctrl+± scales the chrome with the note. */

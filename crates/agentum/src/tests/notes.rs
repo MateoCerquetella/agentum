@@ -85,6 +85,11 @@ async fn a_floatnote_device_reaches_only_its_preferences() {
     let (st, v) = device(Method::GET, "/api/floatnote-device/preferences", key, None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v["state"], json!({"pinned": ["a"], "zoom": 1.5, "formatbar": true, "counter": true}));
+    // Agentum's look, for Agentum Notes to wear: Glance and the system's until one is picked.
+    assert_eq!(device(Method::GET, "/api/floatnote-device/look", "test-device-key-0123456789abcdeX", None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "glance", "mode": "system"}));
+    k.app.db.kv_set("settings", &json!({"ui": {"look": {"theme": "studio", "mode": "dark", "icon": "blue"}}})).await.unwrap();
+    assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "studio", "mode": "dark"}));
     // The device's key isn't a session.
     assert_eq!(device(Method::GET, "/api/notes", key, None).await.0, StatusCode::UNAUTHORIZED);
     // Launch: the page asks whether the app opened the ticket.

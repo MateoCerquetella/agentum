@@ -417,16 +417,16 @@ async fn the_call_is_transcribed_live() {
     let (st, _, html) = k.send(Method::GET, &url, None, &[]).await;
     let html = String::from_utf8_lossy(&html).to_string();
     assert_eq!(st, StatusCode::OK);
-    assert!(html.contains(&format!("/hooks/eardrop/v2/live/{id}/data?t={t}")) && html.contains("#14b8a6") && !html.contains("{{"), "{html}");
+    assert!(html.contains(&format!("/hooks/eardrop/v2/live/{id}/data?t={t}")) && html.contains("--font: 'JetBrains Mono'") && !html.contains("{{"), "{html}");
     assert_eq!(k.send(Method::GET, &format!("/hooks/eardrop/v2/live/{id}/data?t=nope"), None, &[]).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(k.send(Method::GET, &format!("/hooks/eardrop/v2/live/{id}?t=nope"), None, &[]).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(k.send(Method::POST, &format!("/hooks/eardrop/v2/live/{id}/stop?t=nope"), None, &[]).await.0, StatusCode::UNAUTHORIZED);
-    // In Agentum's look: light or dark as it's set, and its colour.
-    for (mode, icon, strong, soft) in [("dark", "violet", "#8b5cf6", "#c4b5fd"), ("light", "blue", "#3b82f6", "#93c5fd"), ("system", "pink", "#ec4899", "#fbcfe8"),
-        ("dark", "orange", "#f97316", "#fed7aa"), ("dark", "amber", "#f59e0b", "#fef08a"), ("dark", "lime", "#84cc16", "#d9f99d"), ("dark", "red", "#ef4444", "#fecaca"), ("dark", "mono", "#8a8f98", "#eef0f8")] {
-        k.app.db.kv_set("settings", &json!({"ui": {"look": {"mode": mode, "icon": icon}}})).await.unwrap();
+    // In Agentum's look: Glance or Studio, light or dark as it's set (or as the device is).
+    for (theme, mode, has, lacks) in [("glance", "dark", "--bg: #232638;", "@media"), ("studio", "light", "--bg: #fdfefe;", "@media"), ("glance", "system", "@media (prefers-color-scheme: dark)", "Geist"), ("nope", "light", "--bg: #f4f5fa;", "@media")] {
+        k.app.db.kv_set("settings", &json!({"ui": {"look": {"theme": theme, "mode": mode, "icon": "blue"}}})).await.unwrap();
         let html = String::from_utf8_lossy(&k.send(Method::GET, &url, None, &[]).await.2).to_string();
-        assert!(html.contains(&format!("data-mode=\"{mode}\"")) && html.contains(&format!("--strong: {strong}; --soft: {soft}")), "{icon}");
+        let look = &html[html.find(":root").unwrap()..html.find("* { box-sizing").unwrap()];
+        assert!(look.contains(has) && !look.contains(lacks), "{theme} {mode}: {look}");
     }
     let (st, _, b) = k.send(Method::GET, &format!("/hooks/eardrop/v2/live/{id}/data?t={t}"), None, &[]).await;
     assert_eq!((st, as_json(&b)["lines"].as_array().map(Vec::len)), (StatusCode::OK, Some(2)));

@@ -199,36 +199,16 @@ async fn stop_t(State(app): State<App>, Path(id): Path<String>, Query(q): Query<
 }
 
 /// The box's look: Agentum's light or dark (or the system's) and its colour.
-async fn look(app: &App) -> (String, &'static str, &'static str) {
-    let st = app.db.kv_get("settings").await.ok().flatten().unwrap_or(json!({}));
-    let mode = st["ui"]["look"]["mode"].as_str().filter(|m| ["light", "dark"].contains(m)).unwrap_or("system").to_string();
-    let icon = st["ui"]["look"]["icon"].as_str().unwrap_or("teal");
-    let strong = super::rec::accent_of(icon).unwrap_or("#8a8f98");
-    let soft = match icon {
-        "violet" => "#c4b5fd",
-        "blue" => "#93c5fd",
-        "pink" => "#fbcfe8",
-        "orange" => "#fed7aa",
-        "amber" => "#fef08a",
-        "lime" => "#d9f99d",
-        "red" => "#fecaca",
-        "mono" => "#eef0f8",
-        _ => "#5eead4",
-    };
-    (mode, strong, soft)
-}
-
 async fn page(State(app): State<App>, Path(id): Path<String>, Query(q): Query<TicketQ>) -> Response {
     if ticket_ok(&id, &q).is_err() {
         return (StatusCode::UNAUTHORIZED, "This live view has ended.").into_response();
     }
-    let (mode, strong, soft) = look(&app).await;
+    // Agentum's look, as Settings → Appearance has it.
+    let look = crate::look::current(&app).await;
     // Values go into the page's script: as JSON, with `<` escaped so none can end it.
     let js = |v: &str| json!(v).to_string().replace('<', "\\u003c");
     let html = PAGE
-        .replace("{{MODE}}", &mode)
-        .replace("{{STRONG}}", strong)
-        .replace("{{SOFT}}", soft)
+        .replace("{{LOOK}}", &crate::look::css(look["theme"].as_str().unwrap_or_default(), look["mode"].as_str().unwrap_or_default()))
         .replace("{{ME}}", &js(&work::me(&app)))
         .replace("{{DATA}}", &js(&format!("/hooks/eardrop/v2/live/{id}/data?t={}", q.t.clone().unwrap_or_default())))
         .replace("{{STOP}}", &js(&format!("/hooks/eardrop/v2/live/{id}/stop?t={}", q.t.unwrap_or_default())))

@@ -3,7 +3,7 @@ import { copyId, settle } from "./merge.js";
 import { isLocked, parseLock } from "./lock.js";
 
 import template from "./editor.html";
-import { palette } from "./palette.js";
+import { fetchLook, isDark, pageLook, quickNoteColors, savedLook, tokens } from "./look.js";
 
 function mountEditor(host, bridge) {
   const shadow = host.shadowRoot;
@@ -638,7 +638,7 @@ function mountEditor(host, bridge) {
     if (handled) { e.preventDefault(); e.stopPropagation(); }
   }, true);
 
-  // --- theme (Wrayth profile colours + system font) -----------------------------
+  // --- theme: Agentum's look (look.js) ----------------------------------------
   function applyTheme(t) {
     if (!t) return;
     const root = host.style;
@@ -684,6 +684,7 @@ function mountEditor(host, bridge) {
     }
   };
   handlers.shown = async () => {
+    refreshLook();
     // The window maps instantly (Hyprland no_anim); replay the quick pop-in.
     app.style.opacity = "";
     app.classList.remove("pop");
@@ -708,18 +709,29 @@ function mountEditor(host, bridge) {
   window.addEventListener("blur", flushOnBlur);
   document.addEventListener("visibilitychange", refreshOnShow);
 
+  // Light or dark: the note's own choice (the app's Appearance menu), else Agentum's (or the
+  // device's, when Agentum follows the system). In Agentum the page's look; in the app, the hub's.
   let appearance = "system";
-  let darkColors = {};
+  let look = (!native && pageLook()) || savedLook();
   const systemScheme = matchMedia("(prefers-color-scheme: dark)");
   const applyScheme = () => {
-    const dark = appearance === "dark" || (appearance !== "light" && systemScheme.matches);
+    if (!native) look = pageLook() || look;
+    const dark = appearance === "dark" || (appearance !== "light" && isDark(look, systemScheme.matches));
     host.toggleAttribute("dark", dark);
-    const theme = palette(dark);
-    if (dark) theme.colors = { ...theme.colors, ...darkColors };
-    applyTheme(theme);
+    applyTheme({ colors: quickNoteColors(look, dark) });
+    host.style.setProperty("--font", tokens(look, dark).font);
   };
   systemScheme.addEventListener("change", applyScheme);
   applyScheme();
+  // Agentum's page switching look, or the hub's look changing.
+  const lookWatch = !native && typeof MutationObserver !== "undefined" ? new MutationObserver(applyScheme) : null;
+  lookWatch?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-scheme"] });
+  const refreshLook = () => {
+    if (!native) return;
+    fetchLook(call).then((l) => {
+      if (l && !disposed) { look = l; applyScheme(); }
+    }, () => {});
+  };
 
   // --- boot --------------------------------------------------------------------
   let disposed = false;
@@ -729,8 +741,8 @@ function mountEditor(host, bridge) {
     notesDir = boot.notesDir;
     loginEnabled = !!boot.loginEnabled;
     appearance = boot.appearance || "system";
-    darkColors = boot.darkColors || {};
     applyScheme();
+    refreshLook();
     for (const k of STATE_KEYS) if (boot.state && boot.state[k] !== undefined) state[k] = boot.state[k];
     if (!Array.isArray(state.pinned)) state.pinned = [];
     if (state.zoom && state.zoom !== 1) call("zoom", { level: state.zoom });
@@ -771,6 +783,7 @@ function mountEditor(host, bridge) {
       window.removeEventListener("blur", flushOnBlur);
       document.removeEventListener("visibilitychange", refreshOnShow);
       systemScheme.removeEventListener("change", applyScheme);
+      lookWatch?.disconnect();
       clearTimeout(saveTimer);
       clearTimeout(toastTimer);
       clearTimeout(wordsTimer);

@@ -1,4 +1,4 @@
-//! A standalone device key can access Floatnote preferences only.
+//! A standalone device key can access Floatnote preferences (and Agentum's look) only.
 use crate::{plugins, state::App, util::*};
 use agentum_plugin::hub::HubPlugin;
 use axum::{
@@ -14,6 +14,7 @@ pub fn routes() -> axum::Router<App> {
             "/api/floatnote-device/preferences",
             axum::routing::get(read).put(write),
         )
+        .route("/api/floatnote-device/look", axum::routing::get(look))
         .route(
             "/api/floatnote-device/launch",
             axum::routing::post(acknowledge),
@@ -42,6 +43,12 @@ pub(crate) fn authorize(headers: &HeaderMap) -> R<()> {
         StatusCode::UNAUTHORIZED,
         "Unauthorized Floatnote device.".into(),
     ))
+}
+
+/// Agentum's look (Glance or Studio, System / Light / Dark), for Agentum Notes to wear.
+pub async fn look(State(app): State<App>, headers: HeaderMap) -> R<Json<Value>> {
+    authorize(&headers)?;
+    Ok(Json(crate::look::current(&app).await))
 }
 
 pub async fn read(State(app): State<App>, headers: HeaderMap) -> R<Json<Value>> {
