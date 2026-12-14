@@ -42,15 +42,27 @@ export function savedLook(storage = globalThis.localStorage) {
   }
 }
 
+/** Keeps a look for the next start (the hub's, or one picked in Notes) and returns it cleaned. */
+export function rememberLook(look, storage = globalThis.localStorage) {
+  const clean = normalLook(look);
+  try { storage?.setItem(KEY, JSON.stringify(clean)); } catch { /* private mode: next start asks again */ }
+  return clean;
+}
+
 /** Asks the hub (through the app's bridge) which look Agentum has; keeps it. None without a hub. */
 export async function fetchLook(call, storage = globalThis.localStorage) {
   const info = await call("hub").catch(() => null);
   if (!info?.enabled) return null;
   const response = await call("hubFetch", { method: "GET", path: "/api/floatnote-device/look", timeout: 10 }).catch(() => null);
   if (response?.status !== 200 || !response.body) return null;
-  const look = normalLook(response.body);
-  try { storage?.setItem(KEY, JSON.stringify(look)); } catch { /* private mode: next start asks again */ }
-  return look;
+  return rememberLook(response.body, storage);
+}
+
+/** Changes Agentum's look from Notes; the hub then updates every open Agentum page. */
+export async function saveLook(call, theme, mode, storage = globalThis.localStorage) {
+  const response = await call("hubFetch", { method: "PUT", path: "/api/floatnote-device/look", body: { theme, mode }, timeout: 10 }).catch(() => null);
+  if (response?.status !== 200 || !response.body) return null;
+  return rememberLook(response.body, storage);
 }
 
 /** The Notes window: Agentum's variables on <html>, under the names app.css and notes.css use. */

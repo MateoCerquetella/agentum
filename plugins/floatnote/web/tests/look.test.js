@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_LOOK, fetchLook, isDark, normalLook, quickNoteColors, savedLook, tokens } from "../src/look.js";
+import { DEFAULT_LOOK, fetchLook, isDark, normalLook, quickNoteColors, rememberLook, saveLook, savedLook, tokens } from "../src/look.js";
 
 const store = () => {
   const m = new Map();
@@ -43,5 +43,19 @@ describe("Agentum's look in Agentum Notes", () => {
     expect(await fetchLook(async (cmd) => (cmd === "hub" ? { enabled: true } : { status: 401 }), store())).toBe(null);
     expect(savedLook(store())).toEqual(DEFAULT_LOOK);
     expect(savedLook({ getItem: () => "{" })).toEqual(DEFAULT_LOOK);
+  });
+
+  test("the Notes app can change Agentum's look and keeps it", async () => {
+    const storage = store();
+    const calls = [];
+    const call = async (cmd, args) => {
+      calls.push([cmd, args.method, args.path, args.body]);
+      return { status: 200, body: { theme: "studio", mode: "dark" } };
+    };
+    expect(await saveLook(call, "studio", "dark", storage)).toEqual({ theme: "studio", mode: "dark" });
+    expect(calls).toEqual([["hubFetch", "PUT", "/api/floatnote-device/look", { theme: "studio", mode: "dark" }]]);
+    expect(savedLook(storage)).toEqual({ theme: "studio", mode: "dark" });
+    expect(rememberLook({ theme: "nope", mode: "sepia" }, storage)).toEqual(DEFAULT_LOOK);
+    expect(await saveLook(async () => ({ status: 400, body: { error: "no" } }), "studio", "dark", store())).toBe(null);
   });
 });

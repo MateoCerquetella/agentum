@@ -19,7 +19,7 @@ pub fn routes() -> axum::Router<App> {
             "/api/floatnote-device/preferences",
             axum::routing::get(read).put(write),
         )
-        .route("/api/floatnote-device/look", axum::routing::get(look))
+        .route("/api/floatnote-device/look", axum::routing::get(look).put(write_look))
         .route(
             "/api/floatnote-device/setup.sh",
             axum::routing::get(setup_script),
@@ -235,6 +235,29 @@ async fn setup_script(
 pub async fn look(State(app): State<App>, headers: HeaderMap) -> R<Json<Value>> {
     authorize(&app, &headers).await?;
     Ok(Json(crate::look::current(&app).await))
+}
+
+/// The desktop app's Theme menu changes Agentum's look; the web app adopts it from the hub's
+/// `settings` event, so Agentum Notes and Agentum stay on the same theme.
+pub async fn write_look(State(app): State<App>, headers: HeaderMap, Json(body): Json<Value>) -> R<Json<Value>> {
+    authorize(&app, &headers).await?;
+    let theme = body["theme"]
+        .as_str()
+        .filter(|t| matches!(*t, "glance" | "studio"))
+        .ok_or_else(|| bad("theme is glance or studio"))?;
+    let mode = body["mode"]
+        .as_str()
+        .filter(|m| ["system", "light", "dark"].contains(m))
+        .ok_or_else(|| bad("mode is system, light or dark"))?;
+    let mut settings = app.db.kv_get("settings").await?.unwrap_or_else(|| json!({"env": {}, "ui": {}}));
+    if !settings["ui"].is_object() {
+        settings["ui"] = json!({});
+    }
+    let icon = settings["ui"]["look"]["icon"].as_str().unwrap_or("teal").to_string();
+    settings["ui"]["look"] = json!({"theme": theme, "mode": mode, "icon": icon});
+    app.db.kv_set("settings", &settings).await?;
+    app.emit(json!({"kind": "settings"}));
+    Ok(Json(json!({"theme": theme, "mode": mode})))
 }
 
 pub async fn read(State(app): State<App>, headers: HeaderMap) -> R<Json<Value>> {

@@ -70,7 +70,9 @@ above the list) for 30 days. In Agentum you can also pin notes to the top of the
 list; pins live in the hub's database beside the Markdown files. The floating
 quick note is the same app's other window: **Float** in a note's toolbar opens
 that note there, and **Open Notes** in its Actions palette brings the Notes
-window back.
+window back. The theme button in the Notes window changes Agentum's look
+(Glance or Studio, System / Light / Dark); every open Agentum page and the
+quick note follow it.
 
 ### Locked notes
 

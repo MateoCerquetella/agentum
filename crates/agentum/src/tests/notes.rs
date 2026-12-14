@@ -90,6 +90,13 @@ async fn a_floatnote_device_reaches_only_its_preferences() {
     assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "glance", "mode": "system"}));
     k.app.db.kv_set("settings", &json!({"ui": {"look": {"theme": "studio", "mode": "dark", "icon": "blue"}}})).await.unwrap();
     assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "studio", "mode": "dark"}));
+    // The desktop app's Theme menu writes the hub look and keeps the app icon's colour.
+    assert_eq!(device(Method::PUT, "/api/floatnote-device/look", key, Some(json!({"theme": "glance", "mode": "light"}))).await.1, json!({"theme": "glance", "mode": "light"}));
+    assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "glance", "mode": "light"}));
+    assert_eq!(k.app.db.kv_get("settings").await.unwrap().unwrap()["ui"]["look"], json!({"theme": "glance", "mode": "light", "icon": "blue"}));
+    assert_eq!(device(Method::PUT, "/api/floatnote-device/look", "wrong-device-key-0123456789", Some(json!({"theme": "glance", "mode": "light"}))).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(device(Method::PUT, "/api/floatnote-device/look", key, Some(json!({"theme": "nope", "mode": "dark"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(device(Method::PUT, "/api/floatnote-device/look", key, Some(json!({"theme": "glance", "mode": "sepia"}))).await.0, StatusCode::BAD_REQUEST);
     // The device's key isn't a session.
     assert_eq!(device(Method::GET, "/api/notes", key, None).await.0, StatusCode::UNAUTHORIZED);
     // Launch: the page asks whether the app opened the ticket.

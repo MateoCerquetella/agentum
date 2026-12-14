@@ -3,7 +3,7 @@ import { copyId, settle } from "./merge.js";
 import { isLocked, parseLock } from "./lock.js";
 
 import template from "./editor.html";
-import { fetchLook, isDark, pageLook, quickNoteColors, savedLook, tokens } from "./look.js";
+import { fetchLook, isDark, normalLook, pageLook, quickNoteColors, savedLook, tokens } from "./look.js";
 
 function mountEditor(host, bridge) {
   const shadow = host.shadowRoot;
@@ -716,7 +716,9 @@ function mountEditor(host, bridge) {
   const systemScheme = matchMedia("(prefers-color-scheme: dark)");
   const applyScheme = () => {
     if (!native) look = pageLook() || look;
-    const dark = appearance === "dark" || (appearance !== "light" && isDark(look, systemScheme.matches));
+    // The desktop app follows Agentum's look, mode included (the host's Appearance menu is only
+    // the native chrome); in Agentum the page itself already has the resolved scheme.
+    const dark = native ? isDark(look, systemScheme.matches) : appearance === "dark" || (appearance !== "light" && isDark(look, systemScheme.matches));
     host.toggleAttribute("dark", dark);
     const colors = quickNoteColors(look, dark);
     applyTheme({ colors });
@@ -762,6 +764,12 @@ function mountEditor(host, bridge) {
     refreshChrome();
   })();
   handlers.close = hideWindow;
+  // The Notes window changed Agentum's theme: the quick note wears it too.
+  handlers.look = (payload) => {
+    if (!payload?.theme) return;
+    look = normalLook(payload);
+    applyScheme();
+  };
   // The Notes window asked to float one of its notes here.
   handlers.open = async (payload) => { if (payload?.id) await openNote(payload.id); };
   handlers.preferences = (prefs) => {
