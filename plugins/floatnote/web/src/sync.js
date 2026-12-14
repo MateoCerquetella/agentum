@@ -36,6 +36,9 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
   let firstPoke = 0;
   let backoff = 2000;
   let last = null;
+  // A full pull from the hub is due (new epoch, reset, or another hub): prune journal entries
+  // the hub does not have when it finishes.
+  let fullPull = false;
 
   function report(state, ids = [], conflicts = 0) {
     if (last && last.state === state && last.conflicts === conflicts && ids.length === 0) return;
@@ -83,10 +86,12 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
   }
 
   /** The hub's revisions started over (new hub, restored data): re-read every note, keeping
-   * the hashes so a clean local file is not mistaken for a conflict. */
+   * the hashes so a clean local file is not mistaken for a conflict. Entries the hub no longer
+   * has are dropped when the full pull finishes, so local-only notes are pushed again. */
   function resetRevisions() {
     journal.cursor = 0;
     for (const state of Object.values(journal.notes)) state.rev = 0;
+    fullPull = true;
   }
 
   async function readLocal(id) {
@@ -229,6 +234,7 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
   async function pull() {
     const ids = [];
     let conflicts = 0;
+    let seen = fullPull ? new Set() : null;
     for (let guard = 0; guard < 100; guard++) {
       const response = await request("GET", "/notes", { query: { cursor: journal.cursor } });
       if (response.status !== 200) throw new Error(response.body?.error || "The hub refused the note list.");
@@ -236,14 +242,21 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
       if ((delta.epoch && journal.epoch !== delta.epoch) || delta.reset) {
         if (delta.epoch) journal.epoch = delta.epoch;
         resetRevisions();
+        seen = new Set();
         await save();
         continue;
       }
       if (!delta.notes?.length) {
+        if (seen) {
+          for (const id of Object.keys(journal.notes)) if (!seen.has(id)) delete journal.notes[id];
+          fullPull = false;
+          await save();
+        }
         journal.cursor = Math.max(journal.cursor, Number(delta.cursor) || 0);
         return { ids, conflicts };
       }
       const applied = await apply(delta.notes);
+      if (seen) for (const change of delta.notes) if (typeof change?.id === "string") seen.add(change.id);
       ids.push(...applied.ids);
       conflicts += applied.conflicts;
       const next = Math.max(journal.cursor, Number(delta.cursor) || 0);

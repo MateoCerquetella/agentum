@@ -346,3 +346,31 @@ test("a new hub epoch re-pulls the notes even when its revisions are past the cu
   await sync.start({ watch: false });
   expect(f.local.get("shared")?.md).toBe("# New hub");
 });
+
+test("a new hub epoch re-pushes local notes the old journal hid", async () => {
+  const f = fixture();
+  await f.remotePut("hub", "Hub note"); // rev 1, epoch e1
+  f.local.set("local-only", { id: "local-only", md: "Local note", mtime: 1 });
+  // An old hub's journal says this note is already synced, but this hub has never seen it.
+  f.journal().origin = "https://hub.test";
+  f.journal().epoch = "old";
+  f.journal().cursor = 1;
+  f.journal().notes["local-only"] = { rev: 50, hash: await hash("Local note"), deleted: false };
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  expect(f.remote.get("local-only")?.md).toBe("Local note");
+  expect(f.local.get("hub")?.md).toBe("Hub note");
+});
+
+test("a hub reset re-pushes local notes the old journal hid", async () => {
+  const f = fixture();
+  await f.remotePut("hub", "Hub note"); // rev 1
+  f.local.set("local-only", { id: "local-only", md: "Local", mtime: 1 });
+  f.journal().origin = "https://hub.test";
+  f.journal().epoch = "e1";
+  f.journal().cursor = 120; // past the hub's revisions: reset
+  f.journal().notes["local-only"] = { rev: 50, hash: await hash("Local"), deleted: false };
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  expect(f.remote.get("local-only")?.md).toBe("Local");
+});
