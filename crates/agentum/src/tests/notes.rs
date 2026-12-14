@@ -101,6 +101,31 @@ async fn a_floatnote_device_reaches_only_its_preferences() {
 }
 
 #[tokio::test]
+async fn floatnote_setup_script_is_authenticated_and_valid_shell() {
+    let k = Kit::new().await;
+    unsafe { std::env::set_var("AGENTUM_FLOATNOTE_DEVICE_KEY", "test-device-key-0123456789abcdef") };
+    let key = "test-device-key-0123456789abcdef";
+    let auth = format!("Bearer {key}");
+    let url = "/api/floatnote-device/setup.sh?origin=https%3A%2F%2Fhub.test";
+    let (st, _, _) = k.send(Method::GET, url, None, &[("authorization", "Bearer wrong-device-key-0123456789")]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, headers, body) = k.send(Method::GET, url, None, &[("authorization", &auth)]).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(headers[axum::http::header::CONTENT_TYPE].to_str().unwrap().starts_with("text/x-shellscript"));
+    let script = String::from_utf8(body).unwrap();
+    assert!(script.contains("ORIGIN='https://hub.test'"));
+    assert!(script.contains(&format!("KEY='{key}'")));
+    assert!(script.contains("HOST='hub.test'") && script.contains("PORT='443'"));
+    assert!(script.contains("device.json") && script.contains("hub-ca.pem"));
+    assert!(std::process::Command::new("sh").args(["-n", "-c", &script]).status().unwrap().success(), "the setup script must parse as sh:\n{script}");
+    // The origin is validated, never taken as shell text.
+    let (st, _, _) = k.send(Method::GET, "/api/floatnote-device/setup.sh?origin=https%3A%2F%2Fhub.test%2Fsomewhere", None, &[("authorization", &auth)]).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // Downloading the setup is not the desktop app connecting.
+    assert_eq!(k.app.db.kv_get("floatnote.device_seen").await.unwrap(), None);
+}
+
+#[tokio::test]
 async fn creatures_are_kept_for_every_device() {
     let k = Kit::new().await;
     assert_eq!(k.ok("/api/creatures").await, json!({}));

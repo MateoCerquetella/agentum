@@ -14,3 +14,7 @@
 .fn-config { display: flex; align-items: stretch; gap: 6px; }
 .fn-config pre { flex: 1; min-width: 0; margin: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--sidebar); color: var(--hi); font-size: 11.5px; line-height: 1.45; overflow-x: auto; }
 .fn-config .btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.fn-manual { margin-top: 2px; }
+.fn-manual summary { cursor: pointer; color: var(--base); font-size: 12px; }
+.fn-manual[open] summary { margin-bottom: 8px; }
+.fn-manual .fn-steps { margin-bottom: 8px; }

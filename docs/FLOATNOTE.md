@@ -104,9 +104,10 @@ own `… conflict …` note. No dialog asks you to choose: when one version
 already contains the other, the fuller one is kept, and otherwise the version
 you are editing stays and the other appears beside it.
 
-In Agentum, **Settings → Plugins → Agentum Notes** shows the `device.json` to
-paste on each computer, with this hub's URL and key already in it. Save it at
-the path the panel names and restart Agentum Notes.
+In Agentum, **Settings → Plugins → Agentum Notes** shows a one-command setup
+for each computer: paste it in Terminal and it writes `device.json` (keeping
+any `notes_dir`), saves the hub's certificate anchor for a private CA, and
+restarts Agentum Notes. The panel also shows the `device.json` to save by hand.
 
 Syncthing is no longer needed for notes when the hub is connected. Without a hub
 connection it remains a fallback: point it at the same notes folder, keep the
@@ -130,10 +131,10 @@ Set the optional `hub` object to sync notes, pinning, editor zoom, format bar,
 word count, and appearance with Agentum and confirm browser launches.
 
 **Settings → Plugins → Agentum Notes** shows the hub URL and a ready-to-paste
-`device.json` for the desktop app, with the sync key already filled in. The hub
-generates that key on first use. The Notes page also offers this setup until a
-desktop device has connected. The key grants access to the quick note's
-preferences, launch acknowledgments, and the notes sync API.
+setup command (or `device.json`) for the desktop app, with the sync key already
+filled in. The hub generates that key on first use. The Notes page also offers
+this setup until a desktop device has connected. The key grants access to the
+quick note's preferences, launch acknowledgments, and the notes sync API.
 
 To choose the key yourself, set `AGENTUM_FLOATNOTE_DEVICE_KEY` in the hub's
 protected environment (at least 32 random characters) and restart the hub: a
