@@ -12,7 +12,7 @@
 import "./main.js";
 import { mountNotesApp } from "./app.js";
 import { createSync } from "./sync.js";
-import { applyPageLook, fetchLook, isDark, savedLook, tokens } from "./look.js";
+import { applyPageLook, fetchLook, isDark, normalLook, rememberLook, saveLook, savedLook, tokens } from "./look.js";
 
 const MUTATING = ["write", "create", "delete", "restore"];
 
@@ -78,14 +78,32 @@ const MUTATING = ["write", "create", "delete", "restore"];
       applyPageLook(look, dark);
       // The window behind the page (the Mac app paints it before the page does) in the same colour.
       post("look", { ground: tokens(look, dark).bg }).catch(() => {});
+      // Native chrome (title bar, menus) follows Agentum's mode too, not a local override.
+      post("state", { state: { appearance: look.mode } }).catch(() => {});
+    };
+    const storeLook = (next) => {
+      const clean = normalLook(next);
+      const changed = clean.theme !== look.theme || clean.mode !== look.mode;
+      look = rememberLook(clean);
+      wear();
+      if (changed) post("broadcast", { name: "look", data: look }).catch(() => {});
     };
     wear();
     system.addEventListener("change", wear);
-    const refreshLook = () => fetchLook(call).then((l) => { if (l) { look = l; wear(); } }, () => {});
+    const refreshLook = () => fetchLook(call).then((l) => { if (l) storeLook(l); }, () => {});
     refreshLook();
     window.addEventListener("focus", refreshLook);
     console.log("Agentum Notes: mounting the Notes window");
-    const app = mountNotesApp(document.body, { call });
+    const app = mountNotesApp(document.body, {
+      call,
+      getTheme: () => look,
+      setTheme: async (theme, mode) => {
+        const next = await saveLook(call, theme, mode);
+        if (!next) return false;
+        storeLook(next);
+        return true;
+      },
+    });
     deliver = (name, data) => {
       if (name === "changed") sync?.poke();
       app.event(name === "changed" ? "sync" : name, data);

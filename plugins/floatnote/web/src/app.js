@@ -18,6 +18,7 @@ const ICONS = {
   search: icon('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>', 14),
   recover: icon('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>', 15),
   lock: icon('<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/>', 12),
+  theme: icon('<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/>'),
 };
 
 const TEMPLATE = `
@@ -26,6 +27,7 @@ const TEMPLATE = `
     <header class="nd-head">
       <button type="button" class="nd-icon" data-act="notes" title="Back to Notes" aria-label="Back to Notes" hidden>${ICONS.back}</button>
       <div class="nd-title"><h1>Notes</h1><span class="nd-count"></span></div>
+      <button type="button" class="nd-icon" data-act="theme" title="Theme" aria-label="Change theme" aria-haspopup="menu" aria-expanded="false">${ICONS.theme}</button>
       <button type="button" class="nd-icon" data-act="trash" title="Recently Deleted" aria-label="Recently Deleted">${ICONS.trash}</button>
       <button type="button" class="nd-icon nd-compose" data-act="new" title="New Note" aria-label="New Note">${ICONS.compose}</button>
     </header>
@@ -46,6 +48,20 @@ const TEMPLATE = `
     <div class="nd-deleted" hidden></div>
     <div class="nd-blank" hidden><p></p><button type="button" class="btn primary" data-act="new">New Note</button></div>
   </section>
+  <div class="nd-theme" role="menu" aria-label="Theme" hidden>
+    <div class="nd-theme-title">Theme</div>
+    <div class="nd-theme-group">
+      <span class="nd-theme-label">Look</span>
+      <button type="button" role="menuitemradio" data-look="glance" aria-checked="false">Glance</button>
+      <button type="button" role="menuitemradio" data-look="studio" aria-checked="false">Studio</button>
+    </div>
+    <div class="nd-theme-group">
+      <span class="nd-theme-label">Mode</span>
+      <button type="button" role="menuitemradio" data-mode="system" aria-checked="false">System</button>
+      <button type="button" role="menuitemradio" data-mode="light" aria-checked="false">Light</button>
+      <button type="button" role="menuitemradio" data-mode="dark" aria-checked="false">Dark</button>
+    </div>
+  </div>
   <div class="nd-toast" role="status" hidden></div>
 </div>`;
 
@@ -106,12 +122,13 @@ function when(mtime, today = midnight()) {
 
 const escape = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", { url }), mac = /Mac/.test(navigator.platform), narrow, quietMs, maxWaitMs } = {}) {
+export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", { url }), mac = /Mac/.test(navigator.platform), narrow, quietMs, maxWaitMs, getTheme, setTheme } = {}) {
   root.innerHTML = TEMPLATE;
   const app = root.querySelector(".nd");
   const $ = (selector) => app.querySelector(selector);
   const rowsEl = $(".nd-rows"), search = $(".nd-search input"), status = $(".nd-status"), toastEl = $(".nd-toast");
   const editorHost = $(".nd-editor"), deletedEl = $(".nd-deleted"), blank = $(".nd-blank");
+  const themeButton = $('[data-act="theme"]'), themeMenu = $(".nd-theme");
 
   let notes = null; // [{id, title, sub, body, mtime}]
   let trash = [];
@@ -124,6 +141,36 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
   editorHost.setAttribute("note", "");
   const editor = mountNoteEditor(editorHost, { call, openUrl, ...(quietMs ? { quietMs } : {}), ...(maxWaitMs ? { maxWaitMs } : {}) });
   narrow ??= () => app.clientWidth < 600;
+
+  const closeTheme = () => {
+    themeMenu.hidden = true;
+    themeButton.setAttribute("aria-expanded", "false");
+  };
+  const currentLook = () => {
+    const look = (getTheme && getTheme()) || {};
+    return {
+      theme: look.theme === "studio" ? "studio" : "glance",
+      mode: ["system", "light", "dark"].includes(look.mode) ? look.mode : "system",
+    };
+  };
+  const markTheme = () => {
+    const look = currentLook();
+    for (const b of themeMenu.querySelectorAll("[data-look]")) b.setAttribute("aria-checked", String(b.dataset.look === look.theme));
+    for (const b of themeMenu.querySelectorAll("[data-mode]")) b.setAttribute("aria-checked", String(b.dataset.mode === look.mode));
+    themeButton.title = `Theme: ${look.theme === "studio" ? "Studio" : "Glance"} · ${look.mode[0].toUpperCase()}${look.mode.slice(1)}`;
+    themeButton.setAttribute("aria-label", themeButton.title);
+  };
+  const openTheme = () => {
+    markTheme();
+    themeMenu.hidden = false;
+    themeButton.setAttribute("aria-expanded", "true");
+    const at = themeButton.getBoundingClientRect();
+    themeMenu.style.top = `${at.bottom + 6}px`;
+    themeMenu.style.left = `${Math.max(8, Math.min(at.right - 210, window.innerWidth - 220))}px`;
+    themeMenu.querySelector("button")?.focus();
+  };
+  if (!setTheme) themeButton.hidden = true;
+  else markTheme();
 
   function toast(text) {
     toastEl.textContent = text;
@@ -299,6 +346,17 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
   }
 
   app.addEventListener("click", (event) => {
+    const themeOpt = event.target.closest(".nd-theme button");
+    if (themeOpt) {
+      const look = currentLook();
+      const theme = themeOpt.dataset.look || look.theme;
+      const mode = themeOpt.dataset.mode || look.mode;
+      closeTheme();
+      Promise.resolve(setTheme(theme, mode))
+        .then((ok) => { if (ok === false) toast("Couldn't change the theme."); else markTheme(); })
+        .catch(() => toast("Couldn't change the theme."));
+      return;
+    }
     const row = event.target.closest(".nd-row");
     if (row) {
       if (view === "trash") { selected = row.dataset.id; setPane("note"); render(); }
@@ -306,13 +364,17 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
       return;
     }
     const act = event.target.closest("[data-act]")?.dataset.act;
-    if (act === "new") newNote();
+    if (act === "theme") { if (themeMenu.hidden) openTheme(); else closeTheme(); }
+    else if (act === "new") newNote();
     else if (act === "trash") showView("trash");
     else if (act === "notes") showView("notes");
     else if (act === "list") setPane("list");
     else if (act === "delete") deleteNote();
     else if (act === "recover") recover();
     else if (act === "float") float();
+  });
+  document.addEventListener("mousedown", (event) => {
+    if (!themeMenu.hidden && !themeMenu.contains(event.target) && !themeButton.contains(event.target)) closeTheme();
   });
   search.addEventListener("input", () => { query = search.value; render(); });
   rowsEl.addEventListener("keydown", (event) => {
@@ -327,6 +389,12 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
   });
   // Cmd/Ctrl+N: a new note (on a Mac the File menu sends it, as `new`); Cmd/Ctrl+F: search.
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !themeMenu.hidden) {
+      event.preventDefault();
+      closeTheme();
+      themeButton.focus();
+      return;
+    }
     if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
     const key = event.key.toLowerCase();
     if (key === "n" && !mac) { event.preventDefault(); newNote(); }

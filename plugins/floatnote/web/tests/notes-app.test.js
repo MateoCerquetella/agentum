@@ -133,6 +133,39 @@ test("Float saves the note first, then hands it to the floating window", async (
   expect(fake.calls.find(([cmd]) => cmd === "float")[1]).toEqual({ id: "a" });
 });
 
+test("the theme menu changes the look and mode (and so Agentum's theme)", async () => {
+  const fake = host([["a", "First", 10]]);
+  let look = { theme: "glance", mode: "system" };
+  const chosen = [];
+  const mounted = mount(fake, {
+    getTheme: () => look,
+    setTheme: async (theme, mode) => {
+      look = { theme, mode };
+      chosen.push([theme, mode]);
+      return true;
+    },
+  });
+  await until(() => mounted.titles().length === 1, "the list");
+  const button = mounted.root.querySelector('[data-act="theme"]');
+  const menu = mounted.root.querySelector(".nd-theme");
+  expect(button.hidden).toBe(false);
+  expect(menu.hidden).toBe(true);
+  button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  expect(menu.hidden).toBe(false);
+  expect(menu.querySelector('[data-look="glance"]').getAttribute("aria-checked")).toBe("true");
+  expect(menu.querySelector('[data-mode="system"]').getAttribute("aria-checked")).toBe("true");
+  menu.querySelector('[data-look="studio"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => chosen.length === 1, "the look change");
+  expect(chosen[0]).toEqual(["studio", "system"]);
+  expect(menu.hidden).toBe(true);
+  button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  expect(menu.querySelector('[data-look="studio"]').getAttribute("aria-checked")).toBe("true");
+  menu.querySelector('[data-mode="dark"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => chosen.length === 2, "the mode change");
+  expect(chosen[1]).toEqual(["studio", "dark"]);
+  expect(button.title).toBe("Theme: Studio · Dark");
+});
+
 test("search looks in the text, and titles lose their Markdown", async () => {
   const fake = host([["a", "Shopping\n\nbuy **bread**", 10], ["b", "Work", 20]]);
   const { root, titles } = mount(fake);
