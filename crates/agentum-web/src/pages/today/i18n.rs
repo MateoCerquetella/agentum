@@ -9,8 +9,6 @@ pub fn tr(lang: &str, s: &str) -> String {
     let t = match s {
         "Prepare" => "Preparar",
         "Recap" => "Repaso",
-        "Today in your journal" => "Hoy en tu diario",
-        "Open the journal" => "Abrir el diario",
         "Good morning" => "Buen día",
         "Good afternoon" => "Buenas tardes",
         "Good evening" => "Buenas noches",

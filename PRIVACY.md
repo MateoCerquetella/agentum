@@ -18,7 +18,7 @@ table is added without a line here, so the list stays complete.
 
 ## The rule for personal data
 
-Mail, calendar, notes, WhatsApp, finance, meetings and the journal are only read by **your own
+Mail, calendar, notes, WhatsApp, finance and meetings are only read by **your own
 model**: the Ollama server in *Settings → Your model* (`AGENTUM_MAIL_LLM_URL`, local by default).
 The hub never calls a cloud model API. That holds as long as the model server is yours: pointing it
 at a remote host, or picking an Ollama `:cloud` model, sends everything the model reads there.
@@ -143,7 +143,7 @@ notes on people and days.
 | `meetings` | Meetings from Eardrop: summary, notes, **full transcript**; for synced ones, where each take's audio is on your sync server (no audio here) | Until you delete them; a synced one while it's on the sync server |
 | `users` | Your user name and password hash (bcrypt) | Until you delete it |
 | `auth_sessions` | Signed-in devices: a hash of the session, device (user agent), IP, last use | Ends 30 days after last use, and then goes; or when you sign that device out |
-| `kv` | Settings and small state: your settings (name, places, servers), mail rules and state, passkeys (public keys), push subscriptions, the day's journal (`journal.<day>`), the morning brief, WhatsApp settings and the model's notes on people and days (`whatsapp.person.*`, `whatsapp.recap.*`), dashboard layout | Journal kept (it's your diary); WhatsApp recaps as messages; the rest replaced as it changes |
+| `kv` | Settings and small state: your settings (name, places, servers), mail rules and state, passkeys (public keys), push subscriptions, the morning brief, WhatsApp settings and the model's notes on people and days (`whatsapp.person.*`, `whatsapp.recap.*`), dashboard layout. Journal entries written by older versions are deleted on the next start | WhatsApp recaps as messages; the rest replaced as it changes |
 
 ### Files in the data folder
 

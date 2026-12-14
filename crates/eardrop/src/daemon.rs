@@ -63,7 +63,7 @@ pub enum Request {
     /// A few seconds of both streams, thrown away: is there sound? (The first time on a Mac, it
     /// is also what makes macOS ask for the microphone and the system audio.)
     Check,
-    /// From the hub's poll (Settings → Plugins → Meetings in Agentum).
+    /// From the hub's poll (Settings → Meetings in Agentum).
     Settings {
         auto_record: bool,
         keep_awake: bool,

@@ -77,7 +77,6 @@ pub static APPS: &[Manifest] = &[
     app("calendar", "Calendar", "Your calendars, synced from your accounts.", "calendar", false),
     app("notes", "Notes", "Your Markdown notes and to-dos.", "notes", false),
     app("finance", "Finance", "Your accounts, spending and budgets; statements read from your mail.", "money", false),
-    app("journal", "Journal", "What you got done each day, and your standup.", "book", false),
     app("home", "Home", "Home Assistant, once its address is set.", "house", false),
     app("whatsapp", "WhatsApp", "Who is waiting on a reply, and message search.", "chat", false),
     app("meetings", "Meetings", "Your recorded meetings from Eardrop.", "mic", false),
@@ -93,7 +92,6 @@ pub fn tool_app(tool: &str) -> Option<&'static str> {
         _ if prefix("whatsapp") => "whatsapp",
         "meetings_search" | "meeting_read" => "meetings",
         "notes_search" | "note_read" | "note_add" => "notes",
-        "journal" | "standup" => "journal",
         _ => return None,
     })
 }
@@ -258,6 +256,11 @@ pub mod web {
         fn settings(&self) -> Option<AnyView> {
             None
         }
+        /// Whether [`settings`](Self::settings) draws anything (the Plugins page opens its panel
+        /// when so, without building the view first).
+        fn has_settings(&self) -> bool {
+            false
+        }
         /// Drawn once over (or under) the whole app: backgrounds, toasts.
         fn overlay(&self) -> Option<AnyView> {
             None
@@ -288,10 +291,10 @@ mod tests {
         assert_eq!(tool_app("finance"), Some("finance"));
         assert_eq!(tool_app("whatsapp_read"), Some("whatsapp"));
         assert_eq!(tool_app("meeting_read"), Some("meetings"));
-        assert_eq!(tool_app("standup"), Some("journal"));
+        assert_eq!(tool_app("standup"), None);
         assert_eq!(tool_app("todo_add"), None);
         assert_eq!(tool_app("code_task"), None);
-        for app in ["calendar", "mail", "finance", "whatsapp", "meetings", "notes", "journal"] {
+        for app in ["calendar", "mail", "finance", "whatsapp", "meetings", "notes"] {
             assert!(APPS.iter().any(|m| m.id == app), "{app} is not in APPS");
         }
     }
@@ -485,6 +488,7 @@ mod tests {
             let composer = ComposerCx { thread: None, summary, text: RwSignal::new(String::new()), send: Callback::new(|_| {}) };
             assert!(p.composer_actions(composer).is_none());
             assert!(p.code_fence("ui", "x").is_none());
+            assert!(!p.has_settings());
             assert!(p.settings().is_none() && p.overlay().is_none() && p.nav().is_none() && p.css().is_none());
         }
     }

@@ -768,7 +768,7 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
         suggesting.set(true);
         let c = chat.get_value();
         spawn_local(async move {
-            // The model is often busy (this chat's recap, mail, the journal): once more after a pause.
+            // The model is often busy (this chat's recap, mail, the brief): once more after a pause.
             for attempt in 0..2 {
                 if attempt > 0 {
                     gloo_timers::future::TimeoutFuture::new(8_000).await;

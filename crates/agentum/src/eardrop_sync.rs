@@ -1,6 +1,6 @@
 //! Meetings from your Eardrop sync server (agentum-apps: apps/eardrop/server, PocketBase). Every
 //! computer running Eardrop syncs its notes, summaries, transcripts and each take's audio there;
-//! the hub copies them into `meetings` (the Meetings page, the Secretary, Today, the Journal) and
+//! the hub copies them into `meetings` (the Meetings page, the Secretary and Today) and
 //! plays the audio from the server. A rename or a delete made here goes back to the server, and
 //! from there to every Eardrop (a delete lands in Eardrop's Trash).
 //!

@@ -74,7 +74,7 @@ pub fn strip_think(s: &str) -> String {
 pub async fn complete(app: &App, messages: Vec<Value>, max_tokens: u32, prio: Prio) -> Option<String> {
     complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 15 } else { 5 }, 90, None, None).await
 }
-/// A long answer (the journal's standup, meeting prep, week review): waits up to `wait` s for the model and `run` s for the answer.
+/// A long answer (meeting prep, a summary, the week review): waits up to `wait` s for the model and `run` s for the answer.
 pub async fn complete_long(app: &App, messages: Vec<Value>, max_tokens: u32, prio: Prio) -> Option<String> {
     complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 30 } else { 120 }, 240, None, None).await
 }

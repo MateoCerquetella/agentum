@@ -354,12 +354,12 @@ const CHANGES: &[(&str, &[(&str, &str, &str, &str)])] = &[
         ("delete", "trash", "Deleting", "Notes, events, meetings, memories, chats and finance data (not to-dos)"),
     ]),
 ];
-const LOCKABLE_PAGES: &[&str] = &["finance", "mail", "whatsapp", "journal", "notes", "calendar", "chat"];
+const LOCKABLE_PAGES: &[&str] = &["finance", "mail", "whatsapp", "notes", "calendar", "chat"];
 /// One tap: (name, what it says, pages, changes).
 const PRESETS: &[(&str, &str, &[&str], &[&str])] = &[
     ("Light", "Only what hands out access", &[], &["machines", "accounts", "servers"]),
     ("Balanced", "Plus money, plugins, deleting and the Secretary", &["finance"], &["machines", "accounts", "servers", "plugins", "secretary", "finance_edit", "delete"]),
-    ("Strict", "Every page and every change here", &["finance", "mail", "whatsapp", "journal", "notes", "calendar", "chat"], &["machines", "accounts", "servers", "plugins", "send_mail", "send_whatsapp", "secretary", "finance_edit", "mail_bulk", "delete"]),
+    ("Strict", "Every page and every change here", &["finance", "mail", "whatsapp", "notes", "calendar", "chat"], &["machines", "accounts", "servers", "plugins", "send_mail", "send_whatsapp", "secretary", "finance_edit", "mail_bulk", "delete"]),
 ];
 
 /// What waits for Touch ID: pages that ask as they open, and changes. The password, the passkeys

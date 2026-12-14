@@ -6,8 +6,10 @@
 //!
 //! The small recorder (crates/eardrop) on each computer uploads the audio; the hub transcribes and
 //! summarizes it. URL params: `m` the meeting, `f` a folder, `c` a client, `trash=1`.
+use super::dates::{shift, today};
 use super::Pane;
 use agentum_proto::api::WsOut;
+use agentum_ui::nav::Where;
 use agentum_ui::prelude::*;
 use wasm_bindgen::JsCast;
 
@@ -30,16 +32,30 @@ fn card_date(ts: i64) -> String {
 }
 fn day_label(ts: i64) -> String {
     let key = date_key(ts);
-    let today = super::journal::today();
+    let today = today();
     if key == today {
         return "Today".into();
     }
-    if key == super::journal::shift(&today, -1) {
+    if key == shift(&today, -1) {
         return "Yesterday".into();
     }
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ts as f64 * 1000.0));
     format!("{}, {} {}", DAYS[d.get_day() as usize % 7], MONTHS[d.get_month() as usize % 12], d.get_date())
 }
+
+/// A meeting's summary as the draft of a new thread (the person edits it before sending).
+fn start_coding(m: &Value, day: &str) {
+    let brief = format!(
+        "From the meeting “{}” ({day}):\n\n{}\n\nDo the action items above that belong to this project. Ask me first about anything unclear.",
+        m["title"].as_str().unwrap_or("meeting"),
+        m["summary"].as_str().unwrap_or("").trim()
+    );
+    agentum_ui::store::set("agentum.draft.new", &brief);
+    agentum_ui::store::set("agentum.draft.at.new", &(js_sys::Date::now() as i64).to_string());
+    navigate("code", Where::Right, &[("thread", "")]);
+    toast("Pick the project, read the brief, then send it.");
+}
+
 fn minutes(ms: i64) -> String {
     let m = (ms + 30_000) / 60_000;
     if m >= 60 { format!("{} h {:02} min", m / 60, m % 60) } else { format!("{} min", m.max(1)) }
@@ -646,7 +662,7 @@ fn Meeting(id: String, on_back: Callback<()>) -> impl IntoView {
                             </button>
                         })}
                         {can_code.then(|| view! {
-                            <button class="btn small" title="Start a coding thread from this meeting's action items" on:click=move |_| super::journal::start_coding(&v_code, &day_code)><Icon name="bot" size=13/><span class="md-lbl">"Start coding"</span></button>
+                            <button class="btn small" title="Start a coding thread from this meeting's action items" on:click=move |_| start_coding(&v_code, &day_code)><Icon name="bot" size=13/><span class="md-lbl">"Start coding"</span></button>
                         })}
                         <button class="icon-btn" class:on=move || panel_open.get() title="Summary, transcript and chat" on:click=move |_| toggle_panel()><Icon name="panel-right" size=16/></button>
                         {if in_trash {

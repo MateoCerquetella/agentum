@@ -1,13 +1,12 @@
-//! The Plugins page (`/plugins`): Agentum's own apps and the plugins, installed or not
-//! (`PUT /api/plugins/<id> {enabled}`), with each one's settings from its manifest
-//! (`{settings: {key: value}}`) and the settings view a plugin draws itself. The same panel
-//! ([`PluginPanel`]) is each plugin's page under Settings → Plugins.
+//! The Plugins page (`/plugins`): Agentum's own apps and the plugins, installed or not. Every one
+//! is an on/off switch (`PUT /api/plugins/<id> {enabled}`); off hides it and keeps its data. The
+//! few with something to set up open their settings here (a plugin may draw them itself).
 use agentum_plugin::{Group, Manifest, SettingDef, SettingKind};
 use agentum_ui::prelude::*;
 
 const GROUPS: [(Group, &str); 5] = [
     (Group::Apps, "Apps"),
-    (Group::Code, "Agents"),
+    (Group::Code, "In a thread"),
     (Group::Thread, "Around a thread"),
     (Group::Usage, "Usage & limits"),
     (Group::Looks, "Looks"),
@@ -42,8 +41,8 @@ fn switch(m: &'static Manifest, on: bool) {
     });
 }
 
-/// Every app and plugin, like BB's: All and On, a search and a category, a grid of cards each with
-/// its on/off switch, and a card's details (its settings) beside the grid.
+/// Every app and plugin: All and On, a search and a category, a row of cards each with its switch.
+/// A card opens its settings only when it has some; otherwise the switch is all there is.
 #[component]
 pub fn Plugins() -> impl IntoView {
     // id → {enabled, settings} as the hub has them.
@@ -64,10 +63,13 @@ pub fn Plugins() -> impl IntoView {
     let count = move || all2.iter().filter(|m| enabled(m)).count();
     let card = move |m: &'static Manifest| {
         let on = move || enabled(m);
+        let has = details(m);
+        let open_it = move || if has { open.set(Some(m)) };
         view! {
-            <div class=move || if on() { "pl-card on" } else { "pl-card" } role="button" tabindex="0"
-                aria-label=format!("{} details", m.name) on:click=move |_| open.set(Some(m))
-                on:keydown=move |e| if e.key() == "Enter" { open.set(Some(m)) }>
+            <div class=move || format!("pl-card{}{}", if on() { " on" } else { "" }, if has { "" } else { " fixed" })
+                role=has.then_some("button") tabindex=has.then_some("0") title=format!("{}: {}", m.name, m.description) aria-label=has.then(|| format!("{} details", m.name))
+                on:click=move |_| open_it()
+                on:keydown=move |e| if e.key() == "Enter" { open_it() }>
                 <div class="pl-card-head">
                     <span class="pl-ico"><Icon name=m.icon size=18/></span>
                     <span class="pl-name">{m.name}</span>
@@ -79,6 +81,18 @@ pub fn Plugins() -> impl IntoView {
         }
     };
     let all3 = all.clone();
+    // A hub just installed (only the Dashboard is on) offers the personal apps people set up first.
+    let fresh = move || {
+        if data.with(|d| d.is_none()) {
+            return vec![];
+        }
+        let apps: Vec<&'static Manifest> = agentum_plugin::APPS.iter().collect();
+        let wanting: Vec<&'static Manifest> = apps.iter().copied().filter(|m| (m.id == "notes" || m.id == "meetings") && !enabled(m)).collect();
+        let new_machine = wanting.len() == 2
+            && apps.iter().find(|m| m.id == "dashboard").is_some_and(|m| enabled(m))
+            && apps.iter().all(|m| m.id == "dashboard" || m.id == "notes" || m.id == "meetings" || !enabled(m));
+        if new_machine { wanting } else { vec![] }
+    };
     view! {
         <div class="pl-page">
             <div class="pl-top">
@@ -91,7 +105,7 @@ pub fn Plugins() -> impl IntoView {
                 <div class="pl-tools">
                     <label class="pl-search">
                         <Icon name="search" size=14/>
-                        <input type="search" placeholder="Search plugins" prop:value=q on:input=move |e| q.set(event_target_value(&e))/>
+                        <input type="search" placeholder="Search" prop:value=q on:input=move |e| q.set(event_target_value(&e))/>
                     </label>
                     <select class="pl-cat" aria-label="Category" on:change=move |e| { let v = event_target_value(&e); cat.set(GROUPS.iter().find(|g| g.1 == v).map(|g| g.0)) }>
                         <option value="">"All categories"</option>
@@ -99,34 +113,33 @@ pub fn Plugins() -> impl IntoView {
                     </select>
                 </div>
             </div>
+            {move || {
+                let apps = fresh();
+                (!apps.is_empty()).then(|| view! {
+                    <div class="pl-start">
+                        <div class="grow col" style="gap:2px">
+                            <span class="hi">"New machine"</span>
+                            <span class="small subdue">"Install Notes and Meetings when you want them, then turn on anything else you use."</span>
+                        </div>
+                        {apps.into_iter().map(|m| view! {
+                            <button class="btn small" on:click=move |_| switch(m, true)>{format!("Install {}", m.name)}</button>
+                        }).collect_view()}
+                    </div>
+                })
+            }}
             <Show when=move || data.with(|d| d.is_none())><div class="muted small">"Loading…"</div></Show>
             {move || {
                 let mut any = false;
                 let sections = GROUPS.iter().filter_map(|(g, label)| {
                     let list: Vec<&'static Manifest> = all3.iter().copied().filter(|m| m.group == *g && shown(m)).collect();
-                    // Agents (the coding side) is always there: it heads Apps, without a switch.
-                    let agents = *g == Group::Apps && cat.get().is_none_or(|c| c == Group::Apps) && { let n = q.get().trim().to_lowercase(); n.is_empty() || "agents coding agents on your machines".contains(&n) };
-                    if list.is_empty() && !agents {
+                    if list.is_empty() {
                         return None;
                     }
                     any = true;
                     Some(view! {
                         <section class="pl-group">
                             <h3>{*label}</h3>
-                            <div class="pl-grid">
-                                {agents.then(|| view! {
-                                    <div class="pl-card on fixed">
-                                        <div class="pl-card-head">
-                                            <span class="pl-ico"><Icon name="bot" size=18/></span>
-                                            <span class="pl-name">"Agents"</span>
-                                            <span class="pl-fixed" title="Always on"><Icon name="lock" size=13/></span>
-                                        </div>
-                                        <div class="pl-desc">"Coding agents on your machines: threads, the board and their tools."</div>
-                                        <div class="pl-meta">"Apps · Always on"</div>
-                                    </div>
-                                })}
-                                {list.into_iter().map(card).collect_view()}
-                            </div>
+                            <div class="pl-grid">{list.into_iter().map(card).collect_view()}</div>
                         </section>
                     })
                 }).collect_view();
@@ -156,6 +169,11 @@ pub fn Plugins() -> impl IntoView {
     }
 }
 
+/// Has something to set up: its manifest's settings or a settings view it draws itself.
+fn details(m: &'static Manifest) -> bool {
+    !m.settings.is_empty() || crate::plugins::has_settings_view(m.id)
+}
+
 /// Is it on, as the hub says (its default until the hub answers)?
 fn enabled(m: &'static Manifest) -> bool {
     crate::plugins::data().with(|d| d.as_ref().and_then(|d| d.get(m.id)).map(|p| p["enabled"] == true).unwrap_or(m.default_on))
@@ -163,7 +181,7 @@ fn enabled(m: &'static Manifest) -> bool {
 
 /// Its on/off switch. A click (or Space) inside it must not also open a card's details.
 #[component]
-pub fn PluginSwitch(m: &'static Manifest) -> impl IntoView {
+fn PluginSwitch(m: &'static Manifest) -> impl IntoView {
     view! {
         <label class="ag-switch pl-switch" title=move || format!("{}: {}", m.name, if enabled(m) { "on" } else { "off" })
             on:click=move |e| e.stop_propagation() on:keydown=move |e| e.stop_propagation()>
@@ -176,10 +194,9 @@ pub fn PluginSwitch(m: &'static Manifest) -> impl IntoView {
 
 /// One plugin's settings: on or off, its manifest's settings and the view it draws itself.
 #[component]
-pub fn PluginPanel(m: &'static Manifest) -> impl IntoView {
+fn PluginPanel(m: &'static Manifest) -> impl IntoView {
     let on = move || enabled(m);
     let own = crate::plugins::settings_view(m.id);
-    let has_body = !m.settings.is_empty() || own.is_some();
     view! {
         <div class="pl-detail-switch">
             <div class="grow col" style="gap:2px">
@@ -194,16 +211,13 @@ pub fn PluginPanel(m: &'static Manifest) -> impl IntoView {
             <PluginSwitch m=m/>
         </div>
         // Hidden, not dropped, while it's off: the plugin's own view is built once.
-        {has_body.then(|| view! {
-            <div class="pl-settings" style=move || if on() { "" } else { "display:none" }>
-                {m.settings.iter().map(|s| view! { <SettingRow plugin=m.id def=s/> }).collect_view()}
-                {own.map(|v| view! { <div class="ag-plugin-own">{v}</div> })}
-            </div>
-        })}
-        <Show when=move || !on() && has_body>
+        <div class="pl-settings" style=move || if on() { "" } else { "display:none" }>
+            {m.settings.iter().map(|s| view! { <SettingRow plugin=m.id def=s/> }).collect_view()}
+            {own.map(|v| view! { <div class="ag-plugin-own">{v}</div> })}
+        </div>
+        <Show when=move || !on()>
             <p class="small subdue">"Turn it on to set it up."</p>
         </Show>
-        {(!has_body).then(|| view! { <p class="small subdue">"Nothing else to set: it works as it is."</p> })}
     }
 }
 

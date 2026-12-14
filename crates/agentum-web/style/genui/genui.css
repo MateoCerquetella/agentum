@@ -1,4 +1,4 @@
-/* Generative UI (genui/GenUI.tsx): the journal's cards and Ask Agentum's ```ui blocks. */
+/* Generative UI: the cards agents and Ask Agentum write as ```ui blocks. */
 .gu-stack { display: grid; gap: 8px; min-width: 0; }
 .gu-row { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }
 .gu-card { background: var(--widget); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: grid; gap: 8px; min-width: 0; }
@@ -65,7 +65,7 @@
 .gu-details > :not(.gu-sum) { margin-top: 6px; }
 .md .gu-stack, .md .gu-card { margin: 8px 0; }
 [data-theme="studio"] .gu-h { text-transform: none; letter-spacing: 0; font-weight: 600; }
-/* source chips (also the journal's) */
+/* source chips */
 .su-refs { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
 .su-ref { display: inline-flex; align-items: center; gap: 4px; max-width: 260px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--border); background: transparent; color: var(--base); font-size: 11px; }
 .su-ref:not(:disabled):hover { color: var(--hi); border-color: var(--border-strong); }

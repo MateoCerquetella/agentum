@@ -1,5 +1,5 @@
-//! Generative UI: a small JSON component tree the server and the model write
-//! and the React app draws (web/src/genui). One node: {"t": <type>, ...}.
+//! Generative UI: a small JSON component tree the model writes and the web app draws. One node:
+//! {"t": <type>, ...}.
 //! The model gets GUIDE; whatever it answers goes through clean() first
 //! (known types and keys only, bounded size, links http(s) or in-app "/…").
 use serde_json::{json, Map, Value};
@@ -12,7 +12,7 @@ pub const GUIDE: &str = r#"UI nodes (JSON, one object per node, "t" is the type)
 {"t":"badge","text":"…","tone":"…"} · {"t":"keyvalue","pairs":[["k","v"]]} · {"t":"table","columns":["…"],"rows":[["…"]]}
 {"t":"bars","labels":["Mon"],"values":[3],"unit":"h"} · {"t":"progress","value":40,"max":100,"label":"…"}
 {"t":"timeline","items":[{"time":"09:30","title":"…","detail":"…"}]} · {"t":"steps","items":[{"title":"…","detail":"…","status":"done|current|blocked"}]}
-{"t":"button","label":"…","action":{"go":"/journal"}} or {"ask":"a question to send"} or {"open":"https://…"}"#;
+{"t":"button","label":"…","action":{"go":"/notes"}} or {"ask":"a question to send"} or {"open":"https://…"}"#;
 
 const TYPES: &[&str] = &["card", "row", "stack", "text", "heading", "callout", "bullets", "metric", "badge", "keyvalue", "table", "bars", "sparkline",
     "progress", "timeline", "steps", "people", "refs", "button", "divider", "details"];
@@ -94,12 +94,6 @@ pub fn clean(v: &Value) -> Option<Value> {
     if empty { None } else { Some(n) }
 }
 
-// Builders the journal uses.
-pub fn heading(text: &str) -> Value { json!({"t": "heading", "text": text}) }
-pub fn text(text: &str) -> Value { json!({"t": "text", "text": text}) }
-pub fn note(text: &str) -> Value { json!({"t": "text", "text": text, "tone": "muted"}) }
-pub fn bullets(items: Vec<Value>) -> Value { json!({"t": "bullets", "items": items}) }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -109,7 +103,7 @@ mod tests {
             {"t": "script", "text": "no"},
             {"t": "bullets", "items": ["a", {"text": "b", "url": "javascript:alert(1)", "items": [{"text": "c"}]}]},
             {"t": "button", "label": "Go", "action": {"open": "javascript:x"}},
-            {"t": "button", "label": "Journal", "action": {"go": "/journal"}}]});
+            {"t": "button", "label": "Notes", "action": {"go": "/notes"}}]});
         let c = clean(&v).unwrap();
         assert!(c.get("onclick").is_none());
         let ch = c["children"].as_array().unwrap();
@@ -117,7 +111,7 @@ mod tests {
         assert_eq!(ch[0]["items"][1]["items"][0]["text"], "c");
         assert!(ch[0]["items"][1].get("url").is_none());
         assert!(ch[1].get("action").is_none());
-        assert_eq!(ch[2]["action"]["go"], "/journal");
+        assert_eq!(ch[2]["action"]["go"], "/notes");
         assert!(clean(&json!({"t": "nope"})).is_none());
     }
 }

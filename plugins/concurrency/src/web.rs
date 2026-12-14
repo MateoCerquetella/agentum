@@ -17,6 +17,9 @@ impl WebPlugin for Plugin {
     fn settings(&self) -> Option<AnyView> {
         Some(view! { <Machines/> }.into_any())
     }
+    fn has_settings(&self) -> bool {
+        true
+    }
 }
 
 #[component]

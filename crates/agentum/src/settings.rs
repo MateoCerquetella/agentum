@@ -46,7 +46,7 @@ pub fn fields() -> Value {
       f("AGENTUM_VOICE_TTS", "voice", "Text to speech model", "text", "speaches-ai/Kokoro-82M-v1.0-ONNX"),
       f("AGENTUM_VOICE_EN", "voice", "English voice", "text", "af_heart"),
       f("AGENTUM_VOICE_ES", "voice", "Spanish voice", "text", "ef_dora"),
-      // Meetings (Settings → Plugins → Meetings), as the Eardrop app had them.
+      // Meetings (Settings → Meetings), as the Eardrop app had them.
       sel("AGENTUM_MEET_AUTO", "meet-rec", "When a call starts", "Ask me", &["Ask me", "Record it"]),
       sel("AGENTUM_MEET_AWAKE", "meet-rec", "While recording, the computer", "Stays awake", &["Stays awake", "Can sleep"]),
       sel("AGENTUM_MEET_FLOAT", "meet-rec", "While recording, on the Mac", "The live box", &["The live box", "Just the menu bar"]),

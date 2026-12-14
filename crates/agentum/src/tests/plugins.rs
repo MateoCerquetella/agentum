@@ -20,6 +20,9 @@ async fn plugins_are_listed_turned_on_and_set() {
     let list = k.ok("/api/plugins").await;
     assert_eq!(entry(&list, "dashboard")["enabled"], true, "a new install starts with the Dashboard");
     assert_eq!(entry(&list, "calendar")["enabled"], false);
+    assert_eq!(entry(&list, "notes")["enabled"], false, "Notes is installed from the Plugins page");
+    assert_eq!(entry(&list, "meetings")["enabled"], false, "Meetings is installed from the Plugins page");
+    assert!(list.as_array().unwrap().iter().all(|p| p["id"] != "journal"), "Journal is gone");
     assert_eq!(entry(&list, "concurrency")["settings"]["limit"], 3);
     assert_eq!(entry(&list, "concurrency")["manifest"]["id"], "concurrency");
     assert!(crate::plugins::apps_off(&k.app).await.contains(&"calendar"));
@@ -28,11 +31,29 @@ async fn plugins_are_listed_turned_on_and_set() {
     assert_eq!(k.put("/api/plugins/calendar", json!({"enabled": true})).await.1, json!({"ok": true}));
     assert!(crate::plugins::app_on(&k.app, "calendar").await);
     assert!(!crate::plugins::apps_off(&k.app).await.contains(&"calendar"));
+    k.put("/api/plugins/notes", json!({"enabled": true})).await;
+    k.put("/api/plugins/meetings", json!({"enabled": true})).await;
+    assert!(crate::plugins::app_on(&k.app, "notes").await && crate::plugins::app_on(&k.app, "meetings").await);
     k.put("/api/plugins/concurrency", json!({"settings": {"limit": 1}})).await;
     assert_eq!(entry(&k.ok("/api/plugins").await, "concurrency")["settings"]["limit"], 1);
     let (st, v) = k.put("/api/plugins/concurrency", json!({"settings": {"colour": "red"}})).await;
     assert_eq!((st, v["error"].clone()), (StatusCode::BAD_REQUEST, json!("concurrency has no setting colour")));
     assert_eq!(k.put("/api/plugins/nothing-here", json!({"enabled": true})).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn the_old_journal_rows_are_deleted() {
+    let k = Kit::new().await;
+    k.app.db.kv_set("journal.2026-12-01", &json!({"day": "2026-12-01"})).await.unwrap();
+    k.app.db.kv_set("journal.2026-12-02", &json!({"day": "2026-12-02"})).await.unwrap();
+    k.app.db.kv_set("today.brief", &json!({"kept": true})).await.unwrap();
+    crate::plugins::kv_set(&k.app, "journal", "_enabled", &json!(true)).await;
+    crate::plugins::forget_journal(&k.app).await;
+    assert_eq!(k.int("SELECT count(*) FROM kv WHERE k LIKE 'journal.%'").await, 0);
+    assert_eq!(k.int("SELECT count(*) FROM plugin_kv WHERE plugin='journal'").await, 0);
+    assert_eq!(k.int("SELECT count(*) FROM kv WHERE k='today.brief'").await, 1, "other state stays");
+    crate::plugins::forget_journal(&k.app).await;
+    assert_eq!(k.int("SELECT count(*) FROM kv WHERE k='today.brief'").await, 1, "a second start deletes nothing else");
 }
 
 #[tokio::test]
@@ -76,7 +97,7 @@ async fn plugins_that_are_on_shape_a_coding_turn() {
 async fn a_hub_in_use_keeps_its_apps_on_after_the_new_defaults() {
     let k = Kit::new().await;
     crate::plugins::keep_existing_on(&k.app).await;
-    for id in ["today", "mail", "calendar", "journal", "meetings"] {
+    for id in ["today", "mail", "calendar", "meetings"] {
         assert!(crate::plugins::app_on(&k.app, id).await, "{id}");
     }
     assert_eq!(entry(&k.ok("/api/plugins").await, "floatnote")["enabled"], true);

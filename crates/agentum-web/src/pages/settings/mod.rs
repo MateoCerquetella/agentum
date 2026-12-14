@@ -1,6 +1,6 @@
-//! Settings: the tabs on the left (`?tab=…`, so the palette can open Machines), then the Plugins
-//! category (`?tab=plugin.<id>`: one per plugin, its switch and settings), the tab's body on the
-//! right. With a passkey set up, Settings opens with Touch ID / Face ID (or the
+//! Settings: the tabs on the left (`?tab=…`, so the palette can open Machines), the tab's body on
+//! the right. Apps and plugins are installed on the Plugins page, which this links to; their few
+//! settings live there too. With a passkey set up, Settings opens with Touch ID / Face ID (or the
 //! password) for 10 minutes, as the hub asks before it changes anything.
 mod accounts;
 mod fields;
@@ -17,33 +17,31 @@ mod whatsapp;
 use super::Pane;
 use agentum_ui::prelude::*;
 
-/// (id, title, what it is).
-const TABS: &[(&str, &str, &str)] = &[
-    ("accounts", "Accounts", "Your mail and calendar accounts, and whether they sync."),
-    ("you", "You", "Your name signs emails the Secretary writes; your model writes to you in this language: WhatsApp recaps and summaries, Today, the brief and the journal."),
-    ("today", "Today & brief", "When the morning brief, the evening wrap-up and the week ahead arrive."),
-    ("calendar", "Calendar", "Where new events go, and which accounts count as work."),
-    ("place", "Place & weather", "Weather for the brief, and your time zone."),
-    ("travel", "Travel", "For “leave by” reminders before events with a place."),
-    ("mail", "Mail", "How often mail syncs and what notifies you."),
-    ("writing", "Writing", "The second language of the writing tools."),
-    ("model", "Your model", "The model server and model the Secretary, the brief and the writing tools use. Nothing leaves your machines unless you search the web."),
-    ("memory", "Memory", "What the Secretary remembers about you, in every chat. It saves a fact when you tell it something worth keeping or ask it to remember; fix or remove anything here."),
-    ("meetings", "Meetings", "Recording your calls with Agentum Meet Recorder, their transcripts, the audio kept, and their summaries. The Eardrop app's settings, here."),
-    ("voice", "Voice", "Talk to the Secretary and hear its replies, through your speech server (Whisper writes out what you say, Kokoro reads replies aloud)."),
-    ("look", "Appearance", "How Agentum looks on this device. Each device keeps its own; a new one starts with your last pick."),
-    ("sidebar", "Sidebar", "The app's name, the order of your pages and Home Assistant."),
-    ("security", "Security", "Touch ID, what it guards, where you’re signed in, and your password."),
-    ("finance", "Finance", "What your model reads in your mail for Finance: statements, purchases, transfers and bills."),
-    ("integrations", "Integrations", "Apps that send things to Agentum: Agentum Meet Recorder and WhatsApp."),
-    ("machines", "Machines", "The computers your coding agents run on. Each runs agentd, which connects to this hub."),
+/// (id, title, what it is, the app whose switch shows it: None is always there).
+const TABS: &[(&str, &str, &str, Option<&str>)] = &[
+    ("accounts", "Accounts", "Your mail and calendar accounts, and whether they sync.", None),
+    ("you", "You", "Your name signs emails the Secretary writes; your model writes to you in this language: WhatsApp recaps and summaries, Today and the brief.", None),
+    ("today", "Today & brief", "When the morning brief, the evening wrap-up and the week ahead arrive.", Some("today")),
+    ("calendar", "Calendar", "Where new events go, and which accounts count as work.", Some("calendar")),
+    ("place", "Place & weather", "Weather for the brief, and your time zone.", None),
+    ("travel", "Travel", "For “leave by” reminders before events with a place.", None),
+    ("mail", "Mail", "How often mail syncs and what notifies you.", Some("mail")),
+    ("writing", "Writing", "The second language of the writing tools.", None),
+    ("model", "Your model", "The model server and model the Secretary, the brief and the writing tools use. Nothing leaves your machines unless you search the web.", None),
+    ("memory", "Memory", "What the Secretary remembers about you, in every chat. It saves a fact when you tell it something worth keeping or ask it to remember; fix or remove anything here.", None),
+    ("meetings", "Meetings", "Recording your calls with Agentum Meet Recorder, their transcripts, the audio kept, and their summaries. The Eardrop app's settings, here.", Some("meetings")),
+    ("voice", "Voice", "Talk to the Secretary and hear its replies, through your speech server (Whisper writes out what you say, Kokoro reads replies aloud).", None),
+    ("look", "Appearance", "How Agentum looks on this device. Each device keeps its own; a new one starts with your last pick.", None),
+    ("sidebar", "Sidebar", "The app's name, the order of your pages and Home Assistant.", None),
+    ("security", "Security", "Touch ID, what it guards, where you’re signed in, and your password.", None),
+    ("finance", "Finance", "What your model reads in your mail for Finance: statements, purchases, transfers and bills.", Some("finance")),
+    ("integrations", "Integrations", "Apps that send things to Agentum: Agentum Meet Recorder and WhatsApp.", None),
+    ("machines", "Machines", "The computers your coding agents run on. Each runs agentd, which connects to this hub.", None),
 ];
 
-/// The plugins listed under Settings → Plugins (Agentum's own apps have their tabs above), by name.
-fn plugin_tabs() -> Vec<&'static agentum_plugin::Manifest> {
-    let mut v: Vec<_> = crate::plugins::all().iter().map(|p| p.manifest()).collect();
-    v.sort_by_key(|m| m.name.to_lowercase());
-    v
+/// A tab shows when its app is on (the core tabs always; until the hub answers, all show).
+fn shown(t: &&(&'static str, &'static str, &'static str, Option<&'static str>)) -> bool {
+    t.3.is_none_or(|app| crate::plugins::data().with(|d| d.is_none()) || crate::plugins::is_on(app))
 }
 
 pub fn page(_pane: Pane) -> AnyView {
@@ -125,13 +123,8 @@ fn Body() -> impl IntoView {
     let section_p = use_param("section");
     let tab = Memo::new(move |_| {
         let want = tab_p.get().or_else(|| section_p.get()).unwrap_or_default();
-        if let Some(m) = want.strip_prefix("plugin.").and_then(|id| plugin_tabs().into_iter().find(|m| m.id == id)) {
-            return format!("plugin.{}", m.id);
-        }
-        TABS.iter().find(|t| t.0 == want).map(|t| t.0).unwrap_or("accounts").to_string()
+        TABS.iter().find(|t| t.0 == want && shown(t)).map(|t| t.0).unwrap_or("accounts").to_string()
     });
-    let plugin = move || tab.with(|t| t.strip_prefix("plugin.").and_then(|id| plugin_tabs().into_iter().find(|m| m.id == id)));
-    let off = crate::plugins::off();
     let cx = Ctx { d: RwSignal::new(None), env: RwSignal::new(Default::default()), models: RwSignal::new(vec![]) };
     cx.reload();
     let saving = RwSignal::new(false);
@@ -159,38 +152,23 @@ fn Body() -> impl IntoView {
             b.set_scroll_top(0);
         }
     });
-    let info = move || match plugin() {
-        Some(m) => (m.id, m.name, m.description),
-        None => TABS.iter().find(|t| tab.with(|x| t.0 == x)).copied().unwrap_or(TABS[0]),
-    };
+    let info = move || TABS.iter().find(|t| tab.with(|x| t.0 == x)).copied().unwrap_or(TABS[0]);
     view! {
         <div class="settings">
             <nav class="set-nav" aria-label="Settings">
-                {TABS.iter().map(|(k, t, _)| {
+                {move || TABS.iter().filter(shown).map(|(k, t, _, _)| {
                     let k = *k;
                     view! { <button class=move || if tab.with(|x| x == k) { "nav on" } else { "nav" } aria-current=move || tab.with(|x| x == k).then_some("page") on:click=move |_| set_param("tab", Some(k))>{*t}</button> }
                 }).collect_view()}
-                <div class="set-nav-label">"Plugins"</div>
-                {plugin_tabs().into_iter().map(|m| {
-                    let k = format!("plugin.{}", m.id);
-                    let (k1, k2) = (k.clone(), k.clone());
-                    let is_off = move || off.with(|o| o.iter().any(|x| x == m.id));
-                    view! {
-                        <button class=move || format!("nav{}{}", if tab.with(|x| *x == k1) { " on" } else { "" }, if is_off() { " off" } else { "" })
-                            title=move || if is_off() { format!("{} (off)", m.name) } else { m.name.to_string() }
-                            aria-current=move || tab.with(|x| *x == k2).then_some("page") on:click=move |_| set_param("tab", Some(&k))>
-                            <Icon name=m.icon size=14/><span>{m.name}</span>
-                        </button>
-                    }
-                }).collect_view()}
+                <div class="set-nav-label">"More"</div>
+                <button class="nav" on:click=move |_| navigate("plugins", Where::Replace, &[])>
+                    <Icon name="puzzle" size=14/><span>"Plugins"</span>
+                </button>
             </nav>
             <div class="set-body" node_ref=body>
                 <h2>{move || info().1}</h2>
                 <div class="muted small" style="margin-bottom:14px">{move || info().2}</div>
                 {move || {
-                    if let Some(m) = plugin() {
-                        return view! { <div class="col set-plugin"><plugins::PluginPanel m=m/></div> }.into_any();
-                    }
                     if cx.d.with(|d| d.is_none()) && !matches!(tab.get().as_str(), "machines" | "security" | "memory" | "accounts" | "integrations" | "finance") {
                         return view! { <div class="muted small">"Loading…"</div> }.into_any();
                     }
