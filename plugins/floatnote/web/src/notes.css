@@ -35,8 +35,9 @@
 .ne-body .ProseMirror { outline: none; color: var(--hi); font-size: 15px; line-height: 1.6; min-height: 60vh; word-wrap: break-word; white-space: pre-wrap; caret-color: var(--primary); }
 .ne-body .ProseMirror > *, .ne-body .ProseMirror p { margin: 0; }
 .ne-body .ProseMirror > * + * { margin-top: .35em; }
-/* The first line is the note's title, as in Apple Notes. */
-.ne-body .ProseMirror > :first-child { font-size: 26px; line-height: 1.25; font-weight: 700; letter-spacing: -.015em; }
+/* The first line is the note's title, as in Apple Notes. Only a plain paragraph: a note that
+   starts with a list, table or code block keeps that block's own size. */
+.ne-body .ProseMirror > p:first-child { font-size: 26px; line-height: 1.25; font-weight: 700; letter-spacing: -.015em; }
 .ne-body .ProseMirror h1 { font-size: 26px; line-height: 1.25; font-weight: 700; letter-spacing: -.015em; margin-top: .6em; }
 .ne-body .ProseMirror h2 { font-size: 20px; line-height: 1.3; font-weight: 700; margin-top: .7em; }
 .ne-body .ProseMirror h3 { font-size: 16px; font-weight: 650; margin-top: .6em; }
@@ -53,15 +54,17 @@
 .ne-body .ProseMirror mark { background: color-mix(in srgb, #f5c400 45%, transparent); color: inherit; border-radius: 2px; padding: 0 .1em; }
 .ne-body .ProseMirror img { max-width: 100%; height: auto; border-radius: var(--radius); display: block; }
 .ne-body .ProseMirror img.ProseMirror-selectednode { outline: 2px solid var(--primary); }
-/* Checklists: round boxes that fill when ticked. */
-.ne-body .ProseMirror ul[data-type="taskList"] { list-style: none; padding-left: 0; }
+/* Checklists: round boxes that fill and show a tick when ticked. The tick is a background image:
+   an input can't draw its own ::after. */
+.ne-body .ProseMirror ul[data-type="taskList"] { list-style: none; padding-left: 0; margin: .45em 0; }
 .ne-body .ProseMirror ul[data-type="taskList"] li { display: flex; align-items: flex-start; gap: 9px; }
-.ne-body .ProseMirror ul[data-type="taskList"] li > label { flex: none; margin-top: .2em; user-select: none; }
+.ne-body .ProseMirror ul[data-type="taskList"] li + li { margin-top: 3px; }
+.ne-body .ProseMirror ul[data-type="taskList"] li > label { flex: none; margin-top: .18em; user-select: none; }
 .ne-body .ProseMirror ul[data-type="taskList"] li > div { flex: 1; min-width: 0; }
-.ne-body .ProseMirror ul[data-type="taskList"] input[type="checkbox"] { appearance: none; -webkit-appearance: none; width: 19px; height: 19px; margin: 0; border-radius: 50%; border: 1.5px solid var(--base); background: transparent; display: grid; place-items: center; cursor: pointer; }
-.ne-body .ProseMirror ul[data-type="taskList"] input[type="checkbox"]:checked { background: var(--primary); border-color: var(--primary); }
-.ne-body .ProseMirror ul[data-type="taskList"] input[type="checkbox"]:checked::after { content: ""; width: 5px; height: 9px; margin-top: -2px; border: solid var(--on-primary, #fff); border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.ne-body .ProseMirror ul[data-type="taskList"] li[data-checked="true"] > div { color: var(--base); text-decoration: line-through; }
+.ne-body .ProseMirror ul[data-type="taskList"] input[type="checkbox"] { appearance: none; -webkit-appearance: none; width: 19px; height: 19px; margin: 0; border-radius: 50%; border: 1.5px solid var(--base); background: transparent; cursor: pointer; }
+.ne-body .ProseMirror ul[data-type="taskList"] input[type="checkbox"]:checked { background-color: var(--primary); border-color: var(--primary); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7'/%3E%3C/svg%3E"); background-size: 13px 13px; background-position: center; background-repeat: no-repeat; }
+/* Only the item's own text: a ticked parent leaves a nested checklist alone. */
+.ne-body .ProseMirror ul[data-type="taskList"] li[data-checked="true"] > div > p { color: var(--base); text-decoration: line-through; }
 /* Tables. */
 .ne-body .ProseMirror .tableWrapper { overflow-x: auto; margin: .5em 0; }
 .ne-body .ProseMirror table { border-collapse: collapse; table-layout: fixed; width: 100%; }

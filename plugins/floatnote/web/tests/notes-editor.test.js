@@ -123,6 +123,23 @@ test("leaving an empty note removes it; leaving a written one saves it first", a
   expect(editor().isEditable).toBe(false);
 });
 
+function click(host, selector) {
+  const element = host.querySelector(selector);
+  element.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  return element;
+}
+
+/** Put the caret in the text block that starts with `text`. */
+function caretIn(editor, text) {
+  let at = null;
+  editor.state.doc.descendants((node, pos) => {
+    if (at === null && node.isTextblock && node.textContent.startsWith(text)) at = pos + 2;
+    return at === null;
+  });
+  if (at === null) throw new Error(`No text block starts with ${text}`);
+  editor.commands.setTextSelection(at);
+}
+
 test("Apple Notes' shortcuts set paragraph styles", async () => {
   hub({ styled: "line" });
   const { host, editor } = mount("styled");
@@ -135,4 +152,44 @@ test("Apple Notes' shortcuts set paragraph styles", async () => {
   expect(editor().isActive("heading", { level: 3 })).toBe(true);
   press("L");
   expect(editor().isActive("taskList")).toBe(true);
+});
+
+test("the Aa button opens the text styles menu, not the lock menu", async () => {
+  hub({ styled: "line" });
+  const { host } = mount("styled");
+  await until(() => host.querySelector(".ne-body p")?.textContent === "line");
+  click(host, '[data-cmd="styles"]');
+  expect(host.querySelector(".ne-styles-menu").hidden).toBe(false);
+  expect(host.querySelector(".ne-lock-menu").hidden).toBe(true);
+  // The paragraph on screen is highlighted in the menu.
+  expect(host.querySelector('.ne-styles-menu [data-style="body"]').getAttribute("aria-checked")).toBe("true");
+});
+
+test("a paragraph style takes the line out of a checklist", async () => {
+  hub({ list: "Groceries\n\n- [ ] milk\n- [x] eggs" });
+  const { host, editor } = mount("list");
+  await until(() => host.querySelector('.ne-body ul[data-type="taskList"]'));
+  caretIn(editor(), "milk");
+  click(host, '[data-cmd="styles"]');
+  click(host, '.ne-styles-menu [data-style="title"]');
+  expect(editor().isActive("heading", { level: 1 })).toBe(true);
+  expect(editor().isActive("taskList")).toBe(false);
+  expect(host.querySelectorAll('.ne-body ul[data-type="taskList"] li')).toHaveLength(1);
+  expect(host.querySelector(".ne-body h1").textContent).toBe("milk");
+});
+
+test("the link form takes a bare domain", async () => {
+  hub({ links: "See this" });
+  const { host, editor } = mount("links");
+  await until(() => host.querySelector(".ne-body p")?.textContent === "See this");
+  click(host, '[data-cmd="link"]');
+  const form = host.querySelector(".ne-link");
+  expect(form.hidden).toBe(false);
+  // A bare domain is valid here (the code adds https:). A url input would refuse to submit it.
+  expect(form.querySelector("input").type).toBe("text");
+  form.querySelector("input").value = "example.com";
+  form.requestSubmit();
+  await until(() => host.querySelector('.ne-body a[href="https://example.com"]'), "the link");
+  expect(form.hidden).toBe(true);
+  expect(editor().getAttributes("link").href).toBe("https://example.com");
 });
