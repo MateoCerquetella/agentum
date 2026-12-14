@@ -66,7 +66,7 @@ pub fn group(all: &[ThreadSummary], now: i64, q: &str) -> Groups {
     Groups { projects: out, snoozed: snoozed_v, settled }
 }
 
-/// The visible order (roots and their children), for ⌘1–9 and ⌘⇧[ ].
+/// The visible order (roots and their children), for ⌘⇧[ ].
 pub fn order(all: &[ThreadSummary], now: i64) -> Vec<String> {
     group(all, now, "").projects.into_iter().flat_map(|(_, fam)| fam.into_iter().flat_map(|(r, kids)| std::iter::once(r.id).chain(kids.into_iter().map(|k| k.id)))).collect()
 }
@@ -743,7 +743,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
     let open_in: Vec<Signal<Option<String>>> = (0..agentum_ui::nav::MAX_PANES).map(|i| agentum_ui::nav::use_query(format!("{}thread", agentum_ui::nav::prefix(i)))).collect();
     let on = Signal::derive(move || open_in.iter().filter_map(|s| s.get()).filter(|t| !t.is_empty()).collect::<Vec<_>>());
     let current = Signal::derive(move || on.with(|v| v.first().cloned()));
-    // ⌘1–9 open the visible threads in order; ⌘⇧[ / ] the previous and next.
+    // ⌘⇧[ / ] open the previous and next visible thread. (Not ⌘1–9: the browser's tabs use those.)
     let visible = Memo::new(move |_| ov.with(|o| o.as_ref().map(|o| order(&o.threads, now.get())).unwrap_or_default()));
     agentum_ui::on_window(leptos::ev::keydown, move |e| {
         if !(e.meta_key() || e.ctrl_key()) {
@@ -751,12 +751,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
         }
         let ids = visible.get_untracked();
         let k = e.key();
-        if let Some(n) = k.parse::<usize>().ok().filter(|n| (1..=9).contains(n)) {
-            if let Some(id) = ids.get(n - 1) {
-                e.prevent_default();
-                navigate("code", Where::Replace, &[("thread", id)]);
-            }
-        } else if e.shift_key() && matches!(k.as_str(), "[" | "]" | "{" | "}") {
+        if e.shift_key() && matches!(k.as_str(), "[" | "]" | "{" | "}") {
             let cur = current.get_untracked().unwrap_or_default();
             let i = ids.iter().position(|x| *x == cur);
             let next = match (i, k == "]" || k == "}") {
