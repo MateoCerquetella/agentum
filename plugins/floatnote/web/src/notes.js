@@ -67,18 +67,22 @@ const ICONS = {
   unlocked: icon('<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 6.8-1.2"/>'),
 };
 
+// A paragraph style replaces the block, including a list's: choosing Title on a checklist item
+// makes a title, as in Apple Notes, instead of leaving the heading inside the list.
+const setHeading = (e, level) => e.chain().focus().clearNodes().setHeading({ level }).run();
+
 // The Aa menu, as in Apple Notes: paragraph styles, then lists.
 const STYLES = [
-  { key: "title", label: "Title", kbd: "⇧⌘T", run: (e) => e.chain().focus().setHeading({ level: 1 }).run(), on: (e) => e.isActive("heading", { level: 1 }) },
-  { key: "heading", label: "Heading", kbd: "⇧⌘H", run: (e) => e.chain().focus().setHeading({ level: 2 }).run(), on: (e) => e.isActive("heading", { level: 2 }) },
-  { key: "subheading", label: "Subheading", kbd: "⇧⌘J", run: (e) => e.chain().focus().setHeading({ level: 3 }).run(), on: (e) => e.isActive("heading", { level: 3 }) },
-  { key: "body", label: "Body", kbd: "⇧⌘B", run: (e) => e.chain().focus().setParagraph().run(), on: (e) => e.isActive("paragraph") && !e.isActive("bulletList") && !e.isActive("orderedList") && !e.isActive("taskList") && !e.isActive("blockquote") },
-  { key: "mono", label: "Monostyled", run: (e) => e.chain().focus().toggleCodeBlock().run(), on: (e) => e.isActive("codeBlock") },
+  { key: "title", label: "Title", kbd: "⇧⌘T", run: (e) => setHeading(e, 1), on: (e) => e.isActive("heading", { level: 1 }) },
+  { key: "heading", label: "Heading", kbd: "⇧⌘H", run: (e) => setHeading(e, 2), on: (e) => e.isActive("heading", { level: 2 }) },
+  { key: "subheading", label: "Subheading", kbd: "⇧⌘J", run: (e) => setHeading(e, 3), on: (e) => e.isActive("heading", { level: 3 }) },
+  { key: "body", label: "Body", kbd: "⇧⌘B", run: (e) => e.chain().focus().clearNodes().setParagraph().run(), on: (e) => e.isActive("paragraph") && !e.isActive("bulletList") && !e.isActive("orderedList") && !e.isActive("taskList") && !e.isActive("blockquote") },
+  { key: "mono", label: "Monostyled", run: (e) => e.chain().focus().clearNodes().setCodeBlock().run(), on: (e) => e.isActive("codeBlock") },
   { sep: true },
   { key: "bullets", label: "• Bulleted List", kbd: "⇧⌘7", run: (e) => e.chain().focus().toggleBulletList().run(), on: (e) => e.isActive("bulletList") },
   { key: "numbers", label: "1. Numbered List", kbd: "⇧⌘9", run: (e) => e.chain().focus().toggleOrderedList().run(), on: (e) => e.isActive("orderedList") },
   { key: "checklist", label: "Checklist", kbd: "⇧⌘L", run: (e) => e.chain().focus().toggleTaskList().run(), on: (e) => e.isActive("taskList") },
-  { key: "quote", label: "Block Quote", kbd: "⌘'", run: (e) => e.chain().focus().toggleBlockquote().run(), on: (e) => e.isActive("blockquote") },
+  { key: "quote", label: "Block Quote", kbd: "⌘'", run: (e) => e.chain().focus().clearNodes().setBlockquote().run(), on: (e) => e.isActive("blockquote") },
 ];
 
 const MARKS = [
@@ -124,13 +128,13 @@ const TEMPLATE = `
       <button type="button" role="menuitem" data-lockact="lock-now">Lock Now</button>
       <button type="button" role="menuitem" data-lockact="remove">Remove Lock</button>
     </div>
-    <div class="ne-menu" role="menu" hidden>
+    <div class="ne-menu ne-styles-menu" role="menu" hidden>
       <div class="ne-menu-marks">${MARKS.map((m) => btn(m.key, m.label, m.html, 'role="menuitemcheckbox"')).join("")}</div>
       ${STYLES.map((s) => s.sep ? '<hr>' : `<button type="button" role="menuitemradio" data-style="${s.key}"><span class="ne-tick">✓</span><span class="ne-style-${s.key}">${s.label}</span>${s.kbd ? `<kbd>${s.kbd}</kbd>` : ""}</button>`).join("")}
     </div>
   </div>
   <form class="ne-link" hidden>
-    <input type="url" placeholder="Paste or type a link" aria-label="Link address" spellcheck="false" autocomplete="off">
+    <input type="text" inputmode="url" placeholder="Paste or type a link" aria-label="Link address" spellcheck="false" autocomplete="off">
     <button type="submit" class="btn primary">Apply</button>
     <button type="button" class="btn" data-link="remove">Remove</button>
     <button type="button" class="btn ghost" data-link="cancel">Cancel</button>
@@ -171,7 +175,7 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
   host.innerHTML = TEMPLATE;
   host.classList.add("ne");
   const $ = (selector) => host.querySelector(selector);
-  const toolbar = $(".ne-toolbar"), menu = $(".ne-menu"), stylesButton = toolbar.querySelector('[data-cmd="styles"]');
+  const toolbar = $(".ne-toolbar"), menu = $(".ne-styles-menu"), stylesButton = toolbar.querySelector('[data-cmd="styles"]');
   const tableTools = $(".ne-table-tools"), linkForm = $(".ne-link"), linkInput = linkForm.querySelector("input");
   const dateEl = $(".ne-date"), scroll = $(".ne-scroll");
   const lockButton = toolbar.querySelector('[data-cmd="lock"]'), lockMenu = $(".ne-lock-menu");

@@ -192,6 +192,11 @@ pub fn device_os() -> &'static str {
     }
 }
 
+/// This page's origin (`https://hub.example.org`): for config snippets and links to this hub.
+pub fn origin() -> String {
+    web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default()
+}
+
 /// Copy text to the clipboard; false where there's none (outside a secure page, some webviews).
 pub fn copy_text(text: &str) -> bool {
     use wasm_bindgen::JsCast;

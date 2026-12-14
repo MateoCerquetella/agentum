@@ -63,7 +63,7 @@ const PROTECT: &str = "auth.protect";
 static PROTECT_NOW: Mutex<Option<Value>> = Mutex::new(None);
 /// The pages that can need Touch ID to open, and the hub APIs each one reads.
 pub const PAGES: &[(&str, &[&str])] = &[
-    ("mail", &["/api/mail"]), ("calendar", &["/api/calendar"]), ("notes", &["/api/notes"]), ("finance", &["/api/finance", "/api/money"]),
+    ("mail", &["/api/mail"]), ("calendar", &["/api/calendar"]), ("notes", &["/api/notes", "/api/floatnotes", "/api/floatnotes-trash"]), ("finance", &["/api/finance", "/api/money"]),
     ("whatsapp", &["/api/whatsapp"]), ("chat", &["/api/chat"]),
 ];
 /// The sidebar's unread counts: numbers only, never locked.
@@ -343,6 +343,10 @@ mod tests {
         assert_eq!(d["minutes"], 10);
         assert_eq!(what_locks(&d, &w, "/api/code/machines"), Some(json!({})));
         assert_eq!(what_locks(&d, &g, "/api/finance/accounts"), None);
+        let notes = clean(&json!({"pages": ["notes"]}));
+        assert_eq!(what_locks(&notes, &g, "/api/floatnotes"), Some(json!({"page": "notes"})));
+        assert_eq!(what_locks(&notes, &g, "/api/floatnotes/2026-01-01%2010.00.00"), Some(json!({"page": "notes"})));
+        assert_eq!(what_locks(&notes, &g, "/api/floatnotes-trash"), Some(json!({"page": "notes"})));
         let all = clean(&json!({"actions": ACTIONS}));
         let del = Method::DELETE;
         assert_eq!(what_locks(&all, &del, "/api/notes/abc"), Some(json!({})));

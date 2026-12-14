@@ -16,6 +16,7 @@ use std::path::PathBuf;
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/floatnotes", get(list).post(create))
+        .route("/api/floatnotes/sync", get(sync_info))
         .route("/api/floatnotes/{id}", get(read).put(write).delete(remove))
         .route("/api/floatnotes-trash", get(trash))
         .route("/api/floatnotes-trash/{id}/restore", axum::routing::post(restore))
@@ -59,6 +60,15 @@ async fn set_meta(State(app): State<App>, Path(id): Path<String>, Json(b): Json<
     app.emit(json!({"kind": "notes"}));
     Ok(Json(json!({"ok": true})))
 }
+/// What the desktop Agentum Notes needs to connect, for Plugins → Agentum Notes:
+/// the device key to copy into `device.json`, and when a device last reached the hub.
+async fn sync_info(State(app): State<App>) -> R<Json<Value>> {
+    Ok(Json(json!({
+        "key": crate::floatnote_device::device_key(&app).await?,
+        "seen": crate::floatnote_device::device_seen(&app).await,
+    })))
+}
+
 async fn read(State(app): State<App>, Path(id): Path<String>) -> R<Json<Note>> {
     if !valid_id(&id) { return Err(bad("bad note id")); }
     let d = dir(&app);
@@ -201,6 +211,16 @@ mod tests {
         let restore = format!("/api/floatnotes-trash/{encoded}/restore");
         assert_eq!(request(&router, Method::POST, &restore, json!({})).await.1, json!({"id": id}));
         assert_eq!(request(&router, Method::GET, &url, Value::Null).await.1["md"], "New");
+
+        // Plugins → Agentum Notes reads one stable key for the desktop app, and
+        // says no device has connected yet.
+        let (status, sync) = request(&router, Method::GET, "/api/floatnotes/sync", Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        let key = sync["key"].as_str().unwrap();
+        assert!(key.len() >= 32, "a device key: {key}");
+        assert_eq!(sync["seen"], 0);
+        let (_, again) = request(&router, Method::GET, "/api/floatnotes/sync", Value::Null).await;
+        assert_eq!(again["key"], sync["key"], "the same key until the hub is told another");
     }
 
     #[tokio::test]

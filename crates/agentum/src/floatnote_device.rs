@@ -3,10 +3,15 @@ use crate::{plugins, state::App, util::*};
 use agentum_plugin::hub::HubPlugin;
 use axum::{
     Json,
-    extract::State,
+    extract::{Query, State},
     http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
+
+const KEY: &str = "floatnote.device_key";
+const SEEN: &str = "floatnote.device_seen";
+const ENV_KEY: &str = "AGENTUM_FLOATNOTE_DEVICE_KEY";
 
 pub fn routes() -> axum::Router<App> {
     axum::Router::new()
@@ -16,19 +21,46 @@ pub fn routes() -> axum::Router<App> {
         )
         .route("/api/floatnote-device/look", axum::routing::get(look))
         .route(
+            "/api/floatnote-device/setup.sh",
+            axum::routing::get(setup_script),
+        )
+        .route(
             "/api/floatnote-device/launch",
             axum::routing::post(acknowledge),
         )
         .merge(crate::floatnote_sync::routes())
 }
 
-pub(crate) fn authorize(headers: &HeaderMap) -> R<()> {
+/// The key a desktop Agentum Notes copies from Plugins → Agentum Notes. The hub makes
+/// one on first use (stored in SQLite) unless the protected environment sets one; a set variable
+/// wins, so rotating it revokes every device that has the old key.
+pub(crate) async fn device_key(app: &App) -> anyhow::Result<String> {
+    if let Ok(key) = std::env::var(ENV_KEY)
+        && key.len() >= 32
+    {
+        return Ok(key);
+    }
+    if let Some(key) = app.db.kv_get(KEY).await?.and_then(|v| v.as_str().map(str::to_string)) {
+        return Ok(key);
+    }
+    let key = hex::encode(rand::random::<[u8; 32]>());
+    app.db.kv_set(KEY, &json!(key)).await?;
+    Ok(key)
+}
+
+/// When a desktop device last called the hub (Unix seconds).
+pub(crate) async fn device_seen(app: &App) -> i64 {
+    app.db.kv_get(SEEN).await.ok().flatten().and_then(|v| v.as_i64()).unwrap_or(0)
+}
+
+/// Checks the device key without counting the call as a device sync.
+pub(crate) async fn check(app: &App, headers: &HeaderMap) -> R<()> {
     let candidate = headers
         .get(header::AUTHORIZATION)
         .and_then(|header| header.to_str().ok())
         .and_then(|header| header.strip_prefix("Bearer "));
-    let configured = std::env::var("AGENTUM_FLOATNOTE_DEVICE_KEY").ok();
-    if let (Some(candidate), Some(configured)) = (candidate, configured)
+    let configured = device_key(app).await?;
+    if let Some(candidate) = candidate
         && configured.len() >= 32
         && candidate.len() == configured.len()
         && candidate
@@ -45,14 +77,158 @@ pub(crate) fn authorize(headers: &HeaderMap) -> R<()> {
     ))
 }
 
+pub(crate) async fn authorize(app: &App, headers: &HeaderMap) -> R<()> {
+    check(app, headers).await?;
+    // The desktop app long-polls, so write the timestamp only every minute.
+    if now_ts() - device_seen(app).await >= 60 {
+        let _ = app.db.kv_set(SEEN, &json!(now_ts())).await;
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct SetupQuery {
+    origin: Option<String>,
+}
+
+fn setup_origin(headers: &HeaderMap, query: &SetupQuery) -> Option<url::Url> {
+    let candidate = query.origin.clone().or_else(|| {
+        let host = headers
+            .get("x-forwarded-host")
+            .or_else(|| headers.get(header::HOST))
+            .and_then(|v| v.to_str().ok())?;
+        let proto = headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("https");
+        Some(format!("{proto}://{host}"))
+    })?;
+    let url = url::Url::parse(&candidate).ok()?;
+    (matches!(url.scheme(), "https" | "http")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then_some(url)
+}
+
+const SETUP_SCRIPT: &str = r#"#!/bin/sh
+# Connect Agentum Notes on this computer to the hub that served this script.
+set -eu
+umask 077
+ORIGIN='__ORIGIN__'
+KEY='__KEY__'
+SCHEME='__SCHEME__'
+HOST='__HOST__'
+PORT='__PORT__'
+case "$(uname -s)" in
+  Darwin) DIR="$HOME/Library/Application Support/dev.agentum.floatnote" ;;
+  *) DIR="${XDG_CONFIG_HOME:-$HOME/.config}/dev.agentum.floatnote" ;;
+esac
+mkdir -p "$DIR"
+CA=""
+if [ "$SCHEME" = https ] && command -v openssl >/dev/null 2>&1; then
+  CERT=$(printf '' | openssl s_client -connect "$HOST:$PORT" -servername "$HOST" -showcerts 2>/dev/null \
+    | awk '/BEGIN CERTIFICATE/{buf=""} {buf=buf $0 "\n"} /END CERTIFICATE/{last=buf} END{printf "%s", last}' || true)
+  if [ -n "$CERT" ]; then
+    printf '%s' "$CERT" > "$DIR/hub-ca.pem"
+    CA="$DIR/hub-ca.pem"
+  fi
+fi
+if [ "$(uname -s)" = Darwin ]; then
+  TMP=$(mktemp)
+  if [ -f "$DIR/device.json" ]; then
+    if ! plutil -convert xml1 -o "$TMP" "$DIR/device.json" 2>/dev/null; then
+      cp "$DIR/device.json" "$DIR/device.json.bak"
+      plutil -create xml1 "$TMP"
+    fi
+  else
+    plutil -create xml1 "$TMP"
+  fi
+  /usr/libexec/PlistBuddy -c "Delete :hub" "$TMP" 2>/dev/null || true
+  /usr/libexec/PlistBuddy -c "Add :hub dict" -c "Add :hub:origin string $ORIGIN" -c "Add :hub:key string $KEY" "$TMP"
+  if [ -n "$CA" ]; then /usr/libexec/PlistBuddy -c "Add :hub:ca string $CA" "$TMP"; fi
+  plutil -convert json -o "$DIR/device.json" "$TMP"
+  rm -f "$TMP"
+else
+  DIR="$DIR" ORIGIN="$ORIGIN" KEY="$KEY" CA="$CA" python3 - <<'PY'
+import json, os, pathlib
+p = pathlib.Path(os.environ["DIR"]) / "device.json"
+try:
+    cfg = json.loads(p.read_text())
+    if not isinstance(cfg, dict):
+        cfg = {}
+except Exception:
+    if p.exists():
+        p.replace(p.with_suffix(".json.bak"))
+    cfg = {}
+hub = {"origin": os.environ["ORIGIN"], "key": os.environ["KEY"]}
+if os.environ.get("CA"):
+    hub["ca"] = os.environ["CA"]
+cfg["hub"] = hub
+p.write_text(json.dumps(cfg, indent=2) + "\n")
+PY
+fi
+chmod 600 "$DIR/device.json"
+if [ -n "$CA" ]; then chmod 600 "$CA"; fi
+if [ "$(uname -s)" = Darwin ]; then
+  if [ -d "$HOME/Applications/Agentum Notes.app" ] || [ -d "/Applications/Agentum Notes.app" ]; then
+    pkill -f "Agentum Notes.app/Contents/MacOS/AgentumNotes" 2>/dev/null || true
+    sleep 1
+    if [ -d "$HOME/Applications/Agentum Notes.app" ]; then
+      open -a "$HOME/Applications/Agentum Notes.app"
+    else
+      open -a "Agentum Notes"
+    fi
+  fi
+else
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user restart agentum-notes.service 2>/dev/null || true
+  fi
+fi
+printf 'Agentum Notes now syncs with %s\n' "$ORIGIN"
+"#;
+
+/// A one-command setup for the desktop app: writes device.json (merging what is there),
+/// fetches the hub's certificate anchor for a private CA, and restarts Agentum Notes.
+async fn setup_script(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Query(query): Query<SetupQuery>,
+) -> R<Response> {
+    check(&app, &headers).await?;
+    let url = setup_origin(&headers, &query).ok_or_else(|| bad("bad hub origin"))?;
+    let origin = url.origin().ascii_serialization();
+    let key = device_key(&app).await?;
+    let quote = |s: &str| s.replace('\'', "'\\''");
+    let host = url.host_str().unwrap_or_default().to_string();
+    let port = url.port_or_known_default().unwrap_or(443).to_string();
+    let script = SETUP_SCRIPT
+        .replace("__ORIGIN__", &quote(&origin))
+        .replace("__KEY__", &quote(&key))
+        .replace("__SCHEME__", url.scheme())
+        .replace("__HOST__", &quote(&host))
+        .replace("__PORT__", &port);
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        script,
+    )
+        .into_response())
+}
+
 /// Agentum's look (Glance or Studio, System / Light / Dark), for Agentum Notes to wear.
 pub async fn look(State(app): State<App>, headers: HeaderMap) -> R<Json<Value>> {
-    authorize(&headers)?;
+    authorize(&app, &headers).await?;
     Ok(Json(crate::look::current(&app).await))
 }
 
 pub async fn read(State(app): State<App>, headers: HeaderMap) -> R<Json<Value>> {
-    authorize(&headers)?;
+    authorize(&app, &headers).await?;
     preferences(&app, "read-preferences", json!({})).await
 }
 
@@ -61,7 +237,7 @@ pub async fn write(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> R<Json<Value>> {
-    authorize(&headers)?;
+    authorize(&app, &headers).await?;
     preferences(&app, "write-preferences", body).await
 }
 
@@ -94,8 +270,8 @@ pub async fn launch_status(
     Json(json!({ "opened": opened }))
 }
 
-async fn acknowledge(headers: HeaderMap, Json(body): Json<Value>) -> R<Json<Value>> {
-    authorize(&headers)?;
+async fn acknowledge(State(app): State<App>, headers: HeaderMap, Json(body): Json<Value>) -> R<Json<Value>> {
+    authorize(&app, &headers).await?;
     let ticket = body["ticket"]
         .as_str()
         .filter(|ticket| ticket.len() == 32 && ticket.bytes().all(|b| b.is_ascii_hexdigit()))

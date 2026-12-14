@@ -104,6 +104,11 @@ own `… conflict …` note. No dialog asks you to choose: when one version
 already contains the other, the fuller one is kept, and otherwise the version
 you are editing stays and the other appears beside it.
 
+In Agentum, **Plugins → Agentum Notes** shows a one-command setup
+for each computer: paste it in Terminal and it writes `device.json` (keeping
+any `notes_dir`), saves the hub's certificate anchor for a private CA, and
+restarts Agentum Notes. The panel also shows the `device.json` to save by hand.
+
 Syncthing is no longer needed for notes when the hub is connected. Without a hub
 connection it remains a fallback: point it at the same notes folder, keep the
 Markdown files and `.deleted`, and add `.floatnote.lock` and `.floatnote-*.tmp`
@@ -125,12 +130,17 @@ the app after changing them. On Wayland, change the shortcut in the compositor.
 Set the optional `hub` object to sync notes, pinning, editor zoom, format bar,
 word count, and appearance with Agentum and confirm browser launches.
 
-Use a random device key of at least 32 characters. Set it as
-`AGENTUM_FLOATNOTE_DEVICE_KEY` in the hub’s protected environment and restart the
-hub. Store the matching key in the local file with owner-only permissions.
-The key grants access to the quick note's preferences, launch acknowledgments, and the
-notes sync API.
-Rotate it on the hub to revoke existing standalone connections.
+**Plugins → Agentum Notes** shows the hub URL and a ready-to-paste
+setup command (or `device.json`) for the desktop app, with the sync key already
+filled in. The hub generates that key on first use. The Notes page also offers
+this setup until a desktop device has connected. The key grants access to the
+quick note's preferences, launch acknowledgments, and the notes sync API.
+
+To choose the key yourself, set `AGENTUM_FLOATNOTE_DEVICE_KEY` in the hub's
+protected environment (at least 32 random characters) and restart the hub: a
+set variable wins over the generated key. Store the matching key in the local
+file with owner-only permissions. Change it on the hub to revoke existing
+standalone connections.
 
 ```json
 {
