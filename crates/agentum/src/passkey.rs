@@ -64,7 +64,7 @@ static PROTECT_NOW: Mutex<Option<Value>> = Mutex::new(None);
 /// The pages that can need Touch ID to open, and the hub APIs each one reads.
 pub const PAGES: &[(&str, &[&str])] = &[
     ("mail", &["/api/mail"]), ("calendar", &["/api/calendar"]), ("notes", &["/api/notes"]), ("finance", &["/api/finance", "/api/money"]),
-    ("journal", &["/api/journal"]), ("whatsapp", &["/api/whatsapp"]), ("chat", &["/api/chat"]),
+    ("whatsapp", &["/api/whatsapp"]), ("chat", &["/api/chat"]),
 ];
 /// The sidebar's unread counts: numbers only, never locked.
 const BADGES: &[&str] = &["/api/mail/counts", "/api/whatsapp/unread"];
@@ -113,7 +113,7 @@ fn what_locks(p: &Value, method: &Method, path: &str) -> Option<Value> {
     let action = write
         && (path == "/api/auth/password" || path == "/api/auth/protect" || under(path, "/api/auth/passkey/register") || (method == Method::DELETE && path.starts_with("/api/auth/passkey/"))
             || (on("machines") && ((method == Method::POST && path == "/api/code/machines") || (method == Method::DELETE && under(path, "/api/code/machines"))))
-            || (on("accounts") && (under(path, "/api/accounts") || under(path, "/api/github") || path == "/api/journal/config" || path == "/api/meetings/eardrop/token" || path == "/api/settings/ha-token" || path == "/api/whatsapp/logout" || path == "/api/whatsapp/delete"))
+            || (on("accounts") && (under(path, "/api/accounts") || under(path, "/api/github") || path == "/api/meetings/eardrop/token" || path == "/api/settings/ha-token" || path == "/api/whatsapp/logout" || path == "/api/whatsapp/delete"))
             || (on("plugins") && method == Method::PUT && under(path, "/api/plugins"))
             || (on("send_mail") && path == "/api/mail/send")
             || (on("send_whatsapp") && matches!(path, "/api/whatsapp/send" | "/api/whatsapp/send_media" | "/api/whatsapp/edit" | "/api/whatsapp/unsend"))

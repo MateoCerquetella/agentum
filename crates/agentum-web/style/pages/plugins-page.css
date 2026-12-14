@@ -12,6 +12,8 @@
 .pl-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; padding: 7px 0; }
 .pl-search:focus-within { border-color: var(--primary); }
 .pl-cat { border: 1px solid var(--border); border-radius: 8px; background: var(--widget); color: var(--text); font: inherit; font-size: 12.5px; padding: 0 8px; }
+.pl-start { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; padding: 12px 14px; border: 1px solid color-mix(in srgb, var(--primary) 35%, var(--border)); border-radius: 10px; background: var(--widget); }
+.pl-start .btn { margin-left: 2px; }
 .pl-group { margin-bottom: 22px; }
 .pl-group h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--hi); }
 .pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 1fr)); gap: 8px; }
@@ -19,6 +21,7 @@
 .pl-card:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
 .pl-card:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .pl-card.fixed { cursor: default; }
+.pl-card.fixed .pl-desc { display: block; overflow: visible; -webkit-line-clamp: unset; }
 .pl-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .pl-ico { flex: none; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; background: var(--hl); color: var(--hi); }
 .pl-ico.big { width: 40px; height: 40px; border-radius: 10px; }

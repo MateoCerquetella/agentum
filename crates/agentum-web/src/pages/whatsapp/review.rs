@@ -1,6 +1,6 @@
 //! What your model found in your chats, to review: plans, things people asked of you, your
 //! promises. Shown on the day's recap and beside a chat; the first three also in Today's Inbox.
-use super::super::journal::today;
+use super::super::dates::today;
 use agentum_ui::prelude::*;
 
 /// "Today", "Tomorrow", "Yesterday", "Sat 5" within the week, else "5 Dec"; and how many days

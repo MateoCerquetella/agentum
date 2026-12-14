@@ -5,9 +5,9 @@ use agentum_ui::prelude::*;
 pub mod calendar;
 pub mod chat;
 pub mod dashboard;
+mod dates;
 pub mod finance;
 pub mod home;
-pub mod journal;
 pub mod login;
 pub mod mail;
 pub mod meetings;
@@ -93,7 +93,6 @@ pub const PAGES: &[PageDef] = &[
     PageDef { id: "calendar", title: "Calendar", icon: "calendar", side: Some(Side::Life), view: calendar::page, plugin: None },
     PageDef { id: "notes", title: "Notes", icon: "notes", side: Some(Side::Life), view: notes::page, plugin: None },
     PageDef { id: "finance", title: "Finance", icon: "money", side: Some(Side::Life), view: finance::page, plugin: None },
-    PageDef { id: "journal", title: "Journal", icon: "book", side: Some(Side::Life), view: journal::page, plugin: None },
     PageDef { id: "meetings", title: "Meetings", icon: "mic", side: Some(Side::Life), view: meetings::page, plugin: None },
     PageDef { id: "whatsapp", title: "WhatsApp", icon: "send", side: Some(Side::Life), view: whatsapp::page, plugin: None },
     PageDef { id: "chat", title: "Chat", icon: "chat", side: Some(Side::Life), view: chat::page, plugin: None },
@@ -106,7 +105,7 @@ pub const PAGES: &[PageDef] = &[
 
 /// The sidebar's default order of personal pages (Today opens from the Dashboard's brief; the
 /// Secretary has its own card).
-pub const NAV: &[&str] = &["dashboard", "chat", "mail", "calendar", "notes", "finance", "journal", "meetings", "whatsapp"];
+pub const NAV: &[&str] = &["dashboard", "chat", "mail", "calendar", "notes", "finance", "meetings", "whatsapp"];
 
 pub fn def(id: &str) -> Option<PageDef> {
     PAGES.iter().copied().find(|p| p.id == id).or_else(|| crate::plugins::page(id))
@@ -118,7 +117,7 @@ fn plugins_page(_: Pane) -> AnyView {
         <div style="height:100%;overflow-y:auto">
             <div class="pl-wrap">
                 <h2 class="pl-title">"Plugins"</h2>
-                <div class="muted small pl-sub">"Turn on what you use. Agents and the Dashboard come on; everything else waits until you want it. Off only hides it: nothing is deleted."</div>
+                <div class="muted small pl-sub">"Turn on what you use. Off hides it and keeps its data, so you can turn it back on any time."</div>
                 <settings::plugins::Plugins/>
             </div>
         </div>

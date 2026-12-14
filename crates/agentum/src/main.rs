@@ -15,7 +15,6 @@ mod finance;
 mod floatnote;
 mod floatnote_device;
 mod floatnote_sync;
-mod journal;
 mod eardrop_sync;
 mod meetings;
 mod passkey;
@@ -93,6 +92,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
 
     settings::load(&app).await?;
     code::start(&app).await?;
+    plugins::forget_journal(&app).await;
     plugins::keep_existing_on(&app).await;
     plugins::start(&app);
     if let Err(e) = floatnote_sync::reconcile(&app).await {
@@ -100,7 +100,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
     }
 
     // The background jobs start one after another, not all at once: a small hub (a Raspberry Pi) has reset
-    // within a minute of the hub starting, when mail, calendar, the brief and the journal all began together.
+    // within a minute of the hub starting, when mail, calendar and the brief all began together.
     {
         let a = app.clone();
         tokio::spawn(async move {
@@ -108,7 +108,6 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
             wait(15).await; mail::start(a.clone());
             wait(30).await; calendar::start(a.clone());
             wait(30).await; today::start(a.clone());
-            journal::start(a.clone());
             finance::start(a.clone());
             whatsapp::start(a.clone());
             eardrop_sync::start(a.clone());
@@ -164,7 +163,6 @@ fn router(app: App) -> Router {
         .merge(mail::routes())
         .merge(calendar::routes())
         .merge(today::routes())
-        .merge(journal::routes())
         .merge(meetings::routes())
         .merge(whatsapp::routes())
         .merge(finance::routes())

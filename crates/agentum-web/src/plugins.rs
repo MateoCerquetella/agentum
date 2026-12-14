@@ -137,6 +137,11 @@ pub fn settings_view(id: &str) -> Option<AnyView> {
     }
     all().iter().find(|p| p.manifest().id == id).and_then(|p| p.settings())
 }
+
+/// Whether its panel has a view to draw (checked before building it).
+pub fn has_settings_view(id: &str) -> bool {
+    id == "meetings" || all().iter().find(|p| p.manifest().id == id).is_some_and(|p| p.has_settings())
+}
 /// Is this page one of Agentum's own apps that is turned off (live)?
 pub fn app_off(page: &str) -> bool {
     agentum_plugin::APPS.iter().any(|m| m.id == page) && off().with(|o| o.iter().any(|x| x == page))

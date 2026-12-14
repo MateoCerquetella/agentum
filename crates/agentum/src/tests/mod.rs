@@ -6,7 +6,6 @@ mod accounts;
 
 mod auth;
 mod hub;
-mod journal;
 mod meetings;
 mod notes;
 mod passkey;

@@ -132,7 +132,7 @@ async fn approval_cards_say_what_will_happen() {
 }
 
 #[tokio::test]
-async fn mail_meetings_and_the_journal() {
+async fn mail_and_meetings() {
     let k = Kit::new().await;
     assert_eq!(ok(&k, "mail_search", json!({"query": "budget"})).await, "No emails found.");
     k.mail_account("acct1", "Home", "ada@example.com").await;
@@ -152,12 +152,6 @@ async fn mail_meetings_and_the_journal() {
     let m = ok(&k, "meeting_read", json!({"id": "m1"})).await;
     assert!(m.ends_with("Summary:\nWe agreed\n on the  plan.\n\nNotes:\nShip in March\n\nTranscript:\nAda: hello. Grace: hi."), "{m}");
     assert_eq!(err(&k, "meeting_read", json!({"id": "m2"})).await, "No meeting with that id.");
-
-    // A day the journal kept.
-    k.app.db.kv_set("journal.2026-12-01", &json!({"day": "2026-12-01", "summary": "A good day.", "done": ["Shipped the garden app"], "decided": ["Plant in spring"], "open": ["Buy seeds"], "at": 1}))
-        .await.unwrap();
-    assert_eq!(ok(&k, "journal", json!({"day": "2026-12-01"})).await, "Journal 2026-12-01: A good day.\nDone:\n- Shipped the garden app\nDecided:\n- Plant in spring\nOpen:\n- Buy seeds");
-    assert_eq!(ok(&k, "journal", json!({"day": "2999-01-01"})).await, "Nothing in the journal for 2999-01-01.");
 }
 
 #[tokio::test]

@@ -2,7 +2,7 @@
 //! it hears to `/hooks/whatsapp` (Bearer `AGENTUM_WA_TOKEN`, outside /api, no session). Here we
 //! keep people's chats (and the groups you pick), transcribe voice notes with your speech server,
 //! and answer who is waiting on you. It all stays on the hub for your own model: Today's Inbox and
-//! brief, the Secretary (whatsapp_* tools) and the Journal. Only what you write on the WhatsApp
+//! brief and the Secretary (whatsapp_* tools). Only what you write on the WhatsApp
 //! page is sent (`chat.rs`); nothing is sent on its own.
 //!
 //! The service's control port (`AGENTUM_WA_URL`, default http://127.0.0.1:7011, same token) takes
@@ -424,7 +424,7 @@ pub fn asks(texts: &[String]) -> bool {
 /// People waiting on you ([`is_waiting`]): those who asked you something first, then newest. Each with their
 /// messages since your last one (up to 3, newest last), `asks`, `days` and `ts`.
 /// With WhatsApp turned off on the Plugins page, its data feeds nothing (the brief, the
-/// journal, Needs me, the planner): these return nothing.
+/// Needs me, the planner): these return nothing.
 pub async fn waiting(app: &App) -> anyhow::Result<Vec<Value>> {
     if !crate::plugins::app_on(app, "whatsapp").await {
         return Ok(vec![]);
@@ -608,7 +608,7 @@ async fn delete_all(State(app): State<App>) -> R<Json<Value>> {
     Ok(Json(json!({"ok": true})))
 }
 
-// ---- for the Secretary, the brief and the Journal
+// ---- for the Secretary, the brief and the day's recap
 
 fn when(app: &App, ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0).map(|d| d.with_timezone(&app.tz()).format("%a %d %b %H:%M").to_string()).unwrap_or_default()
@@ -735,7 +735,7 @@ fn pick<'a>(who: &str, rows: &'a [(String, String, Option<String>, bool)]) -> Re
     }
 }
 
-/// For the Journal: the chats you were in during [from, to), with their lines (newest 12 each).
+/// The chats you were in during [from, to), with their lines (newest 12 each).
 pub async fn day(app: &App, from: i64, to: i64) -> Vec<Value> {
     if !crate::plugins::app_on(app, "whatsapp").await {
         return vec![];
@@ -1466,7 +1466,7 @@ struct DayQ {
 async fn recap_api(State(app): State<App>, axum::extract::Query(q): axum::extract::Query<DayQ>) -> R<Json<Value>> {
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
     let day = q.day.as_deref().and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()).unwrap_or(today);
-    let from = crate::journal::day_start(&app, day);
+    let from = crate::today::day_start(&app, day);
     let chats = day_chats(&app, from, from + 86400).await;
     let waiting: Vec<String> = waiting(&app).await.unwrap_or_default().iter().map(|w| s(w, "chat")).collect();
     // The language is in it: switching it in Settings writes the day again.
@@ -1593,7 +1593,7 @@ pub fn overlap(a: &str, b: &str) -> bool {
     x.intersection(&y).filter(|w| !stop.contains(&w.as_str())).count() >= 2
 }
 
-/// The day's chats with their ids and last message (the Journal's `day` without them): [{chat, name, messages, last, lines}].
+/// The day's chats with their ids and last message: [{chat, name, messages, last, lines}].
 async fn day_chats(app: &App, from: i64, to: i64) -> Vec<Value> {
     let ids: Vec<(String, String, i64)> = app
         .db

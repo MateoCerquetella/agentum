@@ -7,7 +7,7 @@
 //! only the mix (an import) gets a transcript without names.
 //!
 //! Also here: re-running either step, renaming a speaker, asking about one meeting, and the audio
-//! kept (how much, and dropping it). What each step does follows Settings → Plugins → Meetings.
+//! kept (how much, and dropping it). What each step does follows Settings → Meetings.
 use super::get_one;
 use crate::llm::Prio;
 use crate::{state::App, util::*};

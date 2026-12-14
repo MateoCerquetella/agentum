@@ -67,7 +67,20 @@ pub async fn app_on(app: &App, id: &str) -> bool {
 
 /// What was on by default before new installs started with the Dashboard only: Agentum's own apps
 /// and Floatnote.
-const ON_BEFORE: &[&str] = &["dashboard", "today", "mail", "calendar", "notes", "finance", "journal", "home", "whatsapp", "meetings", "floatnote"];
+const ON_BEFORE: &[&str] = &["dashboard", "today", "mail", "calendar", "notes", "finance", "home", "whatsapp", "meetings", "floatnote"];
+
+/// The Journal's daily entries (`kv` `journal.<day>`) and its plugin switch are dead data now:
+/// delete them at start (after `code::start`, which creates `plugin_kv`). Idempotent.
+pub async fn forget_journal(app: &App) {
+    match app.db.call(|c| {
+        let entries = c.execute("DELETE FROM kv WHERE k LIKE 'journal.%'", [])?;
+        let switch = c.execute("DELETE FROM plugin_kv WHERE plugin='journal'", [])?;
+        Ok(entries + switch)
+    }).await {
+        Ok(n) if n > 0 => tracing::info!("journal: deleted {n} old rows"),
+        _ => {}
+    }
+}
 
 /// Once: on a hub that was already in use (it has an account), keep what was on by default on, so
 /// the new defaults only change new installs.

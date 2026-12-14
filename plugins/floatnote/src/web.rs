@@ -20,6 +20,9 @@ impl WebPlugin for Plugin {
     fn settings(&self) -> Option<AnyView> {
         Some(view! { <DesktopApp/> }.into_any())
     }
+    fn has_settings(&self) -> bool {
+        true
+    }
 }
 
 pub fn panel() -> AnyView {

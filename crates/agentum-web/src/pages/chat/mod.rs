@@ -92,8 +92,6 @@ fn label(name: &str) -> &str {
         "code_reply" => "Message a coding agent",
         "code_answer" => "Answer a coding agent",
         "needs_me" => "Checked what needs you",
-        "journal" => "Read your journal",
-        "standup" => "Wrote your standup",
         "meetings_search" => "Searched your meetings",
         "meeting_read" => "Read a meeting",
         "whatsapp_waiting" => "Checked who is waiting on WhatsApp",

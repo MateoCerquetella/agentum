@@ -6,7 +6,7 @@ mod review;
 mod thread;
 mod waiting;
 
-use super::journal::{label, shift, today};
+use super::dates::{label, shift, today};
 use super::Pane;
 use agentum_proto::api::WsOut;
 use agentum_ui::nav::{PaneAction, Where};

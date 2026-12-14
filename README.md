@@ -18,10 +18,8 @@ It is all Rust: the server, the agent daemon, and the web app (Leptos compiled t
 - **Calendar** over iCloud, Google and Outlook: month, week, day and list views, recurring events,
   and to-dos beside the grid.
 - **Notes and to-dos**, a **Today** page that plans your day, and a **Dashboard** of widgets.
-- **Journal**: what you did each day (your threads, meetings, mail you sent, to-dos you finished),
-  written by your own model, and the standup for your daily (Yesterday, Today, Blockers).
 - **Meetings from Eardrop** (meeting notes recorded on your computer): each note it sends
-  arrives in the Journal and the Secretary; start coding from one with its summary as the brief.
+  arrives in Meetings, Today and the Secretary; start coding from one with its summary as the brief.
 - **The Secretary**: a private chat on *your own* model (Ollama), with voice, that can look across
   your mail, calendar and notes. Your private life never reaches a cloud provider
   ([what's kept and what leaves your machines](PRIVACY.md)).
@@ -41,7 +39,9 @@ beside the mail and to-dos that do, and the Secretary can read a thread, answer 
 or tell it something (you approve what goes to an agent).
 
 **Plugins**: every tool around a thread is a plugin, a manifest plus a server part and a web part
-mounted in slots. 23 ship in [`plugins/`](plugins).
+mounted in slots. 23 ship in [`plugins/`](plugins). Apps and plugins are all on/off switches on the
+Plugins page: a new install starts with the Dashboard, and Notes, Meetings and the rest wait there
+to be installed.
 
 ## Screenshots
 

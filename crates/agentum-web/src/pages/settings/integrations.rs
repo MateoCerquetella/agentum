@@ -67,7 +67,7 @@ pub fn EardropCard() -> impl IntoView {
                         view! { <span class="small subdue">{format!("{n} meeting{}", if n == 1 { "" } else { "s" })}</span> }
                     })}
                 </div>
-                <div class="small muted">"A small program on each computer notices calls, records your microphone and the call, and sends them here. Agentum transcribes them with your speech server and summarizes them with your own model: in Meetings, the Journal, Today and the Secretary. Nothing reaches a coding agent until you start one from a meeting and read the brief."</div>
+                <div class="small muted">"A small program on each computer notices calls, records your microphone and the call, and sends them here. Agentum transcribes them with your speech server and summarizes them with your own model: in Meetings, Today and the Secretary. Nothing reaches a coding agent until you start one from a meeting and read the brief."</div>
                 {move || info.get().map(|v| {
                     let recs = v["recorders"].as_array().cloned().unwrap_or_default();
                     if recs.is_empty() {

@@ -251,7 +251,7 @@ struct ListQ {
 }
 async fn list(State(app): State<App>, Query(q): Query<ListQ>) -> R<Json<Value>> {
     if let Some(day) = q.day.as_deref().and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()) {
-        let from = crate::journal::day_start(&app, day);
+        let from = crate::today::day_start(&app, day);
         return Ok(Json(json!(between(&app, from, from + 86_400).await?)));
     }
     Ok(Json(json!(find(&app, q.f, q.limit.unwrap_or(50).clamp(1, 1000)).await?)))

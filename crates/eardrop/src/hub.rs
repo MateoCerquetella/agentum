@@ -53,7 +53,7 @@ pub enum Command {
     Stop,
 }
 
-/// What the recorder follows from Agentum (Settings → Plugins → Meetings), with every poll.
+/// What the recorder follows from Agentum (Settings → Meetings), with every poll.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Settings {
     pub auto_record: bool,

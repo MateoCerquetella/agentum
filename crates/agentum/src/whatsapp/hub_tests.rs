@@ -275,7 +275,7 @@ async fn the_secretary_searches_reads_and_finds_who_to_write_to() {
     app.db.kv_set("whatsapp.config", &json!({"left_out": ["5491100000009@s.whatsapp.net", BOB]})).await.unwrap();
     assert!(resolve(&app, "+54 9 11 0000 0009").await.unwrap_err().contains("left this chat out"));
     assert!(resolve(&app, "Bob").await.unwrap_err().contains("left this chat out"));
-    // The Journal's day: each chat's lines, the busiest first.
+    // The day's chats: each chat's lines, the busiest first.
     let d = day(&app, t0 - 3600, t0 + 3600).await;
     assert_eq!(d, vec![json!({"name": "Ana", "messages": 2, "lines": ["Ana: ¿me pasás la factura de luz?", "You: sí, la factura de luz va mañana"]}),
         json!({"name": "Bob", "messages": 2, "lines": ["Bob: la factura del gas", "Bob: 🎤 luz cortada en casa"]})]);
@@ -651,7 +651,7 @@ async fn one_persons_page_and_its_recap() {
 async fn the_days_recap_counts_who_waits_and_lets_the_model_write_each_line() {
     let (app, _t) = app().await;
     let today = chrono::Utc::now().date_naive();
-    let from = crate::journal::day_start(&app, today);
+    let from = crate::today::day_start(&app, today);
     chat_with(&app, ANA, "Ana", &[("A1", from + 1, false, "¿venís el sábado?")]).await;
     chat_with(&app, BOB, "Bob", &[("B1", from + 2, false, "te mandé el archivo"), ("B2", from + 3, true, "gracias!")]).await;
     exec(&app, &format!(

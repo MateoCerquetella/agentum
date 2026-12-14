@@ -29,6 +29,12 @@ pub fn routes() -> Router<App> {
         .route("/api/workspace/ask", post(ws_ask))
 }
 
+/// Midnight of `d` in the person's time zone, unix seconds.
+pub fn day_start(app: &App, d: chrono::NaiveDate) -> i64 {
+    use chrono::TimeZone;
+    app.tz().from_local_datetime(&d.and_hms_opt(0, 0, 0).unwrap()).earliest().map(|t| t.timestamp()).unwrap_or(0)
+}
+
 /// Background: brief at AGENTUM_BRIEF_AT, plan/wrap-up/week/leave-by pushes.
 pub fn start(app: App) {
     tokio::spawn(async move {

@@ -53,9 +53,6 @@ pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
       f("code_status", "What the user's coding agents (Agentum threads on their machines) are doing: each open thread's project, title, machine and state (working, needs the user, error, idle). Use for 'what are my agents doing', 'is the PR ready', 'what needs me in code'.", json!({}), &[]),
       f("code_task", "Hand a coding task to the Dispatcher: it starts an Agentum thread (Claude Code) in that project on the user's main machine. Use when the user asks to code, fix, build or change something in one of their projects, or writes @dispatcher. Pass the project's name as the user said it and the task as a clear brief in the user's words (goal, where, done when). It sends the task to Claude, so never put private mail, calendar or memory details in it. The user must approve.",
         json!({"project": {"type": "string", "description": "project name, e.g. agentum, website"}, "task": {"type": "string"}}), &["project", "task"]),
-      f("journal", "The user's work journal for one day: what they got done (coding threads, meetings, mail, to-dos), what was decided and what is still open. Use for 'what did I do yesterday/on Monday', 'remind me what I worked on'.",
-        json!({"day": {"type": "string", "description": "YYYY-MM-DD; today if empty"}}), &[]),
-      f("standup", "The user's standup for their daily: Yesterday (the last workday), Today and Blockers, as Markdown to read out or paste.", json!({}), &[]),
       f("meetings_search", "Search the user's recorded meetings (from Eardrop: title, summary, notes, transcript) by words, newest first. Empty query: the latest. Returns ids for meeting_read.",
         json!({"query": {"type": "string"}}), &[]),
       f("meeting_read", "Read one meeting in full: summary, the user's notes and the transcript (id from meetings_search).", json!({"id": {"type": "string"}}), &["id"]),
@@ -236,11 +233,6 @@ pub async fn run(app: &App, name: &str, a: &Value) -> Result<String, String> {
                 let st = crate::whatsapp::review::act(app, &s(a, "id"), &b).await.map_err(|e| anyhow::anyhow!(if e.1 == "not found" { "That suggestion isn't open anymore.".to_string() } else { e.1 }))?;
                 Ok(match st { "added" => "Added.", "done" => "Marked as handled.", _ => "Dismissed." }.to_string())
             }
-            "journal" => {
-                let day = chrono::NaiveDate::parse_from_str(s(a, "day").trim(), "%Y-%m-%d").unwrap_or_else(|_| chrono::Utc::now().with_timezone(&app.tz()).date_naive());
-                Ok(crate::journal::text(app, day).await)
-            }
-            "standup" => Ok(s(&crate::journal::standup(app).await, "text")),
             "meetings_search" => {
                 let v = crate::meetings::search(app, &s(a, "query"), 12).await?;
                 Ok(if v.is_empty() { "No meetings found. (Meetings come from Eardrop: Settings → Integrations.)".into() } else { v.iter().map(|m| crate::meetings::line(app, m)).collect::<Vec<_>>().join("\n") })

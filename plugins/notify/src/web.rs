@@ -87,6 +87,10 @@ impl WebPlugin for Plugin {
         None
     }
 
+    fn has_settings(&self) -> bool {
+        true
+    }
+
     fn settings(&self) -> Option<AnyView> {
         let busy = RwSignal::new(false);
         let test = move |_| {

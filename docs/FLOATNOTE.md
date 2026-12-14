@@ -52,7 +52,7 @@ ready between uses. Choose **Disable Start at Login** to undo it.
 
 ## Enable the quick note panel
 
-In Agentum, open **Settings → Plugins** and enable **Agentum Notes**. Use the
+In Agentum, open **Plugins** and switch on **Agentum Notes**. Use the
 quick note button above the list in **Notes**, or visit `/notes?quick=1`.
 Select **Open desktop app** to request the OS handoff, or **Use quick panel** to
 edit in Agentum. The editor mounts only when you choose the panel. An
