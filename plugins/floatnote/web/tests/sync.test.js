@@ -6,7 +6,7 @@ async function hash(md) {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function fixture({ enabled = true } = {}) {
+function fixture({ enabled = true, epoch = "e1" } = {}) {
   const local = new Map();
   const remote = new Map();
   const changes = [];
@@ -15,6 +15,8 @@ function fixture({ enabled = true } = {}) {
   let clock = 0;
   let journal = { cursor: 0, notes: {} };
   let created = 0;
+  let currentEpoch = epoch;
+  let origin = "https://hub.test";
 
   const view = (note) => ({ id: note.id, md: note.md, mtime: note.mtime, rev: note.rev, hash: note.hash, deleted: !!note.deleted });
 
@@ -43,7 +45,7 @@ function fixture({ enabled = true } = {}) {
   const call = async (command, args = {}) => {
     switch (command) {
       case "hub":
-        return { enabled, origin: "https://hub.test" };
+        return { enabled, origin };
       case "syncLoad":
         return structuredClone(journal);
       case "syncSave":
@@ -92,10 +94,11 @@ function fixture({ enabled = true } = {}) {
         for (const [key, value] of Object.entries(args.query || {})) url.searchParams.set(key, value);
         if (url.pathname === "/api/floatnote-device/notes" && args.method === "GET") {
           const cursor = Number(url.searchParams.get("cursor")) || 0;
-          return { status: 200, body: { cursor: rev, reset: false, notes: changes.filter((change) => change.rev > cursor) } };
+          return { status: 200, body: { cursor: rev, reset: cursor > rev, epoch: currentEpoch, notes: changes.filter((change) => change.rev > cursor) } };
         }
         if (url.pathname === "/api/floatnote-device/notes/wait") {
-          return { status: 200, body: { cursor: rev, reset: false, notes: [] } };
+          const cursor = Number(url.searchParams.get("cursor")) || 0;
+          return { status: 200, body: { cursor: rev, reset: cursor > rev, epoch: currentEpoch, notes: [] } };
         }
         const id = decodeURIComponent(url.pathname.split("/").pop());
         if (args.method === "GET") {
@@ -117,7 +120,12 @@ function fixture({ enabled = true } = {}) {
     }
   };
 
-  return { local, remote, changes, reports, call, remotePut, remoteDelete, journal: () => journal };
+  return {
+    local, remote, changes, reports, call, remotePut, remoteDelete,
+    journal: () => journal,
+    setEpoch: (next) => { currentEpoch = next; },
+    setOrigin: (next) => { origin = next; },
+  };
 }
 
 test("a note from the hub lands on disk without an empty conflict copy", async () => {
@@ -283,4 +291,58 @@ test("typing between passes does not treat this device's own save as a conflict"
     expect(f.remote.get("draft")?.md).toBe(md);
   }
   expect([...f.local.keys()].filter((id) => id.includes("conflict"))).toHaveLength(0);
+});
+
+test("a hub reset re-pulls notes even when the old journal had higher revisions", async () => {
+  const f = fixture();
+  await f.remotePut("shared", "# From the hub"); // rev 1
+  f.journal().cursor = 120;
+  f.journal().epoch = "e1";
+  f.journal().notes["shared"] = { rev: 99, hash: await hash("# Old hub copy"), deleted: false };
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  expect(f.local.get("shared")?.md).toBe("# From the hub");
+});
+
+test("a reset local file is overwritten by the hub's copy, not treated as a conflict", async () => {
+  const f = fixture();
+  f.local.set("clean", { id: "clean", md: "# Old", mtime: 100 });
+  await f.remotePut("clean", "# New");
+  f.journal().cursor = 120;
+  f.journal().epoch = "e1";
+  // The journal from before the reset says this device last synced "# Old".
+  f.journal().notes["clean"] = { rev: 99, hash: await hash("# Old"), deleted: false };
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  expect(f.local.get("clean")?.md).toBe("# New");
+  expect(f.local.size).toBe(1);
+});
+
+test("a changed hub address pulls all of the new hub's notes from the start", async () => {
+  const f = fixture();
+  await f.remotePut("shared", "# New hub"); // rev 1
+  await f.remotePut("a", "A"); // rev 2
+  await f.remotePut("b", "B"); // rev 3, past the old cursor
+  f.journal().origin = "https://old.hub";
+  f.journal().cursor = 2;
+  f.journal().epoch = "e1";
+  f.journal().notes["shared"] = { rev: 90, hash: await hash("# Old hub"), deleted: false };
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  expect(f.local.get("shared")?.md).toBe("# New hub");
+});
+
+test("a new hub epoch re-pulls the notes even when its revisions are past the cursor", async () => {
+  const f = fixture();
+  await f.remotePut("shared", "# New hub"); // rev 1
+  await f.remotePut("a", "A"); // rev 2
+  await f.remotePut("b", "B"); // rev 3, past the old cursor
+  f.setEpoch("e2");
+  f.journal().origin = "https://hub.test";
+  f.journal().cursor = 2;
+  f.journal().epoch = "e1";
+  f.journal().notes["shared"] = { rev: 90, hash: await hash("# Old hub"), deleted: false };
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  expect(f.local.get("shared")?.md).toBe("# New hub");
 });

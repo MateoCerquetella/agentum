@@ -82,6 +82,13 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
     journal.notes[id] = { rev: Number(rev) || 0, hash: deleted ? "" : hash, deleted };
   }
 
+  /** The hub's revisions started over (new hub, restored data): re-read every note, keeping
+   * the hashes so a clean local file is not mistaken for a conflict. */
+  function resetRevisions() {
+    journal.cursor = 0;
+    for (const state of Object.values(journal.notes)) state.rev = 0;
+  }
+
   async function readLocal(id) {
     try {
       const note = await call("read", { id });
@@ -226,8 +233,9 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
       const response = await request("GET", "/notes", { query: { cursor: journal.cursor } });
       if (response.status !== 200) throw new Error(response.body?.error || "The hub refused the note list.");
       const delta = response.body || {};
-      if (delta.reset) {
-        journal.cursor = 0;
+      if ((delta.epoch && journal.epoch !== delta.epoch) || delta.reset) {
+        if (delta.epoch) journal.epoch = delta.epoch;
+        resetRevisions();
         await save();
         continue;
       }
@@ -329,9 +337,10 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
         });
         if (response.status !== 200) throw new Error(response.body?.error || "The hub refused the wait.");
         const delta = response.body || {};
-        if (delta.reset) {
+        if ((delta.epoch && journal.epoch !== delta.epoch) || delta.reset) {
           await serialize(async () => {
-            journal.cursor = 0;
+            if (delta.epoch) journal.epoch = delta.epoch;
+            resetRevisions();
             await save();
           });
           continue;
@@ -372,7 +381,15 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
     try {
       const saved = await call("syncLoad");
       if (saved && typeof saved === "object") {
-        journal = { cursor: Number(saved.cursor) || 0, notes: saved.notes || {} };
+        journal = {
+          cursor: Number(saved.cursor) || 0,
+          notes: saved.notes || {},
+          origin: saved.origin || "",
+          epoch: saved.epoch || "",
+        };
+        // Another hub (a new address, or a reinstall): its revisions mean nothing here.
+        if (journal.origin && info?.origin && journal.origin !== info.origin) resetRevisions();
+        if (info?.origin) journal.origin = info.origin;
       }
     } catch {
       // Start from zero; the hub deltas are idempotent.

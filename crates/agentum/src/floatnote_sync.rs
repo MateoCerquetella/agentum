@@ -21,6 +21,8 @@ use std::{
 };
 
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static EPOCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+const EPOCH_KEY: &str = "floatnote.sync_epoch";
 
 /// Every note mutation runs under this lock, so the revision check and the file write cannot
 /// interleave with another device's write.
@@ -51,6 +53,9 @@ struct Delta {
     /// The device's cursor is past the hub's revisions (the hub's data was restored or reset):
     /// the device should forget its cursor and pull from 0.
     reset: bool,
+    /// Identifies this hub's revision history. A device that saw another epoch forgets its
+    /// revisions too, so a replaced or restored hub cannot leave notes behind.
+    epoch: String,
     notes: Vec<Change>,
 }
 
@@ -126,9 +131,23 @@ pub async fn reconcile(app: &App) -> anyhow::Result<()> {
     reconcile_locked(app).await
 }
 
+async fn sync_epoch(app: &App) -> anyhow::Result<String> {
+    if let Some(epoch) = app.db.kv_get(EPOCH_KEY).await?.and_then(|v| v.as_str().map(str::to_string)) {
+        return Ok(epoch);
+    }
+    let _guard = EPOCH.lock().await;
+    if let Some(epoch) = app.db.kv_get(EPOCH_KEY).await?.and_then(|v| v.as_str().map(str::to_string)) {
+        return Ok(epoch);
+    }
+    let epoch = uuid::Uuid::new_v4().to_string();
+    app.db.kv_set(EPOCH_KEY, &json!(epoch)).await?;
+    Ok(epoch)
+}
+
 async fn changes(app: &App, cursor: i64) -> anyhow::Result<Delta> {
     let cursor = cursor.max(0);
-    app.db.call(move |c| {
+    let epoch = sync_epoch(app).await?;
+    let mut delta = app.db.call(move |c| {
         let max: i64 = c.query_row("SELECT COALESCE(MAX(rev), 0) FROM note_sync", [], |r| r.get(0))?;
         let mut stmt = c.prepare("SELECT id, rev, mtime, hash, deleted FROM note_sync WHERE rev > ?1 ORDER BY rev")?;
         let notes = stmt
@@ -142,9 +161,11 @@ async fn changes(app: &App, cursor: i64) -> anyhow::Result<Delta> {
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(Delta { cursor: max, reset: cursor > max, notes })
+        Ok(Delta { cursor: max, reset: cursor > max, epoch: String::new(), notes })
     })
-    .await
+    .await?;
+    delta.epoch = epoch;
+    Ok(delta)
 }
 
 #[derive(Deserialize)]
@@ -369,6 +390,10 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         assert_eq!(d["notes"][0]["id"], "n1");
         assert_eq!(d["notes"][0]["rev"], 1);
+        let epoch = d["epoch"].as_str().unwrap();
+        assert!(!epoch.is_empty(), "a hub epoch for devices to compare");
+        let (_, stable) = request(&router, Method::GET, "/api/floatnote-device/notes?cursor=1", Value::Null).await;
+        assert_eq!(stable["epoch"], epoch, "the epoch stays for this hub's data");
 
         // A stale device does not overwrite the note.
         let (s, c) = request(&router, Method::PUT, "/api/floatnote-device/notes/n1", json!({"md": "Stale", "base_rev": 0})).await;
