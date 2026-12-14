@@ -1,0 +1,8 @@
+{
+  "name": "agentum-mermaid",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "mermaid": "11.17.2"
+  }
+}

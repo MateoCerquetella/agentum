@@ -46,8 +46,14 @@ mv "$CSSF" "$DIST/assets/$CSS" && chmod 644 "$DIST/assets/$CSS"
 cp -r crates/agentum/public/. "$DIST/"
 (cd plugins/floatnote/web && bun install --frozen-lockfile)
 PANEL=$(plugins/floatnote/web/build.sh browser "$PWD/$DIST/assets")
+# Mermaid for ```mermaid blocks in markdown: loaded on demand by the web app.
+(cd "$WEB/mermaid" && bun install --frozen-lockfile)
+MERMAID_TMP="$DIST/mermaid.js"
+bun build "$WEB/mermaid/entry.js" --minify --format=iife --outfile "$MERMAID_TMP" > /dev/null
+MERMAID=mermaid-$(hash "$MERMAID_TMP").js
+mv "$MERMAID_TMP" "$DIST/assets/$MERMAID"
 sed -e "s/{{JS}}/$JS/g" -e "s/{{WASM}}/$WASM/g" -e "s/{{CSS}}/$CSS/g" \
-    -e "s/{{FLOATNOTE}}/$PANEL/g" "$WEB/index.html" > "$DIST/index.html"
+    -e "s/{{FLOATNOTE}}/$PANEL/g" -e "s/{{MERMAID}}/$MERMAID/g" "$WEB/index.html" > "$DIST/index.html"
 # Precompressed copies: the hub sends them as they are (no compressing on every request).
 for f in "$DIST"/assets/*; do brotli -q 11 -f -k -o "$f.br" "$f"; done
 ls -la "$DIST/assets"
