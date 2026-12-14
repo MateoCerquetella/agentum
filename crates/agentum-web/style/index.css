@@ -355,7 +355,7 @@ html[data-theme="studio"] .composer textarea { border: 0; box-shadow: none; back
 html[data-theme="studio"] .msg.user .bubble { border-radius: 1rem; padding: 10px 14px; background: oklch(from var(--primary) 0.93 calc(c * 0.4) h); color: var(--foreground); font-size: 15px; line-height: 1.625; }
 html[data-theme="studio"][data-scheme="dark"] .msg.user .bubble { background: oklch(from var(--primary) 0.3 calc(c * 0.4) h); }
 html[data-theme="studio"] .msg.ai { font-size: 15px; line-height: 1.65; color: var(--foreground); }
-html[data-theme="studio"] .md :is(pre, .tool pre) { border: 0; border-radius: calc(var(--radius) * 1.4); background: var(--surface); box-shadow: var(--elevation-raised); }
+html[data-theme="studio"] .md :is(pre, .tool pre, .mermaid-diagram) { border: 0; border-radius: calc(var(--radius) * 1.4); background: var(--surface); box-shadow: var(--elevation-raised); }
 html[data-theme="studio"] .md code { border: 1px solid var(--hairline); border-radius: calc(var(--radius) * 0.8); background: var(--muted); padding: 1px 5px; font-size: .85em; }
 html[data-theme="studio"] .md pre code { border: 0; background: none; padding: 0; }
 html[data-theme="studio"] .chat-list { background: var(--background); border-right-color: var(--hairline); }

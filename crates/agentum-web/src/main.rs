@@ -3,6 +3,7 @@ mod app;
 mod code;
 mod dockside;
 mod launcher;
+mod mermaid;
 mod pages;
 mod palette;
 mod plugins;

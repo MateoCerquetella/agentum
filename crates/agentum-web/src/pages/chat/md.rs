@@ -1,8 +1,10 @@
 //! Markdown for the Secretary's answers and the notes preview (pulldown-cmark, in the browser).
 //! Safe: raw HTML in the text shows as text, links are http(s), mailto or in-app, and a ```ui
 //! block (or ```json of a known node) is drawn by [`super::genui`]. Checklist items can be
-//! ticked: the callback gets the item's line in the source.
+//! ticked: the callback gets the item's line in the source. ```mermaid fences are drawn as
+//! themed diagrams ([`crate::mermaid`]).
 use super::genui;
+use crate::mermaid::Diagram;
 use agentum_ui::prelude::*;
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 use wasm_bindgen::JsCast;
@@ -13,6 +15,8 @@ pub enum Piece {
     Ui(Value),
     /// A ```ui block in the agents' language (drawn by the Generative UI plugin).
     Fence(String),
+    /// A ```mermaid block drawn by Mermaid.js.
+    Mermaid(String),
 }
 
 fn attr(s: &str) -> String {
@@ -39,11 +43,16 @@ pub fn pieces(text: &str, ui: bool, tasks: bool) -> Vec<Piece> {
         }
     };
     for (ev, range) in Parser::new_ext(text, opts).into_offset_iter() {
-        if let Some((lang, body, raw)) = fence.as_mut() {
+        if let Some((_, body, raw)) = fence.as_mut() {
             match ev {
                 Event::End(TagEnd::CodeBlock) => {
-                    let parsed = genui::parse_ui(body).filter(|n| lang == "ui" || genui::UI_TYPES.contains(&n["t"].as_str().unwrap_or("")));
                     let (lang, body, mut raw) = fence.take().unwrap();
+                    if lang == "mermaid" {
+                        flush(&mut evs, &mut out);
+                        out.push(Piece::Mermaid(body));
+                        continue;
+                    }
+                    let parsed = genui::parse_ui(&body).filter(|n| lang == "ui" || genui::UI_TYPES.contains(&n["t"].as_str().unwrap_or("")));
                     match parsed {
                         Some(n) => {
                             flush(&mut evs, &mut out);
@@ -69,8 +78,13 @@ pub fn pieces(text: &str, ui: bool, tasks: bool) -> Vec<Piece> {
             continue;
         }
         match ev {
-            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref l))) if ui && matches!(l.trim().to_lowercase().as_str(), "ui" | "json") => {
-                fence = Some((l.trim().to_lowercase(), String::new(), vec![ev.clone()]));
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(ref l))) => {
+                let lang = l.trim().to_lowercase();
+                if lang == "mermaid" || (ui && matches!(lang.as_str(), "ui" | "json")) {
+                    fence = Some((lang, String::new(), vec![ev.clone()]));
+                } else {
+                    evs.push(ev);
+                }
             }
             Event::Html(s) | Event::InlineHtml(s) => evs.push(Event::Text(s)),
             Event::Start(Tag::Heading { .. }) => evs.push(Event::Html(CowStr::Borrowed("<div class=\"md-h\">"))),
@@ -128,6 +142,7 @@ pub fn markdown(text: &str, ui: bool, on_task: Option<Callback<usize>>) -> AnyVi
                 Piece::Html(h) => view! { <div class="md-part" inner_html=h/> }.into_any(),
                 Piece::Ui(n) => view! { <div class="genui">{genui::node(&n)}</div> }.into_any(),
                 Piece::Fence(src) => crate::plugins::code_fence("ui", &src).unwrap_or_else(|| view! { <pre><code>{src}</code></pre> }.into_any()),
+                Piece::Mermaid(src) => view! { <Diagram source=src/> }.into_any(),
             }).collect_view()}
         </div>
     }
@@ -142,6 +157,7 @@ mod tests {
             Piece::Html(h) => h,
             Piece::Ui(n) => format!("[ui {}]", n["t"]),
             Piece::Fence(src) => format!("[fence {src}]"),
+            Piece::Mermaid(src) => format!("[mermaid {src}]"),
         }).collect()
     }
     #[test]
@@ -152,5 +168,13 @@ mod tests {
         assert!(html("```json\n{\"a\":1}\n```").contains("<code"));
         assert!(html("```ui\nCard(\"x\", [Text(\"hi\")])\n```").contains("[fence Card(\"x\""));
         assert!(html("a\n\n- [ ] one\n- [x] two").contains("data-line=\"3\" checked"));
+    }
+
+    #[test]
+    fn mermaid_fences_become_diagrams() {
+        assert!(html("Before\n\n```mermaid\nflowchart LR\n  A[Hub] --> B[Mac]\n```\n\nAfter").contains("[mermaid flowchart LR\n  A[Hub] --> B[Mac]\n]"));
+        assert!(html("```json\n{\"a\":1}\n```").contains("<code"), "other fences stay code");
+        assert!(html("```python\nprint(1)\n```").contains("<code"), "non-mermaid fences stay code");
+        assert!(pieces("```mermaid\nflowchart LR\n  A --> B\n```", false, false).iter().any(|p| matches!(p, Piece::Mermaid(_))), "a mermaid fence in a plain preview still draws");
     }
 }

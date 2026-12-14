@@ -5,6 +5,7 @@
 /dist/
 
 /plugins/floatnote/web/node_modules/
+/crates/agentum-web/mermaid/node_modules/
 /plugins/floatnote/web/dist/
 /.env
 /.claude/worktrees/
