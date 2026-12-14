@@ -123,6 +123,40 @@ async fn floatnote_setup_script_is_authenticated_and_valid_shell() {
     assert_eq!(st, StatusCode::BAD_REQUEST);
     // Downloading the setup is not the desktop app connecting.
     assert_eq!(k.app.db.kv_get("floatnote.device_seen").await.unwrap(), None);
+
+    // Running it writes device.json (keeping notes_dir) and moves a stale journal out of the way.
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let state = home.join(".local/state/agentum-notes");
+    let config = home.join(".config/dev.agentum.floatnote");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    let stale = r#"{"cursor":99,"notes":{"stale":{"rev":99,"hash":"x","deleted":false}}}"#;
+    std::fs::write(state.join("sync.json"), stale).unwrap();
+    std::fs::write(config.join("sync-mote.json"), r#"{"cursor":5}"#).unwrap();
+    std::fs::write(config.join("device.json"), r#"{"notes_dir":"/custom/notes"}"#).unwrap();
+    let (st, _, body) = k.send(Method::GET, "/api/floatnote-device/setup.sh?origin=http%3A%2F%2Fhub.test", None, &[("authorization", &auth)]).await;
+    assert_eq!(st, StatusCode::OK);
+    let script = String::from_utf8(body).unwrap();
+    let out = std::process::Command::new("sh").arg("-c").arg(&script)
+        .env("HOME", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_STATE_HOME", home.join(".local/state"))
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .output().unwrap();
+    assert!(out.status.success(), "setup failed: {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(config.join("device.json")).unwrap()).unwrap();
+    assert_eq!(saved["notes_dir"], "/custom/notes");
+    assert_eq!(saved["hub"]["origin"], "http://hub.test");
+    assert_eq!(saved["hub"]["key"], key);
+    assert_eq!(std::fs::read_to_string(state.join("sync.json.bak")).unwrap(), stale, "the old journal is kept as a backup");
+    assert!(!state.join("sync.json").exists(), "the stale journal is moved away");
+    assert!(config.join("sync-mote.json.bak").exists() && !config.join("sync-mote.json").exists(), "Mote's journal is moved too");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(config.join("device.json")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
 }
 
 #[tokio::test]

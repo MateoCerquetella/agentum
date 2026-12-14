@@ -138,7 +138,8 @@ if [ "$SCHEME" = https ] && command -v openssl >/dev/null 2>&1; then
   fi
 fi
 if [ "$(uname -s)" = Darwin ]; then
-  TMP=$(mktemp)
+  TMPDIR_LOCAL=$(mktemp -d)
+  TMP="$TMPDIR_LOCAL/device.plist"
   if [ -f "$DIR/device.json" ]; then
     if ! plutil -convert xml1 -o "$TMP" "$DIR/device.json" 2>/dev/null; then
       cp "$DIR/device.json" "$DIR/device.json.bak"
@@ -151,7 +152,7 @@ if [ "$(uname -s)" = Darwin ]; then
   /usr/libexec/PlistBuddy -c "Add :hub dict" -c "Add :hub:origin string $ORIGIN" -c "Add :hub:key string $KEY" "$TMP"
   if [ -n "$CA" ]; then /usr/libexec/PlistBuddy -c "Add :hub:ca string $CA" "$TMP"; fi
   plutil -convert json -o "$DIR/device.json" "$TMP"
-  rm -f "$TMP"
+  rm -rf "$TMPDIR_LOCAL"
 else
   DIR="$DIR" ORIGIN="$ORIGIN" KEY="$KEY" CA="$CA" python3 - <<'PY'
 import json, os, pathlib
@@ -173,12 +174,21 @@ PY
 fi
 chmod 600 "$DIR/device.json"
 if [ -n "$CA" ]; then chmod 600 "$CA"; fi
+case "$(uname -s)" in
+  Darwin) STATE="$HOME/Library/Application Support/dev.agentum.notes" ;;
+  *) STATE="${XDG_STATE_HOME:-$HOME/.local/state}/agentum-notes" ;;
+esac
+# An old journal can believe notes are already on another hub; keep a copy and start fresh
+# so every local and hub note is reconciled again.
+for J in "$STATE/sync.json" "$DIR/sync-mote.json"; do
+  if [ -f "$J" ]; then mv -f "$J" "$J.bak"; fi
+done
 if [ "$(uname -s)" = Darwin ]; then
   if [ -d "$HOME/Applications/Agentum Notes.app" ] || [ -d "/Applications/Agentum Notes.app" ]; then
     pkill -f "Agentum Notes.app/Contents/MacOS/AgentumNotes" 2>/dev/null || true
     sleep 1
     if [ -d "$HOME/Applications/Agentum Notes.app" ]; then
-      open -a "$HOME/Applications/Agentum Notes.app"
+      open "$HOME/Applications/Agentum Notes.app"
     else
       open -a "Agentum Notes"
     fi
