@@ -5,6 +5,7 @@
 //! files stay plain Markdown.
 use super::assist::Tidy;
 use crate::pages::chat::md;
+use crate::pages::theme;
 use agentum_ui::nav::PaneAction;
 use agentum_ui::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
@@ -494,6 +495,20 @@ pub fn Files() -> impl IntoView {
             items
         });
     };
+    // Theme: the same look and light/dark choice as Settings → Appearance, inside Notes.
+    let theme_menu = move |e: web_sys::MouseEvent| {
+        let (current_theme, current_mode) = (theme::theme(), theme::mode());
+        menu(&e, &|| {
+            let mut items = Vec::new();
+            for (key, label) in [("glance", "Glance"), ("studio", "Studio")] {
+                items.push(PaneAction::new(if current_theme == key { "check" } else { "palette" }, label, move || theme::set_theme(key)));
+            }
+            for (key, label, icon) in [("system", "System", "monitor"), ("light", "Light", "sun"), ("dark", "Dark", "moon")] {
+                items.push(PaneAction::new(if current_mode == key { "check" } else { icon }, label, move || theme::set_mode(key)));
+            }
+            items
+        });
+    };
     // What the editor reports (only from this page's editor).
     on_window(leptos::ev::Custom::<web_sys::Event>::new("notestate"), move |e: web_sys::Event| {
         let Some(r) = root.get_untracked() else { return };
@@ -569,6 +584,7 @@ pub fn Files() -> impl IntoView {
                     <span>{move || { let n = rows.with(Vec::len); format!("{n} {}", if n == 1 { "note" } else { "notes" }) }}</span>
                 </div>
                 <Show when=move || view_key.get() != TRASH>
+                    <button type="button" class="icon-btn" title="Theme" aria-label="Change theme" on:click=theme_menu><Icon name="palette" size=16/></button>
                     <button type="button" class="icon-btn" title=move || format!("Recently Deleted ({})", trash.with(Vec::len)) aria-label="Recently Deleted" on:click=move |_| pick_view(TRASH.into())><Icon name="trash" size=16/></button>
                     <Show when=move || crate::plugins::is_on("floatnote")>
                         <button type="button" class="icon-btn" title="Quick note: the floating note" aria-label="Open the quick note" on:click=move |_| set_param("quick", Some("1"))><Icon name="panel-right" size=16/></button>
