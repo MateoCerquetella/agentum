@@ -8,3 +8,9 @@
 .fn-file { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--text); font-size: 12.5px; text-decoration: none; }
 .fn-file:hover { border-color: var(--primary); color: var(--hi); }
 .fn-file.mine { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); background: color-mix(in srgb, var(--primary) 7%, transparent); color: var(--hi); }
+.fn-sync { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; padding-top: 14px; border-top: 1px solid var(--border); }
+.fn-steps { margin: 0; padding-left: 18px; color: var(--text); font-size: 12.5px; line-height: 1.5; }
+.fn-steps code { font-size: 11.5px; word-break: break-all; }
+.fn-config { display: flex; align-items: stretch; gap: 6px; }
+.fn-config pre { flex: 1; min-width: 0; margin: 0; padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--sidebar); color: var(--hi); font-size: 11.5px; line-height: 1.45; overflow-x: auto; }
+.fn-config .btn { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }

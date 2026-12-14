@@ -266,6 +266,11 @@ pub fn Files() -> impl IntoView {
     // On a phone one column at a time: "list" or "note".
     let pane = RwSignal::new("list");
     let status = RwSignal::new(String::new());
+    // When a desktop device last reached the hub (-1: not read yet, 0: never).
+    let sync_seen = RwSignal::new(-1i64);
+    let os = agentum_ui::ui::device_os();
+    let desktop = matches!(os, "mac" | "linux");
+    let sync_hint = if os == "mac" { "Connect Agentum Notes on your Mac" } else { "Connect Agentum Notes on this computer" };
     let ai = RwSignal::new(None::<&'static str>);
     let root = NodeRef::<leptos::html::Div>::new();
     // Context menus are built under the page itself: a list row that owned them would be gone
@@ -299,6 +304,9 @@ pub fn Files() -> impl IntoView {
                 }
                 if let Ok(v) = api_get::<Vec<Value>>("/floatnotes-trash").await {
                     let _ = trash.try_set(v);
+                }
+                if let Ok(v) = api_get::<Value>("/floatnotes/sync").await {
+                    let _ = sync_seen.try_set(v["seen"].as_i64().unwrap_or(0));
                 }
                 if busy.try_get_value().is_some_and(|b| b.1) {
                     busy.set_value((true, false));
@@ -573,6 +581,12 @@ pub fn Files() -> impl IntoView {
             </label>
             <Show when=move || view_key.get() == TRASH>
                 <p class="an-trash-note">"Notes are kept here for 30 days, then deleted."</p>
+            </Show>
+            <Show when=move || view_key.get() != TRASH && sync_seen.get() == 0 && desktop>
+                <button type="button" class="an-sync-hint" on:click=move |_| navigate("settings", Where::Right, &[("tab", "plugin.floatnote")])>
+                    <Icon name="refresh" size=13/>
+                    {sync_hint}
+                </button>
             </Show>
             <Show when=move || !err.get().is_empty()>
                 <div class="an-state" role="alert">"Couldn’t load notes. "<button class="btn" on:click=move |_| load()>"Retry"</button></div>

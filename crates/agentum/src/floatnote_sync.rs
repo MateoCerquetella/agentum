@@ -198,7 +198,7 @@ fn conflict(current: Value) -> Response {
 }
 
 async fn list(State(app): State<App>, headers: HeaderMap, Query(q): Query<ListQuery>) -> R<Json<Delta>> {
-    authorize(&headers)?;
+    authorize(&app, &headers).await?;
     reconcile(&app).await?;
     Ok(Json(changes(&app, q.cursor.unwrap_or(0)).await?))
 }
@@ -207,7 +207,7 @@ async fn list(State(app): State<App>, headers: HeaderMap, Query(q): Query<ListQu
 /// delta shape as [`list`]. The device loops on this, so a note arrives without polling every
 /// second.
 async fn wait(State(app): State<App>, headers: HeaderMap, Query(q): Query<WaitQuery>) -> R<Json<Delta>> {
-    authorize(&headers)?;
+    authorize(&app, &headers).await?;
     let cursor = q.cursor.unwrap_or(0);
     let wait = Duration::from_secs(q.timeout.unwrap_or(25).min(60));
     let deadline = Instant::now() + wait;
@@ -235,7 +235,7 @@ async fn wait(State(app): State<App>, headers: HeaderMap, Query(q): Query<WaitQu
 }
 
 async fn read(State(app): State<App>, headers: HeaderMap, Path(id): Path<String>) -> R<Json<Value>> {
-    authorize(&headers)?;
+    authorize(&app, &headers).await?;
     if !floatnote_core::valid_id(&id) {
         return Err(bad("bad note id"));
     }
@@ -254,7 +254,7 @@ async fn read(State(app): State<App>, headers: HeaderMap, Path(id): Path<String>
 }
 
 async fn write(State(app): State<App>, headers: HeaderMap, Path(id): Path<String>, Json(b): Json<Put>) -> R<Response> {
-    authorize(&headers)?;
+    authorize(&app, &headers).await?;
     if !floatnote_core::valid_id(&id) {
         return Err(bad("bad note id"));
     }
@@ -284,7 +284,7 @@ async fn write(State(app): State<App>, headers: HeaderMap, Path(id): Path<String
 }
 
 async fn remove(State(app): State<App>, headers: HeaderMap, Path(id): Path<String>, Query(q): Query<DeleteQuery>) -> R<Response> {
-    authorize(&headers)?;
+    authorize(&app, &headers).await?;
     if !floatnote_core::valid_id(&id) {
         return Err(bad("bad note id"));
     }

@@ -30,6 +30,8 @@
 .an-search input[type="search"] { flex: 1; min-width: 0; border: 0; box-shadow: none; outline: none; background: transparent; padding: 6px 0; font-size: 13px; }
 .an-search:focus-within { outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent); }
 .an-trash-note { margin: 0 14px 6px; color: var(--base); font-size: 11.5px; }
+.an-sync-hint { display: flex; align-items: center; gap: 6px; margin: 0 10px 8px; padding: 7px 9px; border: 1px dashed var(--border-strong); border-radius: var(--radius); background: transparent; color: var(--base); font-size: 11.5px; text-align: left; }
+.an-sync-hint:hover { color: var(--hi); border-color: var(--primary); }
 .an-rows { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; }
 .an-sec { margin: 12px 6px 4px; color: var(--hi); font-size: 12.5px; font-weight: 700; }
 .an-row { width: 100%; display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; color: var(--text); position: relative; }
