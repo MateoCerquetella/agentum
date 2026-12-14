@@ -31,7 +31,7 @@ pub fn routes() -> axum::Router<App> {
         .merge(crate::floatnote_sync::routes())
 }
 
-/// The key a desktop Agentum Notes copies from Settings → Plugins → Agentum Notes. The hub makes
+/// The key a desktop Agentum Notes copies from Plugins → Agentum Notes. The hub makes
 /// one on first use (stored in SQLite) unless the protected environment sets one; a set variable
 /// wins, so rotating it revokes every device that has the old key.
 pub(crate) async fn device_key(app: &App) -> anyhow::Result<String> {

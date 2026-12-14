@@ -104,7 +104,7 @@ own `… conflict …` note. No dialog asks you to choose: when one version
 already contains the other, the fuller one is kept, and otherwise the version
 you are editing stays and the other appears beside it.
 
-In Agentum, **Settings → Plugins → Agentum Notes** shows a one-command setup
+In Agentum, **Plugins → Agentum Notes** shows a one-command setup
 for each computer: paste it in Terminal and it writes `device.json` (keeping
 any `notes_dir`), saves the hub's certificate anchor for a private CA, and
 restarts Agentum Notes. The panel also shows the `device.json` to save by hand.
@@ -130,7 +130,7 @@ the app after changing them. On Wayland, change the shortcut in the compositor.
 Set the optional `hub` object to sync notes, pinning, editor zoom, format bar,
 word count, and appearance with Agentum and confirm browser launches.
 
-**Settings → Plugins → Agentum Notes** shows the hub URL and a ready-to-paste
+**Plugins → Agentum Notes** shows the hub URL and a ready-to-paste
 setup command (or `device.json`) for the desktop app, with the sync key already
 filled in. The hub generates that key on first use. The Notes page also offers
 this setup until a desktop device has connected. The key grants access to the

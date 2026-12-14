@@ -52,6 +52,15 @@ pub fn Plugins() -> impl IntoView {
     let q = RwSignal::new(String::new());
     let cat = RwSignal::new(None::<Group>);
     let open = RwSignal::new(None::<&'static Manifest>);
+    // `?plugin=<id>` opens a plugin's setup drawer (the Notes page links here).
+    let requested = use_param("plugin");
+    Effect::new(move |_| {
+        if let Some(id) = requested.get()
+            && let Some(m) = crate::plugins::manifests().into_iter().find(|m| m.id == id)
+        {
+            open.set(Some(m));
+        }
+    });
     let toggle = |m: &'static Manifest| view! { <PluginSwitch m=m/> };
     let shown = move |m: &'static Manifest| {
         let needle = q.get().trim().to_lowercase();

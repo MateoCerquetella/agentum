@@ -583,7 +583,7 @@ pub fn Files() -> impl IntoView {
                 <p class="an-trash-note">"Notes are kept here for 30 days, then deleted."</p>
             </Show>
             <Show when=move || view_key.get() != TRASH && sync_seen.get() == 0 && desktop>
-                <button type="button" class="an-sync-hint" on:click=move |_| navigate("settings", Where::Right, &[("tab", "plugin.floatnote")])>
+                <button type="button" class="an-sync-hint" on:click=move |_| navigate("plugins", Where::Right, &[("plugin", "floatnote")])>
                     <Icon name="refresh" size=13/>
                     {sync_hint}
                 </button>

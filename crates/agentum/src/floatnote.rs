@@ -60,7 +60,7 @@ async fn set_meta(State(app): State<App>, Path(id): Path<String>, Json(b): Json<
     app.emit(json!({"kind": "notes"}));
     Ok(Json(json!({"ok": true})))
 }
-/// What the desktop Agentum Notes needs to connect, for Settings → Plugins → Agentum Notes:
+/// What the desktop Agentum Notes needs to connect, for Plugins → Agentum Notes:
 /// the device key to copy into `device.json`, and when a device last reached the hub.
 async fn sync_info(State(app): State<App>) -> R<Json<Value>> {
     Ok(Json(json!({
@@ -212,7 +212,7 @@ mod tests {
         assert_eq!(request(&router, Method::POST, &restore, json!({})).await.1, json!({"id": id}));
         assert_eq!(request(&router, Method::GET, &url, Value::Null).await.1["md"], "New");
 
-        // Settings → Plugins → Agentum Notes reads one stable key for the desktop app, and
+        // Plugins → Agentum Notes reads one stable key for the desktop app, and
         // says no device has connected yet.
         let (status, sync) = request(&router, Method::GET, "/api/floatnotes/sync", Value::Null).await;
         assert_eq!(status, StatusCode::OK);
