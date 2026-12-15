@@ -97,6 +97,13 @@ const MUTATING = ["write", "create", "delete", "restore"];
     const app = mountNotesApp(document.body, {
       call,
       getTheme: () => look,
+      // The Sync button: notes both ways (a full resync), then Agentum's theme.
+      syncNow: async () => {
+        if (!sync) throw new Error("Agentum Notes is still starting.");
+        const result = await sync.syncNow();
+        await refreshLook();
+        return result;
+      },
       setTheme: async (theme, mode) => {
         const next = await saveLook(call, theme, mode);
         if (!next) return false;

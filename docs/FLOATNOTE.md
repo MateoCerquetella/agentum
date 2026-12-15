@@ -106,6 +106,13 @@ own `… conflict …` note. No dialog asks you to choose: when one version
 already contains the other, the fuller one is kept, and otherwise the version
 you are editing stays and the other appears beside it.
 
+The **Sync** button (the circular arrows at the top of the Notes list) syncs now,
+both ways, and fetches Agentum's theme. It re-reads every note on the hub and
+pushes every local note the hub doesn't have, which also heals a sync journal
+that went stale. When it can't sync it says why: not connected (run the setup
+command below), the hub refused the key, or the hub couldn't be reached. Its
+colour turns amber while this computer is offline or not connected.
+
 In Agentum, **Plugins → Agentum Notes** shows a one-command setup
 for each computer: paste it in Terminal and it writes `device.json` (keeping
 any `notes_dir`), saves the hub's certificate anchor for a private CA, and

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createSync } from "../src/sync.js";
+import { NOT_CONNECTED, createSync } from "../src/sync.js";
 
 async function hash(md) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(md));
@@ -373,4 +373,50 @@ test("a hub reset re-pushes local notes the old journal hid", async () => {
   const sync = createSync({ call: f.call, emit: () => {} });
   await sync.start({ watch: false });
   expect(f.remote.get("local-only")?.md).toBe("Local");
+});
+
+test("Sync now re-pushes a local note the journal wrongly marked as synced", async () => {
+  const f = fixture();
+  // A stale journal (same hub, same epoch) says the Mac's note is on the hub; it isn't.
+  f.local.set("mac", { id: "mac", md: "Written on the Mac", mtime: 1 });
+  f.journal().origin = "https://hub.test";
+  f.journal().epoch = "e1";
+  f.journal().notes.mac = { rev: 5, hash: await hash("Written on the Mac"), deleted: false };
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  expect(f.remote.get("mac")).toBeUndefined();
+  await sync.syncNow();
+  expect(f.remote.get("mac")?.md).toBe("Written on the Mac");
+});
+
+test("Sync now pulls the hub's notes and reports synced", async () => {
+  const f = fixture();
+  const sync = createSync({ call: f.call, emit: (payload) => f.reports.push(payload) });
+  await sync.start({ watch: false });
+  await f.remotePut("mars", "From mars");
+  const result = await sync.syncNow();
+  expect(result.ids).toEqual(["mars"]);
+  expect(f.local.get("mars")?.md).toBe("From mars");
+  expect(f.reports.at(-1).state).toBe("synced");
+});
+
+test("Sync now without a hub says how to connect", async () => {
+  const f = fixture({ enabled: false });
+  const sync = createSync({ call: f.call, emit: (payload) => f.reports.push(payload) });
+  await sync.start({ watch: false });
+  await expect(sync.syncNow()).rejects.toThrow(NOT_CONNECTED);
+});
+
+test("Sync now passes on why the hub refused", async () => {
+  const f = fixture();
+  const sync = createSync({ call: f.call, emit: (payload) => f.reports.push(payload) });
+  await sync.start({ watch: false });
+  const call = f.call;
+  const refusing = createSync({
+    call: (command, args) => command === "hubFetch" ? Promise.resolve({ status: 401, body: {} }) : call(command, args),
+    emit: (payload) => f.reports.push(payload),
+  });
+  await refusing.start({ watch: false }).catch(() => {});
+  await expect(refusing.syncNow()).rejects.toThrow("The hub refused this device key.");
+  expect(f.reports.at(-1).state).toBe("offline");
 });

@@ -166,6 +166,44 @@ test("the theme menu changes the look and mode (and so Agentum's theme)", async 
   expect(button.title).toBe("Theme: Studio · Dark");
 });
 
+test("the Sync button syncs now, lists what came in, and says why when it can't", async () => {
+  const fake = host([["a", "First", 10]]);
+  let fail = null;
+  let runs = 0;
+  const mounted = mount(fake, {
+    syncNow: async () => {
+      runs++;
+      if (fail) throw new Error(fail);
+      fake.notes.set("b", { md: "From mars", mtime: now });
+      return { ids: ["b"], conflicts: 0 };
+    },
+  });
+  await until(() => mounted.titles().length === 1, "the list");
+  const button = mounted.root.querySelector('[data-act="sync"]');
+  const toast = mounted.root.querySelector(".nd-toast");
+  expect(button.hidden).toBe(false);
+  button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => mounted.titles().includes("From mars"), "the pulled note");
+  await until(() => !toast.hidden, "the toast");
+  expect(toast.textContent).toBe("Synced notes and theme: 1 note updated.");
+  expect(button.disabled).toBe(false);
+  fail = "The hub refused this device key.";
+  button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => toast.textContent.startsWith("Couldn't"), "the error");
+  expect(toast.textContent).toBe("Couldn't sync. The hub refused this device key.");
+  expect(runs).toBe(2);
+  mounted.app.event("sync", { state: "offline" });
+  expect(button.dataset.state).toBe("offline");
+  expect(button.title).toContain("Can't reach Agentum");
+});
+
+test("without a sync the Sync button is hidden", async () => {
+  const fake = host([["a", "First", 10]]);
+  const { root, titles } = mount(fake);
+  await until(() => titles().length === 1, "the list");
+  expect(root.querySelector('[data-act="sync"]').hidden).toBe(true);
+});
+
 test("search looks in the text, and titles lose their Markdown", async () => {
   const fake = host([["a", "Shopping\n\nbuy **bread**", 10], ["b", "Work", 20]]);
   const { root, titles } = mount(fake);
