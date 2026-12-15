@@ -36,23 +36,33 @@ async fn people(k: &Kit) {
         t1 = now - 3 * 86400, t2 = now - 2 * 86400, t3 = now - 86400, d = day(-2))).await;
 }
 
-/// A fake model that answers `page`, keeping what it was asked.
+/// A fake model that answers `page`, keeping what it was asked; the check of the pending items
+/// leaves them as they are.
 async fn model(k: &Kit, page: Value) -> (Fake, Arc<Mutex<Vec<Value>>>) {
-    let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
-    let kept = asked.clone();
+    let (f, asked, _) = model_checking(k, page, json!({"items": []})).await;
+    (f, asked)
+}
+
+/// The same, answering `verdict` to the check of the pending items (whose requests are kept apart).
+async fn model_checking(k: &Kit, page: Value, verdict: Value) -> (Fake, Arc<Mutex<Vec<Value>>>, Arc<Mutex<Vec<Value>>>) {
+    let (asked, checks): (Arc<Mutex<Vec<Value>>>, Arc<Mutex<Vec<Value>>>) = (Arc::default(), Arc::default());
+    let (kept, kept_checks) = (asked.clone(), checks.clone());
     let f = fake(move |g| {
-        kept.lock().unwrap().push(g.json());
-        reply(200, json!({"message": {"role": "assistant", "content": page.to_string()}, "done": true}))
+        let req = g.json();
+        let check = req["format"]["required"] == json!(["items"]);
+        if check { kept_checks.lock().unwrap().push(req); } else { kept.lock().unwrap().push(req); }
+        let answer = if check { verdict.clone() } else { page.clone() };
+        reply(200, json!({"message": {"role": "assistant", "content": answer.to_string()}, "done": true}))
     }).await;
     k.set("AGENTUM_MAIL_LLM_URL", &format!("{}/v1", f.url));
     k.set("AGENTUM_MAIL_LLM_MODEL", "fake-model");
     k.set("AGENTUM_MY_NAME", "Sam");
-    (f, asked)
+    (f, asked, checks)
 }
 
 fn ana_page() -> Value {
     json!({"summary": {"text": "A client; you're quoting her a job.", "ids": ["E1"]},
-        "pending": [{"text": "Send her the quote by Friday", "ids": ["E1", "E2"]}, {"text": "Invented promise", "ids": []}],
+        "pending": [{"owner": "me", "text": "Send her the quote by Friday", "ids": ["E1", "E2"]}, {"owner": "me", "text": "Invented promise", "ids": []}],
         "now": [{"text": "She moved to Rosario", "ids": ["E3"]}],
         "facts": [{"text": "Wants a 10% discount", "ids": ["E4"]}],
         "history": [{"date": "2026-12-01", "text": "Lunch planned", "ids": ["E5", "E77"]}],
@@ -114,7 +124,7 @@ async fn writes_a_cited_page_per_person() {
     assert_eq!(l["pages"][0]["summary"], "A client; you're quoting her a job.");
     assert_eq!(l["pages"][0]["kind"], "person");
     let t = crate::wiki::text(&k.app, "ana").await.unwrap();
-    assert!(t.starts_with("Ana Gómez (page written ") && t.contains("Pending:\n- Send her the quote by Friday [whatsapp ") && t.contains("Related: Bruno (works with her)"), "{t}");
+    assert!(t.starts_with("Ana Gómez (page written ") && t.contains("Pending:\n- [the user has to do it] Send her the quote by Friday [whatsapp ") && t.contains("Related: Bruno (works with her)"), "{t}");
     assert_eq!(crate::wiki::text(&k.app, "zoe").await.unwrap(), "People with a page: Ana Gómez");
     assert_eq!(k.get("/api/wiki/nobody").await.0, StatusCode::NOT_FOUND);
     assert_eq!(k.post("/api/wiki/nobody/rebuild", json!({})).await.0, StatusCode::NOT_FOUND);
@@ -169,7 +179,7 @@ async fn reads_notes_and_mail_and_rebuilds_on_request() {
     let user = asked.lock().unwrap()[0]["messages"][1]["content"].as_str().unwrap().to_string();
     assert!(user.contains(&format!("[mail {}] from Ana Gómez: Quote v2", wd(1))), "one line per thread: {user}");
     assert!(!user.contains("Re: Quote v2") && !user.contains("Other"));
-    assert!(user.contains(&format!("[whatsapp {}] found in the chat, promise (open): Send the quote · 2026-12-18", wd(1))), "{user}");
+    assert!(user.contains(&format!("[whatsapp {}] (noted from the chat, not marked done) Me promised: Send the quote · 2026-12-18", wd(1))), "{user}");
     assert!(user.contains("[note \"Ideas\"] Ask Ana Gómez about the logo") && !user.contains("Unrelated") && !user.contains("not a note"), "{user}");
 
     // Update pages writes what's missing (Bruno) in the background too.
@@ -292,4 +302,27 @@ async fn groups_clients_and_your_own_page() {
     k.sql(&format!("UPDATE meetings SET deleted_at={now} WHERE id IN ('c1','c2')")).await;
     crate::wiki::refresh(&k.app).await.unwrap();
     assert_eq!(k.int("SELECT count(*) FROM wiki_pages WHERE kind='client'").await, 0);
+}
+
+/// The pending items are read a second time: what's done or between nobody goes, and who has to
+/// act is set right.
+#[tokio::test]
+async fn checks_each_pending_item_against_the_chat() {
+    let k = Kit::new().await;
+    people(&k).await;
+    let mut page = ana_page();
+    page["pending"] = json!([{"owner": "me", "text": "You owe her the keys", "ids": ["E1"]}, {"owner": "me", "text": "You go see cars", "ids": ["E2"]},
+        {"owner": "me", "text": "Send the quote", "ids": ["E1"]}, {"owner": "them", "text": "She sends the logo", "ids": ["E3"]}]);
+    let verdict = json!({"items": [{"n": 1, "open": true, "owner": "them", "text": "She gives you back the keys"}, {"n": 2, "open": true, "owner": "nobody", "text": ""},
+        {"n": 3, "open": false, "closed_by": "E2", "owner": "me", "text": ""}, {"n": 4, "open": false, "closed_by": "", "owner": "them", "text": ""}]});
+    let (_f, _asked, checks) = model_checking(&k, page, verdict).await;
+    assert!(crate::wiki::build(&k.app, ANA).await.unwrap());
+    let req = checks.lock().unwrap()[0].clone();
+    let user = req["messages"][1]["content"].as_str().unwrap();
+    assert!(user.starts_with("Items:\nP1 [Sam has to act] You owe her the keys (from E1)\n") && user.contains("P4 [Ana Gómez has to act] She sends the logo (from E3)"), "{user}");
+    assert!(req["messages"][0]["content"].as_str().unwrap().contains("read its evidence and EVERY later line"));
+    let p = k.ok(&format!("/api/wiki/{ANA}")).await;
+    let got: Vec<(String, String)> = p["page"]["pending"].as_array().unwrap().iter().map(|i| (i["owner"].as_str().unwrap().into(), i["text"].as_str().unwrap().into())).collect();
+    assert_eq!(got, [("them".to_string(), "She gives you back the keys".to_string()), ("them".into(), "She sends the logo".into())], "P4 isn't closed by any line: kept");
+    assert_eq!(p["page"]["dropped"], 2, "the two the check dropped");
 }
