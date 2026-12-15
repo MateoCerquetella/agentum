@@ -144,6 +144,42 @@ async fn the_brief_and_the_chat_read_the_pages() {
     assert_eq!(l["pages"][1]["pending"], json!([]), "Bruno has no page yet");
 }
 
+/// Notes and mail that name them are evidence too; Rewrite and Update pages run in the background.
+#[tokio::test]
+async fn reads_notes_and_mail_and_rebuilds_on_request() {
+    let k = Kit::new().await;
+    people(&k).await;
+    assert_eq!(crate::wiki::text(&k.app, "").await.unwrap(), "The wiki has no pages yet (Wiki writes them in the background once it's on).");
+    assert_eq!(k.post("/api/wiki/refresh", json!({})).await.0, StatusCode::BAD_REQUEST, "no model yet");
+    let dir = crate::floatnote::dir(&k.app);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("2026-12-01 10.00.00.md"), "# Ideas\nAsk Ana Gómez about the logo\nUnrelated line\n").unwrap();
+    std::fs::write(dir.join("readme.txt"), "Ana Gómez, not a note").unwrap();
+    let ts = crate::util::now_ts() - 86400;
+    k.sql(&format!("INSERT INTO msg(account,folder,uid,from_name,to_addrs,subject,ts,thrid) VALUES
+        ('a','INBOX',1,'Ana Gómez','me@x','Quote v2',{ts},'t1'),('a','INBOX',2,'Ana Gómez','me@x','Re: Quote v2',{ts},'t1'),('a','INBOX',3,'Zoe','me@x','Other',{ts},'t2');
+        INSERT INTO wa_items(id,chat,msg_id,kind,title,date,time,place,status,created) VALUES('i1','{ANA}','a1','promise','Send the quote','2026-12-18','','','open',{ts})")).await;
+    let (_f, asked) = model(&k, ana_page()).await;
+    assert_eq!(k.post(&format!("/api/wiki/{}/rebuild", ANA.replace('@', "%40")), json!({})).await.1, json!({"ok": true}));
+    for _ in 0..100 {
+        if k.int("SELECT count(*) FROM wiki_pages WHERE built_at>0").await > 0 { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let user = asked.lock().unwrap()[0]["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(user.contains(&format!("[mail {}] from Ana Gómez: Quote v2", wd(1))), "one line per thread: {user}");
+    assert!(!user.contains("Re: Quote v2") && !user.contains("Other"));
+    assert!(user.contains(&format!("[whatsapp {}] found in the chat, promise (open): Send the quote · 2026-12-18", wd(1))), "{user}");
+    assert!(user.contains("[note \"Ideas\"] Ask Ana Gómez about the logo") && !user.contains("Unrelated") && !user.contains("not a note"), "{user}");
+
+    // Update pages writes what's missing (Bruno) in the background too.
+    assert_eq!(k.post("/api/wiki/refresh", json!({})).await.1, json!({"ok": true}));
+    for _ in 0..100 {
+        if k.int("SELECT count(*) FROM wiki_pages WHERE built_at>0").await == 2 { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(k.int("SELECT count(*) FROM wiki_pages WHERE built_at>0").await, 2);
+}
+
 #[tokio::test]
 async fn rebuilds_after_new_messages_at_most_every_six_hours() {
     let k = Kit::new().await;

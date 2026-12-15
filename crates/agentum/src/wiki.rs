@@ -349,8 +349,13 @@ pub async fn stale(app: &App) -> anyhow::Result<Vec<Person>> {
 /// Rebuild what's stale, one page at a time. A refresh already running (the half-hourly one, or
 /// Update pages) covers this one.
 pub async fn refresh(app: &App) -> anyhow::Result<usize> {
-    static REFRESHING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let Ok(_one) = REFRESHING.try_lock() else { return Ok(0) };
+    /// The hubs (by data folder) refreshing now; one entry while its refresh runs.
+    static REFRESHING: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+    struct Running(String);
+    impl Drop for Running { fn drop(&mut self) { REFRESHING.lock().unwrap().remove(&self.0); } }
+    let key = app.cfg.data_dir.clone();
+    if !REFRESHING.lock().unwrap().insert(key.clone()) { return Ok(0); }
+    let _one = Running(key);
     let mut n = 0;
     for p in stale(app).await? {
         match build(app, &p.chat).await {
