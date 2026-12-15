@@ -1,0 +1,49 @@
+/* Wiki: the people | one page. Reuses the Meetings side list's search box and nav buttons. */
+/* The wrapper is the container: a container query can't restyle the container itself. */
+.wiki-wrap { height: 100%; min-height: 0; container-type: inline-size; }
+.wiki { display: grid; grid-template-columns: 280px minmax(0, 1fr); height: 100%; min-height: 0; gap: 10px; padding: 10px; }
+.wiki button { font: inherit; }
+.wiki-side { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; padding: 12px 10px; background: var(--widget); border: 1px solid var(--border); border-radius: calc(var(--radius) + 6px); }
+.wiki .md-search input { flex: 1; min-width: 0; border: 0; background: transparent; box-shadow: none; padding: 0; height: auto; color: var(--text); font-size: 13.5px; outline: none; }
+.wiki-side > .grow { min-height: 12px; }
+.wiki-people { display: flex; flex-direction: column; gap: 1px; }
+.wiki-person { display: flex; flex-direction: column; gap: 1px; width: 100%; padding: 7px 10px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
+.wiki-person:hover { background: var(--hl); }
+.wiki-person.on { background: color-mix(in srgb, var(--primary) 16%, transparent); }
+.wiki-person-n { font-size: 13.5px; color: var(--hi); }
+.wiki-person-s { font-size: 12px; color: var(--subdue); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wiki-person.waiting .wiki-person-n { color: var(--base); }
+
+.wiki-main { min-height: 0; overflow-y: auto; background: var(--widget); border: 1px solid var(--border); border-radius: calc(var(--radius) + 6px); }
+.wiki-intro { gap: 10px; align-items: center; max-width: 440px; margin: 0 auto; text-align: center; color: var(--base); }
+.wiki-intro svg { color: var(--primary); }
+.wiki-page { max-width: 760px; padding: 28px 36px 60px; }
+.wiki-page h1 { margin: 0 0 6px; font-size: 26px; color: var(--hi); }
+.wiki-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--subdue); font-size: 12.5px; }
+.wiki-meta > span { margin-right: 6px; }
+.wiki-meta .btn { display: inline-flex; align-items: center; gap: 5px; }
+.wiki-summary { margin: 18px 0 4px; padding-left: 12px; border-left: 3px solid var(--primary); color: var(--text); font-size: 15px; line-height: 1.5; }
+.wiki-err { margin-top: 12px; padding: 8px 10px; border-radius: var(--radius); background: color-mix(in srgb, var(--negative) 12%, transparent); color: var(--negative); font-size: 12.5px; }
+.wiki-sec h2 { margin: 24px 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--border); color: var(--subdue); font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+.wiki-sec ul { margin: 0; padding-left: 18px; }
+.wiki-sec li { margin: 6px 0; line-height: 1.5; color: var(--text); }
+.wiki-date { margin-right: 8px; color: var(--subdue); font-variant-numeric: tabular-nums; font-size: 12.5px; }
+.wiki-srcs { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 6px; vertical-align: 1px; }
+.wiki-src { padding: 0 7px; border: 0; border-radius: 999px; background: var(--hl); color: var(--base); font-size: 11px; line-height: 18px; white-space: nowrap; cursor: default; }
+.wiki-src.link { cursor: pointer; }
+.wiki-src.link:hover { filter: brightness(1.15); }
+.wiki-src.whatsapp { background: color-mix(in srgb, var(--positive) 16%, transparent); color: var(--positive); }
+.wiki-src.meeting { background: color-mix(in srgb, var(--primary) 16%, transparent); color: var(--primary); }
+.wiki-src.calendar { background: color-mix(in srgb, var(--warm) 16%, transparent); color: var(--warm); }
+.wiki-link { padding: 0; border: 0; background: none; color: var(--primary); cursor: pointer; border-bottom: 1px dashed currentColor; }
+.wiki-back { margin-top: 30px; padding-top: 12px; border-top: 1px solid var(--border); color: var(--subdue); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.wiki-back-btn { display: none; align-items: center; gap: 4px; margin-bottom: 10px; padding: 0; border: 0; background: none; color: var(--subdue); cursor: pointer; }
+
+/* Narrow: the list, or the page. */
+@container (max-width: 640px) {
+  .wiki { grid-template-columns: minmax(0, 1fr); }
+  .wiki.picked .wiki-side { display: none; }
+  .wiki:not(.picked) .wiki-main { display: none; }
+  .wiki-back-btn { display: inline-flex; }
+  .wiki-page { padding: 20px 18px 40px; }
+}

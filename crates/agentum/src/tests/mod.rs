@@ -12,3 +12,4 @@ mod passkey;
 mod plugins;
 mod settings;
 mod widgets;
+mod wiki;

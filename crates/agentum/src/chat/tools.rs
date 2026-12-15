@@ -56,6 +56,8 @@ pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
       f("meetings_search", "Search the user's recorded meetings (from Eardrop: title, summary, notes, transcript) by words, newest first. Empty query: the latest. Returns ids for meeting_read.",
         json!({"query": {"type": "string"}}), &[]),
       f("meeting_read", "Read one meeting in full: summary, the user's notes and the transcript (id from meetings_search).", json!({"id": {"type": "string"}}), &["id"]),
+      f("wiki_read", "What the user's wiki says about a person in their life: who they are to the user, what's pending between them (promises, things owed or awaited), what's going on, facts and history, each with its source and date. Use it before answering about someone the user knows, or before they meet or write to them. Empty name: who has a page.",
+        json!({"name": {"type": "string", "description": "the person's name, or empty"}}), &[]),
       f("whatsapp_waiting", "Who is waiting on a WhatsApp reply from the user (people whose last message they haven't answered, last 14 days).", json!({}), &[]),
       f("whatsapp_search", "Search the user's WhatsApp messages (text and voice-note transcripts) by words, newest first: who said it, when, and the message. Use for 'what did X send me', 'the address/time/price someone told me'.",
         json!({"query": {"type": "string"}}), &["query"]),
@@ -233,6 +235,7 @@ pub async fn run(app: &App, name: &str, a: &Value) -> Result<String, String> {
                 let st = crate::whatsapp::review::act(app, &s(a, "id"), &b).await.map_err(|e| anyhow::anyhow!(if e.1 == "not found" { "That suggestion isn't open anymore.".to_string() } else { e.1 }))?;
                 Ok(match st { "added" => "Added.", "done" => "Marked as handled.", _ => "Dismissed." }.to_string())
             }
+            "wiki_read" => crate::wiki::text(app, &s(a, "name")).await,
             "meetings_search" => {
                 let v = crate::meetings::search(app, &s(a, "query"), 12).await?;
                 Ok(if v.is_empty() { "No meetings found. (Meetings come from Eardrop: Settings → Integrations.)".into() } else { v.iter().map(|m| crate::meetings::line(app, m)).collect::<Vec<_>>().join("\n") })

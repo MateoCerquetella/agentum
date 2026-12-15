@@ -240,6 +240,7 @@ pub fn matters_of(cfg: &Cfg, b: &Value, t_now: i64) -> Vec<Value> {
     out.extend(code_matters(l, &b["code"]));
     out.extend(wa_matters(l, &b["whatsapp"]));
     out.extend(promise_matters(l, &b["promises"]));
+    out.extend(wiki_matters(l, &b["wiki"]));
     for u in &up {
         let k = s(u, "kind");
         if k == "weekend" || ((k == "birthday" || k == "holiday") && inn(u) <= 7) {
@@ -301,6 +302,24 @@ fn promise_matters(l: Lang, p: &Value) -> Vec<Value> {
         n => vec![json!({"k": "promise", "text": L::t(l, "promise_n", &[("n", &n.to_string())]),
             "detail": v.iter().take(3).map(|x| format!("{}: {}", s(x, "name"), s(x, "title"))).collect::<Vec<_>>().join(" · ")})],
     }
+}
+
+/// The people you see today who have a wiki page, with what's pending with them; `who` opens the page.
+fn wiki_matters(l: Lang, w: &Value) -> Vec<Value> {
+    let s = super::s;
+    w.as_array().into_iter().flatten().take(2).map(|p| {
+        let pending: Vec<String> = p["pending"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).map(str::to_string).collect();
+        let detail = if pending.is_empty() { s(p, "about") } else {
+            // Whole words, with "…" when cut.
+            let all = pending.join(" · ");
+            if all.chars().count() <= 140 { all } else {
+                let cut: String = all.chars().take(140).collect();
+                format!("{}…", cut.rsplit_once(' ').map(|(a, _)| a).unwrap_or(&cut).trim_end_matches([' ', '·', ',', '.']))
+            }
+        };
+        json!({"k": "wiki", "text": L::t(l, "wiki_see", &[("name", &s(p, "name"))]), "detail": detail,
+            "who": [{"wiki": p["chat"], "from": L::t0(l, "wiki_open"), "subject": s(p, "name")}]})
+    }).collect()
 }
 
 /// What the headline is about, by part of the day.
@@ -390,6 +409,9 @@ async fn build_inner(app: &App, notify: bool) -> Value {
     b["code"] = crate::code::bridge::today_facts(app);
     b["whatsapp"] = json!(crate::whatsapp::waiting(app).await.unwrap_or_default());
     b["promises"] = json!(crate::whatsapp::review::promises_due(app).await);
+    // Who you see today, by the wiki: what's pending with them.
+    let titles: Vec<String> = b["timed"].as_array().into_iter().flatten().map(|e| super::s(e, "title")).collect();
+    b["wiki"] = json!(crate::wiki::named_in(app, &titles).await);
     let t_now = (t.hour() * 60 + t.minute()) as i64;
     b["matters"] = json!(matters(app, &b, t_now));
     b["matters_sig"] = json!(b["matters"].as_array().unwrap().iter().map(|x| x["text"].clone()).collect::<Vec<_>>());
@@ -460,6 +482,22 @@ pub async fn tick(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_who_you_see_today_and_whats_pending() {
+        let w = json!([{"chat": "c1", "name": "Ana", "pending": ["Send the quote", "Call back"], "about": "Lunch with Ana"},
+                       {"chat": "c2", "name": "Bruno", "pending": [], "about": "Bruno 1:1"}]);
+        let m = wiki_matters(Lang::En, &w);
+        assert_eq!(m[0], json!({"k": "wiki", "text": "You see Ana today", "detail": "Send the quote · Call back",
+            "who": [{"wiki": "c1", "from": "Their page", "subject": "Ana"}]}));
+        assert_eq!(m[1]["detail"], "Bruno 1:1", "nothing pending: the event");
+        assert_eq!(wiki_matters(Lang::Es, &w)[0]["text"], "Hoy ves a Ana");
+        let long = json!([{"chat": "c1", "name": "Ana", "pending": ["word ".repeat(40)], "about": ""}]);
+        let d = wiki_matters(Lang::En, &long)[0]["detail"].as_str().unwrap().to_string();
+        assert!(d.ends_with("word…") && d.chars().count() <= 141, "{d}");
+        assert!(wiki_matters(Lang::En, &Value::Null).is_empty());
+    }
+
     fn ev(title: &str, kind: &str, time: &str, end: &str) -> Value {
         json!({"title": title, "kind": kind, "all_day": time.is_empty(), "time": time, "end": end, "done": false, "location": ""})
     }

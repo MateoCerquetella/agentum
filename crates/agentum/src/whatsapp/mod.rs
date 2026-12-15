@@ -600,7 +600,7 @@ async fn delete_all(State(app): State<App>) -> R<Json<Value>> {
     app.db
         .call(|c| c.execute_batch(
             "DELETE FROM wa_messages; DELETE FROM wa_chats; DELETE FROM wa_audio; DELETE FROM wa_calls; DELETE FROM wa_items; DELETE FROM wa_avatars;
-             DELETE FROM kv WHERE k LIKE 'whatsapp.person.%' OR k LIKE 'whatsapp.recap.%';",
+             DELETE FROM kv WHERE k LIKE 'whatsapp.person.%' OR k LIKE 'whatsapp.recap.%'; DELETE FROM wiki_pages;",
         ))
         .await?;
     let _ = tokio::fs::remove_dir_all(chat::media_dir(&app)).await;
@@ -1303,6 +1303,8 @@ async fn leave_out(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value
         })
         .await?;
     let _ = app.db.kv_set(&format!("whatsapp.person.{chat}"), &Value::Null).await;
+    let ch = chat.clone();
+    let _ = app.db.call(move |c| c.execute("DELETE FROM wiki_pages WHERE chat=?1", [ch])).await;
     app.emit(json!({"kind": "whatsapp"}));
     Ok(Json(json!({"ok": true})))
 }
