@@ -65,6 +65,8 @@ const SWITCH_AFTER: Duration = Duration::from_millis(500);
 const GAP: Duration = Duration::from_millis(500);
 /// How far (s) the file may drift from the clock before silence fills a gap or audio is dropped.
 const SLACK: f64 = 0.3;
+/// The most silence (s) one gap becomes: longer is the computer asleep, not the call.
+const MAX_GAP: f64 = 60.0;
 
 fn near(a: f64, b: f64) -> bool {
     (a / b - 1.0).abs() <= NEAR
@@ -186,10 +188,17 @@ impl Clock {
     fn write(&mut self, mono: Vec<f32>, at: Instant) -> Vec<i16> {
         let out_rate = f64::from(self.out_rate);
         let began = at.checked_sub(Duration::from_secs_f64(mono.len() as f64 / self.rate)).unwrap_or(at);
-        let start = *self.start.get_or_insert(began);
+        let mut start = *self.start.get_or_insert(began);
         // The samples that should be in the file when this chunk begins.
-        let due = began.saturating_duration_since(start).as_secs_f64() * out_rate;
+        let mut due = began.saturating_duration_since(start).as_secs_f64() * out_rate;
         let mut out: Vec<f32> = Vec::new();
+        let behind = due - self.written as f64;
+        if behind > MAX_GAP * out_rate {
+            // The clock moves on past what isn't kept.
+            start += Duration::from_secs_f64((behind - MAX_GAP * out_rate) / out_rate);
+            self.start = Some(start);
+            due = began.saturating_duration_since(start).as_secs_f64() * out_rate;
+        }
         let behind = due - self.written as f64;
         if behind > SLACK * out_rate {
             out.resize(behind as usize, 0.0);
@@ -545,6 +554,19 @@ mod tests {
         let tail = &out[out.len() - 2 * 48_000..];
         let hz = pitch(tail, 48_000);
         assert!((hz - 440.0).abs() < 5.0, "{hz} Hz after the switch");
+    }
+
+    #[test]
+    fn a_computer_asleep_for_an_hour_is_a_minute_of_silence() {
+        let t0 = Instant::now();
+        let mut clock = Clock::new(16_000, "mic.wav");
+        let mut out = Vec::new();
+        let at = feed(&mut clock, 16_000, 300.0, t0, 2.0, &mut out);
+        let at = feed(&mut clock, 16_000, 300.0, at + Duration::from_secs(3600), 2.0, &mut out);
+        feed(&mut clock, 16_000, 300.0, at + Duration::from_millis(10), 1.0, &mut out);
+        out.extend(clock.flush());
+        let secs = out.len() as f64 / 16_000.0;
+        assert!((secs - 65.0).abs() < 0.5, "{secs} s");
     }
 
     #[test]
