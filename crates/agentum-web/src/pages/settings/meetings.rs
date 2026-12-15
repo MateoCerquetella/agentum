@@ -20,7 +20,7 @@ pub fn MeetingSettings(cx: Ctx) -> impl IntoView {
         <div class="col" style="gap:22px">
             <super::integrations::EardropCard/>
             {group("Recording", "On every computer with the recorder; each one picks a change up within half a minute.", "meet-rec")}
-            {group("Transcripts", "Written by your speech server (Settings → Voice). Words to spell right: names and terms, separated by commas.", "meet-text")}
+            {group("Transcripts", "Written by your speech server (Settings → Voice). Words to spell right: names and terms, separated by commas. Voices server: tells the people on a call apart and knows the voices you've named before; empty turns it off.", "meet-text")}
             {group("Audio", "Kept on the hub, so you can listen again or transcribe again.", "meet-audio")}
             {group("Summaries and chat", "By your own model: nothing leaves your machines. Model: one of your model server's, or the same as Your model.", "meet-sum")}
         </div>

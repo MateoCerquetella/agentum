@@ -51,6 +51,7 @@ impl Kit {
             ("AGENTUM_HOME_LAT", ""),
             ("AGENTUM_HOME_LON", ""),
             ("AGENTUM_VOICE_URL", ""),
+            ("AGENTUM_DIARIZE_URL", ""),
             ("AGENTUM_EARDROP_SYNC_URL", ""),
             ("GOOGLE_OAUTH_CLIENT_ID", ""),
             ("GOOGLE_OAUTH_CLIENT_SECRET", ""),

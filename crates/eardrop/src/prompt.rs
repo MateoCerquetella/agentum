@@ -10,9 +10,25 @@
 //!
 //! `EARDROP_PROMPTS=0` turns them off.
 
+use std::sync::Mutex;
+
 use tokio::sync::mpsc;
 
 use crate::daemon::{Envelope, Request};
+
+/// Why the prompt can't show, if it can't: sent to Agentum with the state.
+static ISSUE: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn issue() -> Option<String> {
+    ISSUE.lock().unwrap().clone()
+}
+
+pub fn set_issue(issue: Option<String>) {
+    if let Some(i) = &issue {
+        eprintln!("prompt: {i}");
+    }
+    *ISSUE.lock().unwrap() = issue;
+}
 
 /// What the prompt shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +51,9 @@ pub struct Note {
     pub default: Option<&'static str>,
     /// Stays until answered or replaced, instead of fading after a few seconds.
     pub sticky: bool,
+    /// Shown even over a full-screen call or Do Not Disturb (Linux: critical urgency), which hold
+    /// ordinary notifications back until it's too late to record.
+    pub urgent: bool,
 }
 
 pub fn note(show: &Show) -> Option<Note> {
@@ -46,6 +65,7 @@ pub fn note(show: &Show) -> Option<Note> {
             actions: vec![("record", "Record"), ("dismiss", "Not now")],
             default: Some("record"),
             sticky: true,
+            urgent: true,
         },
         Show::Recording(app) => Note {
             title: "Recording".into(),
@@ -56,6 +76,7 @@ pub fn note(show: &Show) -> Option<Note> {
             actions: vec![("stop", "Stop")],
             default: None,
             sticky: true,
+            urgent: true,
         },
         Show::Saved => Note {
             title: "Saved".into(),
@@ -63,6 +84,7 @@ pub fn note(show: &Show) -> Option<Note> {
             actions: vec![],
             default: None,
             sticky: false,
+            urgent: false,
         },
     })
 }
@@ -171,6 +193,7 @@ mod linux {
                 cmd.arg(format!("--replace-id={id}"));
             }
             cmd.arg(format!("--expire-time={}", if n.sticky { 0 } else { 8000 }));
+            cmd.arg(format!("--urgency={}", if n.urgent { "critical" } else { "normal" }));
             if let Some(first) = n.actions.iter().find(|(id, _)| Some(*id) == n.default) {
                 cmd.arg(format!("--action=default={}", first.1));
             }
@@ -180,7 +203,7 @@ mod linux {
             cmd.args(["--", &n.title, &n.body]).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
             let mut child = match cmd.spawn() {
                 Ok(c) => c,
-                Err(e) => return eprintln!("prompt: notify-send: {e}"),
+                Err(e) => return super::set_issue(Some(format!("No notifications: notify-send didn't run ({e})."))),
             };
             let (out, err) = (child.stdout.take(), child.stderr.take());
             let (tx, id, default) = (self.tx.clone(), self.id.clone(), n.default);
@@ -204,7 +227,7 @@ mod linux {
                     let mut msg = String::new();
                     let _ = tokio::io::AsyncReadExt::read_to_string(&mut BufReader::new(err), &mut msg).await;
                     if !msg.trim().is_empty() {
-                        eprintln!("prompt: notify-send: {} (needs libnotify 0.8 or later)", msg.trim());
+                        super::set_issue(Some(format!("Notifications failed: {} (needs libnotify 0.8 or later).", msg.trim())));
                     }
                 }
             });
@@ -256,6 +279,7 @@ mod tests {
         assert!(note(&Show::Recording(Some("zoom.us".into()))).unwrap().body.contains("zoom.us"));
         assert_eq!(note(&Show::Recording(None)).unwrap().actions, [("stop", "Stop")]);
         assert!(!note(&Show::Saved).unwrap().sticky);
+        assert!(n.urgent && note(&Show::Recording(None)).unwrap().urgent && !note(&Show::Saved).unwrap().urgent);
         assert_eq!(note(&Show::Nothing), None);
         assert_eq!(request_for("record"), Some(Request::Start { title: None }));
         assert_eq!(request_for("stop"), Some(Request::Stop));

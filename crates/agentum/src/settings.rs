@@ -56,6 +56,7 @@ pub fn fields() -> Value {
       sel("AGENTUM_MEET_LANG", "meet-text", "Meetings are in", "Auto-detect", &["Auto-detect", "English", "Spanish", "Portuguese", "French", "German", "Italian", "Dutch"]),
       f("AGENTUM_MEET_TERMS", "meet-text", "Words to spell right", "text", ""),
       f("AGENTUM_MEET_YOU", "meet-text", "You're called, in transcripts", "text", "You"),
+      f("AGENTUM_DIARIZE_URL", "meet-text", "Voices server", "text", "http://127.0.0.1:8801"),
       sel("AGENTUM_MEET_AUDIO", "meet-audio", "Keep the audio", "Yes", &["Yes", "Until it's transcribed"]),
       f("AGENTUM_MEET_MODEL", "meet-sum", "Model", "model", ""),
       sel("AGENTUM_MEET_THINK", "meet-sum", "Let the model think first", "No", &["No", "Yes"]),

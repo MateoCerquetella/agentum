@@ -44,6 +44,9 @@ pub struct State {
     pub detected: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
+    /// Why the prompt can't show (macOS has notifications off for it…), for Agentum to say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]

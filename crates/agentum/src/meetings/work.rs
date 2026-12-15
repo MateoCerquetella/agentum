@@ -4,7 +4,9 @@
 //! Who spoke: the recorder uploads your microphone (`mic`) and the call's sound (`sys`) apart, so
 //! each is transcribed on its own: "You" and "Them". Your speakers leak the call into your mic, so
 //! a mic line that repeats what the call said at the same moment is dropped (the echo). Audio with
-//! only the mix (an import) gets a transcript without names.
+//! only the mix (an import) gets a transcript without names. When the call's audio (or the mix)
+//! has more than one voice, `voices` tells them apart: "Speaker 1", "Speaker 2", or the name of
+//! someone you named before.
 //!
 //! Also here: re-running either step, renaming a speaker, asking about one meeting, and the audio
 //! kept (how much, and dropping it). What each step does follows Settings → Meetings.
@@ -152,14 +154,23 @@ fn mime_of(file: &str) -> &'static str {
 
 /// A file's speech with times, through the speech server.
 async fn stt(app: &App, path: &std::path::Path) -> anyhow::Result<Vec<(f64, f64, String)>> {
+    Ok(segments_of(&said(app, path, false).await?))
+}
+
+/// The speech server's whole answer for a file; `words`: with each word's times too.
+async fn said(app: &App, path: &std::path::Path, words: bool) -> anyhow::Result<Value> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("audio.ogg").to_string();
     let audio = tokio::fs::read(path).await?;
-    stt_bytes(app, &name, audio, Duration::from_secs(3 * 3600)).await
+    stt_json(app, &name, audio, Duration::from_secs(3 * 3600), words).await
 }
 
 /// Audio's speech with times (`name` gives its type), in the meetings' language and with their
 /// words to spell right.
 pub async fn stt_bytes(app: &App, name: &str, audio: Vec<u8>, timeout: Duration) -> anyhow::Result<Vec<(f64, f64, String)>> {
+    Ok(segments_of(&stt_json(app, name, audio, timeout, false).await?))
+}
+
+async fn stt_json(app: &App, name: &str, audio: Vec<u8>, timeout: Duration, words: bool) -> anyhow::Result<Value> {
     let url = app.setting("AGENTUM_VOICE_URL").trim().trim_end_matches('/').to_string();
     if url.is_empty() {
         anyhow::bail!("No speech server is set up (Settings → Voice).");
@@ -177,14 +188,16 @@ pub async fn stt_bytes(app: &App, name: &str, audio: Vec<u8>, timeout: Duration)
     if let Some(p) = terms_prompt(&app.setting("AGENTUM_MEET_TERMS")) {
         form = form.text("prompt", p);
     }
+    if words {
+        form = form.text("timestamp_granularities[]", "word");
+    }
     let r = app.http.post(format!("{url}/audio/transcriptions")).multipart(form).timeout(timeout).send().await.map_err(|_| anyhow::anyhow!("The speech server didn't answer."))?;
     if !r.status().is_success() {
         let st = r.status();
         tracing::warn!("meetings stt: {st} {}", r.text().await.unwrap_or_default().chars().take(300).collect::<String>());
         anyhow::bail!("The speech server couldn't transcribe this ({st}).");
     }
-    let v: Value = r.json().await?;
-    Ok(segments_of(&v))
+    Ok(r.json().await?)
 }
 
 /// The speech server's verbose answer as (start, end, words); one piece when it sent no segments.
@@ -233,26 +246,53 @@ async fn transcribe(app: &App, id: &str) -> anyhow::Result<Vec<Value>> {
     let takes = super::takes_of(app, id).await?.unwrap_or_default();
     let base = super::dir(app, id);
     let mut out: Vec<Value> = Vec::new();
+    // Each diarized file's voices: (take, its lines' label without names, what was found).
+    let mut heard: Vec<(u64, &str, super::voices::Found)> = Vec::new();
     let me = me(app);
     for t in takes.iter().filter(|t| t["files"].is_object()) {
         let n = t["n"].as_u64().unwrap_or(0);
         let f = |k: &str| t["files"][k].as_str().map(|f| base.join(f)).filter(|p| p.exists());
         match (f("mic"), f("sys")) {
             (Some(mic), Some(sys)) => {
-                let sys: Vec<Value> = stt(app, &sys).await?.into_iter().map(|(a, b, w)| seg(n, a, b, "Them", &w)).collect();
-                let mic: Vec<Value> = stt(app, &mic).await?.into_iter().map(|(a, b, w)| seg(n, a, b, &me, &w)).collect();
+                let (answer, found) = tokio::join!(said(app, &sys, super::voices::on(app)), super::voices::diarize(app, &sys));
+                // A side the speech server can't take (Whisper errs on pure silence: a muted
+                // microphone all call) leaves the other side, not a failed meeting.
+                let (answer, mic) = match (answer, stt(app, &mic).await) {
+                    (Err(e), Err(_)) => return Err(e),
+                    (a, m) => (
+                        a.map_err(|e| tracing::warn!("meetings: {id}: the call's audio: {e:#}")).ok(),
+                        m.map_err(|e| tracing::warn!("meetings: {id}: the microphone: {e:#}")).unwrap_or_default(),
+                    ),
+                };
+                let sys: Vec<Value> = answer.as_ref().map(segments_of).unwrap_or_default().into_iter().map(|(a, b, w)| seg(n, a, b, "Them", &w)).collect();
+                let mic: Vec<Value> = mic.into_iter().map(|(a, b, w)| seg(n, a, b, &me, &w)).collect();
                 let mut both = drop_echo(mic, &sys);
-                both.extend(sys);
+                match (answer, found) {
+                    (Some(answer), Some(found)) => {
+                        both.extend(super::voices::split(n, "Them", &answer, &found));
+                        heard.push((n, "Them", found));
+                    }
+                    _ => both.extend(sys),
+                }
                 both.sort_by(|a, b| a["start"].as_f64().unwrap_or(0.0).total_cmp(&b["start"].as_f64().unwrap_or(0.0)));
                 out.extend(both);
             }
             _ => {
                 if let Some(mix) = f("mix") {
-                    out.extend(stt(app, &mix).await?.into_iter().map(|(a, b, w)| seg(n, a, b, "", &w)));
+                    let (answer, found) = tokio::join!(said(app, &mix, super::voices::on(app)), super::voices::diarize(app, &mix));
+                    let answer = answer?;
+                    match found {
+                        Some(found) => {
+                            out.extend(super::voices::split(n, "", &answer, &found));
+                            heard.push((n, "", found));
+                        }
+                        None => out.extend(segments_of(&answer).into_iter().map(|(a, b, w)| seg(n, a, b, "", &w))),
+                    }
                 }
             }
         }
     }
+    super::voices::name(app, id, &mut out, &heard).await;
     if out.is_empty() {
         anyhow::bail!("No speech was found in the audio.");
     }
@@ -308,6 +348,10 @@ pub fn model_of(app: &App) -> (String, bool) {
     (app.setting("AGENTUM_MEET_MODEL"), app.setting("AGENTUM_MEET_THINK") == "Yes")
 }
 
+/// The transcript the model reads, in characters (about 11k tokens: with the instructions, notes
+/// and answer it fits `llm::CTX`). A longer one is read as its start and end.
+const TRANSCRIPT_CHARS: usize = 40_000;
+
 /// The model's context, in characters: the transcript's start and end when it's longer.
 fn clip(t: &str, max: usize) -> String {
     let n = t.chars().count();
@@ -329,11 +373,12 @@ async fn summarize(app: &App, m: &Value) -> anyhow::Result<()> {
     if !crate::llm::configured(app) {
         anyhow::bail!("No model is set up for summaries (Settings → Your model).");
     }
-    let user = format!("[Notes]\n{}\n\n[Transcript]\n{}", if s(m, "notes").trim().is_empty() { "(none)".into() } else { s(m, "notes") }, clip(&s(m, "transcript"), 90_000));
+    let notes = if s(m, "notes").trim().is_empty() { "(none)".into() } else { clip(&s(m, "notes"), 8_000) };
+    let user = format!("[Notes]\n{notes}\n\n[Transcript]\n{}", clip(&s(m, "transcript"), TRANSCRIPT_CHARS));
     let prompt = summary_prompt(&app.setting("AGENTUM_MEET_STYLE"), &me(app), &app.setting("AGENTUM_MEET_SUM_LANG"), &app.setting("AGENTUM_MEET_PROMPT"));
     let msgs = vec![json!({"role": "system", "content": prompt}), json!({"role": "user", "content": user})];
     let (model, think) = model_of(app);
-    let summary = crate::llm::complete_big_as(app, &model, think, msgs, 2000, Prio::Bg, 32_768).await.ok_or_else(|| anyhow::anyhow!("Your model didn't answer. Try Summarize again."))?;
+    let summary = crate::llm::complete_big_as(app, &model, think, msgs, 2000, Prio::Bg, crate::llm::CTX).await.ok_or_else(|| anyhow::anyhow!("Your model didn't answer. Try Summarize again."))?;
     let mut title = None;
     if generic_title(&s(m, "title")) {
         let msgs = vec![
@@ -381,7 +426,8 @@ struct SpeakerB {
     from: String,
     to: String,
 }
-/// "Them" → "Sara": in the transcript, its timed lines, and the summary.
+/// "Them" → "Sara": in the transcript, its timed lines, and the summary; and Sara's voice is
+/// remembered for later calls (`voices`).
 async fn rename_speaker(State(app): State<App>, Path(id): Path<String>, Json(b): Json<SpeakerB>) -> R<Json<Value>> {
     let (from, to) = (b.from.trim().to_string(), b.to.trim().chars().take(60).collect::<String>());
     if from.is_empty() || to.is_empty() || to.contains(':') || to.contains('\n') {
@@ -397,6 +443,7 @@ async fn rename_speaker(State(app): State<App>, Path(id): Path<String>, Json(b):
     }
     let speakers = json!(crate::eardrop_sync::speakers(&transcript)).to_string();
     let segs = Value::Array(segs).to_string();
+    super::voices::renamed(&app, &id, &from, &to).await;
     app.db.call(move |c| c.execute("UPDATE meetings SET transcript=?2, segments=?3, speakers=?4 WHERE id=?1", params![id, transcript, segs, speakers])).await?;
     app.emit(json!({"kind": "meetings"}));
     Ok(Json(json!({"ok": true})))
@@ -427,7 +474,7 @@ async fn chat(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Chat
 Be brief and concrete; say who said it when that matters; if the meeting doesn't say, say so. Reply in the language of the question, in Markdown.\n\n\
 Meeting: {}\n\n[Notes]\n{}\n\n[Summary]\n{}\n\n[Transcript]\n{}",
         me(&app),
-        s(&m, "title"), s(&m, "notes"), s(&m, "summary"), clip(&s(&m, "transcript"), 80_000)
+        s(&m, "title"), clip(&s(&m, "notes"), 6_000), clip(&s(&m, "summary"), 6_000), clip(&s(&m, "transcript"), TRANSCRIPT_CHARS - 4_000)
     );
     let mut msgs = vec![json!({"role": "system", "content": ctx})];
     msgs.extend(b.messages.into_iter().rev().take(12).collect::<Vec<_>>().into_iter().rev().filter_map(|x| {
@@ -436,7 +483,7 @@ Meeting: {}\n\n[Notes]\n{}\n\n[Summary]\n{}\n\n[Transcript]\n{}",
         (matches!(role.as_str(), "user" | "assistant") && !content.trim().is_empty()).then(|| json!({"role": role, "content": content}))
     }));
     let (model, think) = model_of(&app);
-    let answer = crate::llm::complete_big_as(&app, &model, think, msgs, 1200, Prio::Fg, 32_768).await.ok_or_else(|| bad("Your model didn't answer. Try again in a moment."))?;
+    let answer = crate::llm::complete_big_as(&app, &model, think, msgs, 1200, Prio::Fg, crate::llm::CTX).await.ok_or_else(|| bad("Your model didn't answer. Try again in a moment."))?;
     Ok(Json(json!({"answer": answer})))
 }
 

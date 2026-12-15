@@ -36,6 +36,7 @@ button.md-rec-l { cursor: pointer; }
 .md-rec-l b { color: var(--hi); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .md-rec-l span { color: var(--subdue); font-size: 11.5px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .md-rec .btn { flex: none; gap: 4px; }
+.md-rec-l span.md-rec-issue { color: var(--warning, var(--subdue)); white-space: normal; }
 @keyframes md-pulse { 50% { opacity: .35; } }
 
 /* A call noticed, or a recording going on: above the meetings. */
