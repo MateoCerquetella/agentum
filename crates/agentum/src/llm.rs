@@ -130,6 +130,31 @@ async fn complete_with(app: &App, messages: Vec<Value>, max_tokens: u32, prio: P
     }
 }
 
+/// Embedding model for search (Ollama): AGENTUM_EMBED_MODEL, or embeddinggemma.
+pub fn embed_model(app: &App) -> String {
+    Some(app.setting("AGENTUM_EMBED_MODEL")).filter(|m| !m.trim().is_empty()).unwrap_or_else(|| "embeddinggemma".into())
+}
+/// Vectors for `inputs` from the embedding model, cut to `dims` and normalized (embeddinggemma is
+/// trained so its first dimensions stand alone). Background batches wait their turn for the model;
+/// a search's one query doesn't (it's tiny, and the chat asking may hold the turn). None when the
+/// server or the model isn't there.
+pub async fn embed(app: &App, inputs: &[String], dims: usize, prio: Prio) -> Option<Vec<Vec<f32>>> {
+    if inputs.is_empty() { return Some(vec![]); }
+    if app.setting("AGENTUM_MAIL_LLM_URL").is_empty() { return None; }
+    let _slot = if prio == Prio::Bg { Some(app.gate.acquire(prio, Duration::from_secs(120)).await?) } else { None };
+    let body = json!({"model": embed_model(app), "input": inputs, "truncate": true});
+    let r = app.http.post(format!("{}/api/embed", base(app))).json(&body).timeout(Duration::from_secs(if prio == Prio::Bg { 300 } else { 15 })).send().await.ok()?;
+    if !r.status().is_success() { return None; }
+    let v: Value = r.json().await.ok()?;
+    let out: Vec<Vec<f32>> = v["embeddings"].as_array()?.iter().map(|e| {
+        let mut x: Vec<f32> = e.as_array().map(|a| a.iter().take(dims).map(|f| f.as_f64().unwrap_or(0.0) as f32).collect()).unwrap_or_default();
+        let n = x.iter().map(|f| f * f).sum::<f32>().sqrt();
+        if n > 0.0 { x.iter_mut().for_each(|f| *f /= n); }
+        x
+    }).collect();
+    (out.len() == inputs.len() && out.iter().all(|x| x.len() == dims)).then_some(out)
+}
+
 /// Streamed chat (Ollama NDJSON). Yields each parsed line; holds the model
 /// slot until the stream ends. `body` gets model/stream/think filled in.
 pub async fn stream(app: &App, mut body: Value, prio: Prio) -> anyhow::Result<impl Stream<Item = anyhow::Result<Value>> + Send + 'static> {

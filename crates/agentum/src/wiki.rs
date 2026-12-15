@@ -1,15 +1,19 @@
-//! Wiki: a page about each of the people you talk to most, written by your own model from what
-//! Agentum already has: your WhatsApp chat with them, and the meetings, calendar events, mail,
-//! notes and memories that name them. A page says who they are to you, what's pending between
-//! you, what's going on, facts and history.
+//! Wiki: a page about each of the people you talk to most, your busiest WhatsApp groups, the
+//! clients your meetings are about, and one about you, written by your own model from what
+//! Agentum already has: your WhatsApp, and the meetings, calendar events, mail, notes and memories
+//! that name them. A page says who they are to you, what's pending between you, what's going on,
+//! facts and history. Your own page ("me") is what your notes, memories, calendar and meetings say
+//! about your life now.
 //!
 //! The model gets the evidence as numbered lines (E1, E2…) and must cite them; a line it can't back
 //! with real evidence is dropped, and every line that stays keeps its sources (the WhatsApp
 //! message, meeting, event…). So a page is a summary you can check, rebuilt from your data, never
 //! the source of truth.
 //!
-//! Who gets a page: the people you message most one to one on WhatsApp (last 90 days). A page is
-//! rebuilt in the background when there's newer WhatsApp with that person, at most every 6 hours.
+//! Who gets a page: the people you message most one to one on WhatsApp (last 90 days), the groups
+//! with the most messages, the clients of your latest meetings, and you. A page is rebuilt in the
+//! background when there's something newer (WhatsApp, a meeting), at most every 6 hours; yours
+//! every 12.
 //! Private: only your own model reads any of it.
 use crate::{llm, state::App, util::*};
 use axum::{extract::{Path, State}, routing::{get, post}, Json, Router};
@@ -28,12 +32,25 @@ const WA_BUDGET: usize = 9000;
 /// Items per list on a page.
 const MAX_ITEMS: usize = 6;
 const LISTS: [&str; 4] = ["pending", "now", "facts", "history"];
+/// A pending item whose newest source is older than this is dropped (days).
+const PENDING_DAYS: i64 = 30;
+/// Groups and clients that get a page; a group needs this many messages in the 90 days.
+const GROUPS: usize = 5;
+const GROUP_MIN: i64 = 20;
+const CLIENTS: usize = 6;
+/// Your own page is rewritten this often.
+const ME_GAP: i64 = 12 * 3600;
+/// Your own page's key.
+pub const ME: &str = "me";
 
 pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(
         "CREATE TABLE IF NOT EXISTS wiki_pages (chat TEXT PRIMARY KEY, name TEXT NOT NULL, page TEXT NOT NULL DEFAULT '{}',
            msgs INTEGER NOT NULL DEFAULT 0, seen_ts INTEGER NOT NULL DEFAULT 0, built_at INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '');",
-    )
+    )?;
+    let has = c.prepare("PRAGMA table_info(wiki_pages)")?.query_map([], |r| r.get::<_, String>(1))?.filter_map(Result::ok).any(|n| n == "kind");
+    if !has { c.execute_batch("ALTER TABLE wiki_pages ADD COLUMN kind TEXT NOT NULL DEFAULT 'person'")?; }
+    Ok(())
 }
 
 pub fn routes() -> Router<App> {
@@ -46,9 +63,10 @@ pub fn routes() -> Router<App> {
 
 // ---- who
 
-/// A person who gets a page: a one-to-one WhatsApp chat.
+/// Who or what gets a page. `kind`: "person" (a one-to-one WhatsApp chat; `chat` is its id),
+/// "group" (a WhatsApp group), "client" (`chat` is "client:<name>", from meetings) or "me".
 #[derive(Clone, Debug, PartialEq)]
-pub struct Person { pub chat: String, pub name: String, pub msgs: i64, pub last_ts: i64 }
+pub struct Person { pub chat: String, pub name: String, pub msgs: i64, pub last_ts: i64, pub kind: &'static str }
 
 /// The people you message most one to one lately, most first.
 pub async fn people(app: &App) -> anyhow::Result<Vec<Person>> {
@@ -58,8 +76,33 @@ pub async fn people(app: &App) -> anyhow::Result<Vec<Person>> {
             "SELECT c.id, c.name, count(*), max(m.ts) FROM wa_chats c JOIN wa_messages m ON m.chat=c.id
              WHERE c.is_group=0 AND c.is_business=0 AND trim(coalesce(c.name,''))<>'' AND m.ts>=?1
              GROUP BY c.id ORDER BY count(*) DESC, c.id LIMIT ?2")?;
-        st.query_map(rusqlite::params![since, PEOPLE as i64], |r| Ok(Person { chat: r.get(0)?, name: r.get(1)?, msgs: r.get(2)?, last_ts: r.get(3)? }))?.collect()
+        st.query_map(rusqlite::params![since, PEOPLE as i64], |r| Ok(Person { chat: r.get(0)?, name: r.get(1)?, msgs: r.get(2)?, last_ts: r.get(3)?, kind: "person" }))?.collect()
     }).await
+}
+
+/// Everything that gets a page: you, the people, the busiest groups and the latest clients.
+pub async fn subjects(app: &App) -> anyhow::Result<Vec<Person>> {
+    let since = now_ts() - DAYS * 86400;
+    let me = Person { chat: ME.into(), name: if app.lang_es() { "Yo".into() } else { "You".into() }, msgs: 0, last_ts: 0, kind: "me" };
+    let mut out = vec![me];
+    out.extend(people(app).await?);
+    let more: Vec<Person> = app.db.call(move |c| {
+        let mut out: Vec<Person> = c.prepare(
+            "SELECT c.id, c.name, count(*), max(m.ts) FROM wa_chats c JOIN wa_messages m ON m.chat=c.id
+             WHERE c.is_group=1 AND c.archived=0 AND trim(coalesce(c.name,''))<>'' AND m.ts>=?1
+             GROUP BY c.id HAVING count(*)>=?3 ORDER BY count(*) DESC, c.id LIMIT ?2")?
+            .query_map(rusqlite::params![since, GROUPS as i64, GROUP_MIN], |r| Ok(Person { chat: r.get(0)?, name: r.get(1)?, msgs: r.get(2)?, last_ts: r.get(3)?, kind: "group" }))?
+            .collect::<Result<_, _>>()?;
+        let clients: Vec<Person> = c.prepare(
+            "SELECT trim(client), count(*), max(coalesce(updated_at, started_at, 0)) FROM meetings WHERE deleted_at IS NULL AND trim(coalesce(client,''))<>''
+             GROUP BY trim(client) ORDER BY max(started_at) DESC LIMIT ?1")?
+            .query_map([CLIENTS as i64], |r| { let n: String = r.get(0)?; Ok(Person { chat: format!("client:{n}"), name: n, msgs: r.get(1)?, last_ts: r.get(2)?, kind: "client" }) })?
+            .collect::<Result<_, _>>()?;
+        out.extend(clients);
+        Ok(out)
+    }).await?;
+    out.extend(more);
+    Ok(out)
 }
 
 /// Lowercase without accents, for matching names ("José" = "jose").
@@ -106,6 +149,7 @@ async fn named(app: &App, others: &[Person], ev: &[Ev]) -> anyhow::Result<Vec<St
 
 /// Everything Agentum has about `p`, oldest first within each source.
 async fn evidence(app: &App, p: &Person) -> anyhow::Result<Vec<Ev>> {
+    if p.kind == "me" { return my_evidence(app).await; }
     let tz = app.tz();
     let day = move |ts: i64| tz.timestamp_opt(ts, 0).single().map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default();
     // In the lines the model reads, with the weekday: "el jueves" in a message is the Thursday after it.
@@ -118,46 +162,53 @@ async fn evidence(app: &App, p: &Person) -> anyhow::Result<Vec<Ev>> {
         let first_names: Vec<String> = c.prepare("SELECT name FROM wa_chats WHERE is_group=0 AND trim(coalesce(name,''))<>''")?
             .query_map([], |r| r.get::<_, String>(0))?.filter_map(Result::ok)
             .filter_map(|n| fold(&n).split_whitespace().next().map(str::to_string)).collect();
-        let namer = Namer::new(&p2.name, &first_names);
+        // A group's or a client's name is only found whole.
+        let namer = if p2.kind == "person" { Namer::new(&p2.name, &first_names) } else { Namer::new(&p2.name, &[]) };
         let mut ev: Vec<Ev> = vec![];
         let src = |kind: &str, ts_or_date: String, id: String| json!({"kind": kind, "date": ts_or_date, "id": id});
 
-        // WhatsApp: the newest lines that fit.
-        let mut wa: Vec<Ev> = c.prepare("SELECT id, ts, from_me, coalesce(text,''), coalesce(transcript,''), coalesce(kind,'') FROM wa_messages WHERE chat=?1 AND ts>=?2 ORDER BY ts")?
-            .query_map(rusqlite::params![p2.chat, since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)? != 0, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)))?
+        // WhatsApp: the newest lines that fit (in a group, with who wrote each).
+        let chat = if p2.kind == "client" { String::new() } else { p2.chat.clone() };
+        let mut wa: Vec<Ev> = c.prepare("SELECT id, ts, from_me, coalesce(text,''), coalesce(transcript,''), coalesce(kind,''), coalesce(sender_name,'') FROM wa_messages WHERE chat=?1 AND ts>=?2 ORDER BY ts")?
+            .query_map(rusqlite::params![chat, since], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)? != 0, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?)))?
             .filter_map(Result::ok)
-            .filter_map(|(id, ts, me, text, tr, kind)| {
+            .filter_map(|(id, ts, me, text, tr, kind, sender)| {
                 let t = if text.trim().is_empty() { tr } else { text };
                 if t.trim().is_empty() { return None; }
                 let d = day(ts);
                 let voice = if kind == "audio" { "(voice note) " } else { "" };
-                Some(Ev { line: format!("[whatsapp {}] {}: {voice}{}", wd(&d), if me { "Me" } else { first.as_str() }, clip(&t, 350)), src: src("whatsapp", d, id) })
+                let who = if me { "Me".to_string() } else if p2.kind == "group" { Some(crate::whatsapp::pretty_name(&sender)).filter(|s| !s.is_empty()).unwrap_or_else(|| "Someone".into()) } else { first.clone() };
+                Some(Ev { line: format!("[whatsapp {}] {who}: {voice}{}", wd(&d), clip(&t, 350)), src: src("whatsapp", d, id) })
             }).collect();
         let mut used = 0;
         let keep = wa.iter().rev().take_while(|e| { used += e.line.len() + 1; used <= WA_BUDGET }).count();
         ev.extend(wa.split_off(wa.len() - keep));
 
-        // What the WhatsApp reader already found in the chat: promises, plans, to-dos.
-        let items: Vec<Ev> = c.prepare("SELECT msg_id, kind, title, coalesce(date,''), coalesce(time,''), coalesce(place,''), status, created FROM wa_items WHERE chat=?1 ORDER BY created")?
-            .query_map([&p2.chat], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, i64>(7)?)))?
+        // What the WhatsApp reader already found in the chat: promises, plans, to-dos (not what
+        // you dismissed as wrong), saying who owes it.
+        let items: Vec<Ev> = c.prepare("SELECT msg_id, kind, title, coalesce(date,''), coalesce(time,''), coalesce(place,''), status, created FROM wa_items WHERE chat=?1 AND status<>'dismissed' ORDER BY created")?
+            .query_map([&chat], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, i64>(7)?)))?
             .filter_map(Result::ok)
             .map(|(id, kind, title, date, time, place, status, created)| {
                 let d = day(created);
                 let when = [date, time, place].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
-                Ev { line: format!("[whatsapp {}] found in the chat, {kind} ({status}): {}{}", wd(&d), clip(&title, 160), if when.is_empty() { String::new() } else { format!(" · {when}") }), src: src("whatsapp", d, id) }
+                let what = match kind.as_str() { "promise" => "Me promised", "todo" => "asked Me to", _ => "a plan" };
+                let state = if status == "open" { "not marked done" } else { "marked done" };
+                Ev { line: format!("[whatsapp {}] (noted from the chat, {state}) {what}: {}{}", wd(&d), clip(&title, 160), if when.is_empty() { String::new() } else { format!(" · {when}") }), src: src("whatsapp", d, id) }
             }).collect();
         ev.extend(items.into_iter().rev().take(25).rev());
 
-        // Meetings that name them.
-        let meets: Vec<Ev> = c.prepare("SELECT id, coalesce(title,''), coalesce(started_at,0), coalesce(summary,''), coalesce(notes,''), coalesce(speakers,'') FROM meetings WHERE deleted_at IS NULL ORDER BY started_at")?
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)))?
+        // Meetings that name them (a client's: the meetings filed under it, too).
+        let client = if p2.kind == "client" { fold(p2.name.trim()) } else { String::new() };
+        let meets: Vec<Ev> = c.prepare("SELECT id, coalesce(title,''), coalesce(started_at,0), coalesce(summary,''), coalesce(notes,''), coalesce(speakers,''), coalesce(client,'') FROM meetings WHERE deleted_at IS NULL ORDER BY started_at")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?)))?
             .filter_map(Result::ok)
-            .filter(|(_, t, _, s, n, sp)| [t, s, n, sp].iter().any(|x| namer.hit(x.as_str())))
-            .map(|(id, title, ts, summary, _, _)| {
+            .filter(|(_, t, _, s, n, sp, cl)| (!client.is_empty() && fold(cl.trim()) == client) || [t, s, n, sp].iter().any(|x| namer.hit(x.as_str())))
+            .map(|(id, title, ts, summary, _, _, cl)| {
                 let d = day(ts);
-                Ev { line: format!("[meeting {} \"{}\"] {}", wd(&d), clip(&title, 60), clip(&summary, 1200)), src: json!({"kind": "meeting", "date": d, "id": id, "title": clip(&title, 60)}) }
+                Ev { line: format!("[meeting {} \"{}\"{}] {}", wd(&d), clip(&title, 60), for_client(&cl), clip(&summary, 1200)), src: json!({"kind": "meeting", "date": d, "id": id, "title": clip(&title, 60)}) }
             }).collect();
-        ev.extend(meets.into_iter().rev().take(5).rev());
+        ev.extend(meets.into_iter().rev().take(if p2.kind == "client" { 8 } else { 5 }).rev());
 
         // Calendar events with them, from 90 days back to 60 ahead.
         let (lo, hi) = (day(since), day(now + 60 * 86400));
@@ -217,38 +268,130 @@ async fn evidence(app: &App, p: &Person) -> anyhow::Result<Vec<Ev>> {
     Ok(ev)
 }
 
+/// For your own page: your memories, notes and to-dos, the calendar of these weeks and your
+/// latest meetings.
+async fn my_evidence(app: &App) -> anyhow::Result<Vec<Ev>> {
+    let tz = app.tz();
+    let day = move |ts: i64| tz.timestamp_opt(ts, 0).single().map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default();
+    let wd = |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").map(|n| format!("{d} {}", n.format("%a"))).unwrap_or_else(|_| d.to_string());
+    let now = now_ts();
+    let mut ev = app.db.call(move |c| {
+        let mut ev: Vec<Ev> = vec![];
+        let src = |kind: &str, date: String, id: String| json!({"kind": kind, "date": date, "id": id});
+        let mems: Vec<Ev> = c.prepare("SELECT id, coalesce(text,''), coalesce(created_at,'') FROM memories WHERE trim(coalesce(text,''))<>'' ORDER BY created_at DESC LIMIT 40")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?.filter_map(Result::ok)
+            .map(|(id, t, at)| Ev { line: format!("[memory] {}", clip(&t, 300)), src: src("memory", at.chars().take(10).collect(), id) }).collect();
+        ev.extend(mems.into_iter().rev());
+        let todos: Vec<Ev> = c.prepare("SELECT id, coalesce(title,''), coalesce(content,''), coalesce(items,''), coalesce(due_date,''), coalesce(updated_at,'') FROM notes WHERE archived=0 ORDER BY updated_at DESC LIMIT 20")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)))?.filter_map(Result::ok)
+            .filter_map(|(id, title, content, items, due, at)| {
+                // A checklist's open items, when it has them.
+                let all = serde_json::from_str::<Value>(&items).ok().and_then(|v| v.as_array().cloned()).unwrap_or_default();
+                let open: Vec<String> = all.iter().filter(|i| !i["checked"].as_bool().unwrap_or(false) && !i["done"].as_bool().unwrap_or(false))
+                    .map(|i| s(i, "text")).filter(|t| !t.trim().is_empty()).collect();
+                if !all.is_empty() && open.is_empty() { return None; } // all done
+                let body = if open.is_empty() { content } else { format!("to do: {}", open.join("; ")) };
+                let text = format!("{title}{}{}", if body.trim().is_empty() || title.is_empty() { "" } else { ": " }, body);
+                (!text.trim().is_empty()).then(|| Ev { line: format!("[note{}] {}", if due.is_empty() { String::new() } else { format!(" due {due}") }, clip(&text, 300)), src: src("todo", at.chars().take(10).collect(), id) })
+            }).collect();
+        ev.extend(todos.into_iter().rev());
+        let (lo, hi) = (day(now - 14 * 86400), day(now + 30 * 86400));
+        let mut cal: Vec<Ev> = c.prepare("SELECT uid, coalesce(summary,''), coalesce(location,''), coalesce(dtstart,'') FROM calendar_events WHERE substr(dtstart,1,10) BETWEEN ?1 AND ?2")?
+            .query_map([&lo, &hi], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?.filter_map(Result::ok)
+            .map(|(uid, sum, loc, start)| {
+                let d: String = start.chars().take(10).collect();
+                let time: String = start.chars().skip(11).take(5).collect();
+                Ev { line: format!("[calendar {}{}] {}{}", wd(&d), if time.is_empty() || time == "00:00" { String::new() } else { format!(" {time}") }, clip(&sum, 120), if loc.is_empty() { String::new() } else { format!(" @ {}", clip(&loc, 60)) }), src: src("calendar", d, uid) }
+            }).collect();
+        cal.sort_by(|a, b| a.line.cmp(&b.line));
+        ev.extend(cal.into_iter().take(30));
+        let meets: Vec<Ev> = c.prepare("SELECT id, coalesce(title,''), coalesce(started_at,0), coalesce(summary,''), coalesce(client,'') FROM meetings WHERE deleted_at IS NULL AND trim(coalesce(summary,''))<>'' ORDER BY started_at DESC LIMIT 5")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?)))?.filter_map(Result::ok)
+            .map(|(id, title, ts, summary, cl)| { let d = day(ts); Ev { line: format!("[meeting {} \"{}\"{}] {}", wd(&d), clip(&title, 60), for_client(&cl), clip(&summary, 600)), src: json!({"kind": "meeting", "date": d, "id": id, "title": clip(&title, 60)}) } }).collect();
+        ev.extend(meets.into_iter().rev());
+        Ok(ev)
+    }).await?;
+    // Your newest Markdown notes, their start.
+    let dir = crate::floatnote::dir(app);
+    let notes = tokio::task::spawn_blocking(move || {
+        let Ok(rd) = std::fs::read_dir(&dir) else { return vec![] };
+        let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = rd.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "md"))
+            .map(|p| (p.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p)).collect();
+        files.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        files.into_iter().take(15).filter_map(|(_, f)| {
+            let id = f.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let md = std::fs::read_to_string(&f).ok()?;
+            let title = md.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim_start_matches('#').trim().to_string();
+            let body: String = md.lines().skip_while(|l| l.trim().is_empty()).skip(1).collect::<Vec<_>>().join(" ");
+            (!md.trim().is_empty()).then(|| Ev { line: format!("[note \"{}\"] {}", clip(&title, 40), clip(&body, 400)), src: json!({"kind": "note", "date": "", "id": id, "title": clip(&title, 40)}) })
+        }).collect::<Vec<_>>()
+    }).await?;
+    ev.extend(notes);
+    Ok(ev)
+}
+
+/// A meeting's client in its evidence line, so the model doesn't mix up whose meeting it was.
+fn for_client(c: &str) -> String {
+    if c.trim().is_empty() { String::new() } else { format!(", client {}", clip(c, 40)) }
+}
+
 // ---- the model
 
 fn schema() -> Value {
     let ids = json!({"type": "array", "items": {"type": "string"}});
     let item = json!({"type": "object", "properties": {"text": {"type": "string"}, "ids": ids}, "required": ["text", "ids"]});
+    let owed = json!({"type": "object", "properties": {"owner": {"type": "string", "enum": ["me", "them"]}, "text": {"type": "string"}, "ids": ids}, "required": ["owner", "text", "ids"]});
     let dated = json!({"type": "object", "properties": {"date": {"type": "string"}, "text": {"type": "string"}, "ids": ids}, "required": ["date", "text", "ids"]});
     let rel = json!({"type": "object", "properties": {"name": {"type": "string"}, "why": {"type": "string"}}, "required": ["name", "why"]});
-    json!({"type": "object", "properties": {"summary": item, "pending": {"type": "array", "items": item}, "now": {"type": "array", "items": item},
+    json!({"type": "object", "properties": {"summary": item, "pending": {"type": "array", "items": owed}, "now": {"type": "array", "items": item},
         "facts": {"type": "array", "items": item}, "history": {"type": "array", "items": dated}, "related": {"type": "array", "items": rel}},
         "required": ["summary", "pending", "now", "facts", "history", "related"]})
 }
 
-fn prompt(me: &str, lang: &str, today: &str, name: &str, others: &[String], ev: &[Ev]) -> Vec<Value> {
-    let system = format!("You keep {me}'s personal wiki. Write the page about one person from the evidence below, as JSON. Today is {today}.
-- Only facts in the evidence. Nothing guessed.
-- Each evidence line starts with an id (E1, E2…). Every item lists the ids that support it in \"ids\".
+fn prompt(kind: &str, me: &str, lang: &str, today: &str, name: &str, others: &[String], ev: &[Ev]) -> Vec<Value> {
+    let about = match kind {
+        "group" => format!("Write the page about the WhatsApp group \"{name}\" from the evidence below, as JSON. Today is {today}.
+- WhatsApp lines by \"Me\" are {me}'s own; every other line starts with who wrote it. Never say {me} did, sent, agreed or
+  promised something unless a \"Me\" line says so.
+- summary: one sentence, what the group is about and who speaks most.
+- pending: only what {me} still owes the group (a \"Me\" promise not done, something asked of {me} not answered) with owner \"me\",
+  and what someone owes {me} (owner \"them\"). What others owe each other, and plans everyone just attends, are not pending.
+- now: the live topics of the last weeks.  facts: what recurs (who organizes, where, when, rules, money); not the summary again."),
+        "client" => format!("Write the page about {name}, a client or project of {me}'s, from the evidence below (mostly meetings), as JSON. Today is {today}.
+- summary: one sentence, what {me} does with or for {name}. Only what the evidence says.
+- pending: deliverables and follow-ups {me} owes them (owner \"me\"), and what {me} is waiting on from them (owner \"them\").
+- now: the work going on these weeks.  facts: the people, decisions, prices, dates and tools that matter; not the summary again."),
+        "me" => format!("Write {me}'s own page: their life now, from their notes, to-dos, memories, calendar and meetings below, as JSON. Today is {today}.
+- summary: one sentence on what's going on in {me}'s life these weeks.
+- pending: what {me} still has to do (owner \"me\"): open to-dos, deadlines, things to buy or book, events still ahead. Not past events.
+- now: the projects and topics of these weeks.  facts: about {me}: preferences, routines, places, work, important dates."),
+        _ => format!("Write the page about one person from the evidence below, as JSON. Today is {today}.
 - WhatsApp lines by \"Me\" are {me}'s own; every other WhatsApp line was written by {name}. Never say {me} did, sent, agreed or
   promised something unless a \"Me\" line says so. Something {name} asked for with no \"Me\" answer after it is still waiting on {me}.
-- Address {me} as \"you\". Write every text in {lang}, short and concrete, even though these instructions are in English.
 - summary: one sentence, who this person is to {me}. Name the relationship (client, sister, friend from football…) only when
   the evidence says it outright; otherwise say what they talk about. Never guess a relationship.
-- pending: what {me} promised or owes them, and what {me} is waiting on from them.
-- now: the live topics of the last weeks.  facts: preferences, places, work, family, important dates; not the summary again.
+- pending: only things between {me} and {name} that one of them still has to do for the other:
+  owner \"me\" when {me} has to act ({me} promised it in a \"Me\" line and hasn't done it, or {name} asked {me} and got no answer);
+  owner \"them\" when {name} has to act ({name} promised it, or {me} asked and is still waiting).
+  What either one does on their own (a trip, seeing cars, their own errands, a third party's task), news and plans are NOT pending.
+- now: the live topics of the last weeks.  facts: preferences, places, work, family, important dates; not the summary again."),
+    };
+    let system = format!("You keep {me}'s personal wiki. {about}
+- Only facts in the evidence. Nothing guessed.
+- Each evidence line starts with an id (E1, E2…). Every item lists the ids that support it in \"ids\".
+- Address {me} as \"you\". Write every text in {lang}, short and concrete, even though these instructions are in English.
 - Every item is one short sentence (at most 20 words) about one thing: split anything longer into separate items.
 - Dates: a weekday or \"tomorrow\" in a message is counted from that message's own date (shown in its line), never from today.
   Write a date only when you can tell it for sure; otherwise keep the words the evidence uses.
-- Who does what: \"pending\" says who owes whom. The one who invites, hosts or asks is not the one who confirms.
+- Who does what: read who wrote each line. The one who invites, hosts or asks is not the one who confirms; who pays, sends or
+  brings is who said they would. Don't turn a promise by {name} into one by {me}.
+- Before listing something as pending, read every later line: if it was done, paid, sent, answered, cancelled, changed or
+  dropped, it's not pending. Nothing older than 30 days unless a later line brings it back. When in doubt, leave it out.
 - history: 3 to 6 dated milestones (date as YYYY-MM-DD), newest first.
-- related: people from this list that the evidence connects to them, and how: {}. Leave it empty rather than guess.
+- related: people from this list that the evidence connects to this page, and how: {}. Leave it empty rather than guess.
 - Up to {MAX_ITEMS} items per list; an empty list when there's nothing.", if others.is_empty() { "(none)".to_string() } else { others.join(", ") });
     let lines: Vec<String> = ev.iter().enumerate().map(|(i, e)| format!("E{} {}", i + 1, e.line)).collect();
-    vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": format!("Person: {name}\n\nEvidence:\n{}", lines.join("\n"))})]
+    vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": format!("{}: {name}\n\nEvidence:\n{}", match kind { "group" => "Group", "client" => "Client", "me" => "Own page of", _ => "Person" }, lines.join("\n"))})]
 }
 
 /// The evidence an item cites, as its sources: one per kind and day (and meeting or note).
@@ -265,7 +408,8 @@ fn sources(it: &Value, ev: &[Ev]) -> Vec<Value> {
 /// The model's answer as a page: each item (and the summary) keeps only the evidence it really
 /// cites (as sources); items with none, repeats and extras are dropped, and related names must be
 /// real people.
-pub fn resolve(raw: &Value, ev: &[Ev], others: &[String]) -> Value {
+pub fn resolve(raw: &Value, ev: &[Ev], others: &[String], today: &str) -> Value {
+    let cutoff = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d").map(|d| (d - chrono::Duration::days(PENDING_DAYS)).format("%Y-%m-%d").to_string()).unwrap_or_default();
     let mut dropped = 0;
     let mut seen = HashSet::new();
     let summary_src = sources(&raw["summary"], ev);
@@ -277,9 +421,10 @@ pub fn resolve(raw: &Value, ev: &[Ev], others: &[String]) -> Value {
         for it in raw[key].as_array().into_iter().flatten() {
             let text = clip(&s(it, "text"), 400);
             let src = sources(it, ev);
-            if text.is_empty() || src.is_empty() || out.len() >= MAX_ITEMS || !seen.insert(fold(&text)) { dropped += 1; continue; }
+            if text.is_empty() || src.is_empty() || out.len() >= MAX_ITEMS || (key == "pending" && stale_pending(&src, &cutoff, today)) || !seen.insert(fold(&text)) { dropped += 1; continue; }
             let mut item = json!({"text": text, "src": src});
             if key == "history" { item["date"] = json!(clip(&s(it, "date"), 20)); }
+            if key == "pending" { item["owner"] = json!(if s(it, "owner") == "them" { "them" } else { "me" }); }
             out.push(item);
         }
         page[key] = json!(out);
@@ -292,6 +437,60 @@ pub fn resolve(raw: &Value, ev: &[Ev], others: &[String]) -> Value {
     page
 }
 
+/// A pending item is stale when all its dated sources are older than the cutoff, or it rests only
+/// on events that are over.
+fn stale_pending(src: &[Value], cutoff: &str, today: &str) -> bool {
+    let dates: Vec<String> = src.iter().map(|x| s(x, "date")).filter(|d| !d.is_empty()).collect();
+    if cutoff.is_empty() || dates.is_empty() { return false; }
+    dates.iter().all(|d| d.as_str() < cutoff) || src.iter().all(|x| s(x, "kind") == "calendar" && s(x, "date").as_str() < today)
+}
+
+/// A second reading of the pending items, one question at a time for the model: is each still
+/// open, and who has to act? Items it says are done or between nobody go; the others get the
+/// owner (and the sentence) it settled on. The page stays as it was when the model doesn't answer.
+async fn check_pending(app: &App, p: &Person, me: &str, lang: &str, today: &str, ev: &[Ev], page: &mut Value) {
+    let (kind, name) = (p.kind, p.name.as_str());
+    let items = page["pending"].as_array().cloned().unwrap_or_default();
+    if items.is_empty() || kind == "me" { return; }
+    let lines: Vec<String> = ev.iter().enumerate().map(|(i, e)| format!("E{} {}", i + 1, e.line)).collect();
+    let cites = |it: &Value| ev.iter().enumerate().filter(|(_, e)| it["src"].as_array().is_some_and(|a| a.iter().any(|x| x["id"] == e.src["id"] && x["kind"] == e.src["kind"])))
+        .map(|(i, _)| format!("E{}", i + 1)).collect::<Vec<_>>().join(", ");
+    let list: Vec<String> = items.iter().enumerate().map(|(i, it)| format!("P{} [{} has to act] {} (from {})", i + 1, if s(it, "owner") == "them" { name } else { me }, s(it, "text"), cites(it))).collect();
+    let who = if kind == "group" { format!("someone in the group \"{name}\"") } else { name.to_string() };
+    let system = format!("You check a list of things that might be pending between {me} and {who}, against the evidence. Today is {today}.
+Lines by \"Me\" are {me}'s own; the others say who wrote them.
+For each item P1, P2…, read its evidence and EVERY later line, then answer:
+- open: false only when a later line shows it was done, paid, sent, given back, answered, cancelled or dropped; put that
+  line's id in \"closed_by\". Otherwise it's still open (true, \"closed_by\": \"\"): a promised day passing without a line
+  saying it happened does NOT close it.
+- owner: \"me\" if {me} has to do it for {who}; \"them\" if {who} has to do it for {me}; \"nobody\" if it isn't owed between
+  the two (someone's own errand or trip, something a third party does, or something nobody committed to).
+  The one who promised or was asked is the one who has to act. Check who wrote the line; don't assume it's {me}.
+- text: the item rewritten right: who does what for whom, one short sentence, written in {lang} (like the items, never in
+  English unless that's {lang}). Address {me} as \"you\". Don't add a date or weekday the item doesn't already have.");
+    let user = format!("Items:\n{}\n\nEvidence:\n{}", list.join("\n"), lines.join("\n"));
+    let schema = json!({"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {
+        "n": {"type": "integer"}, "open": {"type": "boolean"}, "closed_by": {"type": "string"}, "owner": {"type": "string", "enum": ["me", "them", "nobody"]}, "text": {"type": "string"}},
+        "required": ["n", "open", "closed_by", "owner", "text"]}}}, "required": ["items"]});
+    let msgs = vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": user})];
+    let Some(v) = llm::complete_schema(app, msgs, &schema, 1500, llm::Prio::Bg, 16384).await else { return };
+    tracing::debug!("wiki: pending check for {name}: {v}");
+    let verdicts = v["items"].as_array().cloned().unwrap_or_default();
+    let mut kept = vec![];
+    for (i, mut it) in items.into_iter().enumerate() {
+        // An item the check skipped stays as it was.
+        let Some(d) = verdicts.iter().find(|d| d["n"].as_u64() == Some(i as u64 + 1)) else { kept.push(it); continue };
+        // Closed only by a line that's really there.
+        let closer = s(d, "closed_by").trim().trim_start_matches(['E', 'e']).parse::<usize>().ok().filter(|n| (1..=ev.len()).contains(n));
+        if (d["open"] == false && closer.is_some()) || s(d, "owner") == "nobody" { page["dropped"] = json!(page["dropped"].as_i64().unwrap_or(0) + 1); continue; }
+        if matches!(s(d, "owner").as_str(), "me" | "them") { it["owner"] = d["owner"].clone(); }
+        let text = clip(&s(d, "text"), 400);
+        if !text.is_empty() { it["text"] = json!(text); }
+        kept.push(it);
+    }
+    page["pending"] = json!(kept);
+}
+
 // ---- building
 
 /// One build at a time; the chat being built, for the page.
@@ -301,47 +500,55 @@ static BUILDING: LazyLock<Mutex<Option<String>>> = LazyLock::new(Default::defaul
 /// Write the page for `chat` now. Ok(false) when there's nothing to write it from.
 pub async fn build(app: &App, chat: &str) -> anyhow::Result<bool> {
     let _one = RUN.lock().await;
-    let all = people(app).await?;
+    let all = subjects(app).await?;
     let p = match all.iter().find(|p| p.chat == chat) {
         Some(p) => p.clone(),
-        None => anyhow::bail!("not one of the people with a page"),
+        None => anyhow::bail!("not one of the pages"),
     };
     let ev = evidence(app, &p).await?;
     if ev.is_empty() { return Ok(false); }
     *BUILDING.lock().unwrap() = Some(p.chat.clone());
-    let others: Vec<Person> = all.iter().filter(|o| o.chat != p.chat).cloned().collect();
+    let others: Vec<Person> = all.iter().filter(|o| o.chat != p.chat && o.kind == "person").cloned().collect();
     let others = named(app, &others, &ev).await?;
     let me = Some(app.setting("AGENTUM_MY_NAME")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "the user".into());
     let lang = if app.lang_es() { "Spanish (Argentina)" } else { "English" };
-    let today = chrono::Utc::now().with_timezone(&app.tz()).format("%A %Y-%m-%d").to_string();
-    let answer = llm::complete_schema(app, prompt(&me, lang, &today, &p.name, &others, &ev), &schema(), 3000, llm::Prio::Bg, 16384).await;
-    *BUILDING.lock().unwrap() = None;
+    let now = chrono::Utc::now().with_timezone(&app.tz());
+    let today = now.format("%A %Y-%m-%d").to_string();
+    let answer = llm::complete_schema(app, prompt(p.kind, &me, lang, &today, &p.name, &others, &ev), &schema(), 3000, llm::Prio::Bg, 16384).await;
     let (page, error) = match answer {
-        Some(raw) => (Some(resolve(&raw, &ev, &others)), String::new()),
+        Some(raw) => {
+            tracing::debug!("wiki: page for {}: {}", p.name, raw["pending"]);
+            let mut page = resolve(&raw, &ev, &others, &now.format("%Y-%m-%d").to_string());
+            check_pending(app, &p, &me, lang, &today, &ev, &mut page).await;
+            (Some(page), String::new())
+        }
         None => (None, "Your model didn't answer (busy or down); trying again later.".to_string()),
     };
-    let (chat, name, msgs, seen) = (p.chat.clone(), p.name.clone(), p.msgs, p.last_ts);
+    *BUILDING.lock().unwrap() = None;
+    let (chat, name, msgs, seen, kind) = (p.chat.clone(), p.name.clone(), if p.kind == "me" { ev.len() as i64 } else { p.msgs }, p.last_ts, p.kind);
     let wrote = page.is_some();
     app.db.call(move |c| match page {
-        Some(page) => c.execute("INSERT INTO wiki_pages(chat,name,page,msgs,seen_ts,built_at,error) VALUES(?1,?2,?3,?4,?5,?6,'')
-            ON CONFLICT(chat) DO UPDATE SET name=excluded.name, page=excluded.page, msgs=excluded.msgs, seen_ts=excluded.seen_ts, built_at=excluded.built_at, error=''",
-            rusqlite::params![chat, name, page.to_string(), msgs, seen, now_ts()]),
-        None => c.execute("INSERT INTO wiki_pages(chat,name,msgs,error) VALUES(?1,?2,?3,?4) ON CONFLICT(chat) DO UPDATE SET error=excluded.error",
-            rusqlite::params![chat, name, msgs, error]),
+        Some(page) => c.execute("INSERT INTO wiki_pages(chat,name,page,msgs,seen_ts,built_at,error,kind) VALUES(?1,?2,?3,?4,?5,?6,'',?7)
+            ON CONFLICT(chat) DO UPDATE SET name=excluded.name, page=excluded.page, msgs=excluded.msgs, seen_ts=excluded.seen_ts, built_at=excluded.built_at, error='', kind=excluded.kind",
+            rusqlite::params![chat, name, page.to_string(), msgs, seen, now_ts(), kind]),
+        None => c.execute("INSERT INTO wiki_pages(chat,name,msgs,error,kind) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(chat) DO UPDATE SET error=excluded.error",
+            rusqlite::params![chat, name, msgs, error, kind]),
     }).await?;
     app.emit(json!({"kind": "wiki"}));
     Ok(wrote)
 }
 
-/// The people whose page is missing, or older than their newest WhatsApp (at most every 6 hours).
+/// The pages missing, or older than their newest WhatsApp or meeting (at most every 6 hours); your
+/// own every 12 hours.
 pub async fn stale(app: &App) -> anyhow::Result<Vec<Person>> {
-    let all = people(app).await?;
+    let all = subjects(app).await?;
     let built: Vec<(String, i64, i64)> = app.db.call(|c| {
         c.prepare("SELECT chat, seen_ts, built_at FROM wiki_pages")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
     }).await?;
     let now = now_ts();
     Ok(all.into_iter().filter(|p| match built.iter().find(|b| b.0 == p.chat) {
         None | Some((_, _, 0)) => true,
+        Some((_, _, at)) if p.kind == "me" => now - at >= ME_GAP,
         Some((_, seen, at)) => p.last_ts > *seen && now - at >= REBUILD_GAP,
     }).collect())
 }
@@ -356,6 +563,9 @@ pub async fn refresh(app: &App) -> anyhow::Result<usize> {
     let key = app.cfg.data_dir.clone();
     if !REFRESHING.lock().unwrap().insert(key.clone()) { return Ok(0); }
     let _one = Running(key);
+    // A client whose meetings are all gone loses its page.
+    app.db.call(|c| c.execute("DELETE FROM wiki_pages WHERE kind='client' AND lower(substr(chat,8)) NOT IN
+        (SELECT lower(trim(client)) FROM meetings WHERE deleted_at IS NULL AND client IS NOT NULL)", [])).await?;
     let mut n = 0;
     for p in stale(app).await? {
         match build(app, &p.chat).await {
@@ -373,7 +583,7 @@ pub fn start(app: App) {
         loop {
             if crate::plugins::app_on(&app, "wiki").await && llm::configured(&app) {
                 match refresh(&app).await {
-                    Ok(n) if n > 0 => tracing::info!("wiki: wrote {n} pages"),
+                    Ok(n) if n > 0 => tracing::debug!("wiki: wrote {n} pages"),
                     Ok(_) => {}
                     Err(e) => tracing::warn!("wiki: {e:#}"),
                 }
@@ -387,27 +597,27 @@ pub fn start(app: App) {
 
 async fn row(app: &App, chat: &str) -> anyhow::Result<Option<Value>> {
     let chat = chat.to_string();
-    app.db.call(move |c| c.query_row("SELECT chat, name, page, msgs, built_at, error FROM wiki_pages WHERE chat=?1", [&chat], |r| Ok(json!({
+    app.db.call(move |c| c.query_row("SELECT chat, name, page, msgs, built_at, error, kind FROM wiki_pages WHERE chat=?1", [&chat], |r| Ok(json!({
         "chat": r.get::<_, String>(0)?, "name": r.get::<_, String>(1)?, "page": serde_json::from_str::<Value>(&r.get::<_, String>(2)?).unwrap_or(json!({})),
-        "msgs": r.get::<_, i64>(3)?, "built_at": r.get::<_, i64>(4)?, "error": r.get::<_, String>(5)?,
+        "msgs": r.get::<_, i64>(3)?, "built_at": r.get::<_, i64>(4)?, "error": r.get::<_, String>(5)?, "kind": r.get::<_, String>(6)?,
     }))).optional()).await
 }
 
 async fn rows(app: &App) -> anyhow::Result<Vec<Value>> {
-    let ids: Vec<String> = app.db.call(|c| c.prepare("SELECT chat FROM wiki_pages ORDER BY msgs DESC, name")?.query_map([], |r| r.get(0))?.collect()).await?;
+    let ids: Vec<String> = app.db.call(|c| c.prepare("SELECT chat FROM wiki_pages ORDER BY kind<>'me', msgs DESC, name")?.query_map([], |r| r.get(0))?.collect()).await?;
     let mut out = vec![];
     for id in ids { if let Some(r) = row(app, &id).await? { out.push(r); } }
     Ok(out)
 }
 
-/// The pages (with a page's summary) and the people still waiting for theirs.
+/// The pages (with a page's summary) and the ones still waiting to be written.
 async fn list(State(app): State<App>) -> R<Json<Value>> {
     let pages = rows(&app).await?;
     let have: HashSet<String> = pages.iter().map(|p| s(p, "chat")).collect();
-    let mut out: Vec<Value> = pages.iter().map(|p| json!({"chat": p["chat"], "name": p["name"], "summary": p["page"]["summary"], "msgs": p["msgs"], "built_at": p["built_at"],
+    let mut out: Vec<Value> = pages.iter().map(|p| json!({"chat": p["chat"], "name": p["name"], "kind": p["kind"], "summary": p["page"]["summary"], "msgs": p["msgs"], "built_at": p["built_at"],
         "error": p["error"], "pending": p["page"]["pending"].as_array().cloned().unwrap_or_default()})).collect();
-    for p in people(&app).await? {
-        if !have.contains(&p.chat) { out.push(json!({"chat": p.chat, "name": p.name, "summary": "", "msgs": p.msgs, "built_at": 0, "error": "", "pending": []})); }
+    for p in subjects(&app).await? {
+        if !have.contains(&p.chat) { out.push(json!({"chat": p.chat, "name": p.name, "kind": p.kind, "summary": "", "msgs": p.msgs, "built_at": 0, "error": "", "pending": []})); }
     }
     let building = BUILDING.lock().unwrap().clone();
     Ok(Json(json!({"pages": out, "building": building, "model": llm::configured(&app)})))
@@ -419,8 +629,8 @@ pub async fn named_in(app: &App, texts: &[String]) -> Vec<Value> {
     if texts.is_empty() || !crate::plugins::app_on(app, "wiki").await { return vec![]; }
     let Ok(pages) = rows(app).await else { return vec![] };
     let firsts: Vec<String> = pages.iter().filter_map(|p| fold(&s(p, "name")).split_whitespace().next().map(str::to_string)).collect();
-    pages.iter().filter(|p| p["built_at"].as_i64().unwrap_or(0) > 0).filter_map(|p| {
-        let namer = Namer::new(&s(p, "name"), &firsts);
+    pages.iter().filter(|p| p["built_at"].as_i64().unwrap_or(0) > 0 && matches!(s(p, "kind").as_str(), "person" | "client")).filter_map(|p| {
+        let namer = if s(p, "kind") == "person" { Namer::new(&s(p, "name"), &firsts) } else { Namer::new(&s(p, "name"), &[]) };
         let about = texts.iter().find(|t| namer.hit(t))?;
         let pending: Vec<String> = p["page"]["pending"].as_array().into_iter().flatten().take(2).map(|i| s(i, "text")).collect();
         Some(json!({"chat": p["chat"], "name": p["name"], "pending": pending, "about": about}))
@@ -430,9 +640,18 @@ pub async fn named_in(app: &App, texts: &[String]) -> Vec<Value> {
 /// For the chat's instructions: who has a page ("" while Wiki is off or empty).
 pub async fn for_prompt(app: &App) -> String {
     if !crate::plugins::app_on(app, "wiki").await { return String::new(); }
-    let names: Vec<String> = rows(app).await.unwrap_or_default().iter().filter(|p| p["built_at"].as_i64().unwrap_or(0) > 0).map(|p| s(p, "name")).collect();
-    if names.is_empty() { return String::new(); }
-    format!("\n\nThe user's wiki has a page on: {}. Before answering about one of them, or helping the user meet or write to them, read it with wiki_read.", names.join(", "))
+    let pages: Vec<Value> = rows(app).await.unwrap_or_default().into_iter().filter(|p| p["built_at"].as_i64().unwrap_or(0) > 0).collect();
+    let names: Vec<String> = pages.iter().filter(|p| s(p, "kind") != "me").map(label).collect();
+    let mine = pages.iter().any(|p| s(p, "kind") == "me");
+    let mut out = String::new();
+    if !names.is_empty() { out += &format!("\n\nThe user's wiki has a page on: {}. Before answering about one of them, or helping the user meet or write to them, read it with wiki_read.", names.join(", ")); }
+    if mine { out += "\n\nThe user's own wiki page (what's going on in their life, their to-dos) is wiki_read with name \"me\"; read it for what they have to do or plan."; }
+    out + "\n\nTo find where something was said or written (WhatsApp, mail, meetings, notes, calendar, memories), search it with recall."
+}
+
+/// A page's name as listed: groups and clients say what they are.
+fn label(p: &Value) -> String {
+    match s(p, "kind").as_str() { "group" => format!("{} (WhatsApp group)", s(p, "name")), "client" => format!("{} (client)", s(p, "name")), _ => s(p, "name") }
 }
 
 /// One page, with the pages that link to it.
@@ -451,7 +670,7 @@ async fn read(State(app): State<App>, Path(chat): Path<String>) -> R<Json<Value>
 
 async fn rebuild(State(app): State<App>, Path(chat): Path<String>) -> R<Json<Value>> {
     if !llm::configured(&app) { return Err(bad("Set up your model first (Settings → Your model).")); }
-    if !people(&app).await?.iter().any(|p| p.chat == chat) { return Err(not_found()); }
+    if !subjects(&app).await?.iter().any(|p| p.chat == chat) { return Err(not_found()); }
     tokio::spawn(async move { if let Err(e) = build(&app, &chat).await { tracing::warn!("wiki: {e:#}"); } });
     Ok(Json(json!({"ok": true})))
 }
@@ -473,11 +692,13 @@ pub async fn text(app: &App, name: &str) -> anyhow::Result<String> {
     let all = rows(app).await?;
     if all.is_empty() { return Ok("The wiki has no pages yet (Wiki writes them in the background once it's on).".into()); }
     let q = fold(name.trim());
-    let found = if q.is_empty() { None } else {
+    let found = if q.is_empty() { None } else if ["me", "yo", "you", "myself", "mi pagina", "my page"].contains(&q.as_str()) { all.iter().find(|p| s(p, "kind") == "me") } else {
         all.iter().find(|p| fold(&s(p, "name")) == q).or_else(|| all.iter().find(|p| fold(&s(p, "name")).split_whitespace().any(|w| w == q) || fold(&s(p, "name")).contains(&q)))
     };
     let Some(p) = found else {
-        return Ok(format!("People with a page: {}", all.iter().map(|p| s(p, "name")).collect::<Vec<_>>().join(", ")));
+        let mut names: Vec<String> = all.iter().filter(|p| s(p, "kind") != "me").map(label).collect();
+        if all.iter().any(|p| s(p, "kind") == "me") { names.push("the user's own page (\"me\")".into()); }
+        return Ok(format!("People with a page: {}", names.join(", ")));
     };
     let pg = &p["page"];
     let src = |it: &Value| it["src"].as_array().map(|a| a.iter().map(|x| format!("{} {}", s(x, "kind"), s(x, "date")).trim().to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
@@ -489,7 +710,8 @@ pub async fn text(app: &App, name: &str) -> anyhow::Result<String> {
         out += &format!("\n{title}:\n");
         for it in items {
             let date = s(&it, "date");
-            out += &format!("- {}{} [{}]\n", if date.is_empty() { String::new() } else { format!("{date}: ") }, s(&it, "text"), src(&it));
+            let owner = match s(&it, "owner").as_str() { "me" => "[the user has to do it] ", "them" => "[waiting on them] ", _ => "" };
+            out += &format!("- {owner}{}{} [{}]\n", if date.is_empty() { String::new() } else { format!("{date}: ") }, s(&it, "text"), src(&it));
         }
     }
     let rel: Vec<String> = pg["related"].as_array().into_iter().flatten().map(|r| format!("{} ({})", s(r, "name"), s(r, "why"))).collect();
@@ -515,7 +737,7 @@ mod tests {
             "now": [{"text": "Moving house", "ids": ["3"]}, {"text": "moving   house", "ids": ["E3"]}],
             "facts": [], "history": [{"date": "2026-12-01", "text": "Met", "ids": ["E1"]}],
             "related": [{"name": "ana gómez", "why": "sister"}, {"name": "Nobody", "why": "?"}]});
-        let p = resolve(&raw, &ev, &["Ana Gómez".to_string()]);
+        let p = resolve(&raw, &ev, &["Ana Gómez".to_string()], "2026-12-14");
         assert_eq!(p["summary"], "A friend from work.");
         assert_eq!(p["pending"].as_array().unwrap().len(), 2);
         assert_eq!(p["pending"][1]["src"], json!([{"kind": "whatsapp", "date": "2026-12-03", "id": "m3"}]), "one source per day");
@@ -529,10 +751,27 @@ mod tests {
     #[test]
     fn caps_each_list() {
         let items: Vec<Value> = (1..=10).map(|i| json!({"text": format!("thing {i}"), "ids": ["E1"]})).collect();
-        let p = resolve(&json!({"now": items, "summary": {"text": "A guess", "ids": []}}), &ev(1), &[]);
+        let p = resolve(&json!({"now": items, "summary": {"text": "A guess", "ids": []}}), &ev(1), &[], "2026-12-14");
         assert_eq!(p["now"].as_array().unwrap().len(), MAX_ITEMS);
         assert_eq!(p["pending"], json!([]));
         assert_eq!(p["summary"], "", "a summary without evidence is a guess");
+    }
+
+    #[test]
+    fn pending_keeps_its_owner_and_drops_what_is_old_or_over() {
+        let mut ev = ev(3);
+        ev.push(Ev { src: json!({"kind": "whatsapp", "date": "2026-10-01", "id": "old"}), line: "old".into() });
+        ev.push(Ev { src: json!({"kind": "calendar", "date": "2026-12-10", "id": "past"}), line: "past event".into() });
+        ev.push(Ev { src: json!({"kind": "calendar", "date": "2026-12-20", "id": "ahead"}), line: "event ahead".into() });
+        ev.push(Ev { src: json!({"kind": "memory", "date": "", "id": "m"}), line: "memory".into() });
+        let raw = json!({"pending": [{"owner": "them", "text": "They send the keys", "ids": ["E1"]}, {"owner": "?", "text": "You call", "ids": ["E2"]},
+            {"owner": "me", "text": "Two months ago", "ids": ["E4"]}, {"owner": "me", "text": "Old, but brought back", "ids": ["E4", "E3"]},
+            {"owner": "me", "text": "A past event", "ids": ["E5"]}, {"owner": "me", "text": "An event ahead", "ids": ["E6"]}, {"owner": "me", "text": "Undated", "ids": ["E7"]}]});
+        let p = resolve(&raw, &ev, &[], "2026-12-14");
+        let got: Vec<(String, String)> = p["pending"].as_array().unwrap().iter().map(|i| (s(i, "owner"), s(i, "text"))).collect();
+        assert_eq!(got, [("them".into(), "They send the keys".into()), ("me".into(), "You call".into()), ("me".into(), "Old, but brought back".into()),
+            ("me".into(), "An event ahead".into()), ("me".into(), "Undated".into())]);
+        assert_eq!(p["dropped"], 2);
     }
 
     #[test]

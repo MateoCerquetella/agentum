@@ -58,6 +58,8 @@ pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
       f("meeting_read", "Read one meeting in full: summary, the user's notes and the transcript (id from meetings_search).", json!({"id": {"type": "string"}}), &["id"]),
       f("wiki_read", "What the user's wiki says about a person in their life: who they are to the user, what's pending between them (promises, things owed or awaited), what's going on, facts and history, each with its source and date. Use it before answering about someone the user knows, or before they meet or write to them. Empty name: who has a page.",
         json!({"name": {"type": "string", "description": "the person's name, or empty"}}), &[]),
+      f("recall", "Search everything the user keeps at once — WhatsApp, mail, meetings, notes, calendar and memories — by words and by meaning, best first: each hit with its kind, date, title and the text. Use it when you don't know where something was said or written ('when did we talk about the apartment', 'the plumber's price'), or to gather what's known about a topic.",
+        json!({"query": {"type": "string"}, "kinds": {"type": "string", "description": "optional, comma-separated: whatsapp, mail, meeting, note, calendar, memory"}}), &["query"]),
       f("whatsapp_waiting", "Who is waiting on a WhatsApp reply from the user (people whose last message they haven't answered, last 14 days).", json!({}), &[]),
       f("whatsapp_search", "Search the user's WhatsApp messages (text and voice-note transcripts) by words, newest first: who said it, when, and the message. Use for 'what did X send me', 'the address/time/price someone told me'.",
         json!({"query": {"type": "string"}}), &["query"]),
@@ -236,6 +238,10 @@ pub async fn run(app: &App, name: &str, a: &Value) -> Result<String, String> {
                 Ok(match st { "added" => "Added.", "done" => "Marked as handled.", _ => "Dismissed." }.to_string())
             }
             "wiki_read" => crate::wiki::text(app, &s(a, "name")).await,
+            "recall" => {
+                let kinds: Vec<String> = s(a, "kinds").split(',').map(|k| k.trim().to_string()).filter(|k| !k.is_empty()).collect();
+                crate::recall::text(app, &s(a, "query"), &kinds).await
+            }
             "meetings_search" => {
                 let v = crate::meetings::search(app, &s(a, "query"), 12).await?;
                 Ok(if v.is_empty() { "No meetings found. (Meetings come from Eardrop: Settings → Integrations.)".into() } else { v.iter().map(|m| crate::meetings::line(app, m)).collect::<Vec<_>>().join("\n") })
