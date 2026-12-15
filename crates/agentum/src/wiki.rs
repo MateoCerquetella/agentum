@@ -1,11 +1,11 @@
 //! Wiki: a page about each of the people you talk to most, your busiest WhatsApp groups, the
 //! clients your meetings are about, and one about you, written by your own model from what
 //! Agentum already has: your WhatsApp, and the meetings, calendar events, mail, notes and memories
-//! that name them. A page says who they are to you, what's going on, facts and history. What's
-//! open with them isn't the model's guess: it's the WhatsApp reader's open items (your promises,
-//! what they asked you), which you close there or here. What you tell the Wiki ("Marcelo is my
-//! dad") is kept as a memory and taken as true. Your own page ("me") is what your notes, memories, calendar and meetings say
-//! about your life now.
+//! that name them. A page says who they are to you (and so which circle they're in: family,
+//! friends, work), what's going on in their life, facts and history; not a to-do list (what you
+//! owe each other is the WhatsApp reader's, in WhatsApp). What you tell the Wiki ("Marcelo is my
+//! dad") is kept as a memory and taken as true, on every page it names. Your own page ("me") is
+//! what your notes, memories, calendar and meetings say about your life now.
 //!
 //! The model gets the evidence as numbered lines (E1, E2…) and must cite them; a line it can't back
 //! with real evidence is dropped, and every line that stays keeps its sources (the WhatsApp
@@ -43,7 +43,7 @@ const ME_GAP: i64 = 12 * 3600;
 /// Your own page's key.
 pub const ME: &str = "me";
 /// The page format: a page written by an older one is written again.
-const PAGE_V: i64 = 2;
+const PAGE_V: i64 = 3;
 /// Quotes kept per source (the lines behind a line on the page).
 const QUOTES: usize = 3;
 
@@ -190,8 +190,8 @@ async fn evidence(app: &App, p: &Person) -> anyhow::Result<Vec<Ev>> {
         ev.extend(wa.split_off(wa.len() - keep));
 
         // What the WhatsApp reader already found in the chat: plans, and promises and to-dos once
-        // they're done (the open ones are on the page already; not what you dismissed as wrong),
-        // saying who owes it.
+        // they're done (the open ones are a to-do list, kept in WhatsApp; not what you dismissed
+        // as wrong), saying who owes it.
         let items: Vec<Ev> = c.prepare("SELECT msg_id, kind, title, coalesce(date,''), coalesce(time,''), coalesce(place,''), status, created FROM wa_items
             WHERE chat=?1 AND status<>'dismissed' AND NOT (status='open' AND kind IN ('promise','todo')) ORDER BY created")?
             .query_map([&chat], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, i64>(7)?)))?
@@ -354,8 +354,10 @@ fn schema() -> Value {
         "required": ["role", "summary", "now", "facts", "history", "related"]})
 }
 
-#[allow(clippy::too_many_arguments)]
-fn prompt(kind: &str, me: &str, lang: &str, today: &str, name: &str, others: &[String], open: &[String], ev: &[Ev]) -> Vec<Value> {
+fn prompt(kind: &str, me: &str, lang: &str, today: &str, name: &str, others: &[String], ev: &[Ev]) -> Vec<Value> {
+    // Examples in the page's language: a model copies their voice.
+    let es = lang.starts_with("Spanish");
+    let ex = |a: &str, b: &str| if es { a.to_string() } else { b.to_string() };
     let about = match kind {
         "group" => format!("Write the page about the WhatsApp group \"{name}\" from the evidence below, as JSON. Today is {today}.
 - WhatsApp lines by \"Me\" are the reader's own; every other line starts with who wrote it. Never say the reader did, sent, agreed or
@@ -369,23 +371,25 @@ fn prompt(kind: &str, me: &str, lang: &str, today: &str, name: &str, others: &[S
 - now: the work going on these weeks.  facts: the people, decisions, prices, dates and tools that matter; not the summary again."),
         "me" => format!("Write the reader's own page: their life now, from their notes, to-dos, memories, calendar and meetings below, as JSON. Today is {today}.
 - role: 1 to 4 words, what the reader does for a living (\"freelance, desarrollo web\"); empty if the evidence doesn't say.
-- summary: one sentence on what's going on in the reader's life these weeks.
-- now: the projects and topics of these weeks.  facts: about the reader: preferences, routines, places, work, important dates."),
+- summary: one sentence to the reader on their life these weeks ({}).
+- now: the projects and topics of these weeks.  facts: about the reader: preferences, routines, places, work, important dates.",
+            ex("\"Trabajás como freelance y estás ahorrando para viajar a Japón\"", "\"You work freelance and you're saving for a trip to Japan\"")),
         _ => format!("Write the page about one person from the evidence below, as JSON. Today is {today}.
 - WhatsApp lines by \"Me\" are the reader's own; every other WhatsApp line was written by {name}. Never say the reader did, sent,
   agreed or promised something unless a \"Me\" line says so. Something {name} asked for with no \"Me\" answer after it is still
   waiting on the reader.
 - role: 1 to 4 words, who {name} is to the reader (\"tu primo\", \"clienta\", \"amigo del fútbol\"), only when the evidence says it
   outright; otherwise an empty text. Never guess a relationship.
-- summary: one sentence, who this person is to the reader and what they have going on together. Name the relationship
+- summary: one sentence, who this person is to the reader and what they have going on together ({}). Name the relationship
   only when the evidence says it outright; otherwise say what they talk about.
-- now: the live topics of the last weeks.  facts: preferences, places, work, family, important dates; not the summary again."),
+- now: what's going on in their life and between you these weeks.  facts: preferences, places, work, family, important dates;
+  not the summary again.", ex("\"Es tu primo; está organizando el asado de su cumpleaños\"", "\"Your cousin; he's planning his birthday barbecue\"")),
     };
     let system = format!("You keep the personal wiki of its reader, {me} (in meetings, notes and mail, {me} is the reader). {about}
 - Only facts in the evidence. Nothing guessed.
 - Each evidence line starts with an id (E1, E2…). Every item lists the ids that support it in \"ids\".
-- Write to the reader as \"you\" (in Spanish \"vos\": \"tu primo\", \"le prestaste\", \"te pidió\"), never by their name and
-  never as \"Me\". Write every text in {lang}, short and concrete, even though these instructions are in English.
+- Write to the reader, in the second person: {}. Never call them by their name, \"Me\", \"the reader\" or \"el lector\".
+  Write every text in {lang}, short and concrete, even though these instructions are in English.
 - Every item is one short sentence (at most 20 words) about one thing: split anything longer into separate items.
 - Dates: a weekday or \"tomorrow\" in a message is counted from that message's own date (shown in its line), never from today.
   Write a date only when you can tell it for sure; otherwise keep the words the evidence uses.
@@ -394,12 +398,13 @@ fn prompt(kind: &str, me: &str, lang: &str, today: &str, name: &str, others: &[S
 - Lines \"[told by Me]\" are what the reader told the wiki: always true, and they win over anything else (a relationship stated
   there is the relationship). Use them in the summary and facts.
 - Something already done, cancelled or changed in a later line is history, not \"now\".
-- Each thing goes in one place only: facts don't repeat the role or the summary, and \"now\" doesn't repeat what's open.
-{}
+- Each thing goes in one place only: facts don't repeat the role or the summary.
+- This is a wiki, not a to-do list: write what's going on as what's happening (\"organiza su cumpleaños el 21\"), not as tasks
+  for the reader (\"llevar vino\"); promises and asks are tracked elsewhere.
 - history: 3 to 6 dated milestones (date as YYYY-MM-DD), newest first.
 - related: people from this list that the evidence connects to this page, and how: {}. Leave it empty rather than guess.
 - Up to {MAX_ITEMS} items per list; an empty list when there's nothing.",
-        if open.is_empty() { String::new() } else { format!("- Already on the page as open (the WhatsApp reader found them): {}.", open.join("; ")) },
+        ex("\"vos\" (\"tu hermano\", \"le prestaste\", \"te pidió\", \"trabajás\")", "\"you\" (\"your brother\", \"you lent him\", \"he asked you\")"),
         if others.is_empty() { "(none)".to_string() } else { others.join(", ") });
     let lines: Vec<String> = ev.iter().enumerate().map(|(i, e)| format!("E{} {}", i + 1, e.line)).collect();
     vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": format!("{}: {name}\n\nEvidence:\n{}", match kind { "group" => "Group", "client" => "Client", "me" => "Own page of", _ => "Person" }, lines.join("\n"))})]
@@ -484,8 +489,7 @@ pub async fn build(app: &App, chat: &str) -> anyhow::Result<bool> {
     let me = Some(app.setting("AGENTUM_MY_NAME")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "the user".into());
     let lang = if app.lang_es() { "Spanish (Argentina)" } else { "English" };
     let today = chrono::Utc::now().with_timezone(&app.tz()).format("%A %Y-%m-%d").to_string();
-    let open: Vec<String> = open_by_chat(app).await.remove(&p.chat).unwrap_or_default().iter().map(|i| s(i, "title")).collect();
-    let answer = llm::complete_schema(app, prompt(p.kind, &me, lang, &today, &p.name, &others, &open, &ev), &schema(), 3000, llm::Prio::Bg, 16384).await;
+    let answer = llm::complete_schema(app, prompt(p.kind, &me, lang, &today, &p.name, &others, &ev), &schema(), 3000, llm::Prio::Bg, 16384).await;
     let (page, error) = match answer {
         Some(raw) => {
             (Some(resolve(&raw, &ev, &others)), String::new())
@@ -606,8 +610,18 @@ async fn told(app: &App, kind: &str, name: &str) -> anyhow::Result<Vec<Value>> {
     }).await
 }
 
-/// Tell the Wiki something about a page ("Marcelo is my dad"): kept as a memory (naming the page,
-/// so it's found again), taken as true, and the page is rewritten with it.
+/// The pages a text names: the people by name (a first name if no one else has it), groups and
+/// clients by their whole name.
+async fn pages_named(app: &App, text: &str) -> anyhow::Result<Vec<String>> {
+    let all = subjects(app).await?;
+    let firsts: Vec<String> = all.iter().filter(|p| p.kind == "person").filter_map(|p| fold(&p.name).split_whitespace().next().map(str::to_string)).collect();
+    Ok(all.into_iter().filter(|p| p.kind != "me" && if p.kind == "person" { Namer::new(&p.name, &firsts) } else { Namer::new(&p.name, &[]) }.hit(text))
+        .map(|p| p.chat).collect())
+}
+
+/// Tell the Wiki something ("Marcelo is my dad", "Tobias es mi hermano"): kept as a memory (naming
+/// the page, so it's found again), taken as true, and the page is rewritten with it, and so is
+/// every other page it names.
 async fn tell(State(app): State<App>, Path(chat): Path<String>, Json(b): Json<Value>) -> R<Json<Value>> {
     let p = subjects(&app).await?.into_iter().find(|p| p.chat == chat).ok_or_else(not_found)?;
     let text = s(&b, "text").split_whitespace().collect::<Vec<_>>().join(" ");
@@ -615,25 +629,57 @@ async fn tell(State(app): State<App>, Path(chat): Path<String>, Json(b): Json<Va
     let named = p.kind == "me" || Namer::new(&p.name, &[]).hit(&text);
     let text = if named { text } else { format!("{}: {text}", p.name) };
     crate::chat::memory::add(&app, &text).await.map_err(|e| bad(e.to_string()))?;
+    let mut pages = vec![p.chat];
+    pages.extend(pages_named(&app, &text).await?.into_iter().filter(|c| *c != chat));
     app.emit(json!({"kind": "memories"}));
     app.emit(json!({"kind": "wiki"}));
     if llm::configured(&app) {
-        let app2 = app.clone();
-        tokio::spawn(async move { if let Err(e) = build(&app2, &p.chat).await { tracing::warn!("wiki: {e:#}"); } });
+        let (app2, pages) = (app.clone(), pages.clone());
+        tokio::spawn(async move { for c in pages { if let Err(e) = build(&app2, &c).await { tracing::warn!("wiki: {e:#}"); } } });
     }
-    Ok(Json(json!({"ok": true, "text": text})))
+    Ok(Json(json!({"ok": true, "text": text, "pages": pages})))
 }
 
-/// The pages (with a page's summary and what's open with them) and the ones still waiting to be written.
+/// Which circle a page is in, from what it is and who they are to you ("tu hermano", "amiga de la
+/// familia", "clienta"): the first word that says it wins. "me", "family", "friends", "work",
+/// "groups" or "others".
+pub fn circle(kind: &str, role: &str) -> &'static str {
+    const FAMILY: &[&str] = &["herman", "prim", "hij", "ti", "abuel", "sobrin", "cunad", "suegr", "novi", "espos", "niet"];
+    const FAMILY_WORDS: &[&str] = &["papa", "padre", "mama", "madre", "pareja", "marido", "familia", "family", "brother", "sister", "cousin", "dad", "father",
+        "mom", "mum", "mother", "son", "daughter", "uncle", "aunt", "grandma", "grandpa", "grandmother", "grandfather", "niece", "nephew", "wife", "husband",
+        "girlfriend", "boyfriend", "fiance", "fiancee", "stepbrother", "stepsister"];
+    const FRIENDS: &[&str] = &["amigo", "amiga", "amigos", "amigas", "friend", "friends", "bestie"];
+    const WORK: &[&str] = &["cliente", "clienta", "clientes", "client", "clients", "customer", "colega", "colegas", "colleague", "coworker", "jefe", "jefa",
+        "boss", "socio", "socia", "colaborador", "colaboradora", "proveedor", "proveedora", "trabajo", "laburo", "work", "empleado", "empleada", "contador",
+        "contadora", "abogado", "abogada", "proyecto", "project", "agencia", "agency"];
+    match kind {
+        "me" => return "me",
+        "group" => return "groups",
+        "client" => return "work",
+        _ => {}
+    }
+    for w in fold(role).split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+        // "primo", "primas", "tía": a stem and o/a/os/as.
+        let stem_of = |w: &str| ["os", "as", "o", "a"].iter().find_map(|e| w.strip_suffix(e)).map(str::to_string);
+        if FAMILY_WORDS.contains(&w) || stem_of(w).is_some_and(|st| FAMILY.contains(&st.as_str())) { return "family"; }
+        if FRIENDS.contains(&w) { return "friends"; }
+        if WORK.contains(&w) { return "work"; }
+    }
+    "others"
+}
+
+/// The pages (with a page's summary, who they are to you and so their circle) and the ones still
+/// waiting to be written.
 async fn list(State(app): State<App>) -> R<Json<Value>> {
     let pages = rows(&app).await?;
-    let open = open_by_chat(&app).await;
-    let open_of = |chat: &str| json!(open.get(chat).cloned().unwrap_or_default());
     let have: HashSet<String> = pages.iter().map(|p| s(p, "chat")).collect();
-    let mut out: Vec<Value> = pages.iter().map(|p| json!({"chat": p["chat"], "name": p["name"], "kind": p["kind"], "summary": p["page"]["summary"], "role": p["page"]["role"], "msgs": p["msgs"], "built_at": p["built_at"],
-        "error": p["error"], "open": open_of(&s(p, "chat"))})).collect();
+    let mut out: Vec<Value> = pages.iter().map(|p| {
+        let role = s(&p["page"], "role");
+        json!({"chat": p["chat"], "name": p["name"], "kind": p["kind"], "summary": p["page"]["summary"], "role": role, "circle": circle(&s(p, "kind"), &role),
+            "msgs": p["msgs"], "built_at": p["built_at"], "error": p["error"]})
+    }).collect();
     for p in subjects(&app).await? {
-        if !have.contains(&p.chat) { out.push(json!({"chat": p.chat, "name": p.name, "kind": p.kind, "summary": "", "role": "", "msgs": p.msgs, "built_at": 0, "error": "", "open": open_of(&p.chat)})); }
+        if !have.contains(&p.chat) { out.push(json!({"chat": p.chat, "name": p.name, "kind": p.kind, "summary": "", "role": "", "circle": circle(p.kind, ""), "msgs": p.msgs, "built_at": 0, "error": ""})); }
     }
     let building = BUILDING.lock().unwrap().clone();
     Ok(Json(json!({"pages": out, "building": building, "model": llm::configured(&app)})))
@@ -680,9 +726,8 @@ async fn read(State(app): State<App>, Path(chat): Path<String>) -> R<Json<Value>
         .filter(|o| o["chat"] != p["chat"] && o["page"]["related"].as_array().is_some_and(|r| r.iter().any(|x| s(x, "name") == name)))
         .map(|o| json!({"chat": o["chat"], "name": o["name"]})).collect();
     p["backlinks"] = json!(back);
-    // Who has a page, to link the related names.
-    p["chats"] = json!(all.iter().map(|o| json!({"chat": o["chat"], "name": o["name"]})).collect::<Vec<_>>());
-    p["open"] = json!(open_by_chat(&app).await.remove(&chat).unwrap_or_default());
+    // Who has a page, to link the names on this one.
+    p["chats"] = json!(all.iter().map(|o| json!({"chat": o["chat"], "name": o["name"], "kind": o["kind"]})).collect::<Vec<_>>());
     p["told"] = json!(told(&app, &s(&p, "kind"), &name).await?);
     Ok(Json(p))
 }
@@ -777,13 +822,28 @@ mod tests {
     }
 
     #[test]
-    fn the_prompt_says_whats_already_open() {
-        let m = prompt("person", "Sam", "English", "Monday", "Ana", &[], &["Send the quote".into(), "Call her".into()], &ev(1));
-        let sys = m[0]["content"].as_str().unwrap();
-        assert!(sys.contains("Already on the page as open (the WhatsApp reader found them): Send the quote; Call her.") && sys.contains("how: (none)"), "{sys}");
+    fn the_prompt_asks_for_a_wiki_not_a_to_do_list() {
+        let sys = prompt("person", "Sam", "English", "Monday", "Ana", &[], &ev(1))[0]["content"].as_str().unwrap().to_string();
+        assert!(sys.contains("This is a wiki, not a to-do list") && sys.contains("how: (none)"), "{sys}");
         for kind in ["group", "client", "me"] {
-            assert!(prompt(kind, "Sam", "English", "Monday", "X", &[], &[], &ev(1))[0]["content"].as_str().unwrap().contains("- role: 1 to 4 words"));
+            assert!(prompt(kind, "Sam", "English", "Monday", "X", &[], &ev(1))[0]["content"].as_str().unwrap().contains("- role: 1 to 4 words"));
         }
+        // Its examples are in the page's language.
+        let es = prompt("person", "Sam", "Spanish (Argentina)", "Monday", "Ana", &[], &ev(1))[0]["content"].as_str().unwrap().to_string();
+        assert!(es.contains("\"vos\" (\"tu hermano\"") && es.contains("\"Es tu primo;"), "{es}");
+        assert!(prompt("me", "Sam", "Spanish (Argentina)", "Monday", "Yo", &[], &ev(1))[0]["content"].as_str().unwrap().contains("\"Trabajás como freelance"));
+    }
+
+    #[test]
+    fn puts_each_page_in_a_circle() {
+        for (role, want) in [("Tu hermano", "family"), ("tu prima", "family"), ("Tía", "family"), ("Mi papá", "family"), ("Amiga de la familia", "friends"),
+            ("Amigo del fútbol", "friends"), ("Clienta", "work"), ("Colaborador técnico", "work"), ("Compañero de trabajo", "work"), ("my sister", "family"),
+            ("Primera clienta", "work"), ("Vecino", "others"), ("", "others"), ("Tiago's", "others")] {
+            assert_eq!(circle("person", role), want, "{role}");
+        }
+        assert_eq!(circle("group", "familia"), "groups");
+        assert_eq!(circle("client", ""), "work");
+        assert_eq!(circle("me", ""), "me");
     }
 
     #[test]
