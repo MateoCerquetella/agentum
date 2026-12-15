@@ -156,6 +156,8 @@ Agentum stands on other people's work, and borrows ideas from projects it is gla
   was built on it.
 - [Speaches](https://github.com/speaches-ai/speaches) (Whisper and Kokoro) for voice, and
   [Ollama](https://ollama.com) for the Secretary's local model.
+- [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx), with pyannote's segmentation and
+  WeSpeaker's voiceprints: who spoke in a meeting.
 - [Leptos](https://leptos.dev), [axum](https://github.com/tokio-rs/axum),
   [SQLite](https://sqlite.org) and [wasm-bindgen](https://github.com/rustwasm/wasm-bindgen); icons
   drawn after [Lucide](https://lucide.dev); [Geist](https://vercel.com/font) and

@@ -1,0 +1,16 @@
+# Who spoke when, for Agentum's Meetings (deploy/diarize/server.py), on 127.0.0.1:8801. CPU only:
+# the GPU is Ollama's. Installed by deploy/diarize/install.sh into ~/.local/share/agentum-diarize.
+[Unit]
+Description=Agentum meetings diarization (who spoke when)
+
+[Service]
+WorkingDirectory=%h/.local/share/agentum-diarize
+Environment=CUDA_VISIBLE_DEVICES=
+Environment=DIARIZE_MODELS=%h/.local/share/agentum-diarize
+ExecStart=%h/.local/share/agentum-diarize/venv/bin/python -I %h/.local/share/agentum-diarize/server.py --host 127.0.0.1 --port 8801
+Restart=on-failure
+RestartSec=5
+Nice=5
+
+[Install]
+WantedBy=default.target
