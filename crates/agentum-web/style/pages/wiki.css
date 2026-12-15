@@ -1,7 +1,7 @@
 /* Wiki: the pages | one page. Reuses the Meetings side list's search box and nav buttons. */
 /* The wrapper is the container: a container query can't restyle the container itself. */
 /* A page to read: the app's sans face, whatever the theme's (a monospace theme reads badly here). */
-.wiki-wrap { height: 100%; min-height: 0; container: wiki / inline-size; font-family: 'Geist Variable', ui-sans-serif, system-ui, sans-serif; letter-spacing: -0.005em; }
+.wiki-wrap { height: 100%; min-height: 0; container: wiki / inline-size; }
 .wiki { display: grid; grid-template-columns: 280px minmax(0, 1fr); height: 100%; min-height: 0; gap: 10px; padding: 10px; }
 .wiki button { font: inherit; }
 .wiki-side { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; padding: 12px 10px; background: var(--widget); border: 1px solid var(--border); border-radius: calc(var(--radius) + 6px); }
