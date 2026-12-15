@@ -42,6 +42,10 @@ const CLIENTS: usize = 6;
 const ME_GAP: i64 = 12 * 3600;
 /// Your own page's key.
 pub const ME: &str = "me";
+/// The page format: a page written by an older one is written again.
+const PAGE_V: i64 = 2;
+/// Quotes kept per source (the lines behind a line on the page).
+const QUOTES: usize = 3;
 
 pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(
@@ -185,9 +189,11 @@ async fn evidence(app: &App, p: &Person) -> anyhow::Result<Vec<Ev>> {
         let keep = wa.iter().rev().take_while(|e| { used += e.line.len() + 1; used <= WA_BUDGET }).count();
         ev.extend(wa.split_off(wa.len() - keep));
 
-        // What the WhatsApp reader already found in the chat: promises, plans, to-dos (not what
-        // you dismissed as wrong), saying who owes it.
-        let items: Vec<Ev> = c.prepare("SELECT msg_id, kind, title, coalesce(date,''), coalesce(time,''), coalesce(place,''), status, created FROM wa_items WHERE chat=?1 AND status<>'dismissed' ORDER BY created")?
+        // What the WhatsApp reader already found in the chat: plans, and promises and to-dos once
+        // they're done (the open ones are on the page already; not what you dismissed as wrong),
+        // saying who owes it.
+        let items: Vec<Ev> = c.prepare("SELECT msg_id, kind, title, coalesce(date,''), coalesce(time,''), coalesce(place,''), status, created FROM wa_items
+            WHERE chat=?1 AND status<>'dismissed' AND NOT (status='open' AND kind IN ('promise','todo')) ORDER BY created")?
             .query_map([&chat], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, String>(6)?, r.get::<_, i64>(7)?)))?
             .filter_map(Result::ok)
             .map(|(id, kind, title, date, time, place, status, created)| {
@@ -343,59 +349,82 @@ fn schema() -> Value {
     let item = json!({"type": "object", "properties": {"text": {"type": "string"}, "ids": ids}, "required": ["text", "ids"]});
     let dated = json!({"type": "object", "properties": {"date": {"type": "string"}, "text": {"type": "string"}, "ids": ids}, "required": ["date", "text", "ids"]});
     let rel = json!({"type": "object", "properties": {"name": {"type": "string"}, "why": {"type": "string"}}, "required": ["name", "why"]});
-    json!({"type": "object", "properties": {"summary": item, "now": {"type": "array", "items": item},
+    json!({"type": "object", "properties": {"role": item, "summary": item, "now": {"type": "array", "items": item},
         "facts": {"type": "array", "items": item}, "history": {"type": "array", "items": dated}, "related": {"type": "array", "items": rel}},
-        "required": ["summary", "now", "facts", "history", "related"]})
+        "required": ["role", "summary", "now", "facts", "history", "related"]})
 }
 
-fn prompt(kind: &str, me: &str, lang: &str, today: &str, name: &str, others: &[String], ev: &[Ev]) -> Vec<Value> {
+#[allow(clippy::too_many_arguments)]
+fn prompt(kind: &str, me: &str, lang: &str, today: &str, name: &str, others: &[String], open: &[String], ev: &[Ev]) -> Vec<Value> {
     let about = match kind {
         "group" => format!("Write the page about the WhatsApp group \"{name}\" from the evidence below, as JSON. Today is {today}.
-- WhatsApp lines by \"Me\" are {me}'s own; every other line starts with who wrote it. Never say {me} did, sent, agreed or
+- WhatsApp lines by \"Me\" are the reader's own; every other line starts with who wrote it. Never say the reader did, sent, agreed or
   promised something unless a \"Me\" line says so.
+- role: 1 to 4 words, what the group is (\"familia\", \"fútbol de los jueves\").
 - summary: one sentence, what the group is about and who speaks most.
 - now: the live topics of the last weeks.  facts: what recurs (who organizes, where, when, rules, money); not the summary again."),
-        "client" => format!("Write the page about {name}, a client or project of {me}'s, from the evidence below (mostly meetings), as JSON. Today is {today}.
-- summary: one sentence, what {me} does with or for {name}. Only what the evidence says.
+        "client" => format!("Write the page about {name}, a client or project of the reader's, from the evidence below (mostly meetings), as JSON. Today is {today}.
+- role: 1 to 4 words, what {name} is to the reader (\"cliente, web nueva\").
+- summary: one sentence, what the reader does with or for {name}. Only what the evidence says.
 - now: the work going on these weeks.  facts: the people, decisions, prices, dates and tools that matter; not the summary again."),
-        "me" => format!("Write {me}'s own page: their life now, from their notes, to-dos, memories, calendar and meetings below, as JSON. Today is {today}.
-- summary: one sentence on what's going on in {me}'s life these weeks.
-- now: the projects and topics of these weeks.  facts: about {me}: preferences, routines, places, work, important dates."),
+        "me" => format!("Write the reader's own page: their life now, from their notes, to-dos, memories, calendar and meetings below, as JSON. Today is {today}.
+- role: 1 to 4 words, what the reader does for a living (\"freelance, desarrollo web\"); empty if the evidence doesn't say.
+- summary: one sentence on what's going on in the reader's life these weeks.
+- now: the projects and topics of these weeks.  facts: about the reader: preferences, routines, places, work, important dates."),
         _ => format!("Write the page about one person from the evidence below, as JSON. Today is {today}.
-- WhatsApp lines by \"Me\" are {me}'s own; every other WhatsApp line was written by {name}. Never say {me} did, sent, agreed or
-  promised something unless a \"Me\" line says so. Something {name} asked for with no \"Me\" answer after it is still waiting on {me}.
-- summary: one sentence, who this person is to {me}. Name the relationship (client, sister, friend from football…) only when
-  the evidence says it outright; otherwise say what they talk about. Never guess a relationship.
+- WhatsApp lines by \"Me\" are the reader's own; every other WhatsApp line was written by {name}. Never say the reader did, sent,
+  agreed or promised something unless a \"Me\" line says so. Something {name} asked for with no \"Me\" answer after it is still
+  waiting on the reader.
+- role: 1 to 4 words, who {name} is to the reader (\"tu primo\", \"clienta\", \"amigo del fútbol\"), only when the evidence says it
+  outright; otherwise an empty text. Never guess a relationship.
+- summary: one sentence, who this person is to the reader and what they have going on together. Name the relationship
+  only when the evidence says it outright; otherwise say what they talk about.
 - now: the live topics of the last weeks.  facts: preferences, places, work, family, important dates; not the summary again."),
     };
-    let system = format!("You keep {me}'s personal wiki. {about}
+    let system = format!("You keep the personal wiki of its reader, {me} (in meetings, notes and mail, {me} is the reader). {about}
 - Only facts in the evidence. Nothing guessed.
 - Each evidence line starts with an id (E1, E2…). Every item lists the ids that support it in \"ids\".
-- Address {me} as \"you\". Write every text in {lang}, short and concrete, even though these instructions are in English.
+- Write to the reader as \"you\" (in Spanish \"vos\": \"tu primo\", \"le prestaste\", \"te pidió\"), never by their name and
+  never as \"Me\". Write every text in {lang}, short and concrete, even though these instructions are in English.
 - Every item is one short sentence (at most 20 words) about one thing: split anything longer into separate items.
 - Dates: a weekday or \"tomorrow\" in a message is counted from that message's own date (shown in its line), never from today.
   Write a date only when you can tell it for sure; otherwise keep the words the evidence uses.
 - Who does what: read who wrote each line. The one who invites, hosts or asks is not the one who confirms; who pays, sends or
-  brings is who said they would. Don't turn a promise by {name} into one by {me}.
-- Lines \"[told by Me]\" are what {me} told the wiki: always true, and they win over anything else (a relationship stated
+  brings is who said they would. Don't turn a promise by {name} into one by the reader.
+- Lines \"[told by Me]\" are what the reader told the wiki: always true, and they win over anything else (a relationship stated
   there is the relationship). Use them in the summary and facts.
 - Something already done, cancelled or changed in a later line is history, not \"now\".
+- Each thing goes in one place only: facts don't repeat the role or the summary, and \"now\" doesn't repeat what's open.
+{}
 - history: 3 to 6 dated milestones (date as YYYY-MM-DD), newest first.
 - related: people from this list that the evidence connects to this page, and how: {}. Leave it empty rather than guess.
-- Up to {MAX_ITEMS} items per list; an empty list when there's nothing.", if others.is_empty() { "(none)".to_string() } else { others.join(", ") });
+- Up to {MAX_ITEMS} items per list; an empty list when there's nothing.",
+        if open.is_empty() { String::new() } else { format!("- Already on the page as open (the WhatsApp reader found them): {}.", open.join("; ")) },
+        if others.is_empty() { "(none)".to_string() } else { others.join(", ") });
     let lines: Vec<String> = ev.iter().enumerate().map(|(i, e)| format!("E{} {}", i + 1, e.line)).collect();
     vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": format!("{}: {name}\n\nEvidence:\n{}", match kind { "group" => "Group", "client" => "Client", "me" => "Own page of", _ => "Person" }, lines.join("\n"))})]
 }
 
-/// The evidence an item cites, as its sources: one per kind and day (and meeting or note).
+/// The evidence an item cites, as its sources: one per kind and day (and meeting or note), each
+/// with the lines it cites ("quotes", without the line's [kind date] head).
 fn sources(it: &Value, ev: &[Ev]) -> Vec<Value> {
     let same = |a: &Value, b: &Value| ["kind", "date", "title"].iter().all(|k| a[*k] == b[*k]);
     let mut src: Vec<Value> = vec![];
     for id in it["ids"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
         let n = id.trim().trim_start_matches(['E', 'e']).parse::<usize>().ok().filter(|n| (1..=ev.len()).contains(n));
-        if let Some(e) = n.map(|n| &ev[n - 1]) && !src.iter().any(|x| same(x, &e.src)) { src.push(e.src.clone()); }
+        let Some(e) = n.map(|n| &ev[n - 1]) else { continue };
+        let quote = json!(clip(e.line.split_once("] ").map_or(e.line.as_str(), |x| x.1), 240));
+        match src.iter_mut().find(|x| same(x, &e.src)) {
+            Some(x) => if let Some(q) = x["quotes"].as_array_mut() && q.len() < QUOTES && !q.contains(&quote) { q.push(quote) },
+            None => { let mut x = e.src.clone(); x["quotes"] = json!([quote]); src.push(x); }
+        }
     }
     src
+}
+
+/// The words (3+ letters) of a text, folded.
+fn words(t: &str) -> HashSet<String> {
+    fold(t).split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 3).map(str::to_string).collect()
 }
 
 /// The model's answer as a page: each item (and the summary) keeps only the evidence it really
@@ -407,13 +436,18 @@ pub fn resolve(raw: &Value, ev: &[Ev], others: &[String]) -> Value {
     let summary_src = sources(&raw["summary"], ev);
     if summary_src.is_empty() && !s(&raw["summary"], "text").trim().is_empty() { dropped += 1; }
     let summary = if summary_src.is_empty() { String::new() } else { clip(&s(&raw["summary"], "text"), 300) };
-    let mut page = json!({"summary": summary, "summary_src": summary_src});
+    // Who they are, in a few words: cited too, or it's a guess.
+    let role = if sources(&raw["role"], ev).is_empty() { String::new() } else { clip(s(&raw["role"], "text").trim().trim_end_matches('.'), 40) };
+    let said = words(&format!("{role} {summary}"));
+    let mut page = json!({"v": PAGE_V, "role": role, "summary": summary, "summary_src": summary_src});
     for key in LISTS {
         let mut out = vec![];
         for it in raw[key].as_array().into_iter().flatten() {
             let text = clip(&s(it, "text"), 400);
             let src = sources(it, ev);
-            if text.is_empty() || src.is_empty() || out.len() >= MAX_ITEMS || !seen.insert(fold(&text)) { dropped += 1; continue; }
+            // A fact that only says what the summary says ("Es tu primo") is a repeat.
+            let repeat = key == "facts" && { let w = words(&text); !w.is_empty() && w.is_subset(&said) };
+            if text.is_empty() || src.is_empty() || repeat || out.len() >= MAX_ITEMS || !seen.insert(fold(&text)) { dropped += 1; continue; }
             let mut item = json!({"text": text, "src": src});
             if key == "history" { item["date"] = json!(clip(&s(it, "date"), 20)); }
             out.push(item);
@@ -450,7 +484,8 @@ pub async fn build(app: &App, chat: &str) -> anyhow::Result<bool> {
     let me = Some(app.setting("AGENTUM_MY_NAME")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "the user".into());
     let lang = if app.lang_es() { "Spanish (Argentina)" } else { "English" };
     let today = chrono::Utc::now().with_timezone(&app.tz()).format("%A %Y-%m-%d").to_string();
-    let answer = llm::complete_schema(app, prompt(p.kind, &me, lang, &today, &p.name, &others, &ev), &schema(), 3000, llm::Prio::Bg, 16384).await;
+    let open: Vec<String> = open_by_chat(app).await.remove(&p.chat).unwrap_or_default().iter().map(|i| s(i, "title")).collect();
+    let answer = llm::complete_schema(app, prompt(p.kind, &me, lang, &today, &p.name, &others, &open, &ev), &schema(), 3000, llm::Prio::Bg, 16384).await;
     let (page, error) = match answer {
         Some(raw) => {
             (Some(resolve(&raw, &ev, &others)), String::new())
@@ -471,12 +506,13 @@ pub async fn build(app: &App, chat: &str) -> anyhow::Result<bool> {
     Ok(wrote)
 }
 
-/// The pages missing, or older than their newest WhatsApp or meeting (at most every 6 hours); your
-/// own every 12 hours.
+/// The pages missing, written by an older format, or older than their newest WhatsApp or meeting
+/// (at most every 6 hours); your own every 12 hours.
 pub async fn stale(app: &App) -> anyhow::Result<Vec<Person>> {
     let all = subjects(app).await?;
     let built: Vec<(String, i64, i64)> = app.db.call(|c| {
-        c.prepare("SELECT chat, seen_ts, built_at FROM wiki_pages")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
+        c.prepare("SELECT chat, seen_ts, CASE WHEN coalesce(json_extract(page,'$.v'),0) < ?1 THEN 0 ELSE built_at END FROM wiki_pages")?
+            .query_map([PAGE_V], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
     }).await?;
     let now = now_ts();
     Ok(all.into_iter().filter(|p| match built.iter().find(|b| b.0 == p.chat) {
@@ -594,10 +630,10 @@ async fn list(State(app): State<App>) -> R<Json<Value>> {
     let open = open_by_chat(&app).await;
     let open_of = |chat: &str| json!(open.get(chat).cloned().unwrap_or_default());
     let have: HashSet<String> = pages.iter().map(|p| s(p, "chat")).collect();
-    let mut out: Vec<Value> = pages.iter().map(|p| json!({"chat": p["chat"], "name": p["name"], "kind": p["kind"], "summary": p["page"]["summary"], "msgs": p["msgs"], "built_at": p["built_at"],
+    let mut out: Vec<Value> = pages.iter().map(|p| json!({"chat": p["chat"], "name": p["name"], "kind": p["kind"], "summary": p["page"]["summary"], "role": p["page"]["role"], "msgs": p["msgs"], "built_at": p["built_at"],
         "error": p["error"], "open": open_of(&s(p, "chat"))})).collect();
     for p in subjects(&app).await? {
-        if !have.contains(&p.chat) { out.push(json!({"chat": p.chat, "name": p.name, "kind": p.kind, "summary": "", "msgs": p.msgs, "built_at": 0, "error": "", "open": open_of(&p.chat)})); }
+        if !have.contains(&p.chat) { out.push(json!({"chat": p.chat, "name": p.name, "kind": p.kind, "summary": "", "role": "", "msgs": p.msgs, "built_at": 0, "error": "", "open": open_of(&p.chat)})); }
     }
     let building = BUILDING.lock().unwrap().clone();
     Ok(Json(json!({"pages": out, "building": building, "model": llm::configured(&app)})))
@@ -685,7 +721,8 @@ pub async fn text(app: &App, name: &str) -> anyhow::Result<String> {
     };
     let pg = &p["page"];
     let src = |it: &Value| it["src"].as_array().map(|a| a.iter().map(|x| format!("{} {}", s(x, "kind"), s(x, "date")).trim().to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
-    let mut out = format!("{} (page written {}): {}\n", s(p, "name"),
+    let role = s(pg, "role");
+    let mut out = format!("{}{} (page written {}): {}\n", s(p, "name"), if role.is_empty() { String::new() } else { format!(", {role}") },
         app.tz().timestamp_opt(p["built_at"].as_i64().unwrap_or(0), 0).single().map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default(), s(pg, "summary"));
     let open = open_by_chat(app).await.remove(&s(p, "chat")).unwrap_or_default();
     if !open.is_empty() {
@@ -731,12 +768,33 @@ mod tests {
         let p = resolve(&raw, &ev, &["Ana Gómez".to_string()]);
         assert_eq!(p["summary"], "A friend from work.");
         assert_eq!(p["facts"].as_array().unwrap().len(), 2);
-        assert_eq!(p["facts"][1]["src"], json!([{"kind": "whatsapp", "date": "2026-12-03", "id": "m3"}]), "one source per day");
+        assert_eq!(p["facts"][1]["src"], json!([{"kind": "whatsapp", "date": "2026-12-03", "id": "m3", "quotes": ["line 3", "line 4"]}]), "one source per day, with its lines");
         assert_eq!(p["facts"][0]["src"].as_array().unwrap().iter().map(|x| s(x, "id")).collect::<Vec<_>>(), ["m2", "m1"]);
         assert_eq!(p["now"].as_array().unwrap().len(), 1, "the repeat is dropped");
         assert_eq!(p["history"][0]["date"], "2026-12-01");
         assert_eq!(p["related"], json!([{"name": "Ana Gómez", "why": "sister"}]));
         assert_eq!(p["dropped"], 3);
+    }
+
+    #[test]
+    fn the_prompt_says_whats_already_open() {
+        let m = prompt("person", "Sam", "English", "Monday", "Ana", &[], &["Send the quote".into(), "Call her".into()], &ev(1));
+        let sys = m[0]["content"].as_str().unwrap();
+        assert!(sys.contains("Already on the page as open (the WhatsApp reader found them): Send the quote; Call her.") && sys.contains("how: (none)"), "{sys}");
+        for kind in ["group", "client", "me"] {
+            assert!(prompt(kind, "Sam", "English", "Monday", "X", &[], &[], &ev(1))[0]["content"].as_str().unwrap().contains("- role: 1 to 4 words"));
+        }
+    }
+
+    #[test]
+    fn a_role_needs_evidence_and_facts_dont_repeat_it() {
+        let raw = json!({"role": {"text": "Tu primo.", "ids": ["E1"]}, "summary": {"text": "Martín es tu primo; juegan al fútbol.", "ids": ["E1"]},
+            "facts": [{"text": "Es tu primo", "ids": ["E1"]}, {"text": "Juega al fútbol los jueves", "ids": ["E1"]}, {"text": "Sí", "ids": ["E1"]}]});
+        let p = resolve(&raw, &ev(1), &[]);
+        assert_eq!(p["role"], "Tu primo");
+        assert_eq!(p["v"], PAGE_V);
+        assert_eq!(p["facts"].as_array().unwrap().iter().map(|f| s(f, "text")).collect::<Vec<_>>(), ["Juega al fútbol los jueves", "Sí"]);
+        assert_eq!(resolve(&json!({"role": {"text": "Tu pareja", "ids": []}}), &ev(1), &[])["role"], "", "a guessed role");
     }
 
     #[test]
