@@ -7,6 +7,7 @@ import { copyId, settle } from "./merge.js";
 
 const API = "/api/floatnote-device";
 const MAX_BACKOFF = 30_000;
+export const NOT_CONNECTED = "This computer isn't connected to Agentum: in Agentum, open Plugins → Agentum Notes and run its setup command here.";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -416,13 +417,38 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
     if (typeof window !== "undefined") window.addEventListener("pagehide", stop, { once: true });
   }
 
+  /**
+   * The Sync button: a full resync (every hub note re-read, every local note the hub lacks
+   * pushed again). Resolves to `{ids, conflicts}`; rejects with why it couldn't sync.
+   */
+  async function syncNow() {
+    if (!enabled) {
+      // Connected since the app started (the setup command was run): start syncing now.
+      if (!stopped) await start();
+      if (!enabled) throw new Error(NOT_CONNECTED);
+      return { ids: [], conflicts: last?.conflicts || 0 };
+    }
+    report("syncing");
+    try {
+      const result = await serialize(async () => {
+        resetRevisions();
+        return pass();
+      });
+      report(result.conflicts ? "conflict" : "synced", result.ids, result.conflicts);
+      return result;
+    } catch (error) {
+      report("offline");
+      throw error;
+    }
+  }
+
   function stop() {
     stopped = true;
     clearInterval(timer);
     clearTimeout(kickTimer);
   }
 
-  return { start, pass: runPass, poke, stop };
+  return { start, pass: runPass, syncNow, poke, stop };
 }
 
 export function startSync(options) {

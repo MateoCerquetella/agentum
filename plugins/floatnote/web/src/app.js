@@ -3,9 +3,15 @@
 // same app's other window. The host owns the files; everything goes through its bridge (`call`).
 //
 // Host events (webkit.js forwards them to `event`):
-//   sync {state?, ids?}  notes changed: pulled from the hub, or written by the floating note
+//   sync {state?, ids?}  notes changed: pulled from the hub, or written by the floating note;
+//                        `state` (synced, syncing, offline, local, conflict) marks the Sync button
 //   new                  File › New Note on the Mac
-//   shown                the window came back: list again
+//   shown                the window came back: list again (and see whether an update is waiting)
+//
+// Host commands for updates (older hosts don't answer them; the footer then stays hidden):
+//   version  {running, installed}   the release this copy is, and the one on disk
+//   update   {running, installed}   installs the newest release, as the hourly updater does
+//   restart                          into the installed release, now
 import { mountNoteEditor } from "./notes.js";
 import { isLocked } from "./lock.js";
 
@@ -18,6 +24,7 @@ const ICONS = {
   search: icon('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>', 14),
   recover: icon('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>', 15),
   lock: icon('<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/>', 12),
+  sync: icon('<path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 3.5V8h4.5"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20.5V16h-4.5"/>'),
   theme: icon('<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/>'),
 };
 
@@ -27,6 +34,7 @@ const TEMPLATE = `
     <header class="nd-head">
       <button type="button" class="nd-icon" data-act="notes" title="Back to Notes" aria-label="Back to Notes" hidden>${ICONS.back}</button>
       <div class="nd-title"><h1>Notes</h1><span class="nd-count"></span></div>
+      <button type="button" class="nd-icon nd-sync" data-act="sync" title="Sync with Agentum" aria-label="Sync with Agentum">${ICONS.sync}</button>
       <button type="button" class="nd-icon" data-act="theme" title="Theme" aria-label="Change theme" aria-haspopup="menu" aria-expanded="false">${ICONS.theme}</button>
       <button type="button" class="nd-icon" data-act="trash" title="Recently Deleted" aria-label="Recently Deleted">${ICONS.trash}</button>
       <button type="button" class="nd-icon nd-compose" data-act="new" title="New Note" aria-label="New Note">${ICONS.compose}</button>
@@ -34,6 +42,10 @@ const TEMPLATE = `
     <label class="nd-search">${ICONS.search}<input type="search" placeholder="Search" aria-label="Search notes"></label>
     <p class="nd-trash-note" hidden>Notes are kept here for 30 days, then deleted.</p>
     <div class="nd-rows" role="listbox" aria-label="Notes"></div>
+    <footer class="nd-foot" hidden>
+      <span class="nd-version"></span>
+      <button type="button" class="btn ghost" data-act="update">Check for Updates</button>
+    </footer>
   </section>
   <section class="nd-note" aria-label="Note">
     <header class="nd-bar">
@@ -122,13 +134,13 @@ function when(mtime, today = midnight()) {
 
 const escape = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", { url }), mac = /Mac/.test(navigator.platform), narrow, quietMs, maxWaitMs, getTheme, setTheme } = {}) {
+export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", { url }), mac = /Mac/.test(navigator.platform), narrow, quietMs, maxWaitMs, getTheme, setTheme, syncNow } = {}) {
   root.innerHTML = TEMPLATE;
   const app = root.querySelector(".nd");
   const $ = (selector) => app.querySelector(selector);
   const rowsEl = $(".nd-rows"), search = $(".nd-search input"), status = $(".nd-status"), toastEl = $(".nd-toast");
   const editorHost = $(".nd-editor"), deletedEl = $(".nd-deleted"), blank = $(".nd-blank");
-  const themeButton = $('[data-act="theme"]'), themeMenu = $(".nd-theme");
+  const themeButton = $('[data-act="theme"]'), themeMenu = $(".nd-theme"), syncButton = $('[data-act="sync"]');
 
   let notes = null; // [{id, title, sub, body, mtime}]
   let trash = [];
@@ -169,14 +181,15 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     themeMenu.style.left = `${Math.max(8, Math.min(at.right - 210, window.innerWidth - 220))}px`;
     themeMenu.querySelector("button")?.focus();
   };
+  if (!syncNow) syncButton.hidden = true;
   if (!setTheme) themeButton.hidden = true;
   else markTheme();
 
-  function toast(text) {
+  function toast(text, ms = 3200) {
     toastEl.textContent = text;
     toastEl.hidden = false;
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { toastEl.hidden = true; }, 3200);
+    toastTimer = setTimeout(() => { toastEl.hidden = true; }, ms);
   }
   const report = (error) => toast(error?.message || String(error));
 
@@ -240,6 +253,77 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
   }
 
   function setPane(pane) { app.dataset.pane = pane; }
+
+  const SYNC_TITLES = {
+    synced: "Synced with Agentum", syncing: "Syncing with Agentum…", offline: "Can't reach Agentum: edits wait here",
+    local: "Not connected to Agentum", conflict: "Synced; a note changed on both sides was kept as a copy",
+  };
+  function markSync(state) {
+    if (!SYNC_TITLES[state]) return;
+    syncButton.dataset.state = state;
+    syncButton.title = `${SYNC_TITLES[state]} · Sync now`;
+  }
+
+  // --- updates: the footer under the list ---------------------------------------------------------
+  const foot = $(".nd-foot"), versionEl = $(".nd-version"), updateButton = $('[data-act="update"]');
+  let release = null; // {running, installed}, once the host says
+  const waiting = () => !!(release?.installed && release.installed !== release.running);
+  function markVersion() {
+    foot.hidden = !release;
+    if (!release) return;
+    versionEl.textContent = waiting() ? `${release.installed} ready` : release.running || "Agentum Notes";
+    versionEl.title = waiting() ? `Agentum Notes ${release.installed} is installed; this is ${release.running || "an older copy"}` : `Agentum Notes ${release.running}`;
+    updateButton.textContent = waiting() ? "Restart to Update" : "Check for Updates";
+    updateButton.classList.toggle("primary", waiting());
+    updateButton.classList.toggle("ghost", !waiting());
+  }
+  const isRelease = (value) => !!value && typeof value === "object" && typeof value.installed === "string";
+  async function readVersion() {
+    const value = await call("version").catch(() => null);
+    release = isRelease(value) ? value : null;
+    markVersion();
+  }
+  /** Check for Updates: install the newest release now; Restart to Update: switch to it. */
+  async function update() {
+    if (updateButton.disabled) return;
+    updateButton.disabled = true;
+    try {
+      if (waiting()) {
+        updateButton.textContent = "Restarting…";
+        await editor.flush();
+        await call("restart");
+        return;
+      }
+      updateButton.textContent = "Updating…";
+      const value = await call("update");
+      if (isRelease(value)) release = value;
+      toast(waiting() ? `${release.installed} is installed. Restart to use it.` : `Agentum Notes is up to date (${release?.running || "newest"}).`);
+    } catch (error) {
+      toast(`Couldn't update. ${error?.message || error}`, 8000);
+    } finally {
+      updateButton.disabled = false;
+      markVersion();
+    }
+  }
+
+  /** The Sync button: every note both ways and Agentum's theme, now; says why when it can't. */
+  async function syncAll() {
+    if (syncButton.disabled) return;
+    syncButton.disabled = true;
+    syncButton.classList.add("busy");
+    try {
+      await editor.flush().catch(() => {});
+      const { ids = [], conflicts = 0 } = (await syncNow()) || {};
+      await load();
+      const changed = ids.length ? `${ids.length} ${ids.length === 1 ? "note" : "notes"} updated` : "everything was up to date";
+      toast(`Synced notes and theme: ${changed}${conflicts ? `, ${conflicts} kept as a copy` : ""}.`);
+    } catch (error) {
+      toast(`Couldn't sync. ${error?.message || error}`, 8000);
+    } finally {
+      syncButton.disabled = false;
+      syncButton.classList.remove("busy");
+    }
+  }
 
   /** Open a note in the editor (it saves the one before). */
   function select(id, { pane = true } = {}) {
@@ -364,7 +448,9 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
       return;
     }
     const act = event.target.closest("[data-act]")?.dataset.act;
-    if (act === "theme") { if (themeMenu.hidden) openTheme(); else closeTheme(); }
+    if (act === "sync") syncAll();
+    else if (act === "update") update();
+    else if (act === "theme") { if (themeMenu.hidden) openTheme(); else closeTheme(); }
     else if (act === "new") newNote();
     else if (act === "trash") showView("trash");
     else if (act === "notes") showView("notes");
@@ -427,19 +513,23 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     }
   });
 
+  readVersion();
   const ready = load().then(() => { if (!narrow() && !selected) select(rows()[0]?.id ?? null, { pane: false }); });
   render();
 
   return {
     ready,
     event(name, data) {
+      if (name === "sync") markSync(data?.state);
       // A sync pass reports its state often; only changed notes need a new list.
       if (name === "sync" && !data?.ids?.length) return undefined;
+      if (name === "shown") readVersion();
       if (name === "sync" || name === "shown") return load();
       if (name === "new") return newNote();
       return undefined;
     },
     refresh: load,
+    sync: syncAll,
     flush: () => editor.flush(),
   };
 }

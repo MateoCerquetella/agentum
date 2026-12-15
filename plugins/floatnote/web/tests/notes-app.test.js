@@ -166,6 +166,101 @@ test("the theme menu changes the look and mode (and so Agentum's theme)", async 
   expect(button.title).toBe("Theme: Studio · Dark");
 });
 
+test("the Sync button syncs now, lists what came in, and says why when it can't", async () => {
+  const fake = host([["a", "First", 10]]);
+  let fail = null;
+  let runs = 0;
+  const mounted = mount(fake, {
+    syncNow: async () => {
+      runs++;
+      if (fail) throw new Error(fail);
+      fake.notes.set("b", { md: "From mars", mtime: now });
+      return { ids: ["b"], conflicts: 0 };
+    },
+  });
+  await until(() => mounted.titles().length === 1, "the list");
+  const button = mounted.root.querySelector('[data-act="sync"]');
+  const toast = mounted.root.querySelector(".nd-toast");
+  expect(button.hidden).toBe(false);
+  button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => mounted.titles().includes("From mars"), "the pulled note");
+  await until(() => !toast.hidden, "the toast");
+  expect(toast.textContent).toBe("Synced notes and theme: 1 note updated.");
+  expect(button.disabled).toBe(false);
+  fail = "The hub refused this device key.";
+  button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => toast.textContent.startsWith("Couldn't"), "the error");
+  expect(toast.textContent).toBe("Couldn't sync. The hub refused this device key.");
+  expect(runs).toBe(2);
+  mounted.app.event("sync", { state: "offline" });
+  expect(button.dataset.state).toBe("offline");
+  expect(button.title).toContain("Can't reach Agentum");
+});
+
+test("without a sync the Sync button is hidden", async () => {
+  const fake = host([["a", "First", 10]]);
+  const { root, titles } = mount(fake);
+  await until(() => titles().length === 1, "the list");
+  expect(root.querySelector('[data-act="sync"]').hidden).toBe(true);
+});
+
+test("Check for Updates installs the newest release, then Restart to Update switches to it", async () => {
+  const fake = host([["a", "First", 10]]);
+  let onDisk = "notes-19";
+  let next = null;
+  const commands = [];
+  const call = async (cmd, args) => {
+    if (cmd === "version") return { running: "notes-19", installed: onDisk };
+    if (cmd === "update") {
+      commands.push(cmd);
+      if (next instanceof Error) throw next;
+      if (next) onDisk = next;
+      return { running: "notes-19", installed: onDisk };
+    }
+    if (cmd === "restart") { commands.push(cmd); return true; }
+    return fake.call(cmd, args);
+  };
+  const { root, titles } = mount({ ...fake, call });
+  await until(() => titles().length === 1, "the list");
+  const foot = root.querySelector(".nd-foot");
+  const button = root.querySelector('[data-act="update"]');
+  const toast = root.querySelector(".nd-toast");
+  const press = () => button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => !foot.hidden, "the footer");
+  expect(root.querySelector(".nd-version").textContent).toBe("notes-19");
+  expect(button.textContent).toBe("Check for Updates");
+
+  press();
+  await until(() => !toast.hidden, "the up-to-date toast");
+  expect(toast.textContent).toBe("Agentum Notes is up to date (notes-19).");
+
+  next = new Error("Couldn't reach GitHub.");
+  press();
+  await until(() => toast.textContent.startsWith("Couldn't"), "the error");
+  expect(toast.textContent).toBe("Couldn't update. Couldn't reach GitHub.");
+
+  next = "notes-20";
+  press();
+  await until(() => button.textContent === "Restart to Update", "the restart offer");
+  expect(toast.textContent).toBe("notes-20 is installed. Restart to use it.");
+  expect(root.querySelector(".nd-version").textContent).toBe("notes-20 ready");
+  press();
+  await until(() => commands.includes("restart"), "the restart");
+  expect(commands).toEqual(["update", "update", "update", "restart"]);
+});
+
+test("an update the hourly job installed offers the restart right away; old hosts hide the footer", async () => {
+  const fake = host([["a", "First", 10]]);
+  const call = async (cmd, args) => cmd === "version" ? { running: "notes-19", installed: "notes-21" } : fake.call(cmd, args);
+  const { root, titles } = mount({ ...fake, call });
+  await until(() => titles().length === 1, "the list");
+  await until(() => root.querySelector('[data-act="update"]').textContent === "Restart to Update", "the restart offer");
+  document.body.innerHTML = "";
+  const old = mount(host([["a", "First", 10]]));
+  await until(() => old.titles().length === 1, "the list");
+  expect(old.root.querySelector(".nd-foot").hidden).toBe(true);
+});
+
 test("search looks in the text, and titles lose their Markdown", async () => {
   const fake = host([["a", "Shopping\n\nbuy **bread**", 10], ["b", "Work", 20]]);
   const { root, titles } = mount(fake);
