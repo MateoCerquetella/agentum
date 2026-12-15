@@ -9,8 +9,10 @@
 //   saved {mtime, md after a write} | saving | unsaved | error {message} | copied {copy} |
 //   removed {id} | stuck {id}
 // A note can be locked (lock.js): it's encrypted here before it's written, and opens with the notes
-// password, or Touch ID where the host has it (the Mac app's `biometry`/`secretGet` commands).
+// password, or Touch ID: the Mac app's Keychain (its `biometry`/`secretGet` commands), or in Agentum a
+// passkey on this device (touch.js).
 import { makeEditor } from "./editor.js";
+import { NeedsClick, webTouch } from "./touch.js";
 import { copyId, settle } from "./merge.js";
 import { WrongPassword, isLocked, parseLock, seal, unseal, vault } from "./lock.js";
 import { EditorState } from "@tiptap/pm/state";
@@ -32,8 +34,14 @@ async function request(path, method = "GET", data, { keepalive = false } = {}) {
   return payload;
 }
 
-/** The hub's notes API, as the desktop hosts' bridge commands. */
+let touch = null;
+
+/** The hub's notes API, as the desktop hosts' bridge commands (and Touch ID through this browser). */
 export function hubCall(command, args = {}) {
+  if (["biometry", "secretGet", "secretSet", "secretClear"].includes(command)) {
+    touch ??= webTouch();
+    return touch[command](args);
+  }
   const note = `${API}/${encodeURIComponent(args.id ?? "")}`;
   const options = { keepalive: !!args.keepalive };
   switch (command) {
@@ -139,6 +147,11 @@ const TEMPLATE = `
     <button type="button" class="btn" data-link="remove">Remove</button>
     <button type="button" class="btn ghost" data-link="cancel">Cancel</button>
   </form>
+  <div class="ne-touch-offer" role="status" hidden>
+    <span></span>
+    <button type="button" class="btn primary" data-touch="on"></button>
+    <button type="button" class="btn ghost" data-touch="later">Not Now</button>
+  </div>
   <div class="ne-scroll">
     <div class="ne-date" aria-live="off"></div>
     <div class="ne-body"></div>
@@ -151,7 +164,7 @@ const TEMPLATE = `
       <input type="password" name="password" placeholder="Password" aria-label="Notes password" autocomplete="current-password" spellcheck="false">
       <input type="password" name="confirm" placeholder="Verify password" aria-label="Verify password" autocomplete="new-password" spellcheck="false" hidden>
       <input type="text" name="hint" placeholder="Hint (recommended)" aria-label="Password hint" spellcheck="false" hidden>
-      <label class="ne-locked-touch" hidden><input type="checkbox" name="touch" checked> Use Touch ID</label>
+      <label class="ne-locked-touch" hidden><input type="checkbox" name="touch" checked> <span>Use Touch ID</span></label>
       <p class="ne-locked-error" role="alert"></p>
       <div class="ne-locked-actions">
         <button type="button" class="btn ghost" data-unlock="cancel" hidden>Cancel</button>
@@ -660,6 +673,9 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
   async function offerTouch(prompt) {
     biometry ??= await Promise.resolve(call("biometry")).then((b) => b || {}).catch(() => ({}));
     const touch = unlockForm.querySelector('[data-unlock="touch"]');
+    const label = biometry.label || "Touch ID";
+    touch.textContent = `Use ${label}`;
+    $(".ne-locked-touch span").textContent = `Use ${label}`;
     $(".ne-locked-touch").hidden = !biometry.available;
     touch.hidden = !(biometry.available && biometry.stored);
     if (prompt && mode === "unlock" && !touch.hidden) useTouch();
@@ -722,11 +738,35 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
       field("password").select();
       return false;
     }
-    if (remember && biometry?.available && field("touch").checked) {
-      call("secretSet", { password }).then(() => { biometry = { ...biometry, stored: true }; }).catch(() => {});
-    }
+    if (remember && biometry?.available && field("touch").checked) rememberTouch(password);
     return true;
   }
+
+  // Keeping the password for Touch ID. A browser only shows its prompt after a click, and the
+  // password check before it can outlast that click: then a bar above the note finishes it.
+  const touchOffer = $(".ne-touch-offer");
+  let offeredPassword = "";
+  function rememberTouch(password) {
+    touchOffer.hidden = true;
+    return Promise.resolve(call("secretSet", { password })).then(() => {
+      biometry = { ...biometry, stored: true };
+      offeredPassword = "";
+    }, (error) => {
+      const label = biometry?.label || "Touch ID";
+      offeredPassword = password;
+      touchOffer.querySelector("span").textContent = error instanceof NeedsClick || error?.name === "NeedsClick"
+        ? `Open locked notes with ${label} next time?`
+        : `${label} didn't turn on: ${error?.message || error}`;
+      touchOffer.querySelector('[data-touch="on"]').textContent = `Turn On ${label}`;
+      // A cancelled prompt (NotAllowedError) is a "not now", not something to offer again.
+      touchOffer.hidden = error?.name === "NotAllowedError";
+    });
+  }
+  touchOffer.addEventListener("click", (event) => {
+    const action = event.target.closest("[data-touch]")?.dataset.touch;
+    if (action === "on" && offeredPassword) rememberTouch(offeredPassword);
+    else if (action === "later") { touchOffer.hidden = true; offeredPassword = ""; }
+  });
 
   unlockForm.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -813,6 +853,7 @@ export function mountNoteEditor(host, { call = hubCall, openUrl = openInBrowser,
   // Locking (Lock Now, or the vault timing out): save the open locked note first, then close it.
   // Unlocking elsewhere (another note) opens this one too.
   const offVault = vault.on(async (event) => {
+    if (event === "locked") { touchOffer.hidden = true; offeredPassword = ""; }
     if (event === "locking" && current?.locked && !current.closed) {
       await queue;
       await flush().catch(() => {});

@@ -12,8 +12,10 @@
 //   version  {running, installed}   the release this copy is, and the one on disk
 //   update   {running, installed}   installs the newest release, as the hourly updater does
 //   restart                          into the installed release, now
+//   connect  {origin, key}           checks them against the hub, saves them, restarts connected
 import { mountNoteEditor } from "./notes.js";
 import { isLocked } from "./lock.js";
+import { NOT_CONNECTED } from "./sync.js";
 
 const icon = (path, size = 18) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${path}</svg>`;
 const ICONS = {
@@ -74,6 +76,16 @@ const TEMPLATE = `
       <button type="button" role="menuitemradio" data-mode="dark" aria-checked="false">Dark</button>
     </div>
   </div>
+  <form class="nd-connect" aria-label="Connect to Agentum" hidden>
+    <h2>Connect to Agentum</h2>
+    <p>In Agentum, open <b>Plugins → Agentum Notes</b> and copy the connection code. Paste it here: your notes then sync both ways.</p>
+    <input name="code" type="text" placeholder="Connection code" aria-label="Connection code" autocomplete="off" spellcheck="false">
+    <p class="nd-connect-error" role="alert"></p>
+    <div class="nd-connect-actions">
+      <button type="button" class="btn ghost" data-act="connect-cancel">Cancel</button>
+      <button type="submit" class="btn primary">Connect</button>
+    </div>
+  </form>
   <div class="nd-toast" role="status" hidden></div>
 </div>`;
 
@@ -134,7 +146,41 @@ function when(mtime, today = midnight()) {
 
 const escape = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
-export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", { url }), mac = /Mac/.test(navigator.platform), narrow, quietMs, maxWaitMs, getTheme, setTheme, syncNow } = {}) {
+/**
+ * What Agentum's Plugins → Agentum Notes gives to copy, as {origin, key}: the connection code
+ * (https://hub/#agentum-notes-key=KEY), the Terminal setup command, or the device.json. Null if not.
+ */
+export function parseConnectCode(text) {
+  const raw = String(text || "").trim();
+  if (!raw) return null;
+  const keyOk = (key) => /^[A-Za-z0-9_-]{32,}$/.test(key || "");
+  const originOf = (href) => {
+    try {
+      const url = new URL(href);
+      return url.protocol === "https:" || url.protocol === "http:" ? url.origin : null;
+    } catch {
+      return null;
+    }
+  };
+  // The connection code.
+  const code = raw.match(/^(https?:\/\/[^\s#]+)#agentum-notes-key=([A-Za-z0-9_-]+)$/);
+  if (code && originOf(code[1]) && keyOk(code[2])) return { origin: originOf(code[1]), key: code[2] };
+  // The setup command: curl … -H 'Authorization: Bearer KEY' 'https://hub/api/floatnote-device/setup.sh?…' | sh
+  const bearer = raw.match(/Bearer\s+([A-Za-z0-9_-]+)/);
+  const address = raw.match(/https?:\/\/[^\s'"?]+\/api\/floatnote-device\//);
+  if (bearer && address && keyOk(bearer[1]) && originOf(address[0])) return { origin: originOf(address[0]), key: bearer[1] };
+  // device.json, or just its hub object.
+  try {
+    const json = JSON.parse(raw);
+    const hub = json?.hub || json;
+    if (keyOk(hub?.key) && originOf(hub?.origin)) return { origin: originOf(hub.origin), key: hub.key };
+  } catch {
+    // Not JSON.
+  }
+  return null;
+}
+
+export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", { url }), mac = /Mac/.test(navigator.platform), narrow, quietMs, maxWaitMs, getTheme, setTheme, syncNow, connect } = {}) {
   root.innerHTML = TEMPLATE;
   const app = root.querySelector(".nd");
   const $ = (selector) => app.querySelector(selector);
@@ -306,9 +352,54 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     }
   }
 
+  // --- connecting to Agentum, from here (no Terminal) ---------------------------------------------
+  const connectForm = $(".nd-connect"), connectInput = connectForm.elements.namedItem("code");
+  const connectError = $(".nd-connect-error"), connectSubmit = connectForm.querySelector('[type="submit"]');
+  function openConnect(message = "") {
+    if (!connect) return false;
+    closeTheme();
+    connectForm.hidden = false;
+    connectError.textContent = message;
+    connectInput.value = "";
+    connectInput.focus();
+    return true;
+  }
+  const closeConnect = () => { connectForm.hidden = true; };
+  connectForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (connectSubmit.disabled) return;
+    const parsed = parseConnectCode(connectInput.value);
+    if (!parsed) {
+      connectError.textContent = "That isn't a connection code. Copy it from Agentum: Plugins → Agentum Notes.";
+      connectInput.select();
+      return;
+    }
+    if (!parsed.origin.startsWith("https://")) {
+      connectError.textContent = "Agentum Notes syncs over HTTPS only: copy the code from Agentum's https:// address.";
+      return;
+    }
+    connectSubmit.disabled = true;
+    connectSubmit.textContent = "Connecting…";
+    connectError.textContent = "";
+    try {
+      await editor.flush().catch(() => {});
+      await connect(parsed);
+      closeConnect();
+      markSync("syncing");
+      toast(`Connected to ${new URL(parsed.origin).host}. Agentum Notes restarts and syncs now.`, 8000);
+    } catch (error) {
+      connectError.textContent = error?.message || String(error);
+    } finally {
+      connectSubmit.disabled = false;
+      connectSubmit.textContent = "Connect";
+    }
+  });
+
   /** The Sync button: every note both ways and Agentum's theme, now; says why when it can't. */
   async function syncAll() {
     if (syncButton.disabled) return;
+    // Not connected yet: connect here instead.
+    if (syncButton.dataset.state === "local" && openConnect()) return;
     syncButton.disabled = true;
     syncButton.classList.add("busy");
     try {
@@ -318,6 +409,7 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
       const changed = ids.length ? `${ids.length} ${ids.length === 1 ? "note" : "notes"} updated` : "everything was up to date";
       toast(`Synced notes and theme: ${changed}${conflicts ? `, ${conflicts} kept as a copy` : ""}.`);
     } catch (error) {
+      if ((error?.message || "") === NOT_CONNECTED && openConnect()) return;
       toast(`Couldn't sync. ${error?.message || error}`, 8000);
     } finally {
       syncButton.disabled = false;
@@ -450,6 +542,7 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     const act = event.target.closest("[data-act]")?.dataset.act;
     if (act === "sync") syncAll();
     else if (act === "update") update();
+    else if (act === "connect-cancel") closeConnect();
     else if (act === "theme") { if (themeMenu.hidden) openTheme(); else closeTheme(); }
     else if (act === "new") newNote();
     else if (act === "trash") showView("trash");
@@ -475,6 +568,12 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
   });
   // Cmd/Ctrl+N: a new note (on a Mac the File menu sends it, as `new`); Cmd/Ctrl+F: search.
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !connectForm.hidden) {
+      event.preventDefault();
+      closeConnect();
+      syncButton.focus();
+      return;
+    }
     if (event.key === "Escape" && !themeMenu.hidden) {
       event.preventDefault();
       closeTheme();
@@ -530,6 +629,7 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     },
     refresh: load,
     sync: syncAll,
+    connect: openConnect,
     flush: () => editor.flush(),
   };
 }

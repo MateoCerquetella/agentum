@@ -106,6 +106,10 @@ fn Sync() -> impl IntoView {
                     );
                     let command_shown = command.clone();
                     let command_copy = command.clone();
+                    // What Agentum Notes takes in its Connect to Agentum box (no Terminal): the
+                    // address, and the key after a # (a fragment never goes to a server).
+                    let code = format!("{origin}/#agentum-notes-key={key}");
+                    let code_shown = code.clone();
                     let config = format!(
                         "{{\n  \"hub\": {{\n    \"origin\": \"{}\",\n    \"key\": \"{}\"\n  }}\n}}",
                         origin,
@@ -122,18 +126,28 @@ fn Sync() -> impl IntoView {
                         "No desktop app has connected yet.".to_string()
                     };
                     view! {
-                        <div class="small">"Install or update the app above. Then paste this in Terminal on that computer:"</div>
+                        <div class="small">"Install or update the app above. Then press Sync (the circular arrows) in Agentum Notes and paste this connection code:"</div>
                         <div class="fn-config">
-                            <pre>{command_shown}</pre>
+                            <pre>{code_shown}</pre>
                             <button type="button" class="btn" on:click=move |_| {
-                                if agentum_ui::ui::copy_text(&command_copy) { toast("Copied. Paste it in Terminal.") } else { toast_bad("Couldn't copy here: select the text instead.") }
+                                if agentum_ui::ui::copy_text(&code) { toast("Copied. Paste it in Agentum Notes.") } else { toast_bad("Couldn't copy here: select the text instead.") }
                             }><Icon name="copy" size=13/>"Copy"</button>
                         </div>
-                        <div class="small subdue">"It writes device.json (keeping your notes_dir), saves this hub's certificate for a private CA, and restarts Agentum Notes."</div>
+                        <div class="small subdue">"Agentum Notes checks it with this hub, saves it (with this hub's certificate, for a private CA) and restarts, syncing."</div>
                         {(!secure).then(|| view! {
                             <div class="small" style="color: var(--negative)">"Agentum Notes syncs over HTTPS only. Open Agentum at its HTTPS address and copy the setup from there."</div>
                         })}
-                        <div class="small subdue"><span>{status}</span>" The key is a password for this app alone: don't paste it anywhere else."</div>
+                        <div class="small subdue"><span>{status}</span>" The code holds a key for this app alone: don't paste it anywhere else."</div>
+                        <details class="fn-manual">
+                            <summary>"Or connect from Terminal"</summary>
+                            <div class="fn-config">
+                                <pre>{command_shown}</pre>
+                                <button type="button" class="btn" on:click=move |_| {
+                                    if agentum_ui::ui::copy_text(&command_copy) { toast("Copied. Paste it in Terminal.") } else { toast_bad("Couldn't copy here: select the text instead.") }
+                                }><Icon name="copy" size=13/>"Copy"</button>
+                            </div>
+                            <div class="small subdue">"It writes device.json (keeping your notes_dir), saves this hub's certificate for a private CA, and restarts Agentum Notes."</div>
+                        </details>
                         <details class="fn-manual">
                             <summary>"Or set it up by hand"</summary>
                             <ol class="fn-steps">
@@ -146,7 +160,7 @@ fn Sync() -> impl IntoView {
                                     if agentum_ui::ui::copy_text(&copied) { toast("Copied. Save it as device.json.") } else { toast_bad("Couldn't copy here: select the text instead.") }
                                 }><Icon name="copy" size=13/>"Copy"</button>
                             </div>
-                            <div class="small subdue">"Restart Agentum Notes after saving. On a hub with a private certificate, add its CA path as " <code>"ca"</code> " too, or use the command above."</div>
+                            <div class="small subdue">"Restart Agentum Notes after saving. On a hub with a private certificate, add its CA path as " <code>"ca"</code> " too, or paste the connection code in the app instead."</div>
                         </details>
                     }.into_any()
                 }

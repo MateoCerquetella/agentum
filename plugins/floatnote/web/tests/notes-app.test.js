@@ -274,3 +274,53 @@ test("search looks in the text, and titles lose their Markdown", async () => {
   expect(section(now - 2 * 86400)).toBe("Previous 7 Days");
   expect(describe({ body: "Trip\n\nBook it.\n\n| Day | Plan |\n| --- | --- |\n| Fri | Bus |" })).toEqual({ title: "Trip", preview: "Book it." });
 });
+
+test("a connection code, the setup command or device.json all give the hub and key", async () => {
+  const { parseConnectCode } = await import("../src/app.js");
+  const key = "a".repeat(64);
+  const want = { origin: "https://dash.cerq.lan", key };
+  expect(parseConnectCode(`https://dash.cerq.lan/#agentum-notes-key=${key}`)).toEqual(want);
+  expect(parseConnectCode(`  https://dash.cerq.lan#agentum-notes-key=${key}\n`)).toEqual(want);
+  expect(parseConnectCode(`curl -fsSL -H 'Authorization: Bearer ${key}' 'https://dash.cerq.lan/api/floatnote-device/setup.sh?origin=https://dash.cerq.lan' | sh`)).toEqual(want);
+  expect(parseConnectCode(JSON.stringify({ hub: { origin: "https://dash.cerq.lan", key } }))).toEqual(want);
+  expect(parseConnectCode("https://dash.cerq.lan")).toBeNull();
+  expect(parseConnectCode(`https://dash.cerq.lan/#agentum-notes-key=short`)).toBeNull();
+  expect(parseConnectCode("hello")).toBeNull();
+});
+
+test("Sync when not connected opens Connect to Agentum, which connects with the pasted code", async () => {
+  const fake = host([["a", "First", 10]]);
+  const key = "b".repeat(64);
+  const connected = [];
+  let refuse = true;
+  const mounted = mount(fake, {
+    syncNow: async () => { throw new Error((await import("../src/sync.js")).NOT_CONNECTED); },
+    connect: async (hub) => {
+      if (refuse) { refuse = false; throw new Error("Agentum refused that code. Copy it again from Agentum (Plugins → Agentum Notes)."); }
+      connected.push(hub);
+    },
+  });
+  await until(() => mounted.titles().length === 1, "the list");
+  const sheet = mounted.root.querySelector(".nd-connect");
+  const input = sheet.querySelector('[name="code"]');
+  const error = sheet.querySelector(".nd-connect-error");
+  const submit = () => sheet.dispatchEvent(new w.Event("submit", { bubbles: true, cancelable: true }));
+  mounted.app.event("sync", { state: "local" });
+  mounted.click('[data-act="sync"]');
+  expect(sheet.hidden).toBe(false);
+  input.value = "not a code";
+  submit();
+  expect(error.textContent).toContain("isn't a connection code");
+  input.value = `https://dash.cerq.lan/#agentum-notes-key=${key}`;
+  submit();
+  await until(() => error.textContent.includes("refused"), "the hub's refusal");
+  expect(sheet.hidden).toBe(false);
+  submit();
+  await until(() => sheet.hidden, "connected");
+  expect(connected).toEqual([{ origin: "https://dash.cerq.lan", key }]);
+  expect(mounted.root.querySelector(".nd-toast").textContent).toContain("Connected to dash.cerq.lan");
+  // A sync that finds no hub (the state wasn't known yet) opens it too.
+  mounted.app.event("sync", { state: "synced" });
+  mounted.click('[data-act="sync"]');
+  await until(() => !sheet.hidden, "the sheet again");
+});
