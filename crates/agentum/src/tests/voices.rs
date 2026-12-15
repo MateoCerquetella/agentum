@@ -131,3 +131,43 @@ async fn the_calls_voices_are_told_apart_and_remembered() {
     k.delete(&format!("/api/meetings/{one}?forever=1")).await;
     assert_eq!(k.app.db.kv_get(&format!("meetings.prints.{one}")).await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn a_muted_microphone_all_call_still_leaves_the_calls_transcript() {
+    let k = Kit::new().await;
+    let token = k.post("/api/meetings/eardrop/token", json!({})).await.1["token"].as_str().unwrap().to_string();
+    let auth = format!("Bearer {token}");
+    // Whisper answers pure silence (the microphone here) with an error.
+    let speech = fake(|g| {
+        if String::from_utf8_lossy(&g.body).contains("micmic") {
+            return reply(500, json!({"detail": "No clip timestamps found"}));
+        }
+        reply(200, json!({"segments": [{"start": 0.0, "end": 3.0, "text": "We ship on Friday."}]}))
+    })
+    .await;
+    k.set("AGENTUM_VOICE_URL", &format!("{}/v1", speech.url));
+    k.set("AGENTUM_DIARIZE_URL", "");
+    let _m = model(&k, |_| Some(vec![json!({"role": "assistant", "content": "Notes."})])).await;
+    let id = "6a1c0d6e-5555-4c2a-9d7e-0000000000aa";
+    let send = |method: Method, url: String, body: Value| {
+        let (k, auth) = (&k, auth.clone());
+        async move { k.send(method, &url, Some(body), &[("authorization", &auth)]).await.0 }
+    };
+    send(Method::POST, "/hooks/eardrop/v2/meetings".into(), json!({"id": id, "started_at": 1_796_720_400, "in_progress": false, "duration_ms": 60_000, "machine": "test-mars"})).await;
+    for s in ["mic", "sys"] {
+        let mut body = b"OggS".to_vec();
+        body.extend(s.repeat(60).bytes());
+        let url = format!("/hooks/eardrop/v2/meetings/{id}/takes/0/{s}");
+        assert_eq!(k.send_bytes(Method::PUT, &url, body, &[("authorization", &auth), ("content-type", "audio/ogg")]).await.0, StatusCode::OK);
+    }
+    assert_eq!(send(Method::POST, format!("/hooks/eardrop/v2/meetings/{id}/done"), json!({})).await, StatusCode::OK);
+    let mut m = Value::Null;
+    for _ in 0..200 {
+        m = k.ok(&format!("/api/meetings/{id}")).await;
+        if m["status"] == "" || m["status"] == "error" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!((m["status"].as_str(), m["transcript"].as_str()), (Some(""), Some("Them: We ship on Friday.")), "{m}");
+}

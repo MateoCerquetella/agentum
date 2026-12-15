@@ -255,16 +255,24 @@ async fn transcribe(app: &App, id: &str) -> anyhow::Result<Vec<Value>> {
         match (f("mic"), f("sys")) {
             (Some(mic), Some(sys)) => {
                 let (answer, found) = tokio::join!(said(app, &sys, super::voices::on(app)), super::voices::diarize(app, &sys));
-                let answer = answer?;
-                let sys: Vec<Value> = segments_of(&answer).into_iter().map(|(a, b, w)| seg(n, a, b, "Them", &w)).collect();
-                let mic: Vec<Value> = stt(app, &mic).await?.into_iter().map(|(a, b, w)| seg(n, a, b, &me, &w)).collect();
+                // A side the speech server can't take (Whisper errs on pure silence: a muted
+                // microphone all call) leaves the other side, not a failed meeting.
+                let (answer, mic) = match (answer, stt(app, &mic).await) {
+                    (Err(e), Err(_)) => return Err(e),
+                    (a, m) => (
+                        a.map_err(|e| tracing::warn!("meetings: {id}: the call's audio: {e:#}")).ok(),
+                        m.map_err(|e| tracing::warn!("meetings: {id}: the microphone: {e:#}")).unwrap_or_default(),
+                    ),
+                };
+                let sys: Vec<Value> = answer.as_ref().map(segments_of).unwrap_or_default().into_iter().map(|(a, b, w)| seg(n, a, b, "Them", &w)).collect();
+                let mic: Vec<Value> = mic.into_iter().map(|(a, b, w)| seg(n, a, b, &me, &w)).collect();
                 let mut both = drop_echo(mic, &sys);
-                match found {
-                    Some(found) => {
+                match (answer, found) {
+                    (Some(answer), Some(found)) => {
                         both.extend(super::voices::split(n, "Them", &answer, &found));
                         heard.push((n, "Them", found));
                     }
-                    None => both.extend(sys),
+                    _ => both.extend(sys),
                 }
                 both.sort_by(|a, b| a["start"].as_f64().unwrap_or(0.0).total_cmp(&b["start"].as_f64().unwrap_or(0.0)));
                 out.extend(both);
