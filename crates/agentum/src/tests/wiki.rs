@@ -279,9 +279,11 @@ async fn leaving_a_chat_out_of_whatsapp_deletes_its_page() {
     let _m = model(&k, ana_page()).await;
     crate::wiki::build(&k.app, ANA).await.unwrap();
     assert_eq!(k.int("SELECT count(*) FROM wiki_pages").await, 1);
+    assert_eq!(k.post(&format!("/api/wiki/{ANA}/mark"), json!({"text": "Cobrar 1000 USD", "kind": "done"})).await.0, StatusCode::OK);
     let (st, _) = k.post("/api/whatsapp/leave_out", json!({"chat": ANA})).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(k.int("SELECT count(*) FROM wiki_pages").await, 0);
+    assert_eq!(k.int("SELECT count(*) FROM wiki_marks").await, 0, "and what you marked on it");
 }
 
 /// A busy WhatsApp group (with who wrote each line), the clients of your meetings, and your own
@@ -346,4 +348,69 @@ async fn groups_clients_and_your_own_page() {
     k.sql(&format!("UPDATE meetings SET deleted_at={now} WHERE id IN ('c1','c2')")).await;
     crate::wiki::refresh(&k.app).await.unwrap();
     assert_eq!(k.int("SELECT count(*) FROM wiki_pages WHERE kind='client'").await, 0);
+}
+
+/// You keep track on the page: a line marked done moves to the history (dated when you marked it),
+/// one marked not true is gone, and neither comes back when the page is written again. You can
+/// take a mark back.
+#[tokio::test]
+async fn marks_lines_done_or_not_true() {
+    let k = Kit::new().await;
+    people(&k).await;
+    let page = json!({"summary": {"text": "A client.", "ids": ["E1"]},
+        "now": [{"text": "She moved to Rosario", "ids": ["E3"]}, {"text": "Send her the quote by Friday", "ids": ["E1"]}],
+        "facts": [{"text": "Wants a 10% discount", "ids": ["E4"]}], "history": [{"date": "2026-12-01", "text": "Lunch planned", "ids": ["E5"]}], "related": []});
+    let (_f, asked) = model(&k, page).await;
+    crate::wiki::build(&k.app, ANA).await.unwrap();
+    let url = format!("/api/wiki/{ANA}/mark");
+    let done = k.post(&url, json!({"text": "Send her the quote by Friday", "kind": "done"})).await.1;
+    assert_eq!(done["ok"], true);
+    assert_eq!(k.post(&url, json!({"text": "Wants a 10% discount", "kind": "wrong"})).await.0, StatusCode::OK);
+    assert_eq!(k.post(&url, json!({"text": "x", "kind": "maybe"})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(k.post(&url, json!({"text": " ", "kind": "done"})).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(k.post("/api/wiki/nobody/mark", json!({"text": "x", "kind": "done"})).await.0, StatusCode::NOT_FOUND);
+
+    let p = k.ok(&format!("/api/wiki/{ANA}")).await;
+    let texts = |key: &str| p["page"][key].as_array().unwrap().iter().map(|i| i["text"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(texts("now"), ["She moved to Rosario"]);
+    assert_eq!(texts("facts"), Vec::<String>::new());
+    assert_eq!(texts("history"), ["Send her the quote by Friday", "Lunch planned"], "done today, newest first");
+    assert_eq!(p["page"]["history"][0]["done"], true);
+    assert_eq!(p["page"]["history"][0]["mark"], done["id"]);
+    assert_eq!(p["marks"].as_array().unwrap().len(), 2);
+    let t = crate::wiki::text(&k.app, "ana").await.unwrap();
+    assert!(!t.contains("discount") && t.contains("Send her the quote by Friday"), "{t}");
+
+    // Written again: the model is told; what it writes like them anyway stays out.
+    crate::wiki::build(&k.app, ANA).await.unwrap();
+    let user = asked.lock().unwrap()[1]["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(user.contains("[told by Me] Already done on ") && user.contains(", so it's history: Send her the quote by Friday")
+        && user.contains("[told by Me] Not true, never write it: Wants a 10% discount"), "{user}");
+    assert_eq!(k.ok(&format!("/api/wiki/{ANA}")).await["page"]["facts"], json!([]));
+
+    // Taken back.
+    let id = done["id"].as_str().unwrap();
+    assert_eq!(k.delete(&format!("/api/wiki/{ANA}/mark/{id}")).await.0, StatusCode::OK);
+    assert_eq!(k.delete(&format!("/api/wiki/{ANA}/mark/{id}")).await.0, StatusCode::NOT_FOUND);
+    let p = k.ok(&format!("/api/wiki/{ANA}")).await;
+    assert_eq!(p["page"]["now"].as_array().unwrap().len(), 2);
+}
+
+/// Your own chat (your number) and a chat with your name aren't one of your people; on your page,
+/// "You told the Wiki" is what you told it there, not every memory.
+#[tokio::test]
+async fn you_are_not_one_of_your_people() {
+    let k = Kit::new().await;
+    people(&k).await;
+    k.sql("INSERT INTO kv(k,v) VALUES('whatsapp.me','{\"id\":\"5491100000002:7@s.whatsapp.net\",\"name\":\"Yo\"}')").await;
+    let who: Vec<String> = crate::wiki::people(&k.app).await.unwrap().into_iter().map(|p| p.name).collect();
+    assert_eq!(who, ["Ana Gómez"], "Bruno's number is yours here");
+    k.set("AGENTUM_MY_NAME", "Ana Gómez");
+    assert!(crate::wiki::people(&k.app).await.unwrap().is_empty());
+
+    let _m = model(&k, ana_page()).await;
+    assert_eq!(k.post("/api/wiki/me/tell", json!({"text": "Me encanta el mate"})).await.0, StatusCode::OK);
+    crate::wiki::build(&k.app, "me").await.unwrap();
+    let me = k.ok("/api/wiki/me").await;
+    assert_eq!(me["told"].as_array().unwrap().iter().map(|t| t["text"].as_str().unwrap()).collect::<Vec<_>>(), ["Me encanta el mate"], "not the chat's memories");
 }

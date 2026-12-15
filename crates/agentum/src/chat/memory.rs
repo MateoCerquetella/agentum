@@ -43,12 +43,17 @@ async fn remove(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>
 
 /// Save a fact unless the same one is already there. Ok(false) when it was.
 pub async fn add(app: &App, text: &str) -> anyhow::Result<bool> {
+    add_in(app, text, "fact").await
+}
+
+/// `add`, kept under `category` ("wiki": what you told the Wiki).
+pub async fn add_in(app: &App, text: &str, category: &str) -> anyhow::Result<bool> {
     let t = text.trim().chars().take(500).collect::<String>();
     if t.is_empty() { anyhow::bail!("empty"); }
-    let id = uuid::Uuid::new_v4().to_string();
+    let (id, cat) = (uuid::Uuid::new_v4().to_string(), category.to_string());
     Ok(app.db.call(move |c| {
         if c.query_row("SELECT 1 FROM memories WHERE lower(trim(text))=lower(?1)", [&t], |_| Ok(())).is_ok() { return Ok(false); }
-        c.execute("INSERT INTO memories(id,text,category,created_at) VALUES(?1,?2,'fact',datetime('now'))", [id, t])?;
+        c.execute("INSERT INTO memories(id,text,category,created_at) VALUES(?1,?2,?3,datetime('now'))", [id, t, cat])?;
         Ok(true)
     }).await?)
 }
