@@ -80,6 +80,7 @@ pub static APPS: &[Manifest] = &[
     app("home", "Home", "Home Assistant, once its address is set.", "house", false),
     app("whatsapp", "WhatsApp", "Who is waiting on a reply, and message search.", "chat", false),
     app("meetings", "Meetings", "Your recorded meetings from Eardrop.", "mic", false),
+    app("wiki", "Wiki", "A page about each person you talk to most, written by your own model from your chats, meetings and calendar.", "book", false),
 ];
 
 /// The app (from [`APPS`]) a Secretary tool belongs to.
@@ -91,6 +92,7 @@ pub fn tool_app(tool: &str) -> Option<&'static str> {
         _ if prefix("finance") => "finance",
         _ if prefix("whatsapp") => "whatsapp",
         "meetings_search" | "meeting_read" => "meetings",
+        "wiki_read" => "wiki",
         "notes_search" | "note_read" | "note_add" => "notes",
         _ => return None,
     })

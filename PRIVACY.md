@@ -141,6 +141,7 @@ notes on people and days.
 | `note_sync` | Floatnote sync revisions: note id, revision, mtime, content hash, deleted | With its note |
 | `note_meta` | Which notes are pinned (note id only, no text) | Until you unpin it |
 | `meetings` | Meetings from Eardrop: summary, notes, **full transcript**; for synced ones, where each take's audio is on your sync server (no audio here) | Until you delete them; a synced one while it's on the sync server |
+| `wiki_pages` | Wiki: a page per person you message most, written by your own model from your WhatsApp with them and the meetings, events, mail, notes and memories that name them (summary, what's pending, facts, history), each line with the ids of its sources | Rebuilt as you talk while Wiki is on; until you delete them on the Wiki page, or leave that chat out of WhatsApp / delete WhatsApp's data |
 | `users` | Your user name and password hash (bcrypt) | Until you delete it |
 | `auth_sessions` | Signed-in devices: a hash of the session, device (user agent), IP, last use | Ends 30 days after last use, and then goes; or when you sign that device out |
 | `kv` | Settings and small state: your settings (name, places, servers), mail rules and state, passkeys (public keys), push subscriptions, the morning brief, WhatsApp settings and the model's notes on people and days (`whatsapp.person.*`, `whatsapp.recap.*`), dashboard layout. Journal entries written by older versions are deleted on the next start | WhatsApp recaps as messages; the rest replaced as it changes |

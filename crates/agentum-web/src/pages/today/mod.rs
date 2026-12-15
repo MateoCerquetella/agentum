@@ -344,6 +344,9 @@ fn Today() -> impl IntoView {
                                             None => view! { <span title=title>{name}</span> }.into_any(),
                                         };
                                     }
+                                    if let Some(chat) = p["wiki"].as_str().map(str::to_string) {
+                                        return view! { <a title=title on:click=move |_| navigate("wiki", Where::Right, &[("p", &chat)])>{p["from"].as_str().unwrap_or("").to_string()}</a> }.into_any();
+                                    }
                                     if let Some(th) = p["thread"].as_str().map(str::to_string) {
                                         return view! { <a title=title on:click=move |_| navigate("code", Where::Right, &[("thread", &th)])>{p["from"].as_str().unwrap_or("").to_string()}</a> }.into_any();
                                     }

@@ -31,6 +31,7 @@ mod voice;
 mod web;
 mod whatsapp;
 mod widgets;
+mod wiki;
 #[cfg(test)]
 mod tests;
 
@@ -112,6 +113,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
             whatsapp::start(a.clone());
             eardrop_sync::start(a.clone());
             meetings::work::resume(a.clone());
+            wiki::start(a.clone());
             wait(30).await; chat::start_prune(a.clone());
             wait(30).await; retention::start(a);
         });
@@ -164,6 +166,7 @@ fn router(app: App) -> Router {
         .merge(calendar::routes())
         .merge(today::routes())
         .merge(meetings::routes())
+        .merge(wiki::routes())
         .merge(whatsapp::routes())
         .merge(finance::routes())
         .merge(chat::routes())

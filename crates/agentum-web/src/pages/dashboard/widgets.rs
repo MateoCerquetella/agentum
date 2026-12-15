@@ -1016,6 +1016,7 @@ fn matter_icon(k: &str) -> &'static str {
         "heat" => "☀",
         "cold" => "❄",
         "mail" => "✉",
+        "wiki" => "❖",
         "weekend" | "holiday" => "★",
         "birthday" => "✦",
         _ => "·",

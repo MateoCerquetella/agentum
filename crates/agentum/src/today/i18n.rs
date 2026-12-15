@@ -58,6 +58,7 @@ fn table(l: Lang, key: &str) -> Option<&'static str> {
         "agents_working" => "{n} still working",
         "wa_waiting_one" => "{name} is waiting on WhatsApp", "wa_waiting_n" => "{n} people are waiting on WhatsApp",
         "promise_one" => "You promised {name}: {what}", "promise_n" => "{n} promises are due",
+        "wiki_see" => "You see {name} today", "wiki_open" => "Their page",
         _ => return None,
     };
     if l == Lang::En { return Some(en); }
@@ -83,6 +84,7 @@ fn table(l: Lang, key: &str) -> Option<&'static str> {
         "agents_working" => "{n} siguen trabajando",
         "wa_waiting_one" => "{name} espera tu respuesta en WhatsApp", "wa_waiting_n" => "{n} personas esperan tu respuesta en WhatsApp",
         "promise_one" => "Le prometiste a {name}: {what}", "promise_n" => "Tenés {n} promesas para hoy",
+        "wiki_see" => "Hoy ves a {name}", "wiki_open" => "Su página",
         _ => en,
     })
 }
