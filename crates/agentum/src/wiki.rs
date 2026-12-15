@@ -229,10 +229,17 @@ async fn evidence(app: &App, p: &Person) -> anyhow::Result<Vec<Ev>> {
             .filter_map(Result::ok)
             .map(|(id, kind, title, date, time, place, status, created)| {
                 let d = day(created);
-                let when = [date, time, place].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+                let when = [&date, &time, &place].into_iter().filter(|x| !x.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" ");
                 let what = match kind.as_str() { "promise" => "Me promised", "todo" => "asked Me to", _ => "a plan" };
                 let state = if status == "open" { "not marked done" } else { "marked done" };
-                Ev { line: format!("[whatsapp {}] (noted from the chat, {state}) {what}: {}{}", wd(&d), clip(&title, 160), if when.is_empty() { String::new() } else { format!(" · {when}") }), src: src("whatsapp", d, id) }
+                let line = format!("[whatsapp {}] (noted from the chat, {state}) {what}: {}{}", wd(&d), clip(&title, 160), if when.is_empty() { String::new() } else { format!(" · {when}") });
+                // Under the line on the page, said plainly ("Plan: Asado · 21 Dec 13:00, Casa").
+                let shown = match kind.as_str() { "promise" => "You promised", "todo" => "You were asked", _ => "Plan" };
+                let at = [chrono::NaiveDate::parse_from_str(&date, "%Y-%m-%d").map(|x| x.format("%-d %b").to_string()).unwrap_or(date), time].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ");
+                let at = [at, place].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(", ");
+                let mut src = src("whatsapp", d, id);
+                src["quote"] = json!(format!("{shown}: {}{}", clip(&title, 160), if at.is_empty() { String::new() } else { format!(" · {at}") }));
+                Ev { line, src }
             }).collect();
         ev.extend(items.into_iter().rev().take(25).rev());
 
@@ -443,17 +450,24 @@ fn prompt(kind: &str, me: &str, lang: &str, today: &str, name: &str, others: &[S
 }
 
 /// The evidence an item cites, as its sources: one per kind and day (and meeting or note), each
-/// with the lines it cites ("quotes", without the line's [kind date] head).
+/// with the lines it cites ("quotes": without the line's [kind date] head, or the source's own
+/// `quote`).
 fn sources(it: &Value, ev: &[Ev]) -> Vec<Value> {
     let same = |a: &Value, b: &Value| ["kind", "date", "title"].iter().all(|k| a[*k] == b[*k]);
     let mut src: Vec<Value> = vec![];
     for id in it["ids"].as_array().into_iter().flatten().filter_map(|x| x.as_str()) {
         let n = id.trim().trim_start_matches(['E', 'e']).parse::<usize>().ok().filter(|n| (1..=ev.len()).contains(n));
         let Some(e) = n.map(|n| &ev[n - 1]) else { continue };
-        let quote = json!(clip(e.line.split_once("] ").map_or(e.line.as_str(), |x| x.1), 240));
+        // The line without its [kind date] head, or what the source says it reads as.
+        let quote = json!(e.src["quote"].as_str().map(str::to_string).unwrap_or_else(|| clip(e.line.split_once("] ").map_or(e.line.as_str(), |x| x.1), 240)));
         match src.iter_mut().find(|x| same(x, &e.src)) {
             Some(x) => if let Some(q) = x["quotes"].as_array_mut() && q.len() < QUOTES && !q.contains(&quote) { q.push(quote) },
-            None => { let mut x = e.src.clone(); x["quotes"] = json!([quote]); src.push(x); }
+            None => {
+                let mut x = e.src.clone();
+                if let Some(o) = x.as_object_mut() { o.remove("quote"); }
+                x["quotes"] = json!([quote]);
+                src.push(x);
+            }
         }
     }
     src
@@ -520,7 +534,8 @@ pub async fn build(app: &App, chat: &str) -> anyhow::Result<bool> {
     for m in marks(app, &p.chat).await? {
         let d = tz.timestamp_opt(m["at"].as_i64().unwrap_or(0), 0).single().map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default();
         let line = if s(&m, "kind") == "done" { format!("[told by Me] Already done on {d}, so it's history: {}", s(&m, "text")) } else { format!("[told by Me] Not true, never write it: {}", s(&m, "text")) };
-        ev.push(Ev { line, src: json!({"kind": "mark", "date": d, "id": m["id"]}) });
+        let quote = format!("{}: {}", if s(&m, "kind") == "done" { "Done" } else { "Not true" }, s(&m, "text"));
+        ev.push(Ev { line, src: json!({"kind": "mark", "date": d, "id": m["id"], "quote": quote}) });
     }
     *BUILDING.lock().unwrap() = Some(p.chat.clone());
     let others: Vec<Person> = all.iter().filter(|o| o.chat != p.chat && o.kind == "person").cloned().collect();
@@ -779,15 +794,18 @@ fn same_thing(a: &str, b: &str) -> bool {
 }
 
 /// A page as it reads today: without what you marked (a done line is in the history instead, dated
-/// the day you marked it, `done: true`) and without "going on" that's older than 10 days.
+/// the day you marked it, `done: true`), without "going on" that's older than 10 days, and each
+/// thing said once (the model repeats a going-on line as a fact and as history).
 pub fn as_of(page: &Value, marks: &[Value], today: chrono::NaiveDate, tz: &chrono_tz::Tz) -> Value {
     let mut page = page.clone();
     if !page.is_object() { return page; }
     let cutoff = (today - chrono::Duration::days(NOW_DAYS)).format("%Y-%m-%d").to_string();
     let marked = |text: &str| marks.iter().any(|m| same_thing(text, &s(m, "text")));
+    // What a list above already says (going on, then facts, then history) is said there only.
+    let mut above: Vec<String> = vec![];
     for key in LISTS {
         let Some(items) = page.get_mut(key).and_then(Value::as_array_mut) else { continue };
-        items.retain(|it| !marked(&s(it, "text")));
+        items.retain(|it| { let t = s(it, "text"); !marked(&t) && !above.iter().any(|a| same_thing(a, &t)) });
         if key == "now" {
             // The newest date it's from (undated sources, like notes, keep it).
             items.retain(|it| {
@@ -795,6 +813,7 @@ pub fn as_of(page: &Value, marks: &[Value], today: chrono::NaiveDate, tz: &chron
                 dates.is_empty() || dates.iter().any(|d| d.is_empty() || *d >= cutoff)
             });
         }
+        above.extend(items.iter().map(|it| s(it, "text")));
     }
     let mut history = page["history"].as_array().cloned().unwrap_or_default();
     for m in marks.iter().filter(|m| s(m, "kind") == "done") {
@@ -929,6 +948,9 @@ mod tests {
         assert_eq!(p["summary"], "A friend from work.");
         assert_eq!(p["facts"].as_array().unwrap().len(), 2);
         assert_eq!(p["facts"][1]["src"], json!([{"kind": "whatsapp", "date": "2026-12-03", "id": "m3", "quotes": ["line 3", "line 4"]}]), "one source per day, with its lines");
+        // A line with its own quote (an item the WhatsApp reader noted) is shown as that.
+        let ev = vec![Ev { src: json!({"kind": "whatsapp", "date": "2026-12-03", "id": "i1", "quote": "Plan: Asado · 21 Dec"}), line: "[whatsapp Thu 2026-12-03] (noted from the chat, not marked done) a plan: Asado".into() }];
+        assert_eq!(sources(&json!({"ids": ["E1"]}), &ev), [json!({"kind": "whatsapp", "date": "2026-12-03", "id": "i1", "quotes": ["Plan: Asado · 21 Dec"]})]);
         assert_eq!(p["facts"][0]["src"].as_array().unwrap().iter().map(|x| s(x, "id")).collect::<Vec<_>>(), ["m2", "m1"]);
         assert_eq!(p["now"].as_array().unwrap().len(), 1, "the repeat is dropped");
         assert_eq!(p["history"][0]["date"], "2026-12-01");
@@ -970,6 +992,17 @@ mod tests {
         assert_eq!(p["v"], PAGE_V);
         assert_eq!(p["facts"].as_array().unwrap().iter().map(|f| s(f, "text")).collect::<Vec<_>>(), ["Juega al fútbol los jueves", "Sí"]);
         assert_eq!(resolve(&json!({"role": {"text": "Tu pareja", "ids": []}}), &ev(1), &[])["role"], "", "a guessed role");
+    }
+
+    #[test]
+    fn says_each_thing_once() {
+        let raw = json!({"now": [{"text": "Te devolverá el taladro el sábado.", "ids": ["E1"]}],
+            "facts": [{"text": "Te pidió prestado un taladro y te lo devolverá el sábado.", "ids": ["E1"]}, {"text": "Cumple 35 el 22.", "ids": ["E2"]}],
+            "history": [{"date": "2026-12-14", "text": "Te recordó que te devolverá el taladro el sábado.", "ids": ["E1"]}, {"date": "2026-12-11", "text": "Te invitó a su cumpleaños.", "ids": ["E2"]}]});
+        let ev: Vec<Ev> = ev(2).into_iter().map(|mut e| { e.src["date"] = json!("2026-12-14"); e }).collect();
+        let p = as_of(&resolve(&raw, &ev, &[]), &[], chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap(), &chrono_tz::UTC);
+        let texts = |k: &str| p[k].as_array().unwrap().iter().map(|i| s(i, "text")).collect::<Vec<_>>();
+        assert_eq!((texts("now").len(), texts("facts"), texts("history")), (1, vec!["Cumple 35 el 22.".to_string()], vec!["Te invitó a su cumpleaños.".to_string()]));
     }
 
     #[test]
