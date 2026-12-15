@@ -104,6 +104,9 @@ const MUTATING = ["write", "create", "delete", "restore"];
         await refreshLook();
         return result;
       },
+      // Connect to Agentum from here: the host checks the code against the hub, saves it and
+      // restarts connected.
+      connect: ({ origin, key }) => call("connect", { origin, key }),
       setTheme: async (theme, mode) => {
         const next = await saveLook(call, theme, mode);
         if (!next) return false;

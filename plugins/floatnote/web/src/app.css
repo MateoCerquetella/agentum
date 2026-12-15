@@ -101,3 +101,13 @@ body { container: notesapp / inline-size; }
   .nd[data-pane="list"] .nd-list, .nd[data-pane="note"] .nd-note { display: flex; }
   .nd-back { display: inline-grid; }
 }
+
+/* Connect to Agentum: a sheet over the window, like the Mac's. */
+.nd-connect { position: absolute; z-index: 30; top: 56px; left: 50%; transform: translateX(-50%); width: min(420px, calc(100% - 32px)); display: flex; flex-direction: column; gap: 10px; padding: 18px; border: 1px solid var(--border); border-radius: calc(var(--radius) + 4px); background: var(--popover); color: var(--text); box-shadow: var(--elevation-float); }
+.nd-connect h2 { margin: 0; color: var(--hi); font-size: 15px; }
+.nd-connect p { margin: 0; font-size: 13px; line-height: 1.45; }
+.nd-connect b { color: var(--hi); font-weight: 600; }
+.nd-connect input { padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--widget); color: var(--hi); font: inherit; font-size: 13px; }
+.nd-connect-error { color: var(--negative, #c4465a); }
+.nd-connect-error:empty { display: none; }
+.nd-connect-actions { display: flex; justify-content: flex-end; gap: 8px; }

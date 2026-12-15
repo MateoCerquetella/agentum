@@ -110,7 +110,8 @@ The **Sync** button (the circular arrows at the top of the Notes list) syncs now
 both ways, and fetches Agentum's theme. It re-reads every note on the hub and
 pushes every local note the hub doesn't have, which also heals a sync journal
 that went stale. When it can't sync it says why: not connected (run the setup
-command below), the hub refused the key, or the hub couldn't be reached. Its
+code, see below), the hub refused the key, or the hub couldn't be reached.
+When this computer isn't connected yet, Sync opens **Connect to Agentum**. Its
 colour turns amber while this computer is offline or not connected.
 
 Under the list, the app's version and **Check for Updates**: it installs the
@@ -118,10 +119,14 @@ newest release now (what the hourly updater does), and **Restart to Update**
 then switches to it, back in the Notes window. When the hourly updater already
 installed one, the button offers the restart right away.
 
-In Agentum, **Plugins → Agentum Notes** shows a one-command setup
-for each computer: paste it in Terminal and it writes `device.json` (keeping
-any `notes_dir`), saves the hub's certificate anchor for a private CA, and
-restarts Agentum Notes. The panel also shows the `device.json` to save by hand.
+To connect a computer, copy the **connection code** from **Plugins → Agentum
+Notes** in Agentum, then press **Sync** in Agentum Notes and paste it in the
+**Connect to Agentum** box. The app checks the code against the hub first, then
+writes `device.json` (keeping any `notes_dir`), saves the hub's certificate for
+a private CA, sets the old sync journal aside, and restarts connected. The
+code is `https://<hub>/#agentum-notes-key=<key>`. The box also takes the
+Terminal setup command or `device.json`. The panel keeps that Terminal command
+(**Or connect from Terminal**) and the `device.json` to save by hand.
 
 Syncthing is no longer needed for notes when the hub is connected. Without a hub
 connection it remains a fallback: point it at the same notes folder, keep the
@@ -131,6 +136,17 @@ to its ignore list.
 Use one path per folder. When the hub connection is on, pause or remove the
 notes folder in Syncthing: running both on the same files makes two writers and
 produces conflict copies.
+
+## Touch ID for locked notes
+
+The Mac app keeps the notes password in the Keychain behind Touch ID. In
+Agentum itself, **Use Touch ID** under the password box keeps it behind a
+passkey on this device. The browser's WebAuthn PRF extension (Safari 18+,
+Chrome 132+) turns your fingerprint into the key that encrypts the password,
+which is stored in this browser only. Agentum has to be open at its HTTPS
+address. When the browser can't show the prompt straight after the password
+check, a bar above the note offers **Turn On Touch ID**. Next time, **Use Touch
+ID** on a locked note opens it.
 
 ## Device settings and hub connection
 

@@ -9,9 +9,10 @@ Object.assign(globalThis, {
   getComputedStyle: w.getComputedStyle.bind(w), MutationObserver: w.MutationObserver, DOMParser: w.DOMParser, Element: w.Element,
   Text: w.Text, DocumentFragment: w.DocumentFragment, CustomEvent: w.CustomEvent, requestAnimationFrame: (f) => setTimeout(f, 0),
 });
-let mountNoteEditor, lock, makeEditor;
+let mountNoteEditor, hubCall, NeedsClick, lock, makeEditor;
 beforeAll(async () => {
-  ({ mountNoteEditor } = await import("../src/notes.js"));
+  ({ mountNoteEditor, hubCall } = await import("../src/notes.js"));
+  ({ NeedsClick } = await import("../src/touch.js"));
   lock = await import("../src/lock.js");
   ({ makeEditor } = await import("../src/editor.js"));
 });
@@ -68,11 +69,11 @@ function hub(initial) {
   return { notes, touch: (id, md) => notes.set(id, { id, md, mtime: ++clock }) };
 }
 
-function mount(id) {
+function mount(id, { call } = {}) {
   const host = document.createElement("div");
   host.setAttribute("note", id);
   document.body.append(host);
-  const instance = mountNoteEditor(host, { quietMs: 20, maxWaitMs: 200 });
+  const instance = mountNoteEditor(host, { quietMs: 20, maxWaitMs: 200, ...(call ? { call } : {}) });
   mounted.push(instance);
   const editor = () => host.querySelector(".tiptap")?.editor;
   const pane = () => host.querySelector(".ne-locked");
@@ -235,4 +236,41 @@ test("a note locked elsewhere is never overwritten with plain text", async () =>
   const copy = [...h.notes.values()].find((n) => n.id !== "plan");
   expect(copy.md).toContain("typed here");
   await until(() => !host.querySelector(".ne-locked").hidden, "their locked note");
+});
+
+test("in Agentum, Touch ID that needs a click is finished from a bar above the note, then opens the note", async () => {
+  const sealed = await lock.seal("# Bank\n\nPIN 4321", "pw");
+  hub({ bank: sealed });
+  let stored = null;
+  const sets = [];
+  // Agentum's bridge with a browser passkey: the first save can't prompt (the click is long gone).
+  const call = (command, args = {}) => {
+    if (command === "biometry") return Promise.resolve({ available: true, stored: !!stored, label: "Touch ID" });
+    if (command === "secretSet") {
+      sets.push(args.password);
+      if (sets.length === 1) return Promise.reject(new NeedsClick());
+      stored = args.password;
+      return Promise.resolve(true);
+    }
+    if (command === "secretGet") return Promise.resolve(stored);
+    return hubCall(command, args);
+  };
+  const { host, editor, pane, submit } = mount("bank", { call });
+  await until(() => !pane().hidden, "the locked note");
+  await until(() => !host.querySelector(".ne-locked-touch").hidden, "the Touch ID checkbox");
+  submit({ password: "pw" });
+  await until(() => editor().getMarkdown().includes("PIN 4321"), "the open note");
+  const bar = host.querySelector(".ne-touch-offer");
+  await until(() => !bar.hidden, "the Touch ID bar");
+  expect(bar.querySelector("span").textContent).toBe("Open locked notes with Touch ID next time?");
+  bar.querySelector('[data-touch="on"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => stored === "pw", "Touch ID on");
+  expect(bar.hidden).toBe(true);
+  // Next time: the Touch ID button opens it.
+  await lock.vault.lock();
+  await until(() => !pane().hidden, "locked again");
+  const touch = host.querySelector('[data-unlock="touch"]');
+  await until(() => !touch.hidden, "the Use Touch ID button");
+  touch.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => editor().getMarkdown().includes("PIN 4321"), "opened with Touch ID");
 });
