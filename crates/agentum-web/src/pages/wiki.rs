@@ -52,7 +52,9 @@ fn Wiki() -> impl IntoView {
         })
     };
     load_list();
-    Effect::new(move |_| { p.track(); load_page(); });
+    let reload = RwSignal::new(0u32);
+    provide_context(Reload(reload));
+    Effect::new(move |_| { p.track(); reload.track(); load_page(); });
     subscribe(&["app"]);
     on_ws(move |m| {
         if let WsOut::App { payload } = m && matches!(payload["kind"].as_str(), Some("wiki" | "memories")) { load_list(); load_page(); }
@@ -302,8 +304,8 @@ fn why(srcs: &[Value], chat: &str) -> AnyView {
 }
 
 /// Mark a line done (it moves to the history) or not true (it's gone); or (`undo`, a mark's id)
-/// take a mark back. The page reloads when the hub says so.
-fn mark(chat: String, text: String, kind: &'static str, undo: Option<String>, gone: RwSignal<bool>) {
+/// take a mark back. Then the page is read again (and again when the hub says so).
+fn mark(chat: String, text: String, kind: &'static str, undo: Option<String>, gone: RwSignal<bool>, reload: Option<Reload>) {
     gone.set(true);
     spawn_local(async move {
         let r = match &undo {
@@ -311,15 +313,22 @@ fn mark(chat: String, text: String, kind: &'static str, undo: Option<String>, go
             None => api_post::<Value>(&format!("/wiki/{}/mark", enc(&chat)), &json!({"text": text, "kind": kind})).await,
         };
         match r {
-            Ok(_) => toast(match (undo.is_some(), kind) {
-                (true, _) => "Put back.",
-                (false, "done") => "Done. It's in the history now, and stays there.",
-                _ => "Removed. The Wiki won't say it again.",
-            }),
+            Ok(_) => {
+                toast(match (undo.is_some(), kind) {
+                    (true, _) => "Put back.",
+                    (false, "done") => "Done. It's in the history now, and stays there.",
+                    _ => "Removed. The Wiki won't say it again.",
+                });
+                if let Some(Reload(n)) = reload { let _ = n.try_update(|n| *n += 1); }
+            }
             Err(e) => { gone.set(false); toast_bad(e.message) }
         }
     })
 }
+
+/// Read the page shown again (bumped after a change made on it).
+#[derive(Clone, Copy)]
+struct Reload(RwSignal<u32>);
 
 /// What can be done to a line: mark it done or not true (going on, facts), only not true
 /// (history), or take back a done mark (a done line in the history).
@@ -329,6 +338,7 @@ enum Marks { DoneOrWrong, Wrong, Undo }
 /// A line of a page: its text (names linked) and (muted) the date it's from, which gives way to
 /// Done and Not true on hover (or once it's open, without a mouse); click it for where it came from.
 fn line(it: &Value, chat: &str, links: &Links, marks: Marks) -> AnyView {
+    let reload = use_context::<Reload>();
     let open = RwSignal::new(false);
     let gone = RwSignal::new(false);
     let srcs = items_of(it, "src");
@@ -341,7 +351,7 @@ fn line(it: &Value, chat: &str, links: &Links, marks: Marks) -> AnyView {
     let act = |kind: &'static str, icon: &'static str, title: &'static str, undo: Option<String>| {
         let (c, t) = (chat.clone(), text.clone());
         view! {
-            <button class="wiki-line-b" title=title on:click=move |e| { e.stop_propagation(); mark(c.clone(), t.clone(), kind, undo.clone(), gone) }>
+            <button class="wiki-line-b" title=title on:click=move |e| { e.stop_propagation(); mark(c.clone(), t.clone(), kind, undo.clone(), gone, reload) }>
                 <Icon name=icon size=13/>
             </button>
         }
@@ -444,6 +454,8 @@ fn Article(v: Value) -> impl IntoView {
 
     // Beside it: what you told the Wiki, the people around them.
     let told = items_of(&v, "told");
+    let reload = use_context::<Reload>();
+    let bump = move || if let Some(Reload(n)) = reload { let _ = n.try_update(|n| *n += 1); };
     let wrong: Vec<Value> = items_of(&v, "marks").into_iter().filter(|m| m["kind"] == "wrong").collect();
     let n_told = told.len() + wrong.len();
     let (c_tell, c_forget) = (chat.clone(), chat.clone());
@@ -456,6 +468,7 @@ fn Article(v: Value) -> impl IntoView {
             match api_post::<Value>(&format!("/wiki/{}/tell", enc(&c)), &json!({"text": text})).await {
                 Ok(r) => {
                     say.set(String::new());
+                    bump();
                     let n = r["pages"].as_array().map(|a| a.len()).unwrap_or(1);
                     toast(if n > 1 { format!("Saved. Rewriting the {n} pages it names.") } else { "Saved. Rewriting the page with it.".to_string() });
                 }
@@ -472,7 +485,7 @@ fn Article(v: Value) -> impl IntoView {
         let gone = RwSignal::new(false);
         let forget = move |_| { let (id, c) = (id.clone(), c.clone()); gone.set(true); spawn_local(async move {
             match api_delete::<Value>(&format!("/memories/{}", enc(&id))).await {
-                Ok(_) => { let _ = api_post::<Value>(&format!("/wiki/{}/rebuild", enc(&c)), &json!({})).await; toast("Forgotten. Rewriting the page."); }
+                Ok(_) => { let _ = api_post::<Value>(&format!("/wiki/{}/rebuild", enc(&c)), &json!({})).await; bump(); toast("Forgotten. Rewriting the page."); }
                 Err(e) => { gone.set(false); toast_bad(e.message) }
             }
         }) };
@@ -494,7 +507,7 @@ fn Article(v: Value) -> impl IntoView {
         view! {
             <li class="wiki-told" class:gone=move || gone.get() class:more={n_mem + i >= 6} class:shown=move || all_told.get()>
                 <span><span class="wiki-told-k">"Not true: "</span><s>{str_of(&m, "text")}</s></span>
-                <button class="wiki-x" title="It is true: put it back" on:click=move |_| mark(c.clone(), String::new(), "wrong", Some(id.clone()), gone)><Icon name="undo" size=13/></button>
+                <button class="wiki-x" title="It is true: put it back" on:click=move |_| mark(c.clone(), String::new(), "wrong", Some(id.clone()), gone, reload)><Icon name="undo" size=13/></button>
             </li>
         }
     }).collect_view();
