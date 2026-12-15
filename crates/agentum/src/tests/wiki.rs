@@ -51,8 +51,8 @@ async fn model(k: &Kit, page: Value) -> (Fake, Arc<Mutex<Vec<Value>>>) {
 }
 
 fn ana_page() -> Value {
-    json!({"summary": {"text": "A client; you're quoting her a job.", "ids": ["E1"]},
-        "facts": [{"text": "Wants a 10% discount", "ids": ["E4"]}, {"text": "Invented fact", "ids": []}],
+    json!({"role": {"text": "Clienta.", "ids": ["E1"]}, "summary": {"text": "A client; you're quoting her a job.", "ids": ["E1"]},
+        "facts": [{"text": "Wants a 10% discount", "ids": ["E4"]}, {"text": "Invented fact", "ids": []}, {"text": "A client; quoting her", "ids": ["E1"]}],
         "now": [{"text": "She moved to Rosario", "ids": ["E3"]}],
         "history": [{"date": "2026-12-01", "text": "Lunch planned", "ids": ["E5", "E77"]}],
         "related": [{"name": "Bruno", "why": "works with her"}, {"name": "Carla", "why": "not a contact"}]})
@@ -80,7 +80,7 @@ async fn writes_a_cited_page_per_person() {
     // What the model was given: numbered evidence from WhatsApp (the voice note's transcript), the
     // meeting and the event that name her, not the others; a schema; Bruno as the only other person.
     let req = asked.lock().unwrap()[0].clone();
-    assert_eq!(req["format"]["required"], json!(["summary", "now", "facts", "history", "related"]));
+    assert_eq!(req["format"]["required"], json!(["role", "summary", "now", "facts", "history", "related"]));
     assert_eq!(req["options"]["num_ctx"], 16384);
     let user = req["messages"][1]["content"].as_str().unwrap().to_string();
     let lines: Vec<&str> = user.lines().filter(|l| l.starts_with('E') && l[1..].starts_with(|c: char| c.is_ascii_digit())).collect();
@@ -92,11 +92,12 @@ async fn writes_a_cited_page_per_person() {
     assert_eq!(lines[4], format!("E5 [calendar {} 13:00] Lunch with Ana Gómez", wd(-2)));
     assert_eq!(lines[5], "E6 [told by Me] Ana Gómez works with Bruno");
     let sys = req["messages"][0]["content"].as_str().unwrap();
-    assert!(sys.contains("You keep Sam's personal wiki") && sys.contains("connects to this page, and how: Bruno.") && sys.contains("in English"));
+    assert!(sys.contains("You keep the personal wiki of its reader, Sam") && sys.contains("connects to this page, and how: Bruno.") && sys.contains("in English"));
+    assert!(sys.contains("never by their name and\n  never as \"Me\"") && !sys.contains("Already on the page as open"), "{sys}");
     assert!(sys.contains(&format!("Today is {}", chrono::Utc::now().format("%A %Y-%m-%d"))), "{sys}");
 
-    // What's kept: cited items with their sources; the uncited one, the unknown id and the
-    // unknown name dropped.
+    // What's kept: cited items with their sources (and the lines they cite); the uncited one, the
+    // one that only repeats the summary, the unknown id and the unknown name dropped.
     let p = k.ok(&format!("/api/wiki/{ANA}")).await;
     assert_eq!(p["name"], "Ana Gómez");
     let page = &p["page"];
@@ -104,16 +105,18 @@ async fn writes_a_cited_page_per_person() {
     assert!(page.get("pending").is_none());
     assert_eq!(page["facts"][0]["src"][0]["kind"], "meeting");
     assert_eq!(page["facts"][0]["src"][0]["title"], "Quote review");
-    assert_eq!(page["history"][0]["src"], json!([{"kind": "calendar", "date": day(-2), "id": "e1"}]));
+    assert_eq!(page["history"][0]["src"], json!([{"kind": "calendar", "date": day(-2), "id": "e1", "quotes": ["Lunch with Ana Gómez"]}]));
     assert_eq!(page["related"], json!([{"name": "Bruno", "why": "works with her"}]));
-    assert_eq!(page["dropped"], 1);
+    assert_eq!(page["dropped"], 2);
+    assert_eq!(page["role"], "Clienta");
 
     // The list has her summary; the chat reads the page as text, by first name too.
     let l = k.ok("/api/wiki").await;
     assert_eq!(l["pages"][0]["summary"], "A client; you're quoting her a job.");
     assert_eq!(l["pages"][0]["kind"], "person");
+    assert_eq!(l["pages"][0]["role"], "Clienta");
     let t = crate::wiki::text(&k.app, "ana").await.unwrap();
-    assert!(t.starts_with("Ana Gómez (page written ") && t.contains("Going on:\n- She moved to Rosario [whatsapp ") && t.contains("Related: Bruno (works with her)"), "{t}");
+    assert!(t.starts_with("Ana Gómez, Clienta (page written ") && t.contains("Going on:\n- She moved to Rosario [whatsapp ") && t.contains("Related: Bruno (works with her)"), "{t}");
     assert_eq!(crate::wiki::text(&k.app, "zoe").await.unwrap(), "People with a page: Ana Gómez");
     assert_eq!(k.get("/api/wiki/nobody").await.0, StatusCode::NOT_FOUND);
     assert_eq!(k.post("/api/wiki/nobody/rebuild", json!({})).await.0, StatusCode::NOT_FOUND);
@@ -174,7 +177,7 @@ async fn tells_the_wiki_what_it_doesnt_know() {
     let user = asked.lock().unwrap()[0]["messages"][1]["content"].as_str().unwrap().to_string();
     assert!(user.contains("[told by Me] Ana Gómez: es mi hermana"), "{user}");
     let sys = asked.lock().unwrap()[0]["messages"][0]["content"].as_str().unwrap().to_string();
-    assert!(sys.contains("are what Sam told the wiki: always true"));
+    assert!(sys.contains("are what the reader told the wiki: always true"));
     let p = k.ok(&format!("/api/wiki/{ANA}")).await;
     let told: Vec<&str> = p["told"].as_array().unwrap().iter().map(|t| t["text"].as_str().unwrap()).collect();
     assert_eq!(told, ["Ana Gómez: es mi hermana", "Ana Gómez works with Bruno"]);
@@ -202,7 +205,8 @@ async fn reads_notes_and_mail_and_rebuilds_on_request() {
     let ts = crate::util::now_ts() - 86400;
     k.sql(&format!("INSERT INTO msg(account,folder,uid,from_name,to_addrs,subject,ts,thrid) VALUES
         ('a','INBOX',1,'Ana Gómez','me@x','Quote v2',{ts},'t1'),('a','INBOX',2,'Ana Gómez','me@x','Re: Quote v2',{ts},'t1'),('a','INBOX',3,'Zoe','me@x','Other',{ts},'t2');
-        INSERT INTO wa_items(id,chat,msg_id,kind,title,date,time,place,status,created) VALUES('i1','{ANA}','a1','promise','Send the quote','2026-12-18','','','open',{ts})")).await;
+        INSERT INTO wa_items(id,chat,msg_id,kind,title,date,time,place,status,created) VALUES('i1','{ANA}','a1','promise','Send the quote','2026-12-18','','','open',{ts}),
+          ('i4','{ANA}','a2','promise','Send the logo','2026-12-10','','','done',{ts})")).await;
     let (_f, asked) = model(&k, ana_page()).await;
     assert_eq!(k.post(&format!("/api/wiki/{}/rebuild", ANA.replace('@', "%40")), json!({})).await.1, json!({"ok": true}));
     for _ in 0..100 {
@@ -212,7 +216,8 @@ async fn reads_notes_and_mail_and_rebuilds_on_request() {
     let user = asked.lock().unwrap()[0]["messages"][1]["content"].as_str().unwrap().to_string();
     assert!(user.contains(&format!("[mail {}] from Ana Gómez: Quote v2", wd(1))), "one line per thread: {user}");
     assert!(!user.contains("Re: Quote v2") && !user.contains("Other"));
-    assert!(user.contains(&format!("[whatsapp {}] (noted from the chat, not marked done) Me promised: Send the quote · 2026-12-18", wd(1))), "{user}");
+    // What's still open is on the page already; what's done is part of the story.
+    assert!(user.contains(&format!("[whatsapp {}] (noted from the chat, marked done) Me promised: Send the logo · 2026-12-10", wd(1))) && !user.contains("Send the quote"), "{user}");
     assert!(user.contains("[note \"Ideas\"] Ask Ana Gómez about the logo") && !user.contains("Unrelated") && !user.contains("not a note"), "{user}");
 
     // Update pages writes what's missing (Bruno) in the background too.
@@ -243,6 +248,9 @@ async fn rebuilds_after_new_messages_at_most_every_six_hours() {
     // Your own page: every twelve hours.
     k.sql(&format!("UPDATE wiki_pages SET built_at={} WHERE chat='me'", now - 13 * 3600)).await;
     assert_eq!(stale(&k).await, ["You", "Ana Gómez"]);
+    // A page written by an older format is written again, whenever.
+    k.sql(&format!("UPDATE wiki_pages SET built_at={now}; UPDATE wiki_pages SET page=json_remove(page,'$.v') WHERE chat='{BRUNO}'")).await;
+    assert_eq!(stale(&k).await, ["Bruno"]);
 }
 
 #[tokio::test]
@@ -309,7 +317,7 @@ async fn groups_clients_and_your_own_page() {
 
     assert!(crate::wiki::build(&k.app, "client:Acme").await.unwrap());
     assert!(user(1).starts_with("Client: Acme") && user(1).contains("\"Kickoff\", client Acme] Scope agreed") && user(1).contains("Logo approved") && !user(1).contains("Deleted one"), "{}", user(1));
-    assert!(sys(1).contains("a client or project of Sam's"));
+    assert!(sys(1).contains("a client or project of the reader's"));
     assert_eq!(k.get("/api/wiki/client%3AAcme").await.1["kind"], "client");
 
     assert!(crate::wiki::build(&k.app, "me").await.unwrap());
@@ -317,11 +325,11 @@ async fn groups_clients_and_your_own_page() {
     assert!(u.starts_with("Own page of: You") && u.contains("[told by Me] Ana Gómez works with Bruno") && u.contains("[note due 2026-12-20] Groceries: to do: milk") && !u.contains("eggs")
         && !u.contains("Done list") && !u.contains("gone") && u.contains("[note \"Trip plan\"] Book the flights to Bariloche") && u.contains("Scope agreed")
         && u.contains("Lunch with Ana Gómez"), "{u}");
-    assert!(sys(2).contains("Sam's own page"));
+    assert!(sys(2).contains("the reader's own page"));
 
     // The chat finds your page by "me", and the list says what each page is.
     let me = crate::wiki::text(&k.app, "yo").await.unwrap();
-    assert!(me.starts_with("You (page written "), "{me}");
+    assert!(me.starts_with("You, Clienta (page written "), "{me}");
     assert_eq!(crate::wiki::text(&k.app, "zoe").await.unwrap(), "People with a page: Fútbol martes (WhatsApp group), Acme (client), the user's own page (\"me\")");
     k.turn("wiki", true).await;
     let pr = crate::wiki::for_prompt(&k.app).await;
