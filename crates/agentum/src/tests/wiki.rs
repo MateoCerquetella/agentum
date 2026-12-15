@@ -93,7 +93,7 @@ async fn writes_a_cited_page_per_person() {
     assert_eq!(lines[5], "E6 [told by Me] Ana Gómez works with Bruno");
     let sys = req["messages"][0]["content"].as_str().unwrap();
     assert!(sys.contains("You keep the personal wiki of its reader, Sam") && sys.contains("connects to this page, and how: Bruno.") && sys.contains("in English"));
-    assert!(sys.contains("never by their name and\n  never as \"Me\"") && !sys.contains("Already on the page as open"), "{sys}");
+    assert!(sys.contains("in the second person: \"you\" (\"your brother\"") && sys.contains("\"the reader\" or \"el lector\""), "{sys}");
     assert!(sys.contains(&format!("Today is {}", chrono::Utc::now().format("%A %Y-%m-%d"))), "{sys}");
 
     // What's kept: cited items with their sources (and the lines they cite); the uncited one, the
@@ -127,8 +127,8 @@ async fn writes_a_cited_page_per_person() {
 }
 
 /// What the rest of Agentum reads: the brief (who you see today, and what's really open with them:
-/// the WhatsApp reader's items), the chat (who has a page) and the Wiki's list. Nothing while Wiki
-/// is off.
+/// the WhatsApp reader's items), the chat (who has a page, and what's open with them) and the
+/// Wiki's list (who they are, and so their circle; no to-dos). Nothing while Wiki is off.
 #[tokio::test]
 async fn the_brief_and_the_chat_read_the_pages() {
     let k = Kit::new().await;
@@ -152,14 +152,15 @@ async fn the_brief_and_the_chat_read_the_pages() {
     let l = k.ok("/api/wiki").await;
     let page = |n: &str| l["pages"].as_array().unwrap().iter().find(|p| p["name"] == n).unwrap().clone();
     let ana = page("Ana Gómez");
-    assert_eq!(ana["open"], json!([{"id": "i1", "kind": "promise", "title": "Send her the quote", "date": "2026-12-18", "sent": ana["open"][0]["sent"]}]));
-    assert_eq!(page("Bruno")["open"], json!([]), "nothing open with Bruno");
+    assert_eq!((ana["role"].clone(), ana["circle"].clone()), (json!("Clienta"), json!("work")));
+    assert!(ana.get("open").is_none(), "the Wiki isn't a to-do list");
+    assert_eq!(page("Bruno")["circle"], "others", "no page yet");
+    assert_eq!(page("You")["circle"], "me");
+    let p = k.ok(&format!("/api/wiki/{ANA}")).await;
+    assert!(p.get("open").is_none());
+    assert_eq!(p["chats"].as_array().unwrap().iter().find(|c| c["name"] == "Ana Gómez").unwrap()["kind"], "person");
     let t = crate::wiki::text(&k.app, "ana").await.unwrap();
     assert!(t.contains("Open (found in WhatsApp, not marked done):\n- the user promised: Send her the quote (by 2026-12-18)"), "{t}");
-
-    // Done in the Wiki is done in WhatsApp too.
-    assert_eq!(k.post("/api/whatsapp/review/i1", json!({"action": "done"})).await.0, StatusCode::OK);
-    assert_eq!(k.ok(&format!("/api/wiki/{ANA}")).await["open"], json!([]));
 }
 
 /// What you tell the Wiki about someone is kept as a memory that names them, shown on their page,
@@ -169,7 +170,7 @@ async fn tells_the_wiki_what_it_doesnt_know() {
     let k = Kit::new().await;
     people(&k).await;
     let (_f, asked) = model(&k, ana_page()).await;
-    assert_eq!(k.post(&format!("/api/wiki/{ANA}/tell"), json!({"text": "  es mi   hermana "})).await.1, json!({"ok": true, "text": "Ana Gómez: es mi hermana"}));
+    assert_eq!(k.post(&format!("/api/wiki/{ANA}/tell"), json!({"text": "  es mi   hermana "})).await.1, json!({"ok": true, "text": "Ana Gómez: es mi hermana", "pages": [ANA]}));
     for _ in 0..100 {
         if k.int("SELECT count(*) FROM wiki_pages WHERE built_at>0").await > 0 { break; }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -185,10 +186,12 @@ async fn tells_the_wiki_what_it_doesnt_know() {
 
     // Already naming them: kept as written. On your own page, as written too.
     assert_eq!(k.post(&format!("/api/wiki/{ANA}/tell"), json!({"text": "Ana Gómez lives in Rosario"})).await.1["text"], "Ana Gómez lives in Rosario");
-    assert_eq!(k.post("/api/wiki/me/tell", json!({"text": "I'm vegetarian"})).await.1["text"], "I'm vegetarian");
+    assert_eq!(k.post("/api/wiki/me/tell", json!({"text": "I'm vegetarian"})).await.1, json!({"ok": true, "text": "I'm vegetarian", "pages": ["me"]}));
+    // Every page it names is written again with it.
+    assert_eq!(k.post("/api/wiki/me/tell", json!({"text": "Bruno es mi hermano y Ana Gómez mi prima"})).await.1["pages"], json!(["me", ANA, BRUNO]));
     assert_eq!(k.post(&format!("/api/wiki/{ANA}/tell"), json!({"text": "  "})).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(k.post("/api/wiki/nobody/tell", json!({"text": "x"})).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(k.int("SELECT count(*) FROM memories").await, 4);
+    assert_eq!(k.int("SELECT count(*) FROM memories").await, 5);
 }
 
 /// Notes and mail that name them are evidence too; Rewrite and Update pages run in the background.

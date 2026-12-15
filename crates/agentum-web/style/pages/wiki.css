@@ -13,7 +13,6 @@
 .wiki-person { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .wiki-person:hover, .wiki-person.on { background: var(--hl); }
 .wiki-person-b { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
-.wiki-badge { flex: none; min-width: 14px; color: var(--warm); font-size: 12px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 .wiki-person-n { font-size: 13.5px; color: var(--hi); }
 .wiki-person-s { font-size: 12px; color: var(--base); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wiki-person.waiting .wiki-person-n { color: var(--base); }
@@ -64,6 +63,7 @@
 .wiki-line-h { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 16px; width: calc(100% + 20px); margin: 0 -10px;
   padding: 6px 10px; border: 0; border-radius: var(--radius); background: none; color: var(--text); text-align: left; cursor: pointer; }
 .wiki-line-h:hover, .wiki-line.open > .wiki-line-h { background: var(--hl); }
+.wiki-line-h:focus-visible { outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent); outline-offset: -2px; }
 .wiki-line-t { font-size: 14.5px; line-height: 1.5; text-wrap: pretty; }
 .wiki-line-d { color: var(--subdue); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
@@ -87,26 +87,22 @@
 .wiki-time .wiki-line-h { grid-template-columns: minmax(0, 1fr); }
 .wiki-time .wiki-line-d { display: none; }
 
-/* Open items: tick the circle (done, in WhatsApp too) or dismiss. */
-.wiki-todos { margin: 0; padding: 0; list-style: none; }
-.wiki-todo { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 7px 0; transition: opacity .25s ease; }
-.wiki-todo.gone, .wiki-told.gone { opacity: .4; pointer-events: none; }
-.wiki-todo.gone .wiki-todo-t { text-decoration: line-through; }
-.wiki-check { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-top: 1px; padding: 0; border: 1.5px solid var(--border-strong); border-radius: 50%; background: none; color: transparent; cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
-.wiki-check:hover, .wiki-check:focus-visible { border-color: var(--positive); color: var(--positive); }
-.wiki-todo.gone .wiki-check { border-color: var(--positive); background: var(--positive); color: var(--widget); }
-.wiki-todo-b { min-width: 0; }
-.wiki-todo-t { display: block; color: var(--hi); font-size: 14px; line-height: 1.4; }
-.wiki-todo-m { display: flex; flex-wrap: wrap; align-items: center; gap: 0 4px; margin-top: 3px; color: var(--base); font-size: 12px; }
-.wiki-due.late { color: var(--warm); }
 .wiki-x { display: inline-flex; padding: 3px; border: 0; border-radius: var(--radius); background: none; color: var(--subdue); cursor: pointer; opacity: 0; }
-.wiki-todo:hover .wiki-x, .wiki-told:hover .wiki-x, .wiki-x:focus-visible { opacity: 1; }
+.wiki-told:hover .wiki-x, .wiki-x:focus-visible { opacity: 1; }
 .wiki-x:hover { color: var(--hi); background: var(--hl); }
 @media (hover: none) { .wiki-x { opacity: 1; } }
+
+/* A name with a page of its own. */
+.wiki-link { color: inherit; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--primary) 55%, transparent); text-decoration-thickness: 1.5px; text-underline-offset: 3px; }
+.wiki-link:hover { color: var(--primary); text-decoration-color: currentColor; }
 
 /* What you told it, and a line to tell it more. */
 .wiki-tolds { margin: 0 0 8px; padding: 0; list-style: none; }
 .wiki-told { display: flex; align-items: flex-start; gap: 8px; padding: 4px 0; color: var(--text); font-size: 14px; line-height: 1.45; transition: opacity .25s ease; }
+.wiki-told.gone { opacity: .4; pointer-events: none; }
+.wiki-told.more:not(.shown) { display: none; }
+.wiki-more { margin: -2px 0 10px; padding: 0; border: 0; background: none; color: var(--base); font-size: 12.5px; cursor: pointer; }
+.wiki-more:hover { color: var(--hi); }
 .wiki-told > span { flex: 1; min-width: 0; }
 .wiki-tell { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 4px 0 11px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
 .wiki-tell:focus-within { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); }
@@ -128,20 +124,6 @@
 .wiki-back .wiki-who { color: var(--text); font-size: 13px; }
 .wiki-who .wiki-av { width: 18px; height: 18px; font-size: 8.5px; }
 .wiki-who:hover span { color: var(--primary); }
-
-/* The first page: what's open with everyone, then the pages written lately. */
-.wiki-home { max-width: 720px; }
-.wiki-home .wiki-sec:first-child { margin-top: 0; }
-.wiki-home .wiki-todo { padding: 10px 0; border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }
-.wiki-home .wiki-todo:last-child { border-bottom: 0; }
-.wiki-pages { margin: 0; padding: 0; list-style: none; }
-.wiki-pg { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 12px; width: calc(100% + 20px); margin: 0 -10px; padding: 8px 10px; border: 0; border-radius: var(--radius); background: none; text-align: left; cursor: pointer; }
-.wiki-pg:hover { background: var(--hl); }
-.wiki-pg-b { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.wiki-pg-n { color: var(--hi); font-size: 14px; font-weight: 550; }
-.wiki-pg-r { color: var(--base); font-weight: 400; }
-.wiki-pg-s { overflow: hidden; color: var(--base); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
-.wiki-pg-d { color: var(--subdue); font-size: 12px; white-space: nowrap; }
 
 /* Search results. */
 .wiki-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; color: var(--base); font-size: 13px; }
