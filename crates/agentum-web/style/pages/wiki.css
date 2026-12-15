@@ -72,15 +72,17 @@
 .wiki-line-r { display: grid; justify-items: end; align-self: start; padding-top: 2px; }
 .wiki-line-d, .wiki-line-a { grid-area: 1 / 1; }
 .wiki-line-d { color: var(--subdue); font-size: 12px; line-height: 20px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.wiki-line-a { display: flex; gap: 2px; margin: -3px -4px 0 0; opacity: 0; }
-.wiki-line-h:hover .wiki-line-a, .wiki-line-h:focus-within .wiki-line-a { opacity: 1; }
-.wiki-line-h:hover .wiki-line-d, .wiki-line-h:focus-within .wiki-line-d { opacity: 0; }
+/* The date and the actions share a place: hidden with visibility, not opacity, so the hidden one
+   can't take the click (a see-through date sat on top of Done). */
+.wiki-line-a { display: flex; gap: 2px; margin: -3px -4px 0 0; visibility: hidden; }
+.wiki-line-h:hover .wiki-line-a, .wiki-line-h:focus-within .wiki-line-a { visibility: visible; }
+.wiki-line-h:hover .wiki-line-d, .wiki-line-h:focus-within .wiki-line-d { visibility: hidden; }
 .wiki-line-b { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius); background: none; color: var(--base); cursor: pointer; }
 .wiki-line-b:hover { background: var(--widget); color: var(--hi); }
 .wiki-line-b[title^="Done"]:hover { color: var(--positive); }
 /* Without a mouse (or once clicked) a line shows its actions while it's open. */
-.wiki-line.open .wiki-line-a { opacity: 1; }
-.wiki-line.open .wiki-line-d { opacity: 0; }
+.wiki-line.open .wiki-line-a { visibility: visible; }
+.wiki-line.open .wiki-line-d { visibility: hidden; }
 
 .wiki-why { display: flex; flex-direction: column; gap: 12px; margin: 6px 0 12px; padding: 2px 0 2px 14px; border-left: 2px solid var(--border); }
 .wiki-why-h { display: flex; align-items: center; gap: 6px; color: var(--base); font-size: 12px; }
