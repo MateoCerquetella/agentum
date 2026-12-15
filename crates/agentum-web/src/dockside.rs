@@ -232,6 +232,9 @@ thread_local! {
     /// Threads whose sub-agent rows you showed or hid on the row itself, over the header's toggle
     /// (the list rebuilds on every update, so not in the card).
     static SUBS_OWN: RwSignal<std::collections::HashMap<String, bool>> = agentum_ui::global(Default::default());
+    /// The project whose colours are open. Not in the badge: the list is drawn anew after every
+    /// press on it (and every thread update), which closed them the moment they opened.
+    static COLORS: RwSignal<Option<String>> = agentum_ui::global(None);
 }
 
 /// app.rs hands over the hub's settings.
@@ -300,7 +303,15 @@ fn pick_color(path: String, color: &str) {
 /// The badge: click it for the colours.
 #[component]
 fn Badge(path: String, letter: String) -> impl IntoView {
-    let open = RwSignal::new(false);
+    let open = {
+        let p = path.clone();
+        Signal::derive(move || COLORS.with(|c| c.with(|c| c.as_deref() == Some(p.as_str()))))
+    };
+    let toggle = {
+        let p = path.clone();
+        move || COLORS.with(|c| c.update(|c| *c = if c.as_deref() == Some(p.as_str()) { None } else { Some(p.clone()) }))
+    };
+    let close = || COLORS.with(|c| c.set(None));
     let p = path.clone();
     let style = move || { PICKED.with(|s| s.track()); let (bg, fg) = badge_colors(&p); format!("background:{bg};color:{fg}") };
     let root = NodeRef::<leptos::html::Span>::new();
@@ -311,13 +322,13 @@ fn Badge(path: String, letter: String) -> impl IntoView {
             _ => false,
         };
         if !inside && open.get_untracked() {
-            open.set(false);
+            close();
         }
     });
     view! {
         <span class="dk-badge" node_ref=root>
             <button type="button" class="dk-init" style=style title="Project colour" aria-label="Project colour" aria-expanded=move || open.get().to_string()
-                on:click=move |e| { e.stop_propagation(); open.update(|o| *o = !*o) }>{letter}</button>
+                on:click=move |e| { e.stop_propagation(); toggle() }>{letter}</button>
             <Show when=move || open.get()>
                 <div class="dk-colors pk-pop" role="menu">
                     {PALETTE.iter().map(|&(bg, _)| {
@@ -326,10 +337,10 @@ fn Badge(path: String, letter: String) -> impl IntoView {
                         let on = move || PICKED.with(|s| s.with(|v| v[&p2].as_str().is_some_and(|c| c.eq_ignore_ascii_case(bg))));
                         view! {
                             <button type="button" class=move || if on() { "dk-sw on" } else { "dk-sw" } style=format!("background:{bg}") title=bg
-                                on:click=move |_| { pick_color(path.clone(), bg); open.set(false) }/>
+                                on:click=move |_| { pick_color(path.clone(), bg); close() }/>
                         }
                     }).collect_view()}
-                    <button type="button" class="dk-sw-auto" on:click={ let path = path.clone(); move |_| { pick_color(path.clone(), ""); open.set(false) } }>"Automatic"</button>
+                    <button type="button" class="dk-sw-auto" on:click={ let path = path.clone(); move |_| { pick_color(path.clone(), ""); close() } }>"Automatic"</button>
                 </div>
             </Show>
         </span>
