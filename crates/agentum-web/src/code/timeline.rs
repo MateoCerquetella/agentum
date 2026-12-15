@@ -265,7 +265,8 @@ fn diff_text(d: &FileDiff) -> String {
     s
 }
 
-/// Message HTML, with plugin-drawn fences (```ui) cut out and drawn by their plugin.
+/// Message HTML, with plugin-drawn fences (```ui) cut out and drawn by their plugin, and
+/// ```mermaid drawn as a diagram (as in chat answers and notes).
 fn message_body(html: &str) -> AnyView {
     let chipped = crate::code::rich::chips(html);
     let html = chipped.as_str();
@@ -283,7 +284,12 @@ fn message_body(html: &str) -> AnyView {
         let body = &after[q + 2..];
         let Some(end) = body.find("</agentum-fence>") else { break };
         let code = html_unescape(&body[..end]);
-        parts.push(crate::plugins::code_fence(lang, &code).unwrap_or_else(|| view! { <pre><code>{code.clone()}</code></pre> }.into_any()));
+        let part = if lang == "mermaid" {
+            view! { <div class="md"><crate::mermaid::Diagram source=code/></div> }.into_any()
+        } else {
+            crate::plugins::code_fence(lang, &code).unwrap_or_else(|| view! { <pre><code>{code.clone()}</code></pre> }.into_any())
+        };
+        parts.push(part);
         rest = &body[end + "</agentum-fence>".len()..];
     }
     parts.push(view! { <div class="md" inner_html=rest.to_string()/> }.into_any());

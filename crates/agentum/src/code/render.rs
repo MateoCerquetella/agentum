@@ -1,6 +1,6 @@
 //! Markdown → HTML for the timeline, on the hub (so the web app stays small): GitHub-flavoured,
 //! code highlighted by syntect into `sy-` classes, raw HTML escaped (agents write anything), and
-//! fences a plugin draws (```ui) left as `<agentum-fence>` for the web app.
+//! fences the web app draws (```ui by a plugin, ```mermaid by Mermaid.js) left as `<agentum-fence>`.
 use pulldown_cmark::{CodeBlockKind, CowStr, Event, Options, Parser, Tag, TagEnd};
 use std::sync::OnceLock;
 use syntect::html::{ClassStyle, ClassedHTMLGenerator};
@@ -65,7 +65,7 @@ pub fn markdown(src: &str, thread: &str) -> String {
             }
             Event::End(TagEnd::CodeBlock) => {
                 let lang = in_code.take().unwrap_or_default();
-                let html = if PLUGIN_FENCES.contains(&lang.as_str()) {
+                let html = if PLUGIN_FENCES.contains(&lang.as_str()) || lang == "mermaid" {
                     format!("<agentum-fence data-lang=\"{lang}\">{}</agentum-fence>", esc(&code))
                 } else {
                     let cls = if lang.is_empty() { String::new() } else { format!(" class=\"language-{}\"", esc(&lang)) };
@@ -114,6 +114,13 @@ mod tests {
         assert!(h.contains("sy-"));
         assert!(h.contains("<agentum-fence data-lang=\"ui\">Card(&quot;x&quot;)") || h.contains("<agentum-fence data-lang=\"ui\">Card(\"x\")"));
         assert!(!h.contains("javascript:"));
+    }
+
+    #[test]
+    fn mermaid_is_left_for_the_web_app() {
+        let h = super::markdown("```mermaid\nflowchart LR\n  key[\"Cmd+Shift+'\"] --> b\n```", "t1");
+        assert!(h.contains("<agentum-fence data-lang=\"mermaid\">flowchart LR"), "{h}");
+        assert!(!h.contains("<pre"), "{h}");
     }
 
     #[test]
