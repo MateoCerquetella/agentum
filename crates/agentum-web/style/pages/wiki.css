@@ -37,6 +37,16 @@
 .wiki-src.calendar { background: color-mix(in srgb, var(--warm) 16%, transparent); color: var(--warm); }
 .wiki-link { padding: 0; border: 0; background: none; color: var(--primary); cursor: pointer; border-bottom: 1px dashed currentColor; }
 .wiki-back { margin-top: 30px; padding-top: 12px; border-top: 1px solid var(--border); color: var(--subdue); font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.wiki-hits { margin: 18px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.wiki-hit { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); }
+.wiki-hit.link { cursor: pointer; }
+.wiki-hit.link:hover { background: var(--hl); }
+.wiki-hit-h { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wiki-hit-h b { color: var(--hi); font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wiki-hit-h .muted { margin-left: auto; white-space: nowrap; }
+.wiki-hit-t { margin-top: 4px; color: var(--text); font-size: 13px; line-height: 1.45; white-space: pre-line; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; }
+.wiki-how { color: var(--primary); font-size: 12px; }
+.wiki-src.mail { background: color-mix(in srgb, var(--info, var(--primary)) 14%, transparent); }
 .wiki-back-btn { display: none; align-items: center; gap: 4px; margin-bottom: 10px; padding: 0; border: 0; background: none; color: var(--subdue); cursor: pointer; }
 
 /* Narrow: the list, or the page. */

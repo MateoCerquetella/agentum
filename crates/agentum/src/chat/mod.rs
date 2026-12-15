@@ -4,7 +4,7 @@
 //! SSE; tool results are shown as they really happened ("receipts").
 mod files;
 mod memory;
-mod tools;
+pub(crate) mod tools;
 #[cfg(test)]
 mod tests;
 

@@ -13,3 +13,4 @@ mod plugins;
 mod settings;
 mod widgets;
 mod wiki;
+mod recall;

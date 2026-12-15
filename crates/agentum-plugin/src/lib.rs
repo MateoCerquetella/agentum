@@ -92,7 +92,7 @@ pub fn tool_app(tool: &str) -> Option<&'static str> {
         _ if prefix("finance") => "finance",
         _ if prefix("whatsapp") => "whatsapp",
         "meetings_search" | "meeting_read" => "meetings",
-        "wiki_read" => "wiki",
+        "wiki_read" | "recall" => "wiki",
         "notes_search" | "note_read" | "note_add" => "notes",
         _ => return None,
     })
