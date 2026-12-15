@@ -84,13 +84,28 @@ pub fn routes() -> Router<App> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Person { pub chat: String, pub name: String, pub msgs: i64, pub last_ts: i64, pub kind: &'static str }
 
+/// You, as WhatsApp and your settings know you: so your chat with yourself (your number) or a chat
+/// with your name isn't one of your people.
+struct You { numbers: Vec<String>, names: Vec<String> }
+
+impl You {
+    async fn of(app: &App) -> anyhow::Result<You> {
+        let me = app.db.kv_get("whatsapp.me").await?.unwrap_or_default();
+        Ok(You {
+            numbers: ["id", "lid"].iter().filter_map(|k| me[*k].as_str()).filter_map(|id| id.split(['@', ':']).next()).filter(|n| !n.is_empty()).map(str::to_string).collect(),
+            names: [app.setting("AGENTUM_MY_NAME"), s(&me, "name")].iter().map(|n| fold(n.trim())).filter(|n| !n.is_empty()).collect(),
+        })
+    }
+
+    fn is(&self, chat: &str, name: &str) -> bool {
+        self.numbers.iter().any(|n| chat.split(['@', ':']).next() == Some(n.as_str())) || self.names.contains(&fold(name.trim()))
+    }
+}
+
 /// The people you message most one to one lately, most first.
 pub async fn people(app: &App) -> anyhow::Result<Vec<Person>> {
     let since = now_ts() - DAYS * 86400;
-    // Not you: your chat with yourself (your number), or a chat with your name.
-    let me = app.db.kv_get("whatsapp.me").await?.unwrap_or_default();
-    let numbers: Vec<String> = ["id", "lid"].iter().filter_map(|k| me[*k].as_str()).filter_map(|id| id.split(['@', ':']).next()).filter(|n| !n.is_empty()).map(str::to_string).collect();
-    let names: Vec<String> = [app.setting("AGENTUM_MY_NAME"), s(&me, "name")].iter().map(|n| fold(n.trim())).filter(|n| !n.is_empty()).collect();
+    let you = You::of(app).await?;
     let all: Vec<Person> = app.db.call(move |c| {
         let mut st = c.prepare(
             "SELECT c.id, c.name, count(*), max(m.ts) FROM wa_chats c JOIN wa_messages m ON m.chat=c.id
@@ -98,8 +113,7 @@ pub async fn people(app: &App) -> anyhow::Result<Vec<Person>> {
              GROUP BY c.id ORDER BY count(*) DESC, c.id LIMIT ?2")?;
         st.query_map(rusqlite::params![since, PEOPLE as i64 + 2], |r| Ok(Person { chat: r.get(0)?, name: r.get(1)?, msgs: r.get(2)?, last_ts: r.get(3)?, kind: "person" }))?.collect()
     }).await?;
-    Ok(all.into_iter().filter(|p| !numbers.iter().any(|n| p.chat.split(['@', ':']).next() == Some(n.as_str())) && !names.contains(&fold(p.name.trim())))
-        .take(PEOPLE).collect())
+    Ok(all.into_iter().filter(|p| !you.is(&p.chat, &p.name)).take(PEOPLE).collect())
 }
 
 /// Everything that gets a page: you, the people, the busiest groups and the latest clients.
@@ -565,6 +579,10 @@ pub async fn refresh(app: &App) -> anyhow::Result<usize> {
     app.db.call(|c| c.execute_batch("DELETE FROM wiki_pages WHERE kind='client' AND lower(substr(chat,8)) NOT IN
         (SELECT lower(trim(client)) FROM meetings WHERE deleted_at IS NULL AND client IS NOT NULL);
         DELETE FROM wiki_marks WHERE chat NOT IN (SELECT chat FROM wiki_pages);")).await?;
+    // Nor is there a page for your chat with yourself (written before it was known to be you).
+    let you = You::of(app).await?;
+    let yours: Vec<String> = rows(app).await?.iter().filter(|p| s(p, "kind") == "person" && you.is(&s(p, "chat"), &s(p, "name"))).map(|p| s(p, "chat")).collect();
+    for chat in yours { app.db.call(move |c| { c.execute("DELETE FROM wiki_pages WHERE chat=?1", [&chat])?; c.execute("DELETE FROM wiki_marks WHERE chat=?1", [&chat]) }).await?; }
     let mut n = 0;
     for p in stale(app).await? {
         match build(app, &p.chat).await {

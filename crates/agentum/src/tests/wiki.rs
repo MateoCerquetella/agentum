@@ -402,7 +402,11 @@ async fn marks_lines_done_or_not_true() {
 async fn you_are_not_one_of_your_people() {
     let k = Kit::new().await;
     people(&k).await;
+    // Bruno's page was written before it was known his number is yours: the next refresh drops it.
+    k.sql(&format!("INSERT INTO wiki_pages(chat,name,page,msgs,seen_ts,built_at,error,kind) VALUES('{BRUNO}','Bruno','{{}}',3,0,1,'','person')")).await;
     k.sql("INSERT INTO kv(k,v) VALUES('whatsapp.me','{\"id\":\"5491100000002:7@s.whatsapp.net\",\"name\":\"Yo\"}')").await;
+    crate::wiki::refresh(&k.app).await.unwrap();
+    assert_eq!(k.int(&format!("SELECT count(*) FROM wiki_pages WHERE chat='{BRUNO}'")).await, 0);
     let who: Vec<String> = crate::wiki::people(&k.app).await.unwrap().into_iter().map(|p| p.name).collect();
     assert_eq!(who, ["Ana Gómez"], "Bruno's number is yours here");
     k.set("AGENTUM_MY_NAME", "Ana Gómez");
