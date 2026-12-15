@@ -111,3 +111,16 @@ body { container: notesapp / inline-size; }
 .nd-connect-error { color: var(--negative, #c4465a); }
 .nd-connect-error:empty { display: none; }
 .nd-connect-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Picking several notes: a circle on each row, a bar under the list. */
+.nd-rows.picking .nd-row { padding-left: 34px; }
+.nd-check { position: absolute; left: 10px; top: 50%; width: 16px; height: 16px; margin-top: -8px; border: 1.5px solid var(--border-strong); border-radius: 50%; }
+.nd-row[aria-selected="true"] .nd-check { border-color: var(--primary); background: var(--primary); box-shadow: inset 0 0 0 3px var(--popover); }
+.nd-icon[aria-pressed="true"] { background: var(--hl); color: var(--primary); }
+.nd-pickbar { display: flex; align-items: center; gap: 6px; padding: 8px 10px 10px 16px; border-top: 1px solid var(--border); }
+.nd-pickbar ~ .nd-foot { display: none; }
+.nd-pickbar[hidden] ~ .nd-foot:not([hidden]) { display: flex; }
+.nd-picked { flex: 1; min-width: 0; color: var(--base); font-size: 12px; }
+.nd-pickbar .btn { font-size: 12px; padding: 5px 10px; }
+.nd-pickbar .btn:disabled { opacity: .5; cursor: default; }
+.btn.danger { border-color: transparent; background: var(--negative, #c4465a); color: #fff; }

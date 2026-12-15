@@ -27,6 +27,7 @@ const ICONS = {
   recover: icon('<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>', 15),
   lock: icon('<rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/>', 12),
   sync: icon('<path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 3.5V8h4.5"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20.5V16h-4.5"/>'),
+  pick: icon('<circle cx="12" cy="12" r="8.5"/><path d="m8.5 12.2 2.4 2.4 4.6-5"/>'),
   theme: icon('<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M18.7 5.3l-1.6 1.6M6.9 17.1l-1.6 1.6"/>'),
 };
 
@@ -38,12 +39,19 @@ const TEMPLATE = `
       <div class="nd-title"><h1>Notes</h1><span class="nd-count"></span></div>
       <button type="button" class="nd-icon nd-sync" data-act="sync" title="Sync with Agentum" aria-label="Sync with Agentum">${ICONS.sync}</button>
       <button type="button" class="nd-icon" data-act="theme" title="Theme" aria-label="Change theme" aria-haspopup="menu" aria-expanded="false">${ICONS.theme}</button>
+      <button type="button" class="nd-icon" data-act="pick" title="Select Notes" aria-label="Select Notes" aria-pressed="false">${ICONS.pick}</button>
       <button type="button" class="nd-icon" data-act="trash" title="Recently Deleted" aria-label="Recently Deleted">${ICONS.trash}</button>
       <button type="button" class="nd-icon nd-compose" data-act="new" title="New Note" aria-label="New Note">${ICONS.compose}</button>
     </header>
     <label class="nd-search">${ICONS.search}<input type="search" placeholder="Search" aria-label="Search notes"></label>
     <p class="nd-trash-note" hidden>Notes are kept here for 30 days, then deleted.</p>
     <div class="nd-rows" role="listbox" aria-label="Notes"></div>
+    <footer class="nd-pickbar" hidden>
+      <span class="nd-picked" role="status"></span>
+      <button type="button" class="btn" data-act="pick-recover" hidden>Recover</button>
+      <button type="button" class="btn danger" data-act="pick-delete">Delete</button>
+      <button type="button" class="btn ghost" data-act="pick-done">Done</button>
+    </footer>
     <footer class="nd-foot" hidden>
       <span class="nd-version"></span>
       <button type="button" class="btn ghost" data-act="update">Check for Updates</button>
@@ -192,6 +200,13 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
   let trash = [];
   let view = "notes"; // or "trash"
   let selected = null;
+  // Picking several notes (Select Notes, Cmd/Ctrl-click, Shift-click) to delete or recover at once.
+  let picking = false;
+  const picked = new Set();
+  let anchor = null;
+  // The open note keeps its place in the list while you edit it (each save makes it the newest);
+  // it moves up when you leave it, so the list doesn't jump while you work.
+  let place = null; // {id, mtime}
   let created = null; // a new note, kept listed while it's still empty
   let query = "";
   let toastTimer = null;
@@ -247,7 +262,12 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
       const text = isLocked(note.body ?? "") ? note.title || describe(note).title : `${note.title}\n${note.body ?? ""}`;
       if (view === "notes" && !text.trim() && note.id !== selected && note.id !== created) return false;
       return !q || text.toLowerCase().includes(q);
-    }).sort((a, b) => b.mtime - a.mtime);
+    }).sort((a, b) => placed(b) - placed(a));
+  }
+  const placed = (note) => (place && note.id === place.id && view === "notes" ? place.mtime : note.mtime);
+  /** Recently Deleted keeps a note 30 days from when it was deleted. */
+  function daysLeft(note) {
+    return Math.max(1, 30 - Math.floor((Date.now() / 1000 - note.mtime) / 86_400));
   }
 
   function render() {
@@ -267,20 +287,41 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     } else {
       const today = midnight();
       let last = "";
+      // Redrawing the rows must not scroll the list back to the top.
+      const top = rowsEl.scrollTop;
       rowsEl.innerHTML = list.map((note) => {
-        const head = section(note.mtime, today);
+        const at = placed(note);
+        const head = section(at, today);
         const { title, preview, locked } = describe(note);
+        const on = picking ? picked.has(note.id) : note.id === selected;
+        const left = trashView ? daysLeft(note) : 0;
+        const date = trashView ? `${left} ${left === 1 ? "day" : "days"}` : when(at, today);
         const out = `${head !== last ? `<h3 class="nd-sec">${escape(head)}</h3>` : ""}
-          <button type="button" role="option" class="nd-row" data-id="${escape(note.id)}" aria-selected="${note.id === selected}">
+          <button type="button" role="option" class="nd-row" data-id="${escape(note.id)}" aria-selected="${on}">
+            ${picking ? `<span class="nd-check" aria-hidden="true"></span>` : ""}
             <span class="nd-row-title">${locked ? `<span class="nd-row-lock">${ICONS.lock}</span>` : ""}${escape(title || "New Note")}</span>
-            <span class="nd-row-sub"><span class="nd-row-date">${escape(when(note.mtime, today))}</span><span class="nd-row-preview">${escape(preview || "No additional text")}</span></span>
+            <span class="nd-row-sub"><span class="nd-row-date"${trashView ? ` title="Deleted for good in ${escape(date)}"` : ""}>${escape(date)}</span><span class="nd-row-preview">${escape(preview || "No additional text")}</span></span>
           </button>`;
         last = head;
         return out;
       }).join("");
+      rowsEl.scrollTop = top;
     }
-    const open = selected && (trashView ? trash : notes || []).find((note) => note.id === selected);
-    const editing = !trashView && !!selected;
+    rowsEl.classList.toggle("picking", picking);
+    $('[data-act="pick"]').setAttribute("aria-pressed", String(picking));
+    $(".nd-pickbar").hidden = !picking;
+    if (picking) {
+      const n = picked.size;
+      $(".nd-picked").textContent = n ? `${n} selected` : "Select notes";
+      const del = $('[data-act="pick-delete"]'), rec = $('[data-act="pick-recover"]');
+      del.hidden = trashView;
+      rec.hidden = !trashView;
+      del.disabled = rec.disabled = !n;
+      del.textContent = n > 1 ? `Delete ${n}` : "Delete";
+      rec.textContent = n > 1 ? `Recover ${n}` : "Recover";
+    }
+    const open = !picking && selected && (trashView ? trash : notes || []).find((note) => note.id === selected);
+    const editing = !picking && !trashView && !!selected;
     editorHost.hidden = !editing;
     $('[data-act="float"]').hidden = !editing;
     $('[data-act="delete"]').hidden = !editing;
@@ -290,12 +331,15 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     if (trashView && open) {
       const { title, locked } = describe(open);
       const body = locked ? "This note is locked. Recover it to open it." : (open.body || "").split("\n").slice(1).join("\n").trim();
-      deletedEl.innerHTML = `<p class="nd-deleted-head">Deleted ${escape(when(open.mtime).toLowerCase())}. Recover it to edit it.</p>
+      const left = daysLeft(open);
+      deletedEl.innerHTML = `<p class="nd-deleted-head">Deleted ${escape(when(open.mtime).toLowerCase())}. Recover it to edit it, or it's deleted for good in ${left} ${left === 1 ? "day" : "days"}.</p>
         <h2>${escape(title || "New Note")}</h2><div class="nd-deleted-body">${escape(body)}</div>`;
     }
     blank.hidden = !!open || editing;
-    blank.querySelector("p").textContent = trashView ? "Pick a note to see it, or recover it." : (notes || []).some((note) => (note.body || "").trim()) ? "No note selected" : "No notes yet";
-    blank.querySelector("button").hidden = trashView;
+    blank.querySelector("p").textContent = picking
+      ? (picked.size ? `${picked.size} ${picked.size === 1 ? "note" : "notes"} selected` : "Select the notes to delete")
+      : trashView ? "Pick a note to see it, or recover it." : (notes || []).some((note) => (note.body || "").trim()) ? "No note selected" : "No notes yet";
+    blank.querySelector("button").hidden = trashView || picking;
   }
 
   function setPane(pane) { app.dataset.pane = pane; }
@@ -419,6 +463,10 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
 
   /** Open a note in the editor (it saves the one before). */
   function select(id, { pane = true } = {}) {
+    if (id !== place?.id) {
+      const note = id && (notes || []).find((n) => n.id === id);
+      place = id ? { id, mtime: note?.mtime ?? Date.now() / 1000 } : null;
+    }
     selected = id;
     if (view === "notes") {
       editorHost.setAttribute("note", id || "");
@@ -482,6 +530,71 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     }
   }
 
+  // --- several notes at once --------------------------------------------------------------------
+  function startPicking() {
+    if (picking) return;
+    picking = true;
+    picked.clear();
+    if (selected) picked.add(selected);
+    anchor = selected;
+    render();
+  }
+  function stopPicking() {
+    if (!picking) return;
+    picking = false;
+    picked.clear();
+    // Back to the open note, or the first one.
+    if (view === "notes") select(selected && (notes || []).some((n) => n.id === selected) ? selected : narrow() ? null : rows()[0]?.id ?? null, { pane: false });
+    else render();
+  }
+  /** A row clicked while picking: toggle it, or with Shift everything from the last one to it. */
+  function pickRow(id, { range = false } = {}) {
+    const list = rows().map((n) => n.id);
+    if (range && anchor && list.includes(anchor)) {
+      const [a, b] = [list.indexOf(anchor), list.indexOf(id)].sort((x, y) => x - y);
+      for (const each of list.slice(a, b + 1)) picked.add(each);
+    } else if (picked.has(id)) picked.delete(id);
+    else picked.add(id);
+    anchor = id;
+    render();
+  }
+  /** Delete the picked notes: they go to Recently Deleted for 30 days. */
+  async function deletePicked() {
+    const ids = [...picked].filter((id) => (notes || []).some((n) => n.id === id));
+    if (!ids.length) return;
+    let failed = 0;
+    if (selected && ids.includes(selected)) {
+      // The open one goes through the editor, so a pending save can't bring it back.
+      try { await editor.trash(); } catch { failed++; }
+    }
+    for (const id of ids) {
+      if (id === selected) continue;
+      const note = (notes || []).find((n) => n.id === id);
+      try { await call("delete", { id, ...(note?.mtime ? { mtime: note.mtime } : {}) }); } catch { failed++; }
+    }
+    const done = ids.length - failed;
+    if (ids.includes(selected)) selected = null;
+    picking = false;
+    picked.clear();
+    await load();
+    if (!selected) select(narrow() ? null : rows()[0]?.id ?? null, { pane: false });
+    setPane("list");
+    toast(failed
+      ? `Moved ${done} of ${ids.length} notes to Recently Deleted; ${failed} changed elsewhere and stayed.`
+      : `Moved ${done} ${done === 1 ? "note" : "notes"} to Recently Deleted (kept 30 days).`);
+  }
+  async function recoverPicked() {
+    const ids = [...picked];
+    let failed = 0;
+    for (const id of ids) {
+      try { await call("restore", { id }); } catch { failed++; }
+    }
+    picking = false;
+    picked.clear();
+    await load();
+    toast(failed ? `Recovered ${ids.length - failed} of ${ids.length} notes.` : `Recovered ${ids.length} ${ids.length === 1 ? "note" : "notes"}.`);
+  }
+
   async function recover() {
     try {
       const id = await call("restore", { id: selected });
@@ -535,14 +648,25 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     }
     const row = event.target.closest(".nd-row");
     if (row) {
-      if (view === "trash") { selected = row.dataset.id; setPane("note"); render(); }
-      else select(row.dataset.id);
+      const id = row.dataset.id;
+      const toggle = event.metaKey || event.ctrlKey, range = event.shiftKey;
+      if ((toggle || range) && !picking) {
+        startPicking();
+        if (!range) anchor = null;
+      }
+      if (picking) { pickRow(id, { range }); return; }
+      if (view === "trash") { selected = id; setPane("note"); render(); }
+      else select(id);
       return;
     }
     const act = event.target.closest("[data-act]")?.dataset.act;
     if (act === "sync") syncAll();
     else if (act === "update") update();
     else if (act === "connect-cancel") closeConnect();
+    else if (act === "pick") { if (picking) stopPicking(); else startPicking(); }
+    else if (act === "pick-done") stopPicking();
+    else if (act === "pick-delete") deletePicked().catch(report);
+    else if (act === "pick-recover") recoverPicked().catch(report);
     else if (act === "theme") { if (themeMenu.hidden) openTheme(); else closeTheme(); }
     else if (act === "new") newNote();
     else if (act === "trash") showView("trash");
@@ -568,6 +692,11 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
   });
   // Cmd/Ctrl+N: a new note (on a Mac the File menu sends it, as `new`); Cmd/Ctrl+F: search.
   document.addEventListener("keydown", (event) => {
+    if (picking && !event.target.closest?.("input, textarea, [contenteditable]")) {
+      if (event.key === "Escape") { event.preventDefault(); stopPicking(); return; }
+      if ((event.key === "Backspace" || event.key === "Delete") && picked.size && view === "notes") { event.preventDefault(); deletePicked().catch(report); return; }
+      if (event.key.toLowerCase() === "a" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); for (const n of rows()) picked.add(n.id); render(); return; }
+    }
     if (event.key === "Escape" && !connectForm.hidden) {
       event.preventDefault();
       closeConnect();
