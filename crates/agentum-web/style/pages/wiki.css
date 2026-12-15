@@ -60,6 +60,10 @@
 .wiki-row .wiki-av { width: 22px; height: 22px; font-size: 9px; }
 .wiki-act { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px; border: 0; border-radius: var(--radius); background: none; color: var(--subdue); cursor: pointer; }
 .wiki-act:hover { color: var(--hi); background: var(--hl); }
+.wiki-row .wiki-act { padding: 2px 4px; }
+.wiki-tell { display: flex; align-items: center; gap: 10px; padding: 9px 0 9px 4px; border-top: 1px solid var(--border); color: var(--subdue); }
+.wiki-tell input { flex: 1; min-width: 0; border: 0; background: transparent; box-shadow: none; padding: 0; height: auto; color: var(--text); font-size: 14px; outline: none; }
+.wiki-rows:empty + .wiki-tell { border-top: 0; }
 
 .wiki-time { margin: 0; padding: 0 0 0 4px; list-style: none; }
 .wiki-time li { position: relative; display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 14px; padding: 0 0 14px 18px; }

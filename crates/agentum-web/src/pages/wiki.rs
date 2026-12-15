@@ -1,6 +1,7 @@
 //! Wiki: a page about you, each person you talk to most, your busiest groups and your clients,
 //! written by your own model (the hub's `wiki`). On the left, the pages; on the right, one page:
-//! who they are to you, what's pending, what's going on, facts and history. Every line shows where
+//! who they are to you, what's open with them (the WhatsApp reader's items, with Done and Dismiss),
+//! what you told the Wiki (and a line to tell it more), what's going on, facts and history. Every line shows where
 //! it came from: a WhatsApp message opens the chat, a meeting opens the meeting. The search box
 //! searches everything (the hub's `recall`) on Enter. URL params: `p`, the page; `q`, a search.
 use super::Pane;
@@ -47,7 +48,7 @@ fn Wiki() -> impl IntoView {
     Effect::new(move |_| { p.track(); load_page(); });
     subscribe(&["app"]);
     on_ws(move |m| {
-        if let WsOut::App { payload } = m && payload["kind"] == "wiki" { load_list(); load_page(); }
+        if let WsOut::App { payload } = m && matches!(payload["kind"].as_str(), Some("wiki" | "whatsapp" | "memories")) { load_list(); load_page(); }
     });
 
     let people = move || {
@@ -88,7 +89,7 @@ fn Wiki() -> impl IntoView {
                 </div>
                 <button class="md-nav" class:on=move || p.get().is_none() && search.get().is_none() on:click=move |_| { set_param("p", None); set_param("q", None); }>
                     <Icon name="layers" size=15/><span class="md-nav-l">"Pending"</span>
-                    <span class="md-count">{move || people().iter().map(|x| x["pending"].as_array().map(|a| a.len()).unwrap_or(0)).sum::<usize>()}</span>
+                    <span class="md-count">{move || people().iter().map(|x| x["open"].as_array().map(|a| a.len()).unwrap_or(0)).sum::<usize>()}</span>
                 </button>
                 {move || {
                     let b = building();
@@ -104,7 +105,7 @@ fn Wiki() -> impl IntoView {
                             let (c1, c2) = (chat.clone(), chat.clone());
                             let written = x["built_at"].as_i64().unwrap_or(0) > 0;
                             let now_building = b == chat;
-                            let open = x["pending"].as_array().map(|a| a.len()).unwrap_or(0);
+                            let open = x["open"].as_array().map(|a| a.len()).unwrap_or(0);
                             view! {
                                 <button class="wiki-person" class:on=move || p.get().as_deref() == Some(c1.as_str()) class:waiting=!written
                                     on:click=move |_| set_param("p", Some(c2.as_str()))>
@@ -154,7 +155,7 @@ fn Wiki() -> impl IntoView {
                             <button class="btn primary" on:click=move |_| navigate("settings", Where::Replace, &[])>"Open Settings"</button>
                         </div>
                     }.into_any(),
-                    _ if people().iter().any(|x| x["pending"].as_array().is_some_and(|a| !a.is_empty())) => view! { <Pending list=people()/> }.into_any(),
+                    _ if people().iter().any(|x| x["open"].as_array().is_some_and(|a| !a.is_empty())) => view! { <Pending list=people()/> }.into_any(),
                     _ => view! {
                         <div class="empty col wiki-intro">
                             <Icon name="book" size=28/>
@@ -203,40 +204,55 @@ fn row(icon: &'static str, cls: &'static str, text: String, right: AnyView) -> A
     }.into_any()
 }
 
-/// Everything pending with everyone: what you have to do, then what you're waiting on, each row
-/// with whose page it's from. The Wiki's first page.
+/// Done or Dismiss on an open item: the same item as in WhatsApp's suggestions.
+fn act(id: String, action: &'static str) {
+    spawn_local(async move {
+        match api_post::<Value>(&format!("/whatsapp/review/{}", enc(&id)), &json!({"action": action})).await {
+            Ok(_) => toast(if action == "done" { "Done." } else { "Dismissed." }),
+            Err(e) => toast_bad(e.message),
+        }
+    })
+}
+
+/// One open item: what you promised or were asked, its date, whose page (on Pending), and Done /
+/// Dismiss.
+fn open_row(it: &Value, who: Option<&Value>) -> AnyView {
+    let promise = it["kind"] == "promise";
+    let (id1, id2) = (str_of(it, "id"), str_of(it, "id"));
+    let date = it["date"].as_str().filter(|d| !d.is_empty()).map(short_date);
+    let who = who.map(|x| {
+        let c = str_of(x, "chat");
+        view! { <button class="wiki-who" on:click=move |_| set_param("p", Some(c.as_str()))>{avatar(&str_of(x, "name"), x["kind"].as_str().unwrap_or("person"), false)}<span>{str_of(x, "name")}</span></button> }
+    });
+    let right = view! {
+        {who}
+        {date.map(|d| view! { <span class="wiki-src"><Icon name="clock" size=11/>{d}</span> })}
+        <button class="wiki-act" title="Done (also in WhatsApp)" on:click=move |_| act(id1.clone(), "done")><Icon name="check" size=14/></button>
+        <button class="wiki-act" title="Not right: dismiss" on:click=move |_| act(id2.clone(), "dismiss")><Icon name="x" size=14/></button>
+    }.into_any();
+    let text = format!("{}{}", if promise { "You said you'd: " } else { "They asked you: " }, str_of(it, "title"));
+    row(if promise { "send" } else { "reply" }, "me", text, right)
+}
+
+/// Everything open with everyone: what you promised and what you were asked, as the WhatsApp
+/// reader found it, each row with whose page it's from. The Wiki's first page.
 #[component]
 fn Pending(list: Vec<Value>) -> impl IntoView {
-    let mut mine = vec![];
-    let mut theirs = vec![];
+    let mut promised = vec![];
+    let mut asked = vec![];
     for x in &list {
-        for it in items_of(x, "pending") {
-            if it["owner"] == "them" { theirs.push((x.clone(), it)); } else { mine.push((x.clone(), it)); }
+        for it in items_of(x, "open") {
+            if it["kind"] == "promise" { promised.push((x.clone(), it)); } else { asked.push((x.clone(), it)); }
         }
     }
-    let (nm, nt) = (mine.len(), theirs.len());
-    let rows = |icon: &'static str, cls: &'static str, rows: Vec<(Value, Value)>| rows.into_iter().map(move |(x, it)| {
-        let chat = str_of(&x, "chat");
-        let (c1, c2) = (chat.clone(), chat.clone());
-        let srcs = items_of(&it, "src");
-        let right = view! {
-            <button class="wiki-who" on:click=move |_| set_param("p", Some(c1.as_str()))>
-                {avatar(&str_of(&x, "name"), x["kind"].as_str().unwrap_or("person"), false)}<span>{str_of(&x, "name")}</span>
-            </button>
-            {sources(&srcs, &c2)}
-        }.into_any();
-        row(icon, cls, str_of(&it, "text"), right)
-    }).collect_view();
+    let n = promised.len() + asked.len();
+    let rows = |v: Vec<(Value, Value)>| v.into_iter().map(|(x, it)| open_row(&it, Some(&x))).collect_view();
     view! {
         <article class="wiki-page">
-            <h1>"Pending"</h1>
-            <div class="wiki-meta"><span><b class="wiki-me">{nm}</b>" to do · "<b class="wiki-them">{nt}</b>" waiting on others"</span></div>
-            <section class="wiki-sec"><h2><Icon name="check-circle" size=13/>"You do"</h2>
-                {if mine.is_empty() { view! { <div class="wiki-none">"Nothing."</div> }.into_any() } else { view! { <ul class="wiki-rows">{rows("check-circle", "me", mine)}</ul> }.into_any() }}
-            </section>
-            <section class="wiki-sec"><h2><Icon name="hourglass" size=13/>"Waiting on others"</h2>
-                {if theirs.is_empty() { view! { <div class="wiki-none">"Nothing."</div> }.into_any() } else { view! { <ul class="wiki-rows">{rows("hourglass", "them", theirs)}</ul> }.into_any() }}
-            </section>
+            <h1>"Open"</h1>
+            <div class="wiki-meta"><span><b class="wiki-me">{n}</b>" open · found in your WhatsApp; Done here is done there too"</span></div>
+            {(!promised.is_empty()).then(|| view! { <section class="wiki-sec"><h2><Icon name="send" size=13/>"You said you'd"</h2><ul class="wiki-rows">{rows(promised)}</ul></section> })}
+            {(!asked.is_empty()).then(|| view! { <section class="wiki-sec"><h2><Icon name="reply" size=13/>"They asked you"</h2><ul class="wiki-rows">{rows(asked)}</ul></section> })}
         </article>
     }
 }
@@ -309,12 +325,9 @@ fn Article(v: Value) -> impl IntoView {
     let meta = if built == 0 { "Not written yet".to_string() } else {
         match kind.as_str() { "client" => format!("{n} meetings · updated {}", ago(built)), "me" => format!("{n} notes, events and memories · updated {}", ago(built)), _ => format!("{n} messages · updated {}", ago(built)) }
     };
-    let (mine, theirs): (Vec<Value>, Vec<Value>) = items_of(&pg, "pending").into_iter().partition(|it| it["owner"] != "them");
-    let (nm, nt) = (mine.len(), theirs.len());
-    let counts = view! {
-        {(built > 0 && nm > 0).then(|| view! { " · "<b class="wiki-me">{nm}</b>" to do" })}
-        {(built > 0 && nt > 0).then(|| view! { " · "<b class="wiki-them">{nt}</b>" waiting" })}
-    };
+    let open = items_of(&v, "open");
+    let no = open.len();
+    let counts = (no > 0).then(|| view! { " · "<b class="wiki-me">{no}</b>" open" });
     let (now, facts, history) = (items_of(&pg, "now"), items_of(&pg, "facts"), items_of(&pg, "history"));
     let list = |icon: &'static str, cls: &'static str, items: Vec<Value>, chat: String| {
         let rows = items.into_iter().map(|it| {
@@ -324,8 +337,41 @@ fn Article(v: Value) -> impl IntoView {
         view! { <ul class="wiki-rows">{rows}</ul> }
     };
     let section = |title: &'static str, icon: &'static str, body: AnyView| view! { <section class="wiki-sec"><h2><Icon name=icon size=13/>{title}</h2>{body}</section> };
-    let todo = (!mine.is_empty()).then(|| section("You do", "check-circle", list("check-circle", "me", mine, chat.clone()).into_any()));
-    let wait = (!theirs.is_empty()).then(|| section(if kind == "me" { "Waiting" } else { "Waiting on them" }, "hourglass", list("hourglass", "them", theirs, chat.clone()).into_any()));
+    let open_rows = (!open.is_empty()).then(|| section("Open", "inbox", view! { <ul class="wiki-rows">{open.iter().map(|it| open_row(it, None)).collect_view()}</ul> }.into_any()));
+    // What you told the Wiki, each with a way to take it back; and a line to tell it more.
+    let told = items_of(&v, "told");
+    let (c_tell, c_forget) = (chat.clone(), chat.clone());
+    let say = RwSignal::new(String::new());
+    let tell = move |e: leptos::ev::SubmitEvent| {
+        e.prevent_default();
+        let (c, text) = (c_tell.clone(), say.get_untracked());
+        if text.trim().is_empty() { return; }
+        spawn_local(async move {
+            match api_post::<Value>(&format!("/wiki/{}/tell", enc(&c)), &json!({"text": text})).await {
+                Ok(_) => { say.set(String::new()); toast("Saved. Rewriting the page with it."); }
+                Err(e) => toast_bad(e.message),
+            }
+        })
+    };
+    let told_rows = told.into_iter().map(|t| {
+        let (id, c) = (str_of(&t, "id"), c_forget.clone());
+        let forget = move |_| { let (id, c) = (id.clone(), c.clone()); spawn_local(async move {
+            match api_delete::<Value>(&format!("/memories/{}", enc(&id))).await {
+                Ok(_) => { let _ = api_post::<Value>(&format!("/wiki/{}/rebuild", enc(&c)), &json!({})).await; toast("Forgotten. Rewriting the page."); }
+                Err(e) => toast_bad(e.message),
+            }
+        }) };
+        let right = view! { <button class="wiki-act" title="Forget this" on:click=forget><Icon name="x" size=14/></button> }.into_any();
+        row("user", "", str_of(&t, "text"), right)
+    }).collect_view();
+    let placeholder = if kind == "me" { "Tell the Wiki something about you…".to_string() } else { format!("Tell the Wiki something about {name}… (\"es mi papá\")") };
+    let told_sec = section("What you told it", "user", view! {
+        <ul class="wiki-rows">{told_rows}</ul>
+        <form class="wiki-tell" on:submit=tell>
+            <Icon name="plus" size=14/>
+            <input type="text" placeholder=placeholder prop:value=move || say.get() on:input=move |e| say.set(event_target_value(&e))/>
+        </form>
+    }.into_any());
     let going = (!now.is_empty()).then(|| section("Going on", "bolt", list("dot", "", now, chat.clone()).into_any()));
     let fact_rows = (!facts.is_empty()).then(|| section("Facts", "info", list("dot", "", facts, chat.clone()).into_any()));
     let timeline = (!history.is_empty()).then(|| {
@@ -389,8 +435,8 @@ fn Article(v: Value) -> impl IntoView {
             </header>
             {(!error.is_empty()).then(|| view! { <div class="wiki-err">{error}</div> })}
             {(!str_of(&pg, "summary").is_empty()).then(|| view! { <p class="wiki-summary">{str_of(&pg, "summary")}" "{sources(&summary_src, &chat)}</p> })}
-            {todo}
-            {wait}
+            {open_rows}
+            {told_sec}
             {going}
             {fact_rows}
             {timeline}
