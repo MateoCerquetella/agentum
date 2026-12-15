@@ -14,3 +14,4 @@ mod settings;
 mod widgets;
 mod wiki;
 mod recall;
+mod voices;

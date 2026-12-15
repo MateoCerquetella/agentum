@@ -11,6 +11,7 @@
 //! where the person reads and edits the brief first, sends any of it to an agent.
 pub mod live;
 pub mod rec;
+pub mod voices;
 pub mod work;
 
 use crate::{state::App, util::*};
@@ -325,6 +326,7 @@ async fn remove(State(app): State<App>, Path(id): Path<String>, Query(q): Query<
     }
     if forever && valid_id(&id) {
         let _ = tokio::fs::remove_dir_all(dir(&app, &id)).await;
+        voices::forget(&app, &id).await;
     }
     app.emit(json!({"kind": "meetings"}));
     Ok(Json(json!({"ok": true})))
