@@ -3,7 +3,7 @@
 //! sending mail) pauses the turn with an approval card. The reply streams as
 //! SSE; tool results are shown as they really happened ("receipts").
 mod files;
-mod memory;
+pub(crate) mod memory;
 pub(crate) mod tools;
 #[cfg(test)]
 mod tests;

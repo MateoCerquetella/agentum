@@ -1,8 +1,10 @@
 //! Wiki: a page about each of the people you talk to most, your busiest WhatsApp groups, the
 //! clients your meetings are about, and one about you, written by your own model from what
 //! Agentum already has: your WhatsApp, and the meetings, calendar events, mail, notes and memories
-//! that name them. A page says who they are to you, what's pending between you, what's going on,
-//! facts and history. Your own page ("me") is what your notes, memories, calendar and meetings say
+//! that name them. A page says who they are to you, what's going on, facts and history. What's
+//! open with them isn't the model's guess: it's the WhatsApp reader's open items (your promises,
+//! what they asked you), which you close there or here. What you tell the Wiki ("Marcelo is my
+//! dad") is kept as a memory and taken as true. Your own page ("me") is what your notes, memories, calendar and meetings say
 //! about your life now.
 //!
 //! The model gets the evidence as numbered lines (E1, E2…) and must cite them; a line it can't back
@@ -20,7 +22,7 @@ use axum::{extract::{Path, State}, routing::{get, post}, Json, Router};
 use chrono::TimeZone;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
-use std::{collections::HashSet, sync::{LazyLock, Mutex}, time::Duration};
+use std::{collections::{HashMap, HashSet}, sync::{LazyLock, Mutex}, time::Duration};
 
 /// How many people get a page, and how far back their WhatsApp counts.
 const PEOPLE: usize = 12;
@@ -31,9 +33,7 @@ const REBUILD_GAP: i64 = 6 * 3600;
 const WA_BUDGET: usize = 9000;
 /// Items per list on a page.
 const MAX_ITEMS: usize = 6;
-const LISTS: [&str; 4] = ["pending", "now", "facts", "history"];
-/// A pending item whose newest source is older than this is dropped (days).
-const PENDING_DAYS: i64 = 30;
+const LISTS: [&str; 3] = ["now", "facts", "history"];
 /// Groups and clients that get a page; a group needs this many messages in the 90 days.
 const GROUPS: usize = 5;
 const GROUP_MIN: i64 = 20;
@@ -59,6 +59,7 @@ pub fn routes() -> Router<App> {
         .route("/api/wiki/refresh", post(refresh_now))
         .route("/api/wiki/{chat}", get(read))
         .route("/api/wiki/{chat}/rebuild", post(rebuild))
+        .route("/api/wiki/{chat}/tell", post(tell))
 }
 
 // ---- who
@@ -241,7 +242,7 @@ async fn evidence(app: &App, p: &Person) -> anyhow::Result<Vec<Ev>> {
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
             .filter_map(Result::ok)
             .filter(|(_, t, _)| namer.hit(t))
-            .map(|(id, t, at)| Ev { line: format!("[memory] {}", clip(&t, 300)), src: src("memory", at.chars().take(10).collect(), id) })
+            .map(|(id, t, at)| Ev { line: format!("[told by Me] {}", clip(&t, 300)), src: src("memory", at.chars().take(10).collect(), id) })
             .collect();
         ev.extend(mems);
         Ok((ev, namer))
@@ -280,7 +281,7 @@ async fn my_evidence(app: &App) -> anyhow::Result<Vec<Ev>> {
         let src = |kind: &str, date: String, id: String| json!({"kind": kind, "date": date, "id": id});
         let mems: Vec<Ev> = c.prepare("SELECT id, coalesce(text,''), coalesce(created_at,'') FROM memories WHERE trim(coalesce(text,''))<>'' ORDER BY created_at DESC LIMIT 40")?
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?.filter_map(Result::ok)
-            .map(|(id, t, at)| Ev { line: format!("[memory] {}", clip(&t, 300)), src: src("memory", at.chars().take(10).collect(), id) }).collect();
+            .map(|(id, t, at)| Ev { line: format!("[told by Me] {}", clip(&t, 300)), src: src("memory", at.chars().take(10).collect(), id) }).collect();
         ev.extend(mems.into_iter().rev());
         let todos: Vec<Ev> = c.prepare("SELECT id, coalesce(title,''), coalesce(content,''), coalesce(items,''), coalesce(due_date,''), coalesce(updated_at,'') FROM notes WHERE archived=0 ORDER BY updated_at DESC LIMIT 20")?
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?)))?.filter_map(Result::ok)
@@ -340,12 +341,11 @@ fn for_client(c: &str) -> String {
 fn schema() -> Value {
     let ids = json!({"type": "array", "items": {"type": "string"}});
     let item = json!({"type": "object", "properties": {"text": {"type": "string"}, "ids": ids}, "required": ["text", "ids"]});
-    let owed = json!({"type": "object", "properties": {"owner": {"type": "string", "enum": ["me", "them"]}, "text": {"type": "string"}, "ids": ids}, "required": ["owner", "text", "ids"]});
     let dated = json!({"type": "object", "properties": {"date": {"type": "string"}, "text": {"type": "string"}, "ids": ids}, "required": ["date", "text", "ids"]});
     let rel = json!({"type": "object", "properties": {"name": {"type": "string"}, "why": {"type": "string"}}, "required": ["name", "why"]});
-    json!({"type": "object", "properties": {"summary": item, "pending": {"type": "array", "items": owed}, "now": {"type": "array", "items": item},
+    json!({"type": "object", "properties": {"summary": item, "now": {"type": "array", "items": item},
         "facts": {"type": "array", "items": item}, "history": {"type": "array", "items": dated}, "related": {"type": "array", "items": rel}},
-        "required": ["summary", "pending", "now", "facts", "history", "related"]})
+        "required": ["summary", "now", "facts", "history", "related"]})
 }
 
 fn prompt(kind: &str, me: &str, lang: &str, today: &str, name: &str, others: &[String], ev: &[Ev]) -> Vec<Value> {
@@ -354,26 +354,18 @@ fn prompt(kind: &str, me: &str, lang: &str, today: &str, name: &str, others: &[S
 - WhatsApp lines by \"Me\" are {me}'s own; every other line starts with who wrote it. Never say {me} did, sent, agreed or
   promised something unless a \"Me\" line says so.
 - summary: one sentence, what the group is about and who speaks most.
-- pending: only what {me} still owes the group (a \"Me\" promise not done, something asked of {me} not answered) with owner \"me\",
-  and what someone owes {me} (owner \"them\"). What others owe each other, and plans everyone just attends, are not pending.
 - now: the live topics of the last weeks.  facts: what recurs (who organizes, where, when, rules, money); not the summary again."),
         "client" => format!("Write the page about {name}, a client or project of {me}'s, from the evidence below (mostly meetings), as JSON. Today is {today}.
 - summary: one sentence, what {me} does with or for {name}. Only what the evidence says.
-- pending: deliverables and follow-ups {me} owes them (owner \"me\"), and what {me} is waiting on from them (owner \"them\").
 - now: the work going on these weeks.  facts: the people, decisions, prices, dates and tools that matter; not the summary again."),
         "me" => format!("Write {me}'s own page: their life now, from their notes, to-dos, memories, calendar and meetings below, as JSON. Today is {today}.
 - summary: one sentence on what's going on in {me}'s life these weeks.
-- pending: what {me} still has to do (owner \"me\"): open to-dos, deadlines, things to buy or book, events still ahead. Not past events.
 - now: the projects and topics of these weeks.  facts: about {me}: preferences, routines, places, work, important dates."),
         _ => format!("Write the page about one person from the evidence below, as JSON. Today is {today}.
 - WhatsApp lines by \"Me\" are {me}'s own; every other WhatsApp line was written by {name}. Never say {me} did, sent, agreed or
   promised something unless a \"Me\" line says so. Something {name} asked for with no \"Me\" answer after it is still waiting on {me}.
 - summary: one sentence, who this person is to {me}. Name the relationship (client, sister, friend from football…) only when
   the evidence says it outright; otherwise say what they talk about. Never guess a relationship.
-- pending: only things between {me} and {name} that one of them still has to do for the other:
-  owner \"me\" when {me} has to act ({me} promised it in a \"Me\" line and hasn't done it, or {name} asked {me} and got no answer);
-  owner \"them\" when {name} has to act ({name} promised it, or {me} asked and is still waiting).
-  What either one does on their own (a trip, seeing cars, their own errands, a third party's task), news and plans are NOT pending.
 - now: the live topics of the last weeks.  facts: preferences, places, work, family, important dates; not the summary again."),
     };
     let system = format!("You keep {me}'s personal wiki. {about}
@@ -385,8 +377,9 @@ fn prompt(kind: &str, me: &str, lang: &str, today: &str, name: &str, others: &[S
   Write a date only when you can tell it for sure; otherwise keep the words the evidence uses.
 - Who does what: read who wrote each line. The one who invites, hosts or asks is not the one who confirms; who pays, sends or
   brings is who said they would. Don't turn a promise by {name} into one by {me}.
-- Before listing something as pending, read every later line: if it was done, paid, sent, answered, cancelled, changed or
-  dropped, it's not pending. Nothing older than 30 days unless a later line brings it back. When in doubt, leave it out.
+- Lines \"[told by Me]\" are what {me} told the wiki: always true, and they win over anything else (a relationship stated
+  there is the relationship). Use them in the summary and facts.
+- Something already done, cancelled or changed in a later line is history, not \"now\".
 - history: 3 to 6 dated milestones (date as YYYY-MM-DD), newest first.
 - related: people from this list that the evidence connects to this page, and how: {}. Leave it empty rather than guess.
 - Up to {MAX_ITEMS} items per list; an empty list when there's nothing.", if others.is_empty() { "(none)".to_string() } else { others.join(", ") });
@@ -408,8 +401,7 @@ fn sources(it: &Value, ev: &[Ev]) -> Vec<Value> {
 /// The model's answer as a page: each item (and the summary) keeps only the evidence it really
 /// cites (as sources); items with none, repeats and extras are dropped, and related names must be
 /// real people.
-pub fn resolve(raw: &Value, ev: &[Ev], others: &[String], today: &str) -> Value {
-    let cutoff = chrono::NaiveDate::parse_from_str(today, "%Y-%m-%d").map(|d| (d - chrono::Duration::days(PENDING_DAYS)).format("%Y-%m-%d").to_string()).unwrap_or_default();
+pub fn resolve(raw: &Value, ev: &[Ev], others: &[String]) -> Value {
     let mut dropped = 0;
     let mut seen = HashSet::new();
     let summary_src = sources(&raw["summary"], ev);
@@ -421,10 +413,9 @@ pub fn resolve(raw: &Value, ev: &[Ev], others: &[String], today: &str) -> Value 
         for it in raw[key].as_array().into_iter().flatten() {
             let text = clip(&s(it, "text"), 400);
             let src = sources(it, ev);
-            if text.is_empty() || src.is_empty() || out.len() >= MAX_ITEMS || (key == "pending" && stale_pending(&src, &cutoff, today)) || !seen.insert(fold(&text)) { dropped += 1; continue; }
+            if text.is_empty() || src.is_empty() || out.len() >= MAX_ITEMS || !seen.insert(fold(&text)) { dropped += 1; continue; }
             let mut item = json!({"text": text, "src": src});
             if key == "history" { item["date"] = json!(clip(&s(it, "date"), 20)); }
-            if key == "pending" { item["owner"] = json!(if s(it, "owner") == "them" { "them" } else { "me" }); }
             out.push(item);
         }
         page[key] = json!(out);
@@ -435,60 +426,6 @@ pub fn resolve(raw: &Value, ev: &[Ev], others: &[String], today: &str) -> Value 
     page["related"] = json!(related);
     page["dropped"] = json!(dropped);
     page
-}
-
-/// A pending item is stale when all its dated sources are older than the cutoff, or it rests only
-/// on events that are over.
-fn stale_pending(src: &[Value], cutoff: &str, today: &str) -> bool {
-    let dates: Vec<String> = src.iter().map(|x| s(x, "date")).filter(|d| !d.is_empty()).collect();
-    if cutoff.is_empty() || dates.is_empty() { return false; }
-    dates.iter().all(|d| d.as_str() < cutoff) || src.iter().all(|x| s(x, "kind") == "calendar" && s(x, "date").as_str() < today)
-}
-
-/// A second reading of the pending items, one question at a time for the model: is each still
-/// open, and who has to act? Items it says are done or between nobody go; the others get the
-/// owner (and the sentence) it settled on. The page stays as it was when the model doesn't answer.
-async fn check_pending(app: &App, p: &Person, me: &str, lang: &str, today: &str, ev: &[Ev], page: &mut Value) {
-    let (kind, name) = (p.kind, p.name.as_str());
-    let items = page["pending"].as_array().cloned().unwrap_or_default();
-    if items.is_empty() || kind == "me" { return; }
-    let lines: Vec<String> = ev.iter().enumerate().map(|(i, e)| format!("E{} {}", i + 1, e.line)).collect();
-    let cites = |it: &Value| ev.iter().enumerate().filter(|(_, e)| it["src"].as_array().is_some_and(|a| a.iter().any(|x| x["id"] == e.src["id"] && x["kind"] == e.src["kind"])))
-        .map(|(i, _)| format!("E{}", i + 1)).collect::<Vec<_>>().join(", ");
-    let list: Vec<String> = items.iter().enumerate().map(|(i, it)| format!("P{} [{} has to act] {} (from {})", i + 1, if s(it, "owner") == "them" { name } else { me }, s(it, "text"), cites(it))).collect();
-    let who = if kind == "group" { format!("someone in the group \"{name}\"") } else { name.to_string() };
-    let system = format!("You check a list of things that might be pending between {me} and {who}, against the evidence. Today is {today}.
-Lines by \"Me\" are {me}'s own; the others say who wrote them.
-For each item P1, P2…, read its evidence and EVERY later line, then answer:
-- open: false only when a later line shows it was done, paid, sent, given back, answered, cancelled or dropped; put that
-  line's id in \"closed_by\". Otherwise it's still open (true, \"closed_by\": \"\"): a promised day passing without a line
-  saying it happened does NOT close it.
-- owner: \"me\" if {me} has to do it for {who}; \"them\" if {who} has to do it for {me}; \"nobody\" if it isn't owed between
-  the two (someone's own errand or trip, something a third party does, or something nobody committed to).
-  The one who promised or was asked is the one who has to act. Check who wrote the line; don't assume it's {me}.
-- text: the item rewritten right: who does what for whom, one short sentence, written in {lang} (like the items, never in
-  English unless that's {lang}). Address {me} as \"you\". Don't add a date or weekday the item doesn't already have.");
-    let user = format!("Items:\n{}\n\nEvidence:\n{}", list.join("\n"), lines.join("\n"));
-    let schema = json!({"type": "object", "properties": {"items": {"type": "array", "items": {"type": "object", "properties": {
-        "n": {"type": "integer"}, "open": {"type": "boolean"}, "closed_by": {"type": "string"}, "owner": {"type": "string", "enum": ["me", "them", "nobody"]}, "text": {"type": "string"}},
-        "required": ["n", "open", "closed_by", "owner", "text"]}}}, "required": ["items"]});
-    let msgs = vec![json!({"role": "system", "content": system}), json!({"role": "user", "content": user})];
-    let Some(v) = llm::complete_schema(app, msgs, &schema, 1500, llm::Prio::Bg, 16384).await else { return };
-    tracing::debug!("wiki: pending check for {name}: {v}");
-    let verdicts = v["items"].as_array().cloned().unwrap_or_default();
-    let mut kept = vec![];
-    for (i, mut it) in items.into_iter().enumerate() {
-        // An item the check skipped stays as it was.
-        let Some(d) = verdicts.iter().find(|d| d["n"].as_u64() == Some(i as u64 + 1)) else { kept.push(it); continue };
-        // Closed only by a line that's really there.
-        let closer = s(d, "closed_by").trim().trim_start_matches(['E', 'e']).parse::<usize>().ok().filter(|n| (1..=ev.len()).contains(n));
-        if (d["open"] == false && closer.is_some()) || s(d, "owner") == "nobody" { page["dropped"] = json!(page["dropped"].as_i64().unwrap_or(0) + 1); continue; }
-        if matches!(s(d, "owner").as_str(), "me" | "them") { it["owner"] = d["owner"].clone(); }
-        let text = clip(&s(d, "text"), 400);
-        if !text.is_empty() { it["text"] = json!(text); }
-        kept.push(it);
-    }
-    page["pending"] = json!(kept);
 }
 
 // ---- building
@@ -512,15 +449,11 @@ pub async fn build(app: &App, chat: &str) -> anyhow::Result<bool> {
     let others = named(app, &others, &ev).await?;
     let me = Some(app.setting("AGENTUM_MY_NAME")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "the user".into());
     let lang = if app.lang_es() { "Spanish (Argentina)" } else { "English" };
-    let now = chrono::Utc::now().with_timezone(&app.tz());
-    let today = now.format("%A %Y-%m-%d").to_string();
+    let today = chrono::Utc::now().with_timezone(&app.tz()).format("%A %Y-%m-%d").to_string();
     let answer = llm::complete_schema(app, prompt(p.kind, &me, lang, &today, &p.name, &others, &ev), &schema(), 3000, llm::Prio::Bg, 16384).await;
     let (page, error) = match answer {
         Some(raw) => {
-            tracing::debug!("wiki: page for {}: {}", p.name, raw["pending"]);
-            let mut page = resolve(&raw, &ev, &others, &now.format("%Y-%m-%d").to_string());
-            check_pending(app, &p, &me, lang, &today, &ev, &mut page).await;
-            (Some(page), String::new())
+            (Some(resolve(&raw, &ev, &others)), String::new())
         }
         None => (None, "Your model didn't answer (busy or down); trying again later.".to_string()),
     };
@@ -610,29 +543,77 @@ async fn rows(app: &App) -> anyhow::Result<Vec<Value>> {
     Ok(out)
 }
 
-/// The pages (with a page's summary) and the ones still waiting to be written.
+/// What's really open with each chat: the WhatsApp reader's open items, your promises and what
+/// you were asked (not its plans, which go to the calendar): chat → [{id, kind, title, date, sent}].
+/// Closed with Done or Dismiss, here or in WhatsApp.
+async fn open_by_chat(app: &App) -> HashMap<String, Vec<Value>> {
+    let mut out: HashMap<String, Vec<Value>> = HashMap::new();
+    if !crate::plugins::app_on(app, "whatsapp").await { return out; }
+    for i in crate::whatsapp::review::open_items(app, None).await.unwrap_or_default() {
+        if !matches!(s(&i, "kind").as_str(), "promise" | "todo") { continue; }
+        out.entry(s(&i, "chat")).or_default().push(json!({"id": i["id"], "kind": i["kind"], "title": i["title"], "date": i["date"], "sent": i["sent"]}));
+    }
+    out
+}
+
+/// What you told the Wiki about a page (your memories that name it; on your own page, all of
+/// them): [{id, text}].
+async fn told(app: &App, kind: &str, name: &str) -> anyhow::Result<Vec<Value>> {
+    let (kind, name) = (kind.to_string(), name.to_string());
+    app.db.call(move |c| {
+        let firsts: Vec<String> = c.prepare("SELECT name FROM wa_chats WHERE is_group=0 AND trim(coalesce(name,''))<>''")?
+            .query_map([], |r| r.get::<_, String>(0))?.filter_map(Result::ok).filter_map(|n| fold(&n).split_whitespace().next().map(str::to_string)).collect();
+        let namer = if kind == "person" { Namer::new(&name, &firsts) } else { Namer::new(&name, &[]) };
+        Ok(c.prepare("SELECT id, coalesce(text,'') FROM memories ORDER BY created_at DESC")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.filter_map(Result::ok)
+            .filter(|(_, t)| kind == "me" || namer.hit(t)).map(|(id, text)| json!({"id": id, "text": text})).collect())
+    }).await
+}
+
+/// Tell the Wiki something about a page ("Marcelo is my dad"): kept as a memory (naming the page,
+/// so it's found again), taken as true, and the page is rewritten with it.
+async fn tell(State(app): State<App>, Path(chat): Path<String>, Json(b): Json<Value>) -> R<Json<Value>> {
+    let p = subjects(&app).await?.into_iter().find(|p| p.chat == chat).ok_or_else(not_found)?;
+    let text = s(&b, "text").split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() { return Err(bad("Write what you want the Wiki to know.")); }
+    let named = p.kind == "me" || Namer::new(&p.name, &[]).hit(&text);
+    let text = if named { text } else { format!("{}: {text}", p.name) };
+    crate::chat::memory::add(&app, &text).await.map_err(|e| bad(e.to_string()))?;
+    app.emit(json!({"kind": "memories"}));
+    app.emit(json!({"kind": "wiki"}));
+    if llm::configured(&app) {
+        let app2 = app.clone();
+        tokio::spawn(async move { if let Err(e) = build(&app2, &p.chat).await { tracing::warn!("wiki: {e:#}"); } });
+    }
+    Ok(Json(json!({"ok": true, "text": text})))
+}
+
+/// The pages (with a page's summary and what's open with them) and the ones still waiting to be written.
 async fn list(State(app): State<App>) -> R<Json<Value>> {
     let pages = rows(&app).await?;
+    let open = open_by_chat(&app).await;
+    let open_of = |chat: &str| json!(open.get(chat).cloned().unwrap_or_default());
     let have: HashSet<String> = pages.iter().map(|p| s(p, "chat")).collect();
     let mut out: Vec<Value> = pages.iter().map(|p| json!({"chat": p["chat"], "name": p["name"], "kind": p["kind"], "summary": p["page"]["summary"], "msgs": p["msgs"], "built_at": p["built_at"],
-        "error": p["error"], "pending": p["page"]["pending"].as_array().cloned().unwrap_or_default()})).collect();
+        "error": p["error"], "open": open_of(&s(p, "chat"))})).collect();
     for p in subjects(&app).await? {
-        if !have.contains(&p.chat) { out.push(json!({"chat": p.chat, "name": p.name, "kind": p.kind, "summary": "", "msgs": p.msgs, "built_at": 0, "error": "", "pending": []})); }
+        if !have.contains(&p.chat) { out.push(json!({"chat": p.chat, "name": p.name, "kind": p.kind, "summary": "", "msgs": p.msgs, "built_at": 0, "error": "", "open": open_of(&p.chat)})); }
     }
     let building = BUILDING.lock().unwrap().clone();
     Ok(Json(json!({"pages": out, "building": building, "model": llm::configured(&app)})))
 }
 
-/// The people with a page that `texts` name (today's events, for the brief), with what's pending
-/// with them: [{chat, name, pending: [text], about}]. Empty while Wiki is off.
+/// The people with a page that `texts` name (today's events, for the brief), with what's open
+/// with them: [{chat, name, pending: [title], about}]. Empty while Wiki is off.
 pub async fn named_in(app: &App, texts: &[String]) -> Vec<Value> {
     if texts.is_empty() || !crate::plugins::app_on(app, "wiki").await { return vec![]; }
     let Ok(pages) = rows(app).await else { return vec![] };
+    let open = open_by_chat(app).await;
     let firsts: Vec<String> = pages.iter().filter_map(|p| fold(&s(p, "name")).split_whitespace().next().map(str::to_string)).collect();
     pages.iter().filter(|p| p["built_at"].as_i64().unwrap_or(0) > 0 && matches!(s(p, "kind").as_str(), "person" | "client")).filter_map(|p| {
         let namer = if s(p, "kind") == "person" { Namer::new(&s(p, "name"), &firsts) } else { Namer::new(&s(p, "name"), &[]) };
         let about = texts.iter().find(|t| namer.hit(t))?;
-        let pending: Vec<String> = p["page"]["pending"].as_array().into_iter().flatten().take(2).map(|i| s(i, "text")).collect();
+        let pending: Vec<String> = open.get(&s(p, "chat")).into_iter().flatten().take(2).map(|i| s(i, "title")).collect();
         Some(json!({"chat": p["chat"], "name": p["name"], "pending": pending, "about": about}))
     }).collect()
 }
@@ -645,7 +626,7 @@ pub async fn for_prompt(app: &App) -> String {
     let mine = pages.iter().any(|p| s(p, "kind") == "me");
     let mut out = String::new();
     if !names.is_empty() { out += &format!("\n\nThe user's wiki has a page on: {}. Before answering about one of them, or helping the user meet or write to them, read it with wiki_read.", names.join(", ")); }
-    if mine { out += "\n\nThe user's own wiki page (what's going on in their life, their to-dos) is wiki_read with name \"me\"; read it for what they have to do or plan."; }
+    if mine { out += "\n\nThe user's own wiki page (what's going on in their life, what they told it) is wiki_read with name \"me\"; read it for what they have to do or plan."; }
     out + "\n\nTo find where something was said or written (WhatsApp, mail, meetings, notes, calendar, memories), search it with recall."
 }
 
@@ -665,6 +646,8 @@ async fn read(State(app): State<App>, Path(chat): Path<String>) -> R<Json<Value>
     p["backlinks"] = json!(back);
     // Who has a page, to link the related names.
     p["chats"] = json!(all.iter().map(|o| json!({"chat": o["chat"], "name": o["name"]})).collect::<Vec<_>>());
+    p["open"] = json!(open_by_chat(&app).await.remove(&chat).unwrap_or_default());
+    p["told"] = json!(told(&app, &s(&p, "kind"), &name).await?);
     Ok(Json(p))
 }
 
@@ -704,14 +687,23 @@ pub async fn text(app: &App, name: &str) -> anyhow::Result<String> {
     let src = |it: &Value| it["src"].as_array().map(|a| a.iter().map(|x| format!("{} {}", s(x, "kind"), s(x, "date")).trim().to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
     let mut out = format!("{} (page written {}): {}\n", s(p, "name"),
         app.tz().timestamp_opt(p["built_at"].as_i64().unwrap_or(0), 0).single().map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default(), s(pg, "summary"));
-    for (key, title) in [("pending", "Pending"), ("now", "Going on"), ("facts", "Facts"), ("history", "History")] {
+    let open = open_by_chat(app).await.remove(&s(p, "chat")).unwrap_or_default();
+    if !open.is_empty() {
+        out += "\nOpen (found in WhatsApp, not marked done):\n";
+        for i in &open {
+            let what = if s(i, "kind") == "promise" { "the user promised" } else { "they asked the user" };
+            out += &format!("- {what}: {}{}\n", s(i, "title"), i["date"].as_str().map(|d| format!(" (by {d})")).unwrap_or_default());
+        }
+    }
+    let told = told(app, &s(p, "kind"), &s(p, "name")).await?;
+    if !told.is_empty() { out += &format!("\nThe user told the wiki:\n{}\n", told.iter().map(|t| format!("- {}", s(t, "text"))).collect::<Vec<_>>().join("\n")); }
+    for (key, title) in [("now", "Going on"), ("facts", "Facts"), ("history", "History")] {
         let items = pg[key].as_array().cloned().unwrap_or_default();
         if items.is_empty() { continue; }
         out += &format!("\n{title}:\n");
         for it in items {
             let date = s(&it, "date");
-            let owner = match s(&it, "owner").as_str() { "me" => "[the user has to do it] ", "them" => "[waiting on them] ", _ => "" };
-            out += &format!("- {owner}{}{} [{}]\n", if date.is_empty() { String::new() } else { format!("{date}: ") }, s(&it, "text"), src(&it));
+            out += &format!("- {}{} [{}]\n", if date.is_empty() { String::new() } else { format!("{date}: ") }, s(&it, "text"), src(&it));
         }
     }
     let rel: Vec<String> = pg["related"].as_array().into_iter().flatten().map(|r| format!("{} ({})", s(r, "name"), s(r, "why"))).collect();
@@ -732,16 +724,15 @@ mod tests {
         let mut ev = ev(3);
         ev.push(Ev { src: json!({"kind": "whatsapp", "date": "2026-12-03", "id": "m4"}), line: "line 4".into() });
         let raw = json!({"summary": {"text": "A friend from work.", "ids": ["E1"]},
-            "pending": [{"text": "Send her the quote", "ids": ["E2", "e2", "E1"]}, {"text": "Made up", "ids": []}, {"text": "Bad id", "ids": ["E99", "x"]},
+            "facts": [{"text": "Wants the quote", "ids": ["E2", "e2", "E1"]}, {"text": "Made up", "ids": []}, {"text": "Bad id", "ids": ["E99", "x"]},
                         {"text": "Same day twice", "ids": ["E3", "E4"]}],
-            "now": [{"text": "Moving house", "ids": ["3"]}, {"text": "moving   house", "ids": ["E3"]}],
-            "facts": [], "history": [{"date": "2026-12-01", "text": "Met", "ids": ["E1"]}],
+            "now": [{"text": "Moving house", "ids": ["3"]}, {"text": "moving   house", "ids": ["E3"]}], "history": [{"date": "2026-12-01", "text": "Met", "ids": ["E1"]}],
             "related": [{"name": "ana gómez", "why": "sister"}, {"name": "Nobody", "why": "?"}]});
-        let p = resolve(&raw, &ev, &["Ana Gómez".to_string()], "2026-12-14");
+        let p = resolve(&raw, &ev, &["Ana Gómez".to_string()]);
         assert_eq!(p["summary"], "A friend from work.");
-        assert_eq!(p["pending"].as_array().unwrap().len(), 2);
-        assert_eq!(p["pending"][1]["src"], json!([{"kind": "whatsapp", "date": "2026-12-03", "id": "m3"}]), "one source per day");
-        assert_eq!(p["pending"][0]["src"].as_array().unwrap().iter().map(|x| s(x, "id")).collect::<Vec<_>>(), ["m2", "m1"]);
+        assert_eq!(p["facts"].as_array().unwrap().len(), 2);
+        assert_eq!(p["facts"][1]["src"], json!([{"kind": "whatsapp", "date": "2026-12-03", "id": "m3"}]), "one source per day");
+        assert_eq!(p["facts"][0]["src"].as_array().unwrap().iter().map(|x| s(x, "id")).collect::<Vec<_>>(), ["m2", "m1"]);
         assert_eq!(p["now"].as_array().unwrap().len(), 1, "the repeat is dropped");
         assert_eq!(p["history"][0]["date"], "2026-12-01");
         assert_eq!(p["related"], json!([{"name": "Ana Gómez", "why": "sister"}]));
@@ -751,27 +742,11 @@ mod tests {
     #[test]
     fn caps_each_list() {
         let items: Vec<Value> = (1..=10).map(|i| json!({"text": format!("thing {i}"), "ids": ["E1"]})).collect();
-        let p = resolve(&json!({"now": items, "summary": {"text": "A guess", "ids": []}}), &ev(1), &[], "2026-12-14");
+        let p = resolve(&json!({"now": items, "summary": {"text": "A guess", "ids": []}, "pending": [{"text": "Not asked for", "ids": ["E1"]}]}), &ev(1), &[]);
         assert_eq!(p["now"].as_array().unwrap().len(), MAX_ITEMS);
-        assert_eq!(p["pending"], json!([]));
+        assert_eq!(p["facts"], json!([]));
+        assert!(p.get("pending").is_none(), "the model doesn't write what's pending");
         assert_eq!(p["summary"], "", "a summary without evidence is a guess");
-    }
-
-    #[test]
-    fn pending_keeps_its_owner_and_drops_what_is_old_or_over() {
-        let mut ev = ev(3);
-        ev.push(Ev { src: json!({"kind": "whatsapp", "date": "2026-10-01", "id": "old"}), line: "old".into() });
-        ev.push(Ev { src: json!({"kind": "calendar", "date": "2026-12-10", "id": "past"}), line: "past event".into() });
-        ev.push(Ev { src: json!({"kind": "calendar", "date": "2026-12-20", "id": "ahead"}), line: "event ahead".into() });
-        ev.push(Ev { src: json!({"kind": "memory", "date": "", "id": "m"}), line: "memory".into() });
-        let raw = json!({"pending": [{"owner": "them", "text": "They send the keys", "ids": ["E1"]}, {"owner": "?", "text": "You call", "ids": ["E2"]},
-            {"owner": "me", "text": "Two months ago", "ids": ["E4"]}, {"owner": "me", "text": "Old, but brought back", "ids": ["E4", "E3"]},
-            {"owner": "me", "text": "A past event", "ids": ["E5"]}, {"owner": "me", "text": "An event ahead", "ids": ["E6"]}, {"owner": "me", "text": "Undated", "ids": ["E7"]}]});
-        let p = resolve(&raw, &ev, &[], "2026-12-14");
-        let got: Vec<(String, String)> = p["pending"].as_array().unwrap().iter().map(|i| (s(i, "owner"), s(i, "text"))).collect();
-        assert_eq!(got, [("them".into(), "They send the keys".into()), ("me".into(), "You call".into()), ("me".into(), "Old, but brought back".into()),
-            ("me".into(), "An event ahead".into()), ("me".into(), "Undated".into())]);
-        assert_eq!(p["dropped"], 2);
     }
 
     #[test]
