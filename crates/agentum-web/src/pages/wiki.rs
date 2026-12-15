@@ -192,8 +192,19 @@ fn items_of(v: &Value, key: &str) -> Vec<Value> {
     v[key].as_array().cloned().unwrap_or_default()
 }
 
-/// Everything pending with everyone, in two columns: what you have to do, and what you're
-/// waiting on; each with whose page it's from. The Wiki's first page.
+/// A row: an icon, the text, and on the right (muted) whose page it's from and its sources.
+fn row(icon: &'static str, cls: &'static str, text: String, right: AnyView) -> AnyView {
+    view! {
+        <li class=format!("wiki-row {cls}")>
+            <span class="wiki-row-i"><Icon name=icon size=14/></span>
+            <span class="wiki-row-t">{text}</span>
+            <span class="wiki-row-r">{right}</span>
+        </li>
+    }.into_any()
+}
+
+/// Everything pending with everyone: what you have to do, then what you're waiting on, each row
+/// with whose page it's from. The Wiki's first page.
 #[component]
 fn Pending(list: Vec<Value>) -> impl IntoView {
     let mut mine = vec![];
@@ -203,44 +214,29 @@ fn Pending(list: Vec<Value>) -> impl IntoView {
             if it["owner"] == "them" { theirs.push((x.clone(), it)); } else { mine.push((x.clone(), it)); }
         }
     }
-    let pages = list.iter().filter(|x| x["pending"].as_array().is_some_and(|a| !a.is_empty())).count();
-    let column = |title: &'static str, cls: &'static str, icon: &'static str, rows: Vec<(Value, Value)>| {
-        let n = rows.len();
-        view! {
-            <section class=format!("wiki-col {cls}")>
-                <h2><Icon name=icon size=14/>{title}<span class="wiki-n">{n}</span></h2>
-                {if rows.is_empty() { view! { <div class="wiki-none">"Nothing here."</div> }.into_any() } else {
-                    rows.into_iter().map(|(x, it)| {
-                        let chat = str_of(&x, "chat");
-                        let (c1, c2) = (chat.clone(), chat.clone());
-                        let srcs = items_of(&it, "src");
-                        view! {
-                            <div class="wiki-card">
-                                <button class="wiki-who" on:click=move |_| set_param("p", Some(c1.as_str()))>
-                                    {avatar(&str_of(&x, "name"), x["kind"].as_str().unwrap_or("person"), false)}<span>{str_of(&x, "name")}</span>
-                                </button>
-                                <div class="wiki-card-t">{str_of(&it, "text")}</div>
-                                {sources(&srcs, &c2)}
-                            </div>
-                        }
-                    }).collect_view().into_any()
-                }}
-            </section>
-        }
-    };
     let (nm, nt) = (mine.len(), theirs.len());
+    let rows = |icon: &'static str, cls: &'static str, rows: Vec<(Value, Value)>| rows.into_iter().map(move |(x, it)| {
+        let chat = str_of(&x, "chat");
+        let (c1, c2) = (chat.clone(), chat.clone());
+        let srcs = items_of(&it, "src");
+        let right = view! {
+            <button class="wiki-who" on:click=move |_| set_param("p", Some(c1.as_str()))>
+                {avatar(&str_of(&x, "name"), x["kind"].as_str().unwrap_or("person"), false)}<span>{str_of(&x, "name")}</span>
+            </button>
+            {sources(&srcs, &c2)}
+        }.into_any();
+        row(icon, cls, str_of(&it, "text"), right)
+    }).collect_view();
     view! {
         <article class="wiki-page">
             <h1>"Pending"</h1>
-            <div class="wiki-tiles">
-                <div class="wiki-tile me"><b>{nm}</b><span>"You do"</span></div>
-                <div class="wiki-tile them"><b>{nt}</b><span>"Waiting on others"</span></div>
-                <div class="wiki-tile"><b>{pages}</b><span>"Pages with something open"</span></div>
-            </div>
-            <div class="wiki-cols">
-                {column("You do", "me", "check-circle", mine)}
-                {column("Waiting on others", "them", "hourglass", theirs)}
-            </div>
+            <div class="wiki-meta"><span><b class="wiki-me">{nm}</b>" to do · "<b class="wiki-them">{nt}</b>" waiting on others"</span></div>
+            <section class="wiki-sec"><h2><Icon name="check-circle" size=13/>"You do"</h2>
+                {if mine.is_empty() { view! { <div class="wiki-none">"Nothing."</div> }.into_any() } else { view! { <ul class="wiki-rows">{rows("check-circle", "me", mine)}</ul> }.into_any() }}
+            </section>
+            <section class="wiki-sec"><h2><Icon name="hourglass" size=13/>"Waiting on others"</h2>
+                {if theirs.is_empty() { view! { <div class="wiki-none">"Nothing."</div> }.into_any() } else { view! { <ul class="wiki-rows">{rows("hourglass", "them", theirs)}</ul> }.into_any() }}
+            </section>
         </article>
     }
 }
@@ -313,82 +309,63 @@ fn Article(v: Value) -> impl IntoView {
     let meta = if built == 0 { "Not written yet".to_string() } else {
         match kind.as_str() { "client" => format!("{n} meetings · updated {}", ago(built)), "me" => format!("{n} notes, events and memories · updated {}", ago(built)), _ => format!("{n} messages · updated {}", ago(built)) }
     };
-    let pending = items_of(&pg, "pending");
-    let (mine, theirs): (Vec<Value>, Vec<Value>) = pending.into_iter().partition(|it| it["owner"] != "them");
-    let (now, facts, history) = (items_of(&pg, "now"), items_of(&pg, "facts"), items_of(&pg, "history"));
-    let tile = |n: usize, label: &'static str, cls: &'static str| view! { <div class=format!("wiki-tile {cls}")><b>{n}</b><span>{label}</span></div> };
-    let tiles = view! {
-        <div class="wiki-tiles">
-            {tile(mine.len(), "You do", "me")}
-            {tile(theirs.len(), if kind == "me" { "Waiting" } else { "Waiting on them" }, "them")}
-            {tile(now.len(), "Going on", "")}
-            {tile(facts.len(), "Facts", "")}
-        </div>
+    let (mine, theirs): (Vec<Value>, Vec<Value>) = items_of(&pg, "pending").into_iter().partition(|it| it["owner"] != "them");
+    let (nm, nt) = (mine.len(), theirs.len());
+    let counts = view! {
+        {(built > 0 && nm > 0).then(|| view! { " · "<b class="wiki-me">{nm}</b>" to do" })}
+        {(built > 0 && nt > 0).then(|| view! { " · "<b class="wiki-them">{nt}</b>" waiting" })}
     };
-    let card_list = |items: Vec<Value>, chat: String| items.into_iter().map(move |it| {
-        let srcs = items_of(&it, "src");
-        view! { <div class="wiki-card"><div class="wiki-card-t">{str_of(&it, "text")}</div>{sources(&srcs, &chat)}</div> }
-    }).collect_view();
-    let todo = (!mine.is_empty() || !theirs.is_empty()).then(|| {
-        let (c1, c2) = (chat.clone(), chat.clone());
-        view! {
-            <div class="wiki-cols">
-                <section class="wiki-col me">
-                    <h2><Icon name="check-circle" size=14/>"You do"<span class="wiki-n">{mine.len()}</span></h2>
-                    {if mine.is_empty() { view! { <div class="wiki-none">"Nothing."</div> }.into_any() } else { card_list(mine, c1).into_any() }}
-                </section>
-                <section class="wiki-col them">
-                    <h2><Icon name="hourglass" size=14/>{if kind == "me" { "Waiting" } else { "Waiting on them" }}<span class="wiki-n">{theirs.len()}</span></h2>
-                    {if theirs.is_empty() { view! { <div class="wiki-none">"Nothing."</div> }.into_any() } else { card_list(theirs, c2).into_any() }}
-                </section>
-            </div>
-        }
-    });
-    let going = (!now.is_empty()).then(|| view! {
-        <section class="wiki-sec"><h2><Icon name="bolt" size=13/>"Going on"</h2><div class="wiki-grid">{card_list(now, chat.clone())}</div></section>
-    });
-    let fact_cards = (!facts.is_empty()).then(|| view! {
-        <section class="wiki-sec"><h2><Icon name="info" size=13/>"Facts"</h2><div class="wiki-grid facts">{card_list(facts, chat.clone())}</div></section>
-    });
+    let (now, facts, history) = (items_of(&pg, "now"), items_of(&pg, "facts"), items_of(&pg, "history"));
+    let list = |icon: &'static str, cls: &'static str, items: Vec<Value>, chat: String| {
+        let rows = items.into_iter().map(|it| {
+            let srcs = items_of(&it, "src");
+            row(icon, cls, str_of(&it, "text"), sources(&srcs, &chat))
+        }).collect_view();
+        view! { <ul class="wiki-rows">{rows}</ul> }
+    };
+    let section = |title: &'static str, icon: &'static str, body: AnyView| view! { <section class="wiki-sec"><h2><Icon name=icon size=13/>{title}</h2>{body}</section> };
+    let todo = (!mine.is_empty()).then(|| section("You do", "check-circle", list("check-circle", "me", mine, chat.clone()).into_any()));
+    let wait = (!theirs.is_empty()).then(|| section(if kind == "me" { "Waiting" } else { "Waiting on them" }, "hourglass", list("hourglass", "them", theirs, chat.clone()).into_any()));
+    let going = (!now.is_empty()).then(|| section("Going on", "bolt", list("dot", "", now, chat.clone()).into_any()));
+    let fact_rows = (!facts.is_empty()).then(|| section("Facts", "info", list("dot", "", facts, chat.clone()).into_any()));
     let timeline = (!history.is_empty()).then(|| {
         let chat = chat.clone();
-        view! {
-            <section class="wiki-sec"><h2><Icon name="clock" size=13/>"History"</h2>
-                <ol class="wiki-time">
-                    {history.into_iter().map(|it| {
-                        let srcs = items_of(&it, "src");
-                        let date = str_of(&it, "date");
-                        view! { <li><span class="wiki-time-d">{short_date(&date)}<small>{date.get(..4).unwrap_or("").to_string()}</small></span><div><div class="wiki-card-t">{str_of(&it, "text")}</div>{sources(&srcs, &chat)}</div></li> }
-                    }).collect_view()}
-                </ol>
-            </section>
-        }
+        section("History", "clock", view! {
+            <ol class="wiki-time">
+                {history.into_iter().map(|it| {
+                    let srcs = items_of(&it, "src");
+                    let date = str_of(&it, "date");
+                    view! { <li><span class="wiki-time-d">{short_date(&date)}<small>{date.get(..4).unwrap_or("").to_string()}</small></span><div><span class="wiki-row-t">{str_of(&it, "text")}</span>" "{sources(&srcs, &chat)}</div></li> }
+                }).collect_view()}
+            </ol>
+        }.into_any())
     });
     let related = items_of(&pg, "related");
-    let related = (!related.is_empty()).then(|| view! {
-        <section class="wiki-sec"><h2><Icon name="link" size=13/>"Related"</h2>
-            <div class="wiki-people-chips">
-                {related.into_iter().map(|r| {
-                    let name = str_of(&r, "name");
-                    let to = with_page(&name);
-                    let has = to.is_some();
-                    view! {
-                        <button class="wiki-chip" class:link=has disabled=!has on:click=move |_| if let Some(c) = &to { set_param("p", Some(c.as_str())) }>
-                            {avatar(&name, "person", false)}
-                            <span class="wiki-chip-t"><b>{name.clone()}</b><small>{str_of(&r, "why")}</small></span>
-                        </button>
-                    }
-                }).collect_view()}
-            </div>
-        </section>
-    });
+    let related = (!related.is_empty()).then(|| section("Related", "link", view! {
+        <ul class="wiki-rows">
+            {related.into_iter().map(|r| {
+                let name = str_of(&r, "name");
+                let to = with_page(&name);
+                let has = to.is_some();
+                view! {
+                    <li class="wiki-row">
+                        <span class="wiki-row-i">{avatar(&name, "person", false)}</span>
+                        <span class="wiki-row-t">
+                            <button class="wiki-name" class:link=has disabled=!has on:click=move |_| if let Some(c) = &to { set_param("p", Some(c.as_str())) }>{name.clone()}</button>
+                            <span class="muted">{format!(" — {}", str_of(&r, "why"))}</span>
+                        </span>
+                    </li>
+                }
+            }).collect_view()}
+        </ul>
+    }.into_any()));
     let back = items_of(&v, "backlinks");
     let back = (!back.is_empty()).then(|| view! {
         <div class="wiki-back">
             <span>"Mentioned on"</span>
             {back.into_iter().map(|b| {
                 let c = str_of(&b, "chat");
-                view! { <button class="wiki-chip small link" on:click=move |_| set_param("p", Some(c.as_str()))>{avatar(&str_of(&b, "name"), "person", false)}<b>{str_of(&b, "name")}</b></button> }
+                view! { <button class="wiki-who" on:click=move |_| set_param("p", Some(c.as_str()))>{avatar(&str_of(&b, "name"), "person", false)}<span>{str_of(&b, "name")}</span></button> }
             }).collect_view()}
         </div>
     });
@@ -403,19 +380,19 @@ fn Article(v: Value) -> impl IntoView {
                 <div class="wiki-hero-t">
                     <div class="wiki-kind">{kind_label}</div>
                     <h1>{name.clone()}</h1>
-                    <div class="wiki-meta"><span>{meta}</span></div>
+                    <div class="wiki-meta"><span>{meta}{counts}</span></div>
                 </div>
                 <div class="wiki-actions">
-                    <button class="btn small" on:click=rebuild title="Write this page again from what's there now"><Icon name="refresh" size=13/>"Rewrite"</button>
-                    {chat_btn.then(|| view! { <button class="btn small" on:click=move |_| navigate("whatsapp", Where::Replace, &[("chat", c_open.as_str())])><Icon name="send" size=13/>"Open chat"</button> })}
+                    <button class="wiki-act" on:click=rebuild title="Write this page again from what's there now"><Icon name="refresh" size=14/>"Rewrite"</button>
+                    {chat_btn.then(|| view! { <button class="wiki-act" on:click=move |_| navigate("whatsapp", Where::Replace, &[("chat", c_open.as_str())])><Icon name="send" size=14/>"Open chat"</button> })}
                 </div>
             </header>
             {(!error.is_empty()).then(|| view! { <div class="wiki-err">{error}</div> })}
-            {(!str_of(&pg, "summary").is_empty()).then(|| view! { <p class="wiki-summary">{str_of(&pg, "summary")}{sources(&summary_src, &chat)}</p> })}
-            {(built > 0).then_some(tiles)}
+            {(!str_of(&pg, "summary").is_empty()).then(|| view! { <p class="wiki-summary">{str_of(&pg, "summary")}" "{sources(&summary_src, &chat)}</p> })}
             {todo}
+            {wait}
             {going}
-            {fact_cards}
+            {fact_rows}
             {timeline}
             {related}
             {back}
@@ -483,7 +460,7 @@ fn Results(q: String) -> impl IntoView {
                                 view! {
                                     <li class="wiki-hit" class:link=link on:click=move |_| open_hit(&h)>
                                         <div class="wiki-hit-h">
-                                            <span class=format!("wiki-hit-i {kind}") title=label(&kind)><Icon name=src_kind(&kind).0 size=14/></span>
+                                            <span class=format!("wiki-src-i {kind}") title=label(&kind)><Icon name=src_kind(&kind).0 size=14/></span>
                                             <b>{title}</b>
                                             <span class="muted small">{if ts > 0 { ago(ts) } else { String::new() }}</span>
                                             {(how == "meaning").then(|| view! { <span class="wiki-how" title="Found by meaning, not by the words">"≈"</span> })}
