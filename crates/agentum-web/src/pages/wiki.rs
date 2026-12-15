@@ -4,7 +4,8 @@
 //! left, the pages by circle (family, friends, work…, from who they are to you); it opens on
 //! yours. A page reads like an article, every name on it a link to that person's page; beside it
 //! what you told the Wiki (and a line to tell it more: "Tobias es mi hermano") and the people
-//! around them. Click any line for the messages it was written from. The search box searches
+//! around them. Click any line for the messages it was written from; mark one done (it moves to
+//! the history) or not true (it's gone), and it stays that way. The search box searches
 //! everything (the hub's `recall`) on Enter. URL params: `p`, the page (yours when absent); `q`, a
 //! search.
 use super::Pane;
@@ -209,6 +210,7 @@ fn src_kind(kind: &str) -> (&'static str, &'static str) {
         "note" => ("notes", "Note"),
         "todo" => ("check-circle", "To-do"),
         "memory" => ("bulb", "You told it"),
+        "mark" => ("check", "You marked it"),
         _ => ("file", "Source"),
     }
 }
@@ -294,22 +296,67 @@ fn why(srcs: &[Value], chat: &str) -> AnyView {
     view! { <div class="wiki-why">{rows}</div> }.into_any()
 }
 
-/// A line of a page: its text (names linked) and (muted) the date it's from; click for where it
-/// came from.
-fn line(it: &Value, chat: &str, links: &Links) -> AnyView {
+/// Mark a line done (it moves to the history) or not true (it's gone); or (`undo`, a mark's id)
+/// take a mark back. The page reloads when the hub says so.
+fn mark(chat: String, text: String, kind: &'static str, undo: Option<String>, gone: RwSignal<bool>) {
+    gone.set(true);
+    spawn_local(async move {
+        let r = match &undo {
+            Some(id) => api_delete::<Value>(&format!("/wiki/{}/mark/{}", enc(&chat), enc(id))).await,
+            None => api_post::<Value>(&format!("/wiki/{}/mark", enc(&chat)), &json!({"text": text, "kind": kind})).await,
+        };
+        match r {
+            Ok(_) => toast(match (undo.is_some(), kind) {
+                (true, _) => "Put back.",
+                (false, "done") => "Done. It's in the history now, and stays there.",
+                _ => "Removed. The Wiki won't say it again.",
+            }),
+            Err(e) => { gone.set(false); toast_bad(e.message) }
+        }
+    })
+}
+
+/// What can be done to a line: mark it done or not true (going on, facts), only not true
+/// (history), or take back a done mark (a done line in the history).
+#[derive(Clone, Copy, PartialEq)]
+enum Marks { DoneOrWrong, Wrong, Undo }
+
+/// A line of a page: its text (names linked) and (muted) the date it's from, which gives way to
+/// Done and Not true on hover (or once it's open, without a mouse); click it for where it came from.
+fn line(it: &Value, chat: &str, links: &Links, marks: Marks) -> AnyView {
     let open = RwSignal::new(false);
+    let gone = RwSignal::new(false);
     let srcs = items_of(it, "src");
     let date = newest(&srcs);
     let chat = chat.to_string();
+    let text = str_of(it, "text");
+    let has_srcs = !srcs.is_empty();
     let toggle = move || open.update(|o| *o = !*o);
+    let srcs2 = items_of(it, "src");
+    let act = |kind: &'static str, icon: &'static str, title: &'static str, undo: Option<String>| {
+        let (c, t) = (chat.clone(), text.clone());
+        view! {
+            <button class="wiki-line-b" title=title on:click=move |e| { e.stop_propagation(); mark(c.clone(), t.clone(), kind, undo.clone(), gone) }>
+                <Icon name=icon size=13/>
+            </button>
+        }
+    };
+    let acts = match marks {
+        Marks::DoneOrWrong => view! { {act("done", "check", "Done: move it to the history", None)}{act("wrong", "x", "Not true: remove it", None)} }.into_any(),
+        Marks::Wrong => act("wrong", "x", "Not true: remove it", None).into_any(),
+        Marks::Undo => act("done", "undo", "Not done: put it back", Some(str_of(it, "mark"))).into_any(),
+    };
     view! {
-        <li class="wiki-line" class:open=move || open.get()>
-            <div class="wiki-line-h" role="button" tabindex="0" title="Where this comes from" on:click=move |_| toggle()
+        <li class="wiki-line" class:open=move || open.get() class:gone=move || gone.get()>
+            <div class="wiki-line-h" role="button" tabindex="0" title=if has_srcs { "Where this comes from" } else { "" } on:click=move |_| toggle()
                 on:keydown=move |e| if e.key() == "Enter" { toggle() }>
-                <span class="wiki-line-t">{linked(&str_of(it, "text"), links)}</span>
-                <span class="wiki-line-d">{date}</span>
+                <span class="wiki-line-t">{linked(&text, links)}</span>
+                <span class="wiki-line-r">
+                    <span class="wiki-line-d">{date}</span>
+                    <span class="wiki-line-a">{acts}</span>
+                </span>
             </div>
-            {move || open.get().then(|| why(&srcs, &chat))}
+            {move || (has_srcs && open.get()).then(|| why(&srcs2, &chat))}
         </li>
     }.into_any()
 }
@@ -352,7 +399,7 @@ fn Article(v: Value) -> impl IntoView {
     let section = |title: String, count: usize, body: AnyView| view! {
         <section class="wiki-sec"><h2>{title}{(count > 0).then(|| view! { <span class="wiki-n">{count}</span> })}</h2>{body}</section>
     };
-    let lines = |items: Vec<Value>| view! { <ul class="wiki-lines">{items.iter().map(|it| line(it, &chat, &links)).collect_view()}</ul> }.into_any();
+    let lines = |items: Vec<Value>| view! { <ul class="wiki-lines">{items.iter().map(|it| line(it, &chat, &links, Marks::DoneOrWrong)).collect_view()}</ul> }.into_any();
 
     // The lead: who they are to you; click it for where it comes from.
     let summary = str_of(&pg, "summary");
@@ -377,10 +424,12 @@ fn Article(v: Value) -> impl IntoView {
                     // The year only when it isn't this one.
                     let this_year = js_sys::Date::new_0().get_full_year().to_string();
                     let year = date.get(..4).filter(|y| *y != this_year).unwrap_or("").to_string();
+                    // What you marked done is in the history too, with a check, until you take it back.
+                    let done = it["done"] == true;
                     view! {
-                        <li>
+                        <li class:done=done>
                             <span class="wiki-time-d">{short_date(&date)}<small>{year}</small></span>
-                            <ul class="wiki-lines">{line(&json!({"text": it["text"], "src": it["src"]}), &chat, &links)}</ul>
+                            <ul class="wiki-lines">{line(&it, &chat, &links, if done { Marks::Undo } else { Marks::Wrong })}</ul>
                         </li>
                     }
                 }).collect_view()}
@@ -390,7 +439,8 @@ fn Article(v: Value) -> impl IntoView {
 
     // Beside it: what you told the Wiki, the people around them.
     let told = items_of(&v, "told");
-    let n_told = told.len();
+    let wrong: Vec<Value> = items_of(&v, "marks").into_iter().filter(|m| m["kind"] == "wrong").collect();
+    let n_told = told.len() + wrong.len();
     let (c_tell, c_forget) = (chat.clone(), chat.clone());
     let say = RwSignal::new(String::new());
     let tell = move |e: leptos::ev::SubmitEvent| {
@@ -431,8 +481,20 @@ fn Article(v: Value) -> impl IntoView {
         }
     }).collect_view();
     let placeholder = if kind == "me" { "\"Tobias es mi hermano\", \"Marcelo es mi papá\"…".to_string() } else { format!("Something about {first}… (\"es mi hermano\")") };
+    // What you said isn't true, each with a way to take it back.
+    let n_mem = n_told - wrong.len();
+    let wrong_rows = wrong.into_iter().enumerate().map(|(i, m)| {
+        let gone = RwSignal::new(false);
+        let (c, id) = (chat.clone(), str_of(&m, "id"));
+        view! {
+            <li class="wiki-told" class:gone=move || gone.get() class:more={n_mem + i >= 6} class:shown=move || all_told.get()>
+                <span><span class="wiki-told-k">"Not true: "</span><s>{str_of(&m, "text")}</s></span>
+                <button class="wiki-x" title="It is true: put it back" on:click=move |_| mark(c.clone(), String::new(), "wrong", Some(id.clone()), gone)><Icon name="undo" size=13/></button>
+            </li>
+        }
+    }).collect_view();
     let told_sec = section("You told the Wiki".into(), 0, view! {
-        <ul class="wiki-tolds">{told_rows}</ul>
+        <ul class="wiki-tolds">{told_rows}{wrong_rows}</ul>
         {(n_told > 6).then(|| view! {
             <button class="wiki-more" on:click=move |_| all_told.update(|a| *a = !*a)>
                 {move || if all_told.get() { "Show fewer".to_string() } else { format!("Show all {n_told}") }}

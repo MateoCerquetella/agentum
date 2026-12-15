@@ -1,6 +1,7 @@
 /* Wiki: the pages | one page. Reuses the Meetings side list's search box and nav buttons. */
 /* The wrapper is the container: a container query can't restyle the container itself. */
-.wiki-wrap { height: 100%; min-height: 0; container: wiki / inline-size; }
+/* A page to read: the app's sans face, whatever the theme's (a monospace theme reads badly here). */
+.wiki-wrap { height: 100%; min-height: 0; container: wiki / inline-size; font-family: 'Geist Variable', ui-sans-serif, system-ui, sans-serif; letter-spacing: -0.005em; }
 .wiki { display: grid; grid-template-columns: 280px minmax(0, 1fr); height: 100%; min-height: 0; gap: 10px; padding: 10px; }
 .wiki button { font: inherit; }
 .wiki-side { display: flex; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; padding: 12px 10px; background: var(--widget); border: 1px solid var(--border); border-radius: calc(var(--radius) + 6px); }
@@ -65,7 +66,21 @@
 .wiki-line-h:hover, .wiki-line.open > .wiki-line-h { background: var(--hl); }
 .wiki-line-h:focus-visible { outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent); outline-offset: -2px; }
 .wiki-line-t { font-size: 14.5px; line-height: 1.5; text-wrap: pretty; }
-.wiki-line-d { color: var(--subdue); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wiki-line.gone { opacity: .35; pointer-events: none; transition: opacity .2s ease; }
+.wiki-line.gone .wiki-line-t { text-decoration: line-through; }
+/* The date, and on hover in its place: Done and Not true. */
+.wiki-line-r { display: grid; justify-items: end; align-self: start; padding-top: 2px; }
+.wiki-line-d, .wiki-line-a { grid-area: 1 / 1; }
+.wiki-line-d { color: var(--subdue); font-size: 12px; line-height: 20px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wiki-line-a { display: flex; gap: 2px; margin: -3px -4px 0 0; opacity: 0; }
+.wiki-line-h:hover .wiki-line-a, .wiki-line-h:focus-within .wiki-line-a { opacity: 1; }
+.wiki-line-h:hover .wiki-line-d, .wiki-line-h:focus-within .wiki-line-d { opacity: 0; }
+.wiki-line-b { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--radius); background: none; color: var(--base); cursor: pointer; }
+.wiki-line-b:hover { background: var(--widget); color: var(--hi); }
+.wiki-line-b[title^="Done"]:hover { color: var(--positive); }
+/* Without a mouse (or once clicked) a line shows its actions while it's open. */
+.wiki-line.open .wiki-line-a { opacity: 1; }
+.wiki-line.open .wiki-line-d { opacity: 0; }
 
 .wiki-why { display: flex; flex-direction: column; gap: 12px; margin: 6px 0 12px; padding: 2px 0 2px 14px; border-left: 2px solid var(--border); }
 .wiki-why-h { display: flex; align-items: center; gap: 6px; color: var(--base); font-size: 12px; }
@@ -84,8 +99,9 @@
 .wiki-time-d { display: flex; flex-direction: column; padding-top: 6px; color: var(--hi); font-size: 13px; font-weight: 600; line-height: 1.35; font-variant-numeric: tabular-nums; text-align: right; }
 .wiki-time-d small { color: var(--subdue); font-size: 11px; font-weight: 400; }
 .wiki-time .wiki-lines { padding-bottom: 6px; }
-.wiki-time .wiki-line-h { grid-template-columns: minmax(0, 1fr); }
 .wiki-time .wiki-line-d { display: none; }
+.wiki-time > li.done::after { background: var(--positive); box-shadow: none; }
+.wiki-time > li.done .wiki-line-t { color: var(--base); }
 
 .wiki-x { display: inline-flex; padding: 3px; border: 0; border-radius: var(--radius); background: none; color: var(--subdue); cursor: pointer; opacity: 0; }
 .wiki-told:hover .wiki-x, .wiki-x:focus-visible { opacity: 1; }
@@ -104,6 +120,8 @@
 .wiki-more { margin: -2px 0 10px; padding: 0; border: 0; background: none; color: var(--base); font-size: 12.5px; cursor: pointer; }
 .wiki-more:hover { color: var(--hi); }
 .wiki-told > span { flex: 1; min-width: 0; }
+.wiki-told s { color: var(--base); }
+.wiki-told-k { color: var(--subdue); }
 .wiki-tell { display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 4px 0 11px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg); }
 .wiki-tell:focus-within { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); }
 .wiki .wiki-tell input { flex: 1; min-width: 0; height: auto; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; color: var(--text); font-size: 13.5px; outline: none; }

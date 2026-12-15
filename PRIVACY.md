@@ -142,6 +142,7 @@ notes on people and days.
 | `note_meta` | Which notes are pinned (note id only, no text) | Until you unpin it |
 | `meetings` | Meetings from Eardrop: summary, notes, **full transcript**; for synced ones, where each take's audio is on your sync server (no audio here) | Until you delete them; a synced one while it's on the sync server |
 | `wiki_pages` | Wiki: a page per person you message most, written by your own model from your WhatsApp with them and the meetings, events, mail, notes and memories that name them (summary, what's pending, facts, history), each line with the ids of its sources | Rebuilt as you talk while Wiki is on; until you delete them on the Wiki page, or leave that chat out of WhatsApp / delete WhatsApp's data |
+| `wiki_marks` | Wiki: the lines you marked done or not true on a page (the line's text, which page, when) | Until you take the mark back, or the page goes |
 | `recall_chunks` | Search (comes with Wiki): a copy in small pieces of your WhatsApp, mail (sender, subject, preview; not lists or bulk), meetings, notes, events and memories, each with a vector from your own embedding model | Kept in step every 10 minutes while Wiki is on: what you delete or turn off leaves it; emptied when Wiki is off |
 | `recall_fts` | The full-text index of those pieces | Same as `recall_chunks` |
 | `users` | Your user name and password hash (bcrypt) | Until you delete it |

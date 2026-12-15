@@ -7,6 +7,11 @@
 //! dad") is kept as a memory and taken as true, on every page it names. Your own page ("me") is
 //! what your notes, memories, calendar and meetings say about your life now.
 //!
+//! You keep track on the page too: a line that's done ("Cobrar 1000 USD") or not true is marked so
+//! (`wiki_marks`). A done one moves to the history, dated the day you marked it; neither comes back
+//! when the page is written again (the model is told, and what it writes like them anyway is
+//! dropped). "Going on" only keeps what's from the last 10 days or still ahead.
+//!
 //! The model gets the evidence as numbered lines (E1, E2…) and must cite them; a line it can't back
 //! with real evidence is dropped, and every line that stays keeps its sources (the WhatsApp
 //! message, meeting, event…). So a page is a summary you can check, rebuilt from your data, never
@@ -46,6 +51,8 @@ pub const ME: &str = "me";
 const PAGE_V: i64 = 3;
 /// Quotes kept per source (the lines behind a line on the page).
 const QUOTES: usize = 3;
+/// "Going on" is what's from the last this-many days, or still ahead.
+const NOW_DAYS: i64 = 10;
 
 pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(
@@ -54,6 +61,8 @@ pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     )?;
     let has = c.prepare("PRAGMA table_info(wiki_pages)")?.query_map([], |r| r.get::<_, String>(1))?.filter_map(Result::ok).any(|n| n == "kind");
     if !has { c.execute_batch("ALTER TABLE wiki_pages ADD COLUMN kind TEXT NOT NULL DEFAULT 'person'")?; }
+    // What you marked on a page: done (`kind` "done") or not true ("wrong").
+    c.execute_batch("CREATE TABLE IF NOT EXISTS wiki_marks (id TEXT PRIMARY KEY, chat TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);")?;
     Ok(())
 }
 
@@ -64,6 +73,8 @@ pub fn routes() -> Router<App> {
         .route("/api/wiki/{chat}", get(read))
         .route("/api/wiki/{chat}/rebuild", post(rebuild))
         .route("/api/wiki/{chat}/tell", post(tell))
+        .route("/api/wiki/{chat}/mark", post(mark))
+        .route("/api/wiki/{chat}/mark/{id}", axum::routing::delete(unmark))
 }
 
 // ---- who
@@ -76,13 +87,19 @@ pub struct Person { pub chat: String, pub name: String, pub msgs: i64, pub last_
 /// The people you message most one to one lately, most first.
 pub async fn people(app: &App) -> anyhow::Result<Vec<Person>> {
     let since = now_ts() - DAYS * 86400;
-    app.db.call(move |c| {
+    // Not you: your chat with yourself (your number), or a chat with your name.
+    let me = app.db.kv_get("whatsapp.me").await?.unwrap_or_default();
+    let numbers: Vec<String> = ["id", "lid"].iter().filter_map(|k| me[*k].as_str()).filter_map(|id| id.split(['@', ':']).next()).filter(|n| !n.is_empty()).map(str::to_string).collect();
+    let names: Vec<String> = [app.setting("AGENTUM_MY_NAME"), s(&me, "name")].iter().map(|n| fold(n.trim())).filter(|n| !n.is_empty()).collect();
+    let all: Vec<Person> = app.db.call(move |c| {
         let mut st = c.prepare(
             "SELECT c.id, c.name, count(*), max(m.ts) FROM wa_chats c JOIN wa_messages m ON m.chat=c.id
              WHERE c.is_group=0 AND c.is_business=0 AND trim(coalesce(c.name,''))<>'' AND m.ts>=?1
              GROUP BY c.id ORDER BY count(*) DESC, c.id LIMIT ?2")?;
-        st.query_map(rusqlite::params![since, PEOPLE as i64], |r| Ok(Person { chat: r.get(0)?, name: r.get(1)?, msgs: r.get(2)?, last_ts: r.get(3)?, kind: "person" }))?.collect()
-    }).await
+        st.query_map(rusqlite::params![since, PEOPLE as i64 + 2], |r| Ok(Person { chat: r.get(0)?, name: r.get(1)?, msgs: r.get(2)?, last_ts: r.get(3)?, kind: "person" }))?.collect()
+    }).await?;
+    Ok(all.into_iter().filter(|p| !numbers.iter().any(|n| p.chat.split(['@', ':']).next() == Some(n.as_str())) && !names.contains(&fold(p.name.trim())))
+        .take(PEOPLE).collect())
 }
 
 /// Everything that gets a page: you, the people, the busiest groups and the latest clients.
@@ -397,7 +414,8 @@ fn prompt(kind: &str, me: &str, lang: &str, today: &str, name: &str, others: &[S
   brings is who said they would. Don't turn a promise by {name} into one by the reader.
 - Lines \"[told by Me]\" are what the reader told the wiki: always true, and they win over anything else (a relationship stated
   there is the relationship). Use them in the summary and facts.
-- Something already done, cancelled or changed in a later line is history, not \"now\".
+- Something already done, cancelled or changed in a later line is history, not \"now\". \"now\" is only what's from the last
+  {NOW_DAYS} days or still ahead.
 - Each thing goes in one place only: facts don't repeat the role or the summary.
 - This is a wiki, not a to-do list: write what's going on as what's happening (\"organiza su cumpleaños el 21\"), not as tasks
   for the reader (\"llevar vino\"); promises and asks are tracked elsewhere.
@@ -481,8 +499,15 @@ pub async fn build(app: &App, chat: &str) -> anyhow::Result<bool> {
         Some(p) => p.clone(),
         None => anyhow::bail!("not one of the pages"),
     };
-    let ev = evidence(app, &p).await?;
+    let mut ev = evidence(app, &p).await?;
     if ev.is_empty() { return Ok(false); }
+    // What you marked: so it isn't written as going on, or at all.
+    let tz = app.tz();
+    for m in marks(app, &p.chat).await? {
+        let d = tz.timestamp_opt(m["at"].as_i64().unwrap_or(0), 0).single().map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default();
+        let line = if s(&m, "kind") == "done" { format!("[told by Me] Already done on {d}, so it's history: {}", s(&m, "text")) } else { format!("[told by Me] Not true, never write it: {}", s(&m, "text")) };
+        ev.push(Ev { line, src: json!({"kind": "mark", "date": d, "id": m["id"]}) });
+    }
     *BUILDING.lock().unwrap() = Some(p.chat.clone());
     let others: Vec<Person> = all.iter().filter(|o| o.chat != p.chat && o.kind == "person").cloned().collect();
     let others = named(app, &others, &ev).await?;
@@ -536,9 +561,10 @@ pub async fn refresh(app: &App) -> anyhow::Result<usize> {
     let key = app.cfg.data_dir.clone();
     if !REFRESHING.lock().unwrap().insert(key.clone()) { return Ok(0); }
     let _one = Running(key);
-    // A client whose meetings are all gone loses its page.
-    app.db.call(|c| c.execute("DELETE FROM wiki_pages WHERE kind='client' AND lower(substr(chat,8)) NOT IN
-        (SELECT lower(trim(client)) FROM meetings WHERE deleted_at IS NULL AND client IS NOT NULL)", [])).await?;
+    // A client whose meetings are all gone loses its page (and what you marked on it).
+    app.db.call(|c| c.execute_batch("DELETE FROM wiki_pages WHERE kind='client' AND lower(substr(chat,8)) NOT IN
+        (SELECT lower(trim(client)) FROM meetings WHERE deleted_at IS NULL AND client IS NOT NULL);
+        DELETE FROM wiki_marks WHERE chat NOT IN (SELECT chat FROM wiki_pages);")).await?;
     let mut n = 0;
     for p in stale(app).await? {
         match build(app, &p.chat).await {
@@ -596,17 +622,17 @@ async fn open_by_chat(app: &App) -> HashMap<String, Vec<Value>> {
     out
 }
 
-/// What you told the Wiki about a page (your memories that name it; on your own page, all of
-/// them): [{id, text}].
+/// What you told the Wiki about a page (your memories that name it; on your own page, what you
+/// told it there): [{id, text}].
 async fn told(app: &App, kind: &str, name: &str) -> anyhow::Result<Vec<Value>> {
     let (kind, name) = (kind.to_string(), name.to_string());
     app.db.call(move |c| {
         let firsts: Vec<String> = c.prepare("SELECT name FROM wa_chats WHERE is_group=0 AND trim(coalesce(name,''))<>''")?
             .query_map([], |r| r.get::<_, String>(0))?.filter_map(Result::ok).filter_map(|n| fold(&n).split_whitespace().next().map(str::to_string)).collect();
         let namer = if kind == "person" { Namer::new(&name, &firsts) } else { Namer::new(&name, &[]) };
-        Ok(c.prepare("SELECT id, coalesce(text,'') FROM memories ORDER BY created_at DESC")?
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?.filter_map(Result::ok)
-            .filter(|(_, t)| kind == "me" || namer.hit(t)).map(|(id, text)| json!({"id": id, "text": text})).collect())
+        Ok(c.prepare("SELECT id, coalesce(text,''), coalesce(category,'') FROM memories ORDER BY created_at DESC")?
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?.filter_map(Result::ok)
+            .filter(|(_, t, cat)| if kind == "me" { cat == "wiki" } else { namer.hit(t) }).map(|(id, t, _)| (id, t)).map(|(id, text)| json!({"id": id, "text": text})).collect())
     }).await
 }
 
@@ -628,7 +654,7 @@ async fn tell(State(app): State<App>, Path(chat): Path<String>, Json(b): Json<Va
     if text.is_empty() { return Err(bad("Write what you want the Wiki to know.")); }
     let named = p.kind == "me" || Namer::new(&p.name, &[]).hit(&text);
     let text = if named { text } else { format!("{}: {text}", p.name) };
-    crate::chat::memory::add(&app, &text).await.map_err(|e| bad(e.to_string()))?;
+    crate::chat::memory::add_in(&app, &text, "wiki").await.map_err(|e| bad(e.to_string()))?;
     let mut pages = vec![p.chat];
     pages.extend(pages_named(&app, &text).await?.into_iter().filter(|c| *c != chat));
     app.emit(json!({"kind": "memories"}));
@@ -717,7 +743,73 @@ fn label(p: &Value) -> String {
     match s(p, "kind").as_str() { "group" => format!("{} (WhatsApp group)", s(p, "name")), "client" => format!("{} (client)", s(p, "name")), _ => s(p, "name") }
 }
 
-/// One page, with the pages that link to it.
+/// What you marked on a page, newest first: [{id, kind, text, at}].
+async fn marks(app: &App, chat: &str) -> anyhow::Result<Vec<Value>> {
+    let chat = chat.to_string();
+    app.db.call(move |c| Ok(c.prepare("SELECT id, kind, text, at FROM wiki_marks WHERE chat=?1 ORDER BY at DESC")?
+        .query_map([&chat], |r| Ok(json!({"id": r.get::<_, String>(0)?, "kind": r.get::<_, String>(1)?, "text": r.get::<_, String>(2)?, "at": r.get::<_, i64>(3)?})))?
+        .filter_map(Result::ok).collect())).await
+}
+
+/// Two lines that say the same thing: most of their words (3+ letters) are the same.
+fn same_thing(a: &str, b: &str) -> bool {
+    let (a, b) = (words(a), words(b));
+    if a.is_empty() || b.is_empty() { return false; }
+    let both = a.intersection(&b).count();
+    let small = a.len().min(b.len());
+    both * 2 >= a.union(&b).count() || (small >= 2 && both == small)
+}
+
+/// A page as it reads today: without what you marked (a done line is in the history instead, dated
+/// the day you marked it, `done: true`) and without "going on" that's older than 10 days.
+pub fn as_of(page: &Value, marks: &[Value], today: chrono::NaiveDate, tz: &chrono_tz::Tz) -> Value {
+    let mut page = page.clone();
+    if !page.is_object() { return page; }
+    let cutoff = (today - chrono::Duration::days(NOW_DAYS)).format("%Y-%m-%d").to_string();
+    let marked = |text: &str| marks.iter().any(|m| same_thing(text, &s(m, "text")));
+    for key in LISTS {
+        let Some(items) = page.get_mut(key).and_then(Value::as_array_mut) else { continue };
+        items.retain(|it| !marked(&s(it, "text")));
+        if key == "now" {
+            // The newest date it's from (undated sources, like notes, keep it).
+            items.retain(|it| {
+                let dates: Vec<String> = it["src"].as_array().into_iter().flatten().map(|x| s(x, "date")).collect();
+                dates.is_empty() || dates.iter().any(|d| d.is_empty() || *d >= cutoff)
+            });
+        }
+    }
+    let mut history = page["history"].as_array().cloned().unwrap_or_default();
+    for m in marks.iter().filter(|m| s(m, "kind") == "done") {
+        let d = tz.timestamp_opt(m["at"].as_i64().unwrap_or(0), 0).single().map(|t| t.format("%Y-%m-%d").to_string()).unwrap_or_default();
+        history.push(json!({"date": d, "text": m["text"], "src": [], "done": true, "mark": m["id"]}));
+    }
+    history.sort_by(|a, b| s(b, "date").cmp(&s(a, "date")));
+    page["history"] = json!(history);
+    page
+}
+
+/// Mark a line done or not true: {text, kind: "done" | "wrong"}.
+async fn mark(State(app): State<App>, Path(chat): Path<String>, Json(b): Json<Value>) -> R<Json<Value>> {
+    if !subjects(&app).await?.iter().any(|p| p.chat == chat) { return Err(not_found()); }
+    let text = clip(&s(&b, "text"), 400);
+    let kind = s(&b, "kind");
+    if text.is_empty() || !matches!(kind.as_str(), "done" | "wrong") { return Err(bad("Say which line, and whether it's done or not true.")); }
+    let id = uuid::Uuid::new_v4().to_string();
+    let (id2, at) = (id.clone(), now_ts());
+    app.db.call(move |c| c.execute("INSERT INTO wiki_marks(id,chat,kind,text,at) VALUES(?1,?2,?3,?4,?5)", rusqlite::params![id2, chat, kind, text, at])).await?;
+    app.emit(json!({"kind": "wiki"}));
+    Ok(Json(json!({"ok": true, "id": id})))
+}
+
+/// Take a mark back.
+async fn unmark(State(app): State<App>, Path((chat, id)): Path<(String, String)>) -> R<Json<Value>> {
+    let n = app.db.call(move |c| c.execute("DELETE FROM wiki_marks WHERE id=?1 AND chat=?2", [id, chat])).await?;
+    if n == 0 { return Err(not_found()); }
+    app.emit(json!({"kind": "wiki"}));
+    Ok(Json(json!({"ok": true})))
+}
+
+/// One page as it reads today, with the pages that link to it and what you marked on it.
 async fn read(State(app): State<App>, Path(chat): Path<String>) -> R<Json<Value>> {
     let mut p = row(&app, &chat).await?.ok_or_else(not_found)?;
     let name = s(&p, "name");
@@ -729,6 +821,10 @@ async fn read(State(app): State<App>, Path(chat): Path<String>) -> R<Json<Value>
     // Who has a page, to link the names on this one.
     p["chats"] = json!(all.iter().map(|o| json!({"chat": o["chat"], "name": o["name"], "kind": o["kind"]})).collect::<Vec<_>>());
     p["told"] = json!(told(&app, &s(&p, "kind"), &name).await?);
+    let m = marks(&app, &chat).await?;
+    let tz = app.tz();
+    p["page"] = as_of(&p["page"], &m, chrono::Utc::now().with_timezone(&tz).date_naive(), &tz);
+    p["marks"] = json!(m);
     Ok(Json(p))
 }
 
@@ -746,7 +842,7 @@ async fn refresh_now(State(app): State<App>) -> R<Json<Value>> {
 }
 
 async fn remove_all(State(app): State<App>) -> R<Json<Value>> {
-    let n = app.db.call(|c| c.execute("DELETE FROM wiki_pages", [])).await?;
+    let n = app.db.call(|c| { c.execute("DELETE FROM wiki_marks", [])?; c.execute("DELETE FROM wiki_pages", []) }).await?;
     app.emit(json!({"kind": "wiki"}));
     Ok(Json(json!({"deleted": n})))
 }
@@ -764,7 +860,8 @@ pub async fn text(app: &App, name: &str) -> anyhow::Result<String> {
         if all.iter().any(|p| s(p, "kind") == "me") { names.push("the user's own page (\"me\")".into()); }
         return Ok(format!("People with a page: {}", names.join(", ")));
     };
-    let pg = &p["page"];
+    let tz = app.tz();
+    let pg = &as_of(&p["page"], &marks(app, &s(p, "chat")).await?, chrono::Utc::now().with_timezone(&tz).date_naive(), &tz);
     let src = |it: &Value| it["src"].as_array().map(|a| a.iter().map(|x| format!("{} {}", s(x, "kind"), s(x, "date")).trim().to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
     let role = s(pg, "role");
     let mut out = format!("{}{} (page written {}): {}\n", s(p, "name"), if role.is_empty() { String::new() } else { format!(", {role}") },
@@ -855,6 +952,26 @@ mod tests {
         assert_eq!(p["v"], PAGE_V);
         assert_eq!(p["facts"].as_array().unwrap().iter().map(|f| s(f, "text")).collect::<Vec<_>>(), ["Juega al fútbol los jueves", "Sí"]);
         assert_eq!(resolve(&json!({"role": {"text": "Tu pareja", "ids": []}}), &ev(1), &[])["role"], "", "a guessed role");
+    }
+
+    #[test]
+    fn going_on_is_the_last_ten_days_or_ahead() {
+        let src = |d: &str| json!([{"kind": "calendar", "date": d}]);
+        let page = json!({"now": [{"text": "Old errand", "src": src("2026-12-03")}, {"text": "This week", "src": src("2026-12-10")},
+            {"text": "Ahead", "src": src("2026-12-20")}, {"text": "From a note", "src": [{"kind": "note", "date": ""}]}, {"text": "Mixed", "src": [{"kind": "x", "date": "2026-11-01"}, {"kind": "x", "date": "2026-12-14"}]}]});
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 15).unwrap();
+        let p = as_of(&page, &[], today, &chrono_tz::UTC);
+        assert_eq!(p["now"].as_array().unwrap().iter().map(|i| s(i, "text")).collect::<Vec<_>>(), ["This week", "Ahead", "From a note", "Mixed"]);
+        assert_eq!(p["history"], json!([]));
+    }
+
+    #[test]
+    fn a_mark_matches_the_same_thing_said_again() {
+        assert!(same_thing("Cobrar 1000 USD.", "cobrar los 1000 usd pendientes"));
+        assert!(same_thing("Hablar con Doris", "Hablar con Doris el lunes"));
+        assert!(!same_thing("Hablar con Doris", "Responderle a Doris"));
+        assert!(!same_thing("", "Hablar con Doris"));
+        assert!(!same_thing("Juega al fútbol los jueves", "Juega al pádel los sábados en Palermo"));
     }
 
     #[test]
