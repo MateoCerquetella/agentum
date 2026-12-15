@@ -72,7 +72,7 @@ pub async fn run(hub: &str, token: &str, machine: Option<&str>, auto_record: boo
     }
 
     let cfg = Config::load()?;
-    let state = State { machine: cfg.machine.clone(), recording: false, id: None, detected: None, started_at: None };
+    let state = State { machine: cfg.machine.clone(), recording: false, id: None, detected: None, started_at: None, issue: None };
     // The check trusts what the service will: SSL_CERT_FILE, else the bundle the unit points at.
     let ca = std::env::var_os("SSL_CERT_FILE").map(PathBuf::from).or(ca);
     match Hub::with_ca(&cfg, ca.as_deref())?.state(&state).await {

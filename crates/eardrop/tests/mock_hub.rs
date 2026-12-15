@@ -417,9 +417,9 @@ async fn the_prompt_on_screen_records_and_stops() {
     // "Call in zoom · Record", clicked: it records.
     wait_for(&hub, "the recording from the prompt", |h| h.meetings.iter().any(|m| m["in_progress"] == true && m["app"] == "zoom")).await;
     let text = std::fs::read_to_string(&log).unwrap();
-    assert!(text.contains("--action=default=Record --action=record=Record --action=dismiss=Not now -- Call in zoom"), "{text}");
+    assert!(text.contains("--urgency=critical --action=default=Record --action=record=Record --action=dismiss=Not now -- Call in zoom"), "{text}");
     for _ in 0..50 {
-        if shown("--replace-id=41 --expire-time=0 --action=stop=Stop -- Recording") {
+        if shown("--replace-id=41 --expire-time=0 --urgency=critical --action=stop=Stop -- Recording") {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -428,7 +428,7 @@ async fn the_prompt_on_screen_records_and_stops() {
 
     hub.lock().unwrap().commands.push_back(json!({"cmd": "stop"}));
     wait_for(&hub, "the upload", |h| h.done.len() == 1).await;
-    assert!(shown("--expire-time=8000 -- Saved"), "{}", std::fs::read_to_string(&log).unwrap());
+    assert!(shown("--expire-time=8000 --urgency=normal -- Saved"), "{}", std::fs::read_to_string(&log).unwrap());
     drop(daemon);
     // Stopping takes the bubble back (busctl runs on its own after the daemon is gone).
     for _ in 0..30 {

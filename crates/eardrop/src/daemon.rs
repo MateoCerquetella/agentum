@@ -343,6 +343,7 @@ impl Daemon {
             id: self.active.as_ref().map(|a| a.meta.id.clone()),
             detected: self.detected.clone(),
             started_at: self.active.as_ref().map(|a| a.meta.started_at),
+            issue: crate::prompt::issue(),
         }
     }
 

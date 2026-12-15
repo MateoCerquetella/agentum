@@ -83,8 +83,13 @@ pub async fn complete_big(app: &App, messages: Vec<Value>, max_tokens: u32, prio
     complete_with(app, messages, max_tokens, prio, if prio == Prio::Fg { 30 } else { 120 }, 600, Some(ctx), None, None).await
 }
 /// `complete_big` with another model on the same server (`""`: your model), thinking first or not.
+/// The context most of the hub asks for (the Wiki, Meetings). Each different `num_ctx` makes Ollama
+/// reload the model (a minute and more on the GPU it shares), and a bigger one may not fit it.
+pub const CTX: u32 = 16_384;
+
 pub async fn complete_big_as(app: &App, model: &str, think: bool, messages: Vec<Value>, max_tokens: u32, prio: Prio, ctx: u32) -> Option<String> {
-    let wait = if prio == Prio::Fg { 30 } else { 120 };
+    // Someone waiting on an answer waits out the job holding the model (a summary takes a minute).
+    let wait = if prio == Prio::Fg { 180 } else { 120 };
     // Thinking spends tokens before the answer does.
     let max = if think { max_tokens + 6000 } else { max_tokens };
     complete_with(app, messages, max, prio, wait, if think { 1200 } else { 600 }, Some(ctx), Some((model.to_string(), think)), None).await

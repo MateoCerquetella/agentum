@@ -12,7 +12,9 @@
 //! Every Settings → Meetings switch applies: "Transcribe during the call" (the recorder sends
 //! nothing when it's off), "Find action items during the call", the language, the words to spell
 //! right, what your lines are called, and the model. Kept in memory only: the transcript that
-//! counts is the one made from the whole recording once it stops.
+//! counts is the one made from the whole recording once it stops. Each live view is also saved
+//! (kv `meetings.live.<id>`) as it changes, so a hub restart during the call loses neither what
+//! was said nor the box's ticket.
 use super::{check, get_one, same, valid_id, work};
 use crate::llm::Prio;
 use crate::{state::App, util::*};
@@ -42,6 +44,56 @@ struct Live {
 }
 
 static LIVE: LazyLock<Mutex<HashMap<String, Live>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+const SAVED: &str = "meetings.live.";
+
+impl Live {
+    fn to_json(&self) -> Value {
+        json!({"ticket": self.ticket, "lines": self.lines, "notes": self.notes, "noted": self.noted, "touched": self.touched})
+    }
+
+    fn from_json(v: &Value) -> Live {
+        Live {
+            ticket: s(v, "ticket"),
+            lines: v["lines"].as_array().cloned().unwrap_or_default(),
+            notes: if v["notes"].is_object() { v["notes"].clone() } else { json!({"actions": [], "decisions": []}) },
+            noted: v["noted"].as_u64().unwrap_or(0) as usize,
+            noting: false,
+            touched: v["touched"].as_i64().unwrap_or(0),
+        }
+    }
+}
+
+/// `id`'s live view back in memory after a restart, if it was saved and is recent.
+async fn restore(app: &App, id: &str) {
+    if !valid_id(id) || LIVE.lock().unwrap().contains_key(id) {
+        return;
+    }
+    let key = format!("{SAVED}{id}");
+    let Ok(Some(v)) = app.db.kv_get(&key).await else { return };
+    let l = Live::from_json(&v);
+    if l.ticket.is_empty() || now_ts() - l.touched >= KEEP_FOR {
+        let _ = app.db.call(move |c| c.execute("DELETE FROM kv WHERE k=?1", [key])).await;
+        return;
+    }
+    LIVE.lock().unwrap().entry(id.to_string()).or_insert(l);
+}
+
+/// Saves `id`'s live view as it is now.
+async fn save(app: &App, id: &str) {
+    let v = LIVE.lock().unwrap().get(id).map(Live::to_json);
+    if let Some(v) = v {
+        let _ = app.db.kv_set(&format!("{SAVED}{id}"), &v).await;
+    }
+}
+
+/// Drops the saved live views no call has touched for a while.
+async fn sweep(app: &App) {
+    let before = now_ts() - KEEP_FOR;
+    let _ = app
+        .db
+        .call(move |c| c.execute("DELETE FROM kv WHERE k LIKE 'meetings.live.%' AND coalesce(json_extract(v,'$.touched'),0) < ?1", [before]))
+        .await;
+}
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -74,6 +126,7 @@ async fn chunk(State(app): State<App>, h: HeaderMap, Path((id, stream)): Path<(S
     if app.setting("AGENTUM_MEET_LIVE") == "No" {
         return Ok(Json(json!({"ok": true, "lines": 0, "off": true})));
     }
+    restore(&app, &id).await;
     let start = q.start_ms.unwrap_or(0) as f64 / 1000.0;
     let segs = work::stt_bytes(&app, &format!("{stream}.wav"), body.to_vec(), Duration::from_secs(120)).await.map_err(|e| bad(format!("{e:#}")))?;
     let who = if stream == "mic" { work::me(&app) } else { "Them".to_string() };
@@ -93,6 +146,7 @@ async fn chunk(State(app): State<App>, h: HeaderMap, Path((id, stream)): Path<(S
         n
     };
     if n > 0 {
+        save(&app, &id).await;
         app.emit(json!({"kind": "meetings-live", "id": id}));
         notes_maybe(&app, &id);
     }
@@ -123,7 +177,7 @@ Only what was said; short, one line each, in the transcript's language. Reply wi
             json!({"role": "user", "content": text.chars().rev().take(24_000).collect::<Vec<_>>().into_iter().rev().collect::<String>()}),
         ];
         let (model, think) = work::model_of(&app);
-        let got = crate::llm::complete_big_as(&app, &model, think, msgs, 600, Prio::Bg, 16_384).await.and_then(|a| crate::llm::extract_json(&a));
+        let got = crate::llm::complete_big_as(&app, &model, think, msgs, 600, Prio::Bg, crate::llm::CTX).await.and_then(|a| crate::llm::extract_json(&a));
         let changed = {
             let mut m = LIVE.lock().unwrap();
             let Some(l) = m.get_mut(&id) else { return };
@@ -138,6 +192,7 @@ Only what was said; short, one line each, in the transcript's language. Reply wi
             }
         };
         if changed {
+            save(&app, &id).await;
             app.emit(json!({"kind": "meetings-live", "id": id}));
         }
     });
@@ -163,6 +218,7 @@ async fn view(app: &App, id: &str) -> R<Value> {
 }
 
 async fn data(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>> {
+    restore(&app, &id).await;
     Ok(Json(view(&app, &id).await?))
 }
 
@@ -171,7 +227,10 @@ async fn link(State(app): State<App>, h: HeaderMap, Path(id): Path<String>) -> R
     if !valid_id(&id) {
         return Err(bad("bad id"));
     }
+    sweep(&app).await;
+    restore(&app, &id).await;
     let t = entry(&mut LIVE.lock().unwrap(), &id).ticket.clone();
+    save(&app, &id).await;
     Ok(Json(json!({"url": format!("/hooks/eardrop/v2/live/{id}?t={t}")})))
 }
 
@@ -186,11 +245,13 @@ fn ticket_ok(id: &str, q: &TicketQ) -> R<()> {
 }
 
 async fn data_t(State(app): State<App>, Path(id): Path<String>, Query(q): Query<TicketQ>) -> R<Json<Value>> {
+    restore(&app, &id).await;
     ticket_ok(&id, &q)?;
     Ok(Json(view(&app, &id).await?))
 }
 
 async fn stop_t(State(app): State<App>, Path(id): Path<String>, Query(q): Query<TicketQ>) -> R<Json<Value>> {
+    restore(&app, &id).await;
     ticket_ok(&id, &q)?;
     let m = get_one(&app, &id).await?.ok_or_else(not_found)?;
     let machine = m["machine"].as_str().filter(|x| !x.is_empty()).ok_or_else(|| bad("no recorder for this meeting"))?.to_string();
@@ -200,6 +261,7 @@ async fn stop_t(State(app): State<App>, Path(id): Path<String>, Query(q): Query<
 
 /// The box's look: Agentum's light or dark (or the system's) and its colour.
 async fn page(State(app): State<App>, Path(id): Path<String>, Query(q): Query<TicketQ>) -> Response {
+    restore(&app, &id).await;
     if ticket_ok(&id, &q).is_err() {
         return (StatusCode::UNAUTHORIZED, "This live view has ended.").into_response();
     }
@@ -221,6 +283,15 @@ const PAGE: &str = include_str!("live.html");
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_live_view_survives_a_restart_as_json() {
+        let l = Live { ticket: "t1".into(), lines: vec![json!({"who": "Them", "text": "hi", "start": 1.0})], notes: json!({"actions": ["x"], "decisions": []}), noted: 5, noting: true, touched: 42 };
+        let back = Live::from_json(&l.to_json());
+        assert_eq!((back.ticket.as_str(), back.lines.len(), back.noted, back.noting, back.touched), ("t1", 1, 5, false, 42));
+        assert_eq!(back.notes, l.notes);
+        assert_eq!(Live::from_json(&json!({})).notes, json!({"actions": [], "decisions": []}));
+    }
 
     #[test]
     fn the_models_notes() {

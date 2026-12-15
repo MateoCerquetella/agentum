@@ -210,8 +210,10 @@ async fn state(State(app): State<App>, h: HeaderMap, Json(b): Json<Value>) -> R<
     check(&app, &h).await?;
     let machine = machine_name(&s(&b, "machine"))?;
     let detected = b["detected"].as_str().map(|d| d.chars().take(80).collect::<String>()).filter(|d| !d.is_empty());
+    // Why its prompt can't show on that computer (notifications turned off…), for the page to say.
+    let issue = b["issue"].as_str().map(|d| d.chars().take(240).collect::<String>()).filter(|d| !d.is_empty());
     let now = json!({"machine": machine, "recording": b["recording"].as_bool().unwrap_or(false), "id": b["id"].as_str(), "detected": detected,
-        "started_at": b["started_at"].as_i64(), "auto_record": auto_record(&app)});
+        "started_at": b["started_at"].as_i64(), "auto_record": auto_record(&app), "issue": issue});
     let before = RECS.lock().unwrap().get(&machine).cloned();
     let changed = before.as_ref().map(|v| { let mut v = v.clone(); v.as_object_mut().map(|o| o.remove("seen_at")); v }) != Some(now.clone());
     let mut stored = now.clone();
@@ -219,16 +221,37 @@ async fn state(State(app): State<App>, h: HeaderMap, Json(b): Json<Value>) -> R<
     RECS.lock().unwrap().insert(machine.clone(), stored);
     if changed {
         app.emit(json!({"kind": "meetings-rec"}));
-        // A call started and nothing's recording it: tell your devices.
-        let was = before.as_ref().and_then(|v| v["detected"].as_str().map(String::from));
-        if let Some(d) = detected.as_ref().filter(|d| was.as_ref() != Some(*d) && !now["recording"].as_bool().unwrap_or(false) && !now["auto_record"].as_bool().unwrap_or(false)) {
-            let msg = json!({"title": format!("Meeting on {machine}"), "body": format!("{d} is using the microphone. Open Meetings to record it."),
-                "tag": format!("meeting-{machine}"), "url": "/meetings"});
+        if let Some(msg) = alert(&machine, before.as_ref(), &now) {
             let app2 = app.clone();
-            tokio::spawn(async move { crate::push::send_all(&app2, msg).await; });
+            tokio::spawn(async move {
+                let n = crate::push::send_all(&app2, msg).await;
+                tracing::info!("meetings: told {n} device(s)");
+            });
         }
     }
     Ok(Json(json!({"ok": true})))
+}
+
+/// What to tell your devices (web push) as a recorder's state changes: a call started and nothing
+/// records it (Record it from Meetings), or a recording started (open it for the live transcript).
+/// Both on one tag per computer, so the second replaces the first.
+pub fn alert(machine: &str, before: Option<&Value>, now: &Value) -> Option<Value> {
+    let tag = format!("meeting-{machine}");
+    let recording = now["recording"].as_bool().unwrap_or(false);
+    let detected = now["detected"].as_str();
+    if recording {
+        // Not after a hub restart (nothing before), which would buzz again mid-call.
+        let was = before?["recording"].as_bool().unwrap_or(false);
+        if was {
+            return None;
+        }
+        let what = detected.map(|d| format!("The call in {d}")).unwrap_or_else(|| "Your microphone and the computer's sound".into());
+        let url = now["id"].as_str().map(|id| format!("/meetings?m={id}")).unwrap_or_else(|| "/meetings".into());
+        return Some(json!({"title": format!("Recording on {machine}"), "body": format!("{what} is being recorded. Open it to follow the live transcript."), "tag": tag, "url": url}));
+    }
+    let was = before.and_then(|v| v["detected"].as_str());
+    let d = detected.filter(|d| was != Some(*d) && !now["auto_record"].as_bool().unwrap_or(false))?;
+    Some(json!({"title": format!("Meeting on {machine}"), "body": format!("{d} is using the microphone. Open Meetings to record it."), "tag": tag, "url": "/meetings"}))
 }
 
 #[derive(Deserialize)]
@@ -355,6 +378,23 @@ mod tests {
         assert_eq!(accent_of("violet"), Some("#8b5cf6"));
         assert_eq!((accent_of("teal"), accent_of("")), (Some("#14b8a6"), Some("#14b8a6")));
         assert_eq!(accent_of("mono"), None);
+    }
+
+    #[test]
+    fn your_devices_hear_of_a_call_and_of_its_recording() {
+        let idle = json!({"recording": false, "detected": null, "auto_record": false});
+        let call = json!({"recording": false, "detected": "Slack", "auto_record": false});
+        let rec = json!({"recording": true, "id": "m1", "detected": "Slack", "auto_record": false});
+        let a = alert("macbook", Some(&idle), &call).unwrap();
+        assert_eq!((a["title"].as_str(), a["tag"].as_str()), (Some("Meeting on macbook"), Some("meeting-macbook")));
+        assert!(alert("macbook", Some(&call), &call).is_none(), "the same call again");
+        let auto = json!({"recording": false, "detected": "Slack", "auto_record": true});
+        assert!(alert("macbook", Some(&idle), &auto).is_none(), "it records itself");
+        let r = alert("macbook", Some(&call), &rec).unwrap();
+        assert_eq!((r["title"].as_str(), r["url"].as_str()), (Some("Recording on macbook"), Some("/meetings?m=m1")));
+        assert!(r["body"].as_str().unwrap().contains("Slack"));
+        assert!(alert("macbook", Some(&rec), &rec).is_none(), "still recording");
+        assert!(alert("macbook", None, &rec).is_none(), "the hub restarted mid-call");
     }
 
     #[test]

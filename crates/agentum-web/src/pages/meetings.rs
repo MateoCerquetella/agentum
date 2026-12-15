@@ -334,6 +334,8 @@ fn Recorders() -> impl IntoView {
             let asking = detected.is_some();
             let started = r["started_at"].as_i64();
             let id = r["id"].as_str().map(str::to_string);
+            // Its prompt can't show on that computer (notifications off…): said in full, it's how to fix it.
+            let issue = r["issue"].as_str().map(|i| view! { <span class="md-rec-issue">{i.to_string()}</span> });
             if recording {
                 view! {
                     <div class="md-rec live">
@@ -341,6 +343,7 @@ fn Recorders() -> impl IntoView {
                         <button class="md-rec-l" title="Open it" on:click=move |_| if let Some(id) = &id { set_param("m", Some(id)); }>
                             <b>{m1}</b>
                             <span>{move || format!("Recording · {}", started.map(|s| stamp(ctx.tick.get() / 1000.0 - s as f64)).unwrap_or_default())}</span>
+                            {issue}
                         </button>
                         <button class="btn small danger" on:click=move |_| stop(m2.clone())><Icon name="stop" size=12/>"Stop"</button>
                     </div>
@@ -352,6 +355,7 @@ fn Recorders() -> impl IntoView {
                         <span class="md-rec-l">
                             <b>{machine.clone()}</b>
                             <span title=detected.clone().unwrap_or_default()>{detected.as_ref().map(|_| "Call detected".to_string()).unwrap_or_else(|| "Ready".into())}</span>
+                            {issue}
                         </span>
                         <button class="btn small" class:primary=r["detected"].is_string() on:click=move |_| record(Some(m3.clone()), None)><Icon name="mic" size=12/>"Record"</button>
                     </div>

@@ -308,6 +308,10 @@ pub fn model_of(app: &App) -> (String, bool) {
     (app.setting("AGENTUM_MEET_MODEL"), app.setting("AGENTUM_MEET_THINK") == "Yes")
 }
 
+/// The transcript the model reads, in characters (about 11k tokens: with the instructions, notes
+/// and answer it fits `llm::CTX`). A longer one is read as its start and end.
+const TRANSCRIPT_CHARS: usize = 40_000;
+
 /// The model's context, in characters: the transcript's start and end when it's longer.
 fn clip(t: &str, max: usize) -> String {
     let n = t.chars().count();
@@ -329,11 +333,12 @@ async fn summarize(app: &App, m: &Value) -> anyhow::Result<()> {
     if !crate::llm::configured(app) {
         anyhow::bail!("No model is set up for summaries (Settings → Your model).");
     }
-    let user = format!("[Notes]\n{}\n\n[Transcript]\n{}", if s(m, "notes").trim().is_empty() { "(none)".into() } else { s(m, "notes") }, clip(&s(m, "transcript"), 90_000));
+    let notes = if s(m, "notes").trim().is_empty() { "(none)".into() } else { clip(&s(m, "notes"), 8_000) };
+    let user = format!("[Notes]\n{notes}\n\n[Transcript]\n{}", clip(&s(m, "transcript"), TRANSCRIPT_CHARS));
     let prompt = summary_prompt(&app.setting("AGENTUM_MEET_STYLE"), &me(app), &app.setting("AGENTUM_MEET_SUM_LANG"), &app.setting("AGENTUM_MEET_PROMPT"));
     let msgs = vec![json!({"role": "system", "content": prompt}), json!({"role": "user", "content": user})];
     let (model, think) = model_of(app);
-    let summary = crate::llm::complete_big_as(app, &model, think, msgs, 2000, Prio::Bg, 32_768).await.ok_or_else(|| anyhow::anyhow!("Your model didn't answer. Try Summarize again."))?;
+    let summary = crate::llm::complete_big_as(app, &model, think, msgs, 2000, Prio::Bg, crate::llm::CTX).await.ok_or_else(|| anyhow::anyhow!("Your model didn't answer. Try Summarize again."))?;
     let mut title = None;
     if generic_title(&s(m, "title")) {
         let msgs = vec![
@@ -427,7 +432,7 @@ async fn chat(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Chat
 Be brief and concrete; say who said it when that matters; if the meeting doesn't say, say so. Reply in the language of the question, in Markdown.\n\n\
 Meeting: {}\n\n[Notes]\n{}\n\n[Summary]\n{}\n\n[Transcript]\n{}",
         me(&app),
-        s(&m, "title"), s(&m, "notes"), s(&m, "summary"), clip(&s(&m, "transcript"), 80_000)
+        s(&m, "title"), clip(&s(&m, "notes"), 6_000), clip(&s(&m, "summary"), 6_000), clip(&s(&m, "transcript"), TRANSCRIPT_CHARS - 4_000)
     );
     let mut msgs = vec![json!({"role": "system", "content": ctx})];
     msgs.extend(b.messages.into_iter().rev().take(12).collect::<Vec<_>>().into_iter().rev().filter_map(|x| {
@@ -436,7 +441,7 @@ Meeting: {}\n\n[Notes]\n{}\n\n[Summary]\n{}\n\n[Transcript]\n{}",
         (matches!(role.as_str(), "user" | "assistant") && !content.trim().is_empty()).then(|| json!({"role": role, "content": content}))
     }));
     let (model, think) = model_of(&app);
-    let answer = crate::llm::complete_big_as(&app, &model, think, msgs, 1200, Prio::Fg, 32_768).await.ok_or_else(|| bad("Your model didn't answer. Try again in a moment."))?;
+    let answer = crate::llm::complete_big_as(&app, &model, think, msgs, 1200, Prio::Fg, crate::llm::CTX).await.ok_or_else(|| bad("Your model didn't answer. Try again in a moment."))?;
     Ok(Json(json!({"answer": answer})))
 }
 

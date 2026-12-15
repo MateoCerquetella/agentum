@@ -38,7 +38,7 @@ impl Center {
     pub fn new(tx: mpsc::Sender<Envelope>) -> Option<Center> {
         let bundled = std::env::current_exe().is_ok_and(|exe| exe.to_string_lossy().contains(".app/Contents/MacOS/"));
         if !bundled {
-            eprintln!("prompt: off outside the app (run `eardrop setup`)");
+            crate::prompt::set_issue(Some("No notifications outside the app: run `eardrop setup`.".into()));
             return None;
         }
         let _ = CLICKS.set(tx);
@@ -53,9 +53,9 @@ impl Center {
         center().setNotificationCategories(&NSSet::from_retained_slice(&categories));
         // macOS asks once ("Agentum Meet Recorder would like to send you notifications").
         let handler = RcBlock::new(|granted: Bool, _error: *mut NSError| {
-            if !granted.as_bool() {
-                eprintln!("prompt: notifications are off for Agentum Meet Recorder (System Settings → Notifications)");
-            }
+            crate::prompt::set_issue((!granted.as_bool()).then(|| {
+                "Notifications are off for Agentum Meet Recorder on this Mac: turn them on in System Settings → Notifications.".to_string()
+            }));
         });
         center().requestAuthorizationWithOptions_completionHandler(UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound, &handler);
         Some(Center(()))
@@ -78,7 +78,7 @@ impl Center {
         let handler = RcBlock::new(|error: *mut NSError| {
             // SAFETY: macOS hands the handler a live error, or none.
             if let Some(e) = unsafe { error.as_ref() } {
-                eprintln!("prompt: {}", e.localizedDescription());
+                crate::prompt::set_issue(Some(format!("Notifications failed: {}", e.localizedDescription())));
             }
         });
         center().addNotificationRequest_withCompletionHandler(&request, Some(&handler));
