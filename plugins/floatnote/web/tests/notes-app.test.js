@@ -324,3 +324,60 @@ test("Sync when not connected opens Connect to Agentum, which connects with the 
   mounted.click('[data-act="sync"]');
   await until(() => !sheet.hidden, "the sheet again");
 });
+
+test("editing a note low in the list keeps it in place; it moves up once you leave it", async () => {
+  const fake = host([["new", "Newest", 10], ["mid", "Middle", 3600], ["old", "Oldest", 7200]]);
+  const { root, titles, editor, click } = mount(fake);
+  await until(() => titles().length === 3, "the list");
+  click('.nd-row[data-id="old"]');
+  await until(() => editor()?.isEditable && editor().getText().includes("Oldest"), "the old note open");
+  editor().commands.setContent("Oldest, edited", { contentType: "markdown" });
+  await until(() => fake.notes.get("old").md.includes("edited"), "the save");
+  await until(() => titles()[2] === "Oldest, edited", "the new title in place");
+  expect(titles()).toEqual(["Newest", "Middle", "Oldest, edited"]);
+  click('.nd-row[data-id="mid"]');
+  await until(() => titles()[0] === "Oldest, edited", "the edited note moved up");
+});
+
+test("Select Notes deletes several at once into Recently Deleted, and recovers them", async () => {
+  const fake = host([["a", "Alpha", 10], ["b", "Bravo", 20], ["c", "Charlie", 30], ["d", "Delta", 40]]);
+  const { root, titles, click } = mount(fake);
+  await until(() => titles().length === 4, "the list");
+  const rowClick = (id, init = {}) => root.querySelector(`.nd-row[data-id="${id}"]`).dispatchEvent(new w.MouseEvent("click", { bubbles: true, ...init }));
+  click('[data-act="pick"]');
+  expect(root.querySelector(".nd-pickbar").hidden).toBe(false);
+  // The open note (Alpha) starts picked; Ctrl-click and Shift-click as in Apple Notes.
+  rowClick("a");
+  expect(root.querySelector(".nd-picked").textContent).toBe("Select notes");
+  rowClick("b");
+  rowClick("d", { shiftKey: true });
+  expect(root.querySelector(".nd-picked").textContent).toBe("3 selected");
+  expect([...root.querySelectorAll('.nd-row[aria-selected="true"]')].map((r) => r.dataset.id)).toEqual(["b", "c", "d"]);
+  click('[data-act="pick-delete"]');
+  await until(() => titles().length === 1, "three deleted");
+  expect(titles()).toEqual(["Alpha"]);
+  expect([...fake.trash.keys()].sort()).toEqual(["b", "c", "d"]);
+  expect(root.querySelector(".nd-toast").textContent).toBe("Moved 3 notes to Recently Deleted (kept 30 days).");
+  expect(root.querySelector(".nd-pickbar").hidden).toBe(true);
+  // Recently Deleted shows how long each is kept, and recovers several too.
+  click('[data-act="trash"]');
+  await until(() => titles().length === 3, "the deleted notes");
+  expect(root.querySelector(".nd-row-date").textContent).toMatch(/^(29|30) days$/);
+  click('[data-act="pick"]');
+  rowClick("b");
+  rowClick("c", { ctrlKey: true });
+  click('[data-act="pick-recover"]');
+  await until(() => fake.trash.size === 1, "two recovered");
+  expect(fake.notes.has("b") && fake.notes.has("c")).toBe(true);
+});
+
+test("Ctrl-click starts picking with the open note, and Escape stops it", async () => {
+  const fake = host([["a", "Alpha", 10], ["b", "Bravo", 20]]);
+  const { root, titles } = mount(fake);
+  await until(() => titles().length === 2, "the list");
+  root.querySelector('.nd-row[data-id="b"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true, ctrlKey: true }));
+  expect(root.querySelector(".nd-picked").textContent).toBe("2 selected");
+  document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(root.querySelector(".nd-pickbar").hidden).toBe(true);
+  expect(root.querySelector(".nd-check")).toBeNull();
+});
