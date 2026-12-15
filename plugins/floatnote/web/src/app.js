@@ -6,7 +6,12 @@
 //   sync {state?, ids?}  notes changed: pulled from the hub, or written by the floating note;
 //                        `state` (synced, syncing, offline, local, conflict) marks the Sync button
 //   new                  File › New Note on the Mac
-//   shown                the window came back: list again
+//   shown                the window came back: list again (and see whether an update is waiting)
+//
+// Host commands for updates (older hosts don't answer them; the footer then stays hidden):
+//   version  {running, installed}   the release this copy is, and the one on disk
+//   update   {running, installed}   installs the newest release, as the hourly updater does
+//   restart                          into the installed release, now
 import { mountNoteEditor } from "./notes.js";
 import { isLocked } from "./lock.js";
 
@@ -37,6 +42,10 @@ const TEMPLATE = `
     <label class="nd-search">${ICONS.search}<input type="search" placeholder="Search" aria-label="Search notes"></label>
     <p class="nd-trash-note" hidden>Notes are kept here for 30 days, then deleted.</p>
     <div class="nd-rows" role="listbox" aria-label="Notes"></div>
+    <footer class="nd-foot" hidden>
+      <span class="nd-version"></span>
+      <button type="button" class="btn ghost" data-act="update">Check for Updates</button>
+    </footer>
   </section>
   <section class="nd-note" aria-label="Note">
     <header class="nd-bar">
@@ -255,6 +264,48 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     syncButton.title = `${SYNC_TITLES[state]} · Sync now`;
   }
 
+  // --- updates: the footer under the list ---------------------------------------------------------
+  const foot = $(".nd-foot"), versionEl = $(".nd-version"), updateButton = $('[data-act="update"]');
+  let release = null; // {running, installed}, once the host says
+  const waiting = () => !!(release?.installed && release.installed !== release.running);
+  function markVersion() {
+    foot.hidden = !release;
+    if (!release) return;
+    versionEl.textContent = waiting() ? `${release.installed} ready` : release.running || "Agentum Notes";
+    versionEl.title = waiting() ? `Agentum Notes ${release.installed} is installed; this is ${release.running || "an older copy"}` : `Agentum Notes ${release.running}`;
+    updateButton.textContent = waiting() ? "Restart to Update" : "Check for Updates";
+    updateButton.classList.toggle("primary", waiting());
+    updateButton.classList.toggle("ghost", !waiting());
+  }
+  const isRelease = (value) => !!value && typeof value === "object" && typeof value.installed === "string";
+  async function readVersion() {
+    const value = await call("version").catch(() => null);
+    release = isRelease(value) ? value : null;
+    markVersion();
+  }
+  /** Check for Updates: install the newest release now; Restart to Update: switch to it. */
+  async function update() {
+    if (updateButton.disabled) return;
+    updateButton.disabled = true;
+    try {
+      if (waiting()) {
+        updateButton.textContent = "Restarting…";
+        await editor.flush();
+        await call("restart");
+        return;
+      }
+      updateButton.textContent = "Updating…";
+      const value = await call("update");
+      if (isRelease(value)) release = value;
+      toast(waiting() ? `${release.installed} is installed. Restart to use it.` : `Agentum Notes is up to date (${release?.running || "newest"}).`);
+    } catch (error) {
+      toast(`Couldn't update. ${error?.message || error}`, 8000);
+    } finally {
+      updateButton.disabled = false;
+      markVersion();
+    }
+  }
+
   /** The Sync button: every note both ways and Agentum's theme, now; says why when it can't. */
   async function syncAll() {
     if (syncButton.disabled) return;
@@ -398,6 +449,7 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     }
     const act = event.target.closest("[data-act]")?.dataset.act;
     if (act === "sync") syncAll();
+    else if (act === "update") update();
     else if (act === "theme") { if (themeMenu.hidden) openTheme(); else closeTheme(); }
     else if (act === "new") newNote();
     else if (act === "trash") showView("trash");
@@ -461,6 +513,7 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     }
   });
 
+  readVersion();
   const ready = load().then(() => { if (!narrow() && !selected) select(rows()[0]?.id ?? null, { pane: false }); });
   render();
 
@@ -470,6 +523,7 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
       if (name === "sync") markSync(data?.state);
       // A sync pass reports its state often; only changed notes need a new list.
       if (name === "sync" && !data?.ids?.length) return undefined;
+      if (name === "shown") readVersion();
       if (name === "sync" || name === "shown") return load();
       if (name === "new") return newNote();
       return undefined;

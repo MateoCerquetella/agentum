@@ -44,6 +44,10 @@ body { container: notesapp / inline-size; }
 [hidden] { display: none !important; }
 
 .nd-list { display: flex; flex-direction: column; min-height: 0; background: var(--sidebar); border-right: 1px solid var(--border); }
+.nd-foot { display: flex; align-items: center; gap: 8px; padding: 8px 10px 10px 16px; border-top: 1px solid var(--border); }
+.nd-version { flex: 1; min-width: 0; color: var(--base); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nd-foot .btn { flex: none; font-size: 12px; }
+.nd-foot .btn:disabled { cursor: progress; opacity: .7; }
 .nd-head { display: flex; align-items: center; gap: 4px; padding: 12px 10px 8px 16px; }
 .nd-title { flex: 1; min-width: 0; }
 .nd-title h1 { margin: 0; color: var(--hi); font-size: 19px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -113,6 +113,11 @@ that went stale. When it can't sync it says why: not connected (run the setup
 command below), the hub refused the key, or the hub couldn't be reached. Its
 colour turns amber while this computer is offline or not connected.
 
+Under the list, the app's version and **Check for Updates**: it installs the
+newest release now (what the hourly updater does), and **Restart to Update**
+then switches to it, back in the Notes window. When the hourly updater already
+installed one, the button offers the restart right away.
+
 In Agentum, **Plugins → Agentum Notes** shows a one-command setup
 for each computer: paste it in Terminal and it writes `device.json` (keeping
 any `notes_dir`), saves the hub's certificate anchor for a private CA, and
