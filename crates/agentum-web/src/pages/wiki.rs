@@ -263,8 +263,13 @@ fn linked(text: &str, links: &Links) -> AnyView {
 }
 
 /// The newest date a line's sources have, as "5 Dec".
+/// The date a line is from: its newest source up to today, or (when it's all ahead, like an
+/// event) the soonest.
 fn newest(srcs: &[Value]) -> String {
-    srcs.iter().map(|s| str_of(s, "date")).filter(|d| !d.is_empty()).max().map(|d| short_date(&d)).unwrap_or_default()
+    let d = js_sys::Date::new_0();
+    let today = format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date());
+    let dates: Vec<String> = srcs.iter().map(|s| str_of(s, "date")).filter(|d| !d.is_empty()).collect();
+    dates.iter().filter(|d| **d <= today).max().or_else(|| dates.iter().min()).map(|d| short_date(d)).unwrap_or_default()
 }
 
 /// Where a line came from, opened under it: each source (a WhatsApp day, a meeting, an event…) with
