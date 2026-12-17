@@ -18,9 +18,9 @@ pub fn EventRow(cx: Cx, o: Occ, day: String) -> impl IntoView {
     let time = if o.all_day {
         "all day".to_string()
     } else if day_of(&o.start) < day {
-        format!("until {}", hm(min_of(&o.end)))
+        format!("until {}", clock_min(min_of(&o.end)))
     } else {
-        format!("{}–{}", hm(min_of(&o.start)), if day_of(&o.end) > day { "…".to_string() } else { hm(min_of(&o.end)) })
+        format!("{}–{}", clock_min(min_of(&o.start)), if day_of(&o.end) > day { "…".to_string() } else { clock_min(min_of(&o.end)) })
     };
     let place = [o.calendar.clone(), o.location.clone()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
     let (o1, o2, o3, o4, o5) = (o.clone(), o.clone(), o.clone(), o.clone(), o.clone());
@@ -84,14 +84,14 @@ pub fn MonthView(cx: Cx, days: Vec<String>) -> impl IntoView {
                             let (o1, o2, o3, o4) = (o.clone(), o.clone(), o.clone(), o.clone());
                             let id = o.id.clone();
                             let dd = d6.clone();
-                            let tip = format!("{}{}\n{}", if o.all_day { String::new() } else { format!("{} ", hm(min_of(&o.start))) }, o.title, o.calendar);
+                            let tip = format!("{}{}\n{}", if o.all_day { String::new() } else { format!("{} ", clock_min(min_of(&o.start))) }, o.title, o.calendar);
                             view! {
                                 <div class=move || format!("mv-ev{}{}{}", if o.all_day { " ad" } else { "" }, if cx.is_done(&o4) { " done" } else { "" }, if cx.sel_id.get().as_deref() == Some(id.as_str()) { " sel" } else { "" })
                                     style=format!("--kc:{}", kind_color(&o.kind)) title=tip
                                     on:click=move |e| { e.stop_propagation(); pick(&dd); cx.select(&o1) }
                                     on:dblclick=move |e| { e.stop_propagation(); cx.open(&o2) }
                                     on:contextmenu=move |e| { e.prevent_default(); e.stop_propagation(); cx.on_menu(e.client_x(), e.client_y(), &o3) }>
-                                    {(!o.all_day).then(|| view! { <span class="subdue">{hm(min_of(&o.start))}" "</span> })}{o.title.clone()}
+                                    {(!o.all_day).then(|| view! { <span class="subdue">{clock_min(min_of(&o.start))}" "</span> })}{o.title.clone()}
                                 </div>
                             }
                         }
@@ -105,11 +105,11 @@ pub fn MonthView(cx: Cx, days: Vec<String>) -> impl IntoView {
                             let label = format!("{}: {}", if t.done { "Not done" } else { "Mark done" }, t.title);
                             view! {
                                 <div class=move || format!("mv-ev mv-td{}{}", if t.done { " done" } else { "" }, if cx.sel_todo.get().as_deref() == Some(id.as_str()) { " sel" } else { "" })
-                                    data-todo=t.id.clone() title=format!("{}{} (to-do)", min.map(|m| format!("{} ", hm(m))).unwrap_or_default(), t.title)
+                                    data-todo=t.id.clone() title=format!("{}{} (to-do)", min.map(|m| format!("{} ", clock_min(m))).unwrap_or_default(), t.title)
                                     draggable=if t.done { "false" } else { "true" } on:dragstart=move |e| drag_todo(&e, &t1)
                                     on:click=move |e| { e.stop_propagation(); pick(&dd); cx.pick_todo(&t2) } on:dblclick=|e| e.stop_propagation()>
                                     <span role="checkbox" aria-checked=t.done.to_string() aria-label=label class="td-ring" on:click=move |e| { e.stop_propagation(); cx.todo_done(&t3) }/>
-                                    {min.map(|m| view! { <span class="subdue">{hm(m)}" "</span> })}{t.title.clone()}
+                                    {min.map(|m| view! { <span class="subdue">{clock_min(m)}" "</span> })}{t.title.clone()}
                                 </div>
                             }
                         }

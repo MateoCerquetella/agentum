@@ -83,7 +83,11 @@ pub fn Hero(b: Signal<Option<Value>>, c: Tx, #[prop(into)] before: ViewFn, #[pro
             <div class="td-fade"/>
             <div class="td-head">
                 <div class="td-kicker">{move || {
-                    let s = b.with(|b| b.as_ref().map(|b| [b["date"].as_str().unwrap_or(""), b["weather"]["place"].as_str().unwrap_or("")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")).unwrap_or_default());
+                    let s = b.with(|b| b.as_ref().map(|b| {
+                        // The day in the browser's way of writing it ("Wednesday, December 16"), else the hub's.
+                        let date = b["day"].as_str().filter(|d| d.len() == 10).map(|d| super::plan::long_day(d, b["lang"].as_str().unwrap_or("en"))).unwrap_or_else(|| b["date"].as_str().unwrap_or("").to_string());
+                        [date.as_str(), b["weather"]["place"].as_str().unwrap_or("")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")
+                    }).unwrap_or_default());
                     if s.is_empty() { "\u{a0}".to_string() } else { s }
                 }}</div>
                 <h1>{move || { tick.track(); greeting(c) }}</h1>

@@ -122,6 +122,10 @@ pub fn min_of(iso: &str) -> i32 {
         0
     }
 }
+/// Midnight at the end of a day, for people: "24:00", or "12:00 AM" on a 12-hour clock.
+pub fn end_of_day() -> String {
+    if agentum_ui::fmt::twelve_hour() { agentum_ui::fmt::clock_min(0) } else { "24:00".into() }
+}
 pub fn hm(m: i32) -> String {
     format!("{:02}:{:02}", m.div_euclid(60).rem_euclid(24), m.rem_euclid(60))
 }
@@ -258,7 +262,12 @@ pub fn layout_lanes<T>(mut items: Vec<(i32, i32, T)>) -> Vec<(i32, i32, usize, u
 }
 
 fn locale() -> String {
-    web_sys::window().and_then(|w| w.navigator().language()).unwrap_or_else(|| "en-GB".into())
+    web_sys::window().and_then(|w| w.navigator().language()).unwrap_or_else(|| "en-US".into())
+}
+/// The browser's language when it's English, else US English: for dates written in English.
+pub fn english() -> String {
+    let l = locale();
+    if l.starts_with("en") { l } else { "en-US".into() }
 }
 /// A day in the browser's language: `fmt_day(d, &[("weekday", "short")])`.
 pub fn fmt_day_with(s: &str, opts: &[(&str, &str)], lang: Option<&str>) -> String {
@@ -278,12 +287,13 @@ pub const SHORT: &[(&str, &str)] = &[("weekday", "short"), ("day", "numeric"), (
 pub fn fmt_short(s: &str) -> String {
     fmt_day(s, SHORT)
 }
-/// "Wed 18 Nov" in English (to-do toasts, like Today's).
+/// "Wed, Nov 18" in English (to-do toasts, like Today's).
 pub fn day_name(iso: &str) -> String {
-    fmt_day_with(&iso[..10.min(iso.len())], SHORT, Some("en-GB"))
+    fmt_day_with(&iso[..10.min(iso.len())], SHORT, Some(&english()))
 }
 
-/// "Wed 18 Nov · 09:00–10:00", "Wed 18 Nov · all day", across days "Wed 18 Nov 22:00 – Thu 19 Nov 01:00".
+/// "Wed, Nov 18 · 9:00 AM–10:00 AM", "Wed, Nov 18 · all day", across days "Wed, Nov 18 10:00 PM –
+/// Thu, Nov 19 1:00 AM" (in the browser's language).
 pub fn when_text(start: &str, end: &str, all_day: bool) -> String {
     let s = day_of(start);
     let e = day_of(if end.is_empty() { start } else { end });
@@ -291,10 +301,10 @@ pub fn when_text(start: &str, end: &str, all_day: bool) -> String {
         let last = if e > s { add_days(&e, -1) } else { s.clone() };
         return if last == s { format!("{} · all day", fmt_short(&s)) } else { format!("{} – {} · all day", fmt_short(&s), fmt_short(&last)) };
     }
-    let a = hm(min_of(start));
-    let b = hm(min_of(if end.is_empty() { start } else { end }));
+    let a = agentum_ui::fmt::clock_min(min_of(start));
+    let b = agentum_ui::fmt::clock_min(min_of(if end.is_empty() { start } else { end }));
     if e == s || (e == add_days(&s, 1) && min_of(end) == 0) {
-        return format!("{} · {a}–{}", fmt_short(&s), if e == s { b } else { "24:00".into() });
+        return format!("{} · {a}–{}", fmt_short(&s), if e == s { b } else { end_of_day() });
     }
     format!("{} {a} – {} {b}", fmt_short(&s), fmt_short(&e))
 }

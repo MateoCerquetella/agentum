@@ -110,8 +110,8 @@ pub fn Strip(start: RwSignal<String>, sel: Signal<String>, today: Signal<String>
                         let d = add_days(&s0, i);
                         let (ev, todo) = marks.with(|m| m.get(&d).copied().unwrap_or((0, 0)));
                         let ms = to_date(&d).get_time();
-                        let label = fmt_date(ms, Some(locale(&lang)), &[("weekday", "long"), ("day", "numeric"), ("month", "long")]);
-                        let wd = fmt_date(ms, Some(locale(&lang)), &[("weekday", "short")]).replace('.', "");
+                        let label = fmt_date(ms, Some(&locale(&lang)), &[("weekday", "long"), ("day", "numeric"), ("month", "long")]);
+                        let wd = fmt_date(ms, Some(&locale(&lang)), &[("weekday", "short")]).replace('.', "");
                         let (d1, d2, d3, d4) = (d.clone(), d.clone(), d.clone(), d.clone());
                         let cls = format!("td-dc{}{}{}", if d == sl { " sel" } else { "" }, if d == td { " tod" } else { "" }, if d < td { " past" } else { "" });
                         view! {
@@ -232,7 +232,7 @@ pub fn day_plan(day: String, today: String, events: Vec<Ev>, all_day: Vec<String
             let (day, evs) = (day.clone(), evs.clone());
             spawn_local(async move {
                 let done = !e.done;
-                if !c.ask(c.t(if done { "Mark it done?" } else { "Mark it not done?" }), vec![(c.t("What"), e.title.clone()), (c.t("When"), format!("{}–{}", e.time, e.end)), (c.t("Calendar"), e.calendar.clone())], c.t(if done { "Mark done" } else { "Not done" })).await {
+                if !c.ask(c.t(if done { "Mark it done?" } else { "Mark it not done?" }), vec![(c.t("What"), e.title.clone()), (c.t("When"), format!("{}–{}", shown(&e.time), shown(&e.end))), (c.t("Calendar"), e.calendar.clone())], c.t(if done { "Mark done" } else { "Not done" })).await {
                     return;
                 }
                 let key = format!("{}|{day}", if e.series.is_empty() { &e.uid } else { &e.series }.split("::").next().unwrap_or(""));
@@ -249,7 +249,7 @@ pub fn day_plan(day: String, today: String, events: Vec<Ev>, all_day: Vec<String
             let (next, evs, lang) = (next.clone(), evs.clone(), lang.clone());
             spawn_local(async move {
                 let end = if e.end == "24:00" { "23:59".to_string() } else { e.end.clone() };
-                if !c.ask(c.t("Move it to the next day?"), vec![(c.t("What"), e.title.clone()), (c.t("When"), format!("{} {}–{end}", day_name(&next, &lang), e.time)), (c.t("Calendar"), e.calendar.clone())], c.t("Move")).await {
+                if !c.ask(c.t("Move it to the next day?"), vec![(c.t("What"), e.title.clone()), (c.t("When"), format!("{} {}–{}", day_name(&next, &lang), shown(&e.time), shown(&e.end))), (c.t("Calendar"), e.calendar.clone())], c.t("Move")).await {
                     return;
                 }
                 match api_put::<Value>(&format!("/calendar/events/{}", js_sys::encode_uri_component(&e.uid)), &json!({"dtstart": format!("{next}T{}:00", e.time), "dtend": format!("{next}T{end}:00")})).await {
@@ -272,7 +272,7 @@ pub fn day_plan(day: String, today: String, events: Vec<Ev>, all_day: Vec<String
         let (tg, mv) = (toggle_ev.clone(), move_ev.clone());
         view! {
             <div class=format!("td-ev k-{}{}{}", e.kind, if past { " past" } else if live { " live" } else { "" }, if e.done { " done" } else { "" })>
-                <span class="t">{format!("{}–{}", e.time, e.end)}</span>
+                <span class="t">{format!("{}–{}", shown(&e.time), shown(&e.end))}</span>
                 <span class="ti">{e.title.clone()}<small>{flag.map(|f| view! { <span class="soon">{f}</span>" · " })}{sub}</small></span>
                 <span class=if wet { "w wet" } else { "w" }>{wx}</span>
                 <span class="acts2">
@@ -327,7 +327,7 @@ pub fn day_plan(day: String, today: String, events: Vec<Ev>, all_day: Vec<String
     let rest: Vec<En> = if is_t && evening() { timed.into_iter().filter(|x| x.en() > nm).collect() } else { timed };
     let mut items: Vec<AnyView> = vec![];
     let (mut part, mut prev_end, mut now_done, mut soon_done) = (String::new(), None::<i32>, !is_t, false);
-    let now_row = |c: Tx| view! { <div class="td-nowr">{format!("{} {}", c.t("now"), hm(nm))}</div> }.into_any();
+    let now_row = |c: Tx| view! { <div class="td-nowr">{format!("{} {}", c.t("now"), clock_min(nm))}</div> }.into_any();
     let rest_n = rest.len();
     for x in rest {
         let s = x.s();
@@ -400,7 +400,7 @@ pub fn QuickAdd(day: Option<String>, c: Tx, acts: TodoActs, #[prop(optional)] on
                 if let (true, Some(w)) = (ev, w.clone()) {
                     let lang = c.lang();
                     let wtext = match p.start {
-                        Some(s) => format!("{} {}–{}", day_name(&w, &lang), hm(s), hm(p.end.unwrap_or(s + 60))),
+                        Some(s) => format!("{} {}–{}", day_name(&w, &lang), clock_min(s), clock_min(p.end.unwrap_or(s + 60))),
                         None => format!("{} · {}", day_name(&w, &lang), c.t("all day")),
                     };
                     if !c.ask(c.t("Add this to your calendar?"), vec![(c.t("What"), title.clone()), (c.t("When"), wtext), (c.t("Calendar"), c.cal.get_untracked())], c.t("Create event")).await {
@@ -440,7 +440,7 @@ pub fn QuickAdd(day: Option<String>, c: Tx, acts: TodoActs, #[prop(optional)] on
         let parts: Vec<String> = [
             if ev { c.t("Event") } else { c.t("To-do") },
             w.as_ref().map(|w| day_name(w, &c.lang())).unwrap_or_else(|| c.t("no date")),
-            p.start.map(|s| format!("{}{}", hm(s), if ev { format!("–{}", hm(p.end.unwrap_or(s))) } else { String::new() })).unwrap_or_default(),
+            p.start.map(|s| format!("{}{}", clock_min(s), if ev { format!("–{}", clock_min(p.end.unwrap_or(s))) } else { String::new() })).unwrap_or_default(),
             p.label.as_ref().map(|l| format!("#{l}")).unwrap_or_default(),
             if ev { c.cal.get() } else { String::new() },
         ]

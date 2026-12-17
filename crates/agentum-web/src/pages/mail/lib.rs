@@ -308,13 +308,13 @@ pub fn fmt_date(ms: f64, locale: Option<&str>, opts: &[(&str, &str)]) -> String 
     f.format().call1(&JsValue::NULL, &js_sys::Date::new(&ms.into())).ok().and_then(|v| v.as_string()).unwrap_or_default()
 }
 
-/// HH:MM today, else "d Mon" (plus the year when it isn't this year).
+/// The time today ("3:57 PM" or "15:57", as the browser writes it), else "d Mon" (plus the year when it isn't this year).
 pub fn when(ts: i64) -> String {
     let ms = ts as f64 * 1000.0;
     let d = js_sys::Date::new(&ms.into());
     let now = js_sys::Date::new_0();
     if d.to_date_string() == now.to_date_string() {
-        return fmt_date(ms, None, &[("hour", "2-digit"), ("minute", "2-digit")]);
+        return fmt_date(ms, None, &[("hour", "numeric"), ("minute", "2-digit")]);
     }
     if d.get_full_year() != now.get_full_year() {
         fmt_date(ms, None, &[("day", "numeric"), ("month", "short"), ("year", "numeric")])
@@ -331,7 +331,7 @@ pub fn long_when(raw: &str) -> String {
         return raw.to_string();
     }
     let this_year = js_sys::Date::new(&ms.into()).get_full_year() == js_sys::Date::new_0().get_full_year();
-    let mut o = vec![("weekday", "short"), ("day", "numeric"), ("month", "short"), ("hour", "2-digit"), ("minute", "2-digit")];
+    let mut o = vec![("weekday", "short"), ("day", "numeric"), ("month", "short"), ("hour", "numeric"), ("minute", "2-digit")];
     if !this_year {
         o.push(("year", "numeric"));
     }

@@ -3,7 +3,7 @@
 //! life, facts and history. Not a to-do list: what you owe each other stays in WhatsApp. On the
 //! left, the pages by circle (family, friends, work…, from who they are to you); it opens on
 //! yours. A page reads like an article, every name on it a link to that person's page; beside it
-//! what you told the Wiki (and a line to tell it more: "Tobias es mi hermano") and the people
+//! what you told the Wiki (and a line to tell it more: "Ryan is my brother") and the people
 //! around them. Click any line for the messages it was written from; mark one done (it moves to
 //! the history) or not true (it's gone), and it stays that way. The search box searches
 //! everything (the hub's `recall`) on Enter. URL params: `p`, the page (yours when absent); `q`, a
@@ -498,7 +498,7 @@ fn Article(v: Value) -> impl IntoView {
             </li>
         }
     }).collect_view();
-    let placeholder = if kind == "me" { "\"Tobias es mi hermano\", \"Marcelo es mi papá\"…".to_string() } else { format!("Something about {first}… (\"es mi hermano\")") };
+    let placeholder = if kind == "me" { "\"Ryan is my brother\", \"Linda is my mom\"…".to_string() } else { format!("Something about {first}… (\"my cousin\")") };
     // What you said isn't true, each with a way to take it back.
     let n_mem = n_told - wrong.len();
     let wrong_rows = wrong.into_iter().enumerate().map(|(i, m)| {
