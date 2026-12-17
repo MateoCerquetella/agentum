@@ -386,13 +386,19 @@ fn Shell() -> impl IntoView {
         }
         write_all(pages, ps, true)
     };
+    // Whether pane `i` already shows what a drop opens. A new thread never is: each drop of + is
+    // another one (four new threads make four panes).
+    let shows = |o: &agentum_ui::dnd::Open, pages: &[String], ps: &[BTreeMap<String, String>], i: usize| {
+        let blank = o.page == "code" && o.params.get("thread").is_none_or(String::is_empty);
+        !blank && pages[i] == o.page && o.params.iter().all(|(k, v)| ps[i].get(k).map(String::as_str).unwrap_or("") == v.as_str())
+    };
     // Open what was dropped on a slot. What another pane already shows trades places with it
     // (one thread in two panes helps nobody).
     let finish = move |o: agentum_ui::dnd::Open, at: Where| {
         let mut pages = pages_now();
         let mut ps = params_now(pages.len());
         let target = at.slot().unwrap_or(0) as usize;
-        let same = |i: usize| pages[i] == o.page && o.params.iter().all(|(k, v)| ps[i].get(k).map(String::as_str).unwrap_or("") == v.as_str());
+        let same = |i: usize| shows(&o, &pages, &ps, i);
         // One pane open, dropped on the left half: it opens beside it, on the left (what was
         // there moves right), not over it. A narrow window has one zone, which replaces.
         let wide = !web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
@@ -428,8 +434,18 @@ fn Shell() -> impl IntoView {
     };
     let narrow = || web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
     let drop_over = RwSignal::new(None::<u8>);
-    // The drop zones: two halves while one pane is open, then the 2×2 grid's four quarters (one
-    // past the panes open adds a pane); one zone in a narrow window.
+    // A slot past the panes open adds one, unless what's dragged is already in a pane: it moves.
+    let new_pane = move || {
+        let open = agentum_ui::dnd::carried().is_some_and(|o| {
+            let pages = pages_now();
+            let ps = params_now(pages.len());
+            (0..pages.len()).any(|i| shows(&o, &pages, &ps, i))
+        });
+        if open { "Move here" } else { "New pane here" }
+    };
+    // The drop zones: two halves while one pane is open; two panes side by side and a band under
+    // them for a third (most of each pane is the pane: a drop low on the left one went to a new
+    // pane); then the 2×2 grid's four quarters. One zone in a narrow window.
     let zones = move || -> Vec<(u8, &'static str)> {
         let n = count() as u8;
         if narrow() {
@@ -437,12 +453,15 @@ fn Shell() -> impl IntoView {
         } else if n < 2 {
             vec![(0, "Open on the left"), (1, "Open on the right")]
         } else if n == 2 {
-            // Two panes side by side: each one, and a third across the bottom (how it opens).
-            vec![(0, "Open here"), (1, "Open here"), (2, "New pane here")]
+            vec![(0, "Open here"), (1, "Open here"), (2, new_pane())]
         } else {
-            (0..nav::MAX_PANES).map(|i| (i, if i < n { "Open here" } else { "New pane here" })).collect()
+            (0..nav::MAX_PANES).map(|i| (i, if i < n { "Open here" } else { new_pane() })).collect()
         }
     };
+    // Where the panes' columns meet: the splitter's place once there are two.
+    let split = move || if count() >= 2 && maxed.get_untracked().is_none() { ratio.get_untracked() } else { 0.5 };
+    // How far down the zones' second row starts: the band under two panes is a quarter.
+    const BAND: f64 = 0.75;
     let stop_drag = move || {
         if agentum_ui::dnd::dragging().get_untracked() {
             agentum_ui::dnd::end();
@@ -456,8 +475,10 @@ fn Shell() -> impl IntoView {
         if !(x > b.left() && x < b.right() && y > b.top() && y < b.bottom()) {
             return None;
         }
-        let (col, row) = ((x >= b.left() + b.width() / 2.0) as u8, (y >= b.top() + b.height() / 2.0) as u8);
-        Some(match zones().len() {
+        let n = zones().len();
+        let col = (x >= b.left() + b.width() * split()) as u8;
+        let row = (y >= b.top() + b.height() * if n == 3 { BAND } else { 0.5 }) as u8;
+        Some(match n {
             1 => 0,
             2 => col,
             3 if row == 1 => 2,
@@ -683,7 +704,8 @@ fn Shell() -> impl IntoView {
                     <Show when=move || (i as usize) < count() && maxed.get().is_none_or(|m| m == i)>{pane(i)}</Show>
                 }).collect_view()}
                 <Show when=move || agentum_ui::dnd::dragging().get()>
-                    <div class=move || match zones().len() { 4 => "drop-zones active quad", 3 => "drop-zones active quad three", _ => "drop-zones active" }>
+                    <div class=move || match zones().len() { 4 => "drop-zones active quad", 3 => "drop-zones active quad three", _ => "drop-zones active" }
+                        style=move || { if zones().len() > 1 { format!("grid-template-columns:{}fr {}fr", split(), 1.0 - split()) } else { String::new() } }>
                         {move || zones().into_iter().map(|(i, label)| view! {
                             <div class=move || if drop_over.get() == Some(i) { "over" } else { "" } data-zone=i
                                 on:pointerenter=move |_| drop_over.set(Some(i))
