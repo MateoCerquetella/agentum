@@ -201,7 +201,7 @@ pub fn AssistCards(a: Signal<Option<Value>>, day: String, c: Tx) -> impl IntoVie
             let all = move |_| {
                 let open = open.clone();
                 spawn_local(async move {
-                    let mut rows: Vec<(String, String)> = open.iter().map(|g| (format!("{}–{}", s(g, "from"), hm((mins(&s(g, "from")) + 60).min(mins(&s(g, "to"))))), s(&g["todo"], "title"))).collect();
+                    let mut rows: Vec<(String, String)> = open.iter().map(|g| (format!("{}–{}", shown(&s(g, "from")), clock_min((mins(&s(g, "from")) + 60).min(mins(&s(g, "to"))))), s(&g["todo"], "title"))).collect();
                     rows.push((c.t("Calendar"), c.cal.get_untracked()));
                     if !c.ask(c.t("Add these to your calendar?"), rows, c.t("Create events")).await {
                         return;

@@ -357,7 +357,7 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
         let h = Memo::new(move |_| at.with(|(a, b)| px(b - a)).max(18.0));
         let done = Memo::new(move |_| cx.is_done(&o4));
         let sel_id = id.clone();
-        let tip = format!("{}–{} {}{}\n{}", hm(s), hm(e), o.title, if o.location.is_empty() { String::new() } else { format!(" · {}", o.location) }, o.calendar);
+        let tip = format!("{}–{} {}{}\n{}", clock_min(s), clock_min(e), o.title, if o.location.is_empty() { String::new() } else { format!(" · {}", o.location) }, o.calendar);
         let kc = kind_color(&o.kind);
         let loc = o.location.clone();
         view! {
@@ -374,13 +374,13 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
                 on:dblclick=move |_| cx.open(&o3) on:contextmenu=move |ev| { ev.prevent_default(); cx.on_menu(ev.client_x(), ev.client_y(), &o5) }>
                 <div class="tg-evt"><i class="cal-dot" style=format!("background:{}", safe_color(&o.color))/>{move || done.get().then_some("✓ ")}
                     // A short block has no time line: while dragged, it leads with where it would land.
-                    {move || (h.get() < 34.0 && mine.with(|m| m.is_some())).then(|| view! { <b>{hm(at.get().0.rem_euclid(1440))}" "</b> })}
+                    {move || (h.get() < 34.0 && mine.with(|m| m.is_some())).then(|| view! { <b>{clock_min(at.get().0.rem_euclid(1440))}" "</b> })}
                     {o.title.clone()}</div>
                 {
                     let loc = loc.clone();
                     move || (h.get() >= 34.0).then(|| {
                         let (a, b) = at.get();
-                        let t = format!("{}–{}", hm(a.rem_euclid(1440)), hm(if b == 1440 { 1440 } else { b.rem_euclid(1440) }));
+                        let t = format!("{}–{}", clock_min(a.rem_euclid(1440)), clock_min(if b == 1440 { 1440 } else { b.rem_euclid(1440) }));
                         view! { <div class="tg-evs">{t}{if loc.is_empty() { String::new() } else { format!(" · {loc}") }}</div> }
                     })
                 }
@@ -400,7 +400,7 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
         let label = format!("{}: {}", if t.done { "Not done" } else { "Mark done" }, t.title);
         view! {
             <div class=move || format!("tg-ev tg-td short{}{}", if t.done { " done" } else { "" }, if cx.sel_todo.get().as_deref() == Some(id.as_str()) { " sel" } else { "" })
-                data-todo=t.id.clone() style=format!("{pos};height:{}px", px(e - s)) title=format!("{} {} (to-do)", hm(s), t.title)
+                data-todo=t.id.clone() style=format!("{pos};height:{}px", px(e - s)) title=format!("{} {} (to-do)", clock_min(s), t.title)
                 draggable=if t.done { "false" } else { "true" }
                 on:dragstart=move |ev| {
                     let top = rect_of(&ev).map(|r| r.top()).unwrap_or(0.0);
@@ -488,7 +488,7 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
                 }).collect_view()}
             </div>
             <div class="tg-grid" style=format!("height:{}px", px(1440))>
-                <div class="tg-gut tg-hours">{(1..24).map(|i| view! { <span style=format!("top:{}px", px(i * 60))>{hm(i * 60)}</span> }).collect_view()}</div>
+                <div class="tg-gut tg-hours">{(1..24).map(|i| view! { <span style=format!("top:{}px", px(i * 60))>{clock_mark(i * 60)}</span> }).collect_view()}</div>
                 {days.into_iter().zip(cols).map(|(d, items)| {
                     let is_today = d == today;
                     let (d2, d3, d4, d5, d6) = (d.clone(), d.clone(), d.clone(), d.clone(), d.clone());
@@ -525,11 +525,11 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
                             }).collect_view())}
                             {move || mk.get().filter(|m| m.mouse && m.day == d6).map(|m| {
                                 let (lo, hi) = (m.a.min(m.b), m.a.max(m.b));
-                                view! { <div class="tg-new" style=format!("top:{}px;height:{}px", px(lo), px(15).max(px(hi - lo)))>{format!("{}–{}", hm(lo), hm(hi.max(lo + 15)))}</div> }
+                                view! { <div class="tg-new" style=format!("top:{}px;height:{}px", px(lo), px(15).max(px(hi - lo)))>{format!("{}–{}", clock_min(lo), clock_min(hi.max(lo + 15)))}</div> }
                             })}
                             {
                                 let d = d.clone();
-                                move || ghost.get().filter(|g| g.0 == d).map(|g| view! { <div class="tg-new" style=format!("top:{}px;height:{}px", px(g.1), px(30))>{hm(g.1)}</div> })
+                                move || ghost.get().filter(|g| g.0 == d).map(|g| view! { <div class="tg-new" style=format!("top:{}px;height:{}px", px(g.1), px(30))>{clock_min(g.1)}</div> })
                             }
                             {is_today.then(|| view! { <div class="tg-now" style=move || { tick.track(); format!("top:{}px", px(now_min())) }/> })}
                         </div>

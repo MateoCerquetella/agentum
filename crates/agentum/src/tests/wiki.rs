@@ -189,9 +189,10 @@ async fn tells_the_wiki_what_it_doesnt_know() {
     assert_eq!(k.post("/api/wiki/me/tell", json!({"text": "I'm vegetarian"})).await.1, json!({"ok": true, "text": "I'm vegetarian", "pages": ["me"]}));
     // Every page it names is written again with it.
     assert_eq!(k.post("/api/wiki/me/tell", json!({"text": "Bruno es mi hermano y Ana Gómez mi prima"})).await.1["pages"], json!(["me", ANA, BRUNO]));
+    assert_eq!(k.post("/api/wiki/me/tell", json!({"text": "Bruno is my brother and Ana Gómez my cousin"})).await.1["pages"], json!(["me", ANA, BRUNO]));
     assert_eq!(k.post(&format!("/api/wiki/{ANA}/tell"), json!({"text": "  "})).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(k.post("/api/wiki/nobody/tell", json!({"text": "x"})).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(k.int("SELECT count(*) FROM memories").await, 5);
+    assert_eq!(k.int("SELECT count(*) FROM memories").await, 6);
 }
 
 /// Notes and mail that name them are evidence too; Rewrite and Update pages run in the background.

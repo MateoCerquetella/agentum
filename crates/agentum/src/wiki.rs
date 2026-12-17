@@ -678,7 +678,7 @@ async fn pages_named(app: &App, text: &str) -> anyhow::Result<Vec<String>> {
         .map(|p| p.chat).collect())
 }
 
-/// Tell the Wiki something ("Marcelo is my dad", "Tobias es mi hermano"): kept as a memory (naming
+/// Tell the Wiki something ("Linda is my mom", "Ryan is my brother"): kept as a memory (naming
 /// the page, so it's found again), taken as true, and the page is rewritten with it, and so is
 /// every other page it names.
 async fn tell(State(app): State<App>, Path(chat): Path<String>, Json(b): Json<Value>) -> R<Json<Value>> {

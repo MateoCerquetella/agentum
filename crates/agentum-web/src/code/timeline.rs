@@ -950,12 +950,10 @@ pub fn Timeline(
     }
 }
 
-/// "Thu 26 Nov 23:22" (local time) for milliseconds.
+/// "Thu, Nov 26 11:22 PM" (local time, in the browser's language) for milliseconds.
 fn when_label(ms: i64) -> String {
-    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64));
-    const D: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    format!("{} {} {} {:02}:{:02}", D[d.get_day() as usize % 7], d.get_date(), M[d.get_month() as usize % 12], d.get_hours(), d.get_minutes())
+    let day = crate::pages::mail::lib::fmt_date(ms as f64, None, &[("weekday", "short"), ("day", "numeric"), ("month", "short")]);
+    format!("{day} {}", clock(ms))
 }
 
 #[cfg(test)]

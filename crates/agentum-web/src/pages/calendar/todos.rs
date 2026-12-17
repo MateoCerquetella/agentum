@@ -119,7 +119,7 @@ pub fn QuickAdd(cx: Cx) -> impl IntoView {
         spawn_local(async move {
             if let (true, Some(day)) = (p.event, when.clone()) {
                 let when_s = match (p.start, p.end) {
-                    (Some(s), Some(e)) => format!("{} {}–{}", day_name(&day), hm(s), hm(e)),
+                    (Some(s), Some(e)) => format!("{} {}–{}", day_name(&day), clock_min(s), clock_min(e)),
                     _ => format!("{} · all day", day_name(&day)),
                 };
                 let rows = vec![("What".into(), title.clone()), ("When".into(), when_s), ("Calendar".into(), cx.default_cal_name())];
@@ -151,7 +151,7 @@ pub fn QuickAdd(cx: Cx) -> impl IntoView {
         let ev = p.event && p.date.is_some();
         let mut h: Vec<String> = vec![if ev { "Event".into() } else { "To-do".into() }, p.date.as_deref().map(day_name).unwrap_or_else(|| "no date".into())];
         if let Some(s) = p.start {
-            h.push(format!("{}{}", hm(s), if ev { format!("–{}", hm(p.end.unwrap_or(s))) } else { String::new() }));
+            h.push(format!("{}{}", clock_min(s), if ev { format!("–{}", clock_min(p.end.unwrap_or(s))) } else { String::new() }));
         }
         if let Some(l) = &p.label {
             h.push(format!("#{l}"));
