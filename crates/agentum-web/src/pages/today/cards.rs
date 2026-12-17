@@ -223,7 +223,7 @@ pub fn AssistCards(a: Signal<Option<Value>>, day: String, c: Tx) -> impl IntoVie
                 .into_iter()
                 .map(|g| {
                     let id = s(&g["todo"], "id");
-                    let small = format!("{} {}{}{}", t("free"), dur(g["min"].as_i64().unwrap_or(0) as i32), if g["why"].is_string() && !s(&g, "why").is_empty() { format!(" · {}", s(&g, "why")) } else { String::new() }, if g["todo"]["due"].is_string() && !s(&g["todo"], "due").is_empty() { format!(" · {} {}", t("due"), s(&g["todo"], "due")) } else { String::new() });
+                    let small = format!("{} {}{}{}", t("free"), dur(g["min"].as_i64().unwrap_or(0) as i32), if g["why"].is_string() && !s(&g, "why").is_empty() { format!(" · {}", s(&g, "why")) } else { String::new() }, match crate::pages::calendar::util::due_of(&s(&g["todo"], "due")) { Some(d) => format!(" · {} {}", t("due"), crate::pages::calendar::todos::due_text(&d, &crate::pages::calendar::util::today_str())), None => String::new() });
                     let acts = if planned.with(|p| p.contains(&id)) {
                         view! { <small class="muted">{t("In your calendar")}</small> }.into_any()
                     } else {
@@ -254,7 +254,7 @@ pub fn AssistCards(a: Signal<Option<Value>>, day: String, c: Tx) -> impl IntoVie
                         });
                         view! { <Act c=c label=t("Done") run=dn/><Act c=c go=true label=t("Accept") run=ok/> }.into_any()
                     };
-                    li("✦", "var(--positive)", format!("{}–{} · {}", s(&g, "from"), s(&g, "to"), s(&g["todo"], "title")).into_any(), Some(small.into_any()), Some(acts))
+                    li("✦", "var(--positive)", format!("{}–{} · {}", shown(&s(&g, "from")), shown(&s(&g, "to")), s(&g["todo"], "title")).into_any(), Some(small.into_any()), Some(acts))
                 })
                 .collect();
             out.push(card(

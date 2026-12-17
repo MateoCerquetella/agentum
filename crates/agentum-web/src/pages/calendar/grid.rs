@@ -425,13 +425,15 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
                 let k = t.id.clone();
                 let k2 = k.clone();
                 let why = g.why.clone().filter(|w| !w.is_empty()).map(|w| format!(" · {w}")).unwrap_or_default();
-                let tip = format!("Free {}–{}{why} (suggested by {})", g.from, g.to, if g.by.as_deref() == Some("model") { "your model" } else { "due date" });
+                let at = |t: &str| if t == "24:00" { end_of_day() } else { clock_min(mins(t)) };
+                let (from, to) = (at(&g.from), at(&g.to));
+                let tip = format!("Free {from}–{to}{why} (suggested by {})", if g.by.as_deref() == Some("model") { "your model" } else { "due date" });
                 let (g1, g2) = (g.clone(), g.clone());
                 view! {
                     <div class=move || if open_gap.get().as_deref() == Some(k.as_str()) { "tg-plan open" } else { "tg-plan" }
                         style=format!("top:{}px;min-height:{}px", px(s) + 1.0, (px(e - s) - 2.0).max(22.0)) title=tip
                         on:click=move |_| open_gap.update(|o| *o = if o.as_deref() == Some(k2.as_str()) { None } else { Some(k2.clone()) })>
-                        <b>"✦ "{t.title.clone()}</b><small>{format!("free {}–{}{why}", g.from, g.to)}</small>
+                        <b>"✦ "{t.title.clone()}</b><small>{format!("free {from}–{to}{why}")}</small>
                         <Show when={ let k = t.id.clone(); move || open_gap.get().as_deref() == Some(k.as_str()) }>
                             <span class="row" style="gap:4px;margin-top:4px">
                                 <button class="btn primary" on:click={ let g = g1.clone(); move |ev| { ev.stop_propagation(); cx.put_in(g.clone()) } }>"Put it in"</button>

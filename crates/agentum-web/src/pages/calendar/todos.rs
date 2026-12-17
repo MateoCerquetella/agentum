@@ -8,8 +8,8 @@ use super::util::*;
 use super::{drag_todo, has_todo, left_for_good, todo_data, Cx};
 use agentum_ui::prelude::*;
 
-/// "10:00", "Today", "Fri 10:00" (within a week), "17 Nov" (overdue or later).
-fn due_text(d: &Due, today: &str) -> String {
+/// "10:00 AM", "Today", "Fri 10:00 AM" (within a week), "Nov 17" (overdue or later), as the browser writes them.
+pub(crate) fn due_text(d: &Due, today: &str) -> String {
     let day = if d.day == today {
         if d.min.is_none() { "Today".to_string() } else { String::new() }
     } else if d.day.as_str() > today && d.day <= add_days(today, 6) {
@@ -17,7 +17,7 @@ fn due_text(d: &Due, today: &str) -> String {
     } else {
         fmt_day(&d.day, &[("day", "numeric"), ("month", "short")])
     };
-    [day, d.min.map(hm).unwrap_or_default()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")
+    [day, d.min.map(clock_min).unwrap_or_default()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")
 }
 fn order(a: &Todo, b: &Todo) -> std::cmp::Ordering {
     let k = |t: &Todo| format!("{}{}", t.done as u8, t.due().map(|d| format!("{}{}", d.day, d.min.map(hm).unwrap_or_default())).unwrap_or_default());

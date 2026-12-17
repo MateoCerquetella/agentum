@@ -9,7 +9,7 @@ mod dialog;
 mod grid;
 mod lists;
 pub mod parse;
-mod todos;
+pub(crate) mod todos;
 pub mod util;
 
 use super::Pane;
