@@ -2,7 +2,7 @@
 //!
 //! Coding is Dockside (dockside.rs).
 use crate::code::store::overview;
-use crate::pages::{self, theme::ModeSwitch, Side};
+use crate::pages::{self, Side};
 use agentum_proto::api::Overview;
 use agentum_proto::{AgentKind, Attention, RateLimit};
 use agentum_ui::nav::Where;
@@ -364,7 +364,7 @@ pub fn UsageW() -> impl IntoView {
     }
 }
 
-/// Each account's limits (a meter opens its card) and their refresh, then Settings and the look.
+/// Each account's limits (a meter opens its card) and their refresh, then Settings.
 #[component]
 pub fn SideFoot(collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl IntoView {
     let ov = overview();
@@ -439,7 +439,7 @@ pub fn SideFoot(collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl In
         shown.set(Some((agent, key, r.left().min(vw - 330.0).max(8.0), vh - r.top() + 8.0)));
     };
     view! {
-        // One line: each account's limits, then Settings and the look.
+        // One line: each account's limits, then Settings (the look is in Settings → Appearance).
         <div class=move || if collapsed.get() { "dock-foot collapsed" } else { "dock-foot" }>
             <Show when=move || !collapsed.get()>
                 <span class="dock-meters">
@@ -465,7 +465,6 @@ pub fn SideFoot(collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl In
             </Show>
             <button class=move || if settings_on.get() { "icon-btn on" } else { "icon-btn" } title="Settings" aria-label="Settings"
                 on:click=move |_| navigate("settings", Where::Replace, &[])><Icon name="settings" size=16/></button>
-            <ModeSwitch compact=true/>
             {move || shown.get().map(|(agent, key, left, bottom)| view! {
                 <leptos::portal::Portal>
                     <div class="pick-pop ucard-pop" node_ref=card role="dialog" aria-label="Usage" style=format!("left:{left}px;bottom:{bottom}px")>

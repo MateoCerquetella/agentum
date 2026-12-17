@@ -1,7 +1,8 @@
 //! Appearance, per device: a look (Glance or Studio) and a mode (System, Light, Dark).
 //! html[data-theme] is the look and html[data-scheme] the light or dark it resolves to;
-//! each look's tokens are at the end of index.css. A pick is also saved on the hub so every
-//! device follows the last one (adopt_look).
+//! each look's tokens are at the end of index.css. Each device keeps its own (a laptop on Studio,
+//! a desktop on Glance): a pick is also saved on the hub, and a device that hasn't picked yet follows
+//! it (adopt_look); the app icon's colour is one for every device.
 use agentum_ui::prelude::*;
 use agentum_ui::store;
 
@@ -10,6 +11,8 @@ pub const MODES: [(&str, &str, &str); 3] = [("system", "System", "monitor"), ("l
 const KEY: &str = "agentum.theme";
 const MODE_KEY: &str = "agentum.mode";
 const ICON_KEY: &str = "agentum.icon";
+/// Set once this device picks its look or mode: from then on it keeps them.
+const OWN_KEY: &str = "agentum.look.own";
 /// The app icon's colours (id, name), as scripts/icons.sh draws them into /icons/<id>/ and the
 /// hub's web.rs serves them.
 pub const ICONS: [(&str, &str); 9] = [("teal", "Teal"), ("violet", "Violet"), ("blue", "Blue"), ("pink", "Pink"), ("orange", "Orange"), ("amber", "Amber"), ("lime", "Lime"), ("red", "Red"), ("mono", "Graphite")];
@@ -101,25 +104,29 @@ fn save(key: &str, v: &str) {
     });
 }
 pub fn set_theme(t: &str) {
+    store::set(OWN_KEY, "1");
     save(KEY, t)
 }
 pub fn set_mode(m: &str) {
+    store::set(OWN_KEY, "1");
     save(MODE_KEY, m)
 }
 pub fn set_icon(c: &str) {
     save(ICON_KEY, c)
 }
 
-/// The look saved on the hub (the last pick on any device): this device takes it.
+/// The look saved on the hub (the last pick on any device): a device that hasn't picked its own
+/// takes it; the icon's colour, every device.
 pub fn adopt_look(look: &Value) {
     let mut changed = false;
-    if let Some(t) = look["theme"].as_str().filter(|t| all_themes().iter().any(|(k, ..)| k == t)) {
+    let own = store::get(OWN_KEY).is_some();
+    if let Some(t) = look["theme"].as_str().filter(|t| !own && all_themes().iter().any(|(k, ..)| k == t)) {
         if store::get(KEY).as_deref() != Some(t) {
             store::set(KEY, t);
             changed = true;
         }
     }
-    if let Some(m) = look["mode"].as_str().filter(|m| MODES.iter().any(|(k, ..)| k == m)) {
+    if let Some(m) = look["mode"].as_str().filter(|m| !own && MODES.iter().any(|(k, ..)| k == m)) {
         if store::get(MODE_KEY).as_deref() != Some(m) {
             store::set(MODE_KEY, m);
             changed = true;
@@ -136,28 +143,20 @@ pub fn adopt_look(look: &Value) {
     }
 }
 
-/// System, Light or Dark: three icons; `compact`, one button that steps through them.
+/// System, Light or Dark (Settings → Appearance).
 #[component]
-pub fn ModeSwitch(#[prop(optional)] compact: bool, #[prop(optional)] labels: bool) -> impl IntoView {
+pub fn ModeSwitch() -> impl IntoView {
     let look = look_signal();
-    if compact {
-        return view! {
-            <button class="icon-btn" title=move || { look.track(); let m = mode(); format!("{}: click to switch", MODES.iter().find(|x| x.0 == m).map(|x| x.1).unwrap_or("System")) }
-                on:click=move |_| { let m = mode(); let i = MODES.iter().position(|x| x.0 == m).unwrap_or(0); set_mode(MODES[(i + 1) % 3].0) }>
-                <Icon name=Signal::derive(move || { look.track(); let m = mode(); MODES.iter().find(|x| x.0 == m).map(|x| x.2).unwrap_or("monitor").to_string() }) size=16/>
-            </button>
-        }.into_any();
-    }
     view! {
-        <div class=if labels { "mode-switch labels" } else { "mode-switch" } role="radiogroup" aria-label="Light or dark">
+        <div class="mode-switch labels" role="radiogroup" aria-label="Light or dark">
             {MODES.iter().map(|(k, label, icon)| {
                 let k = *k;
                 view! {
                     <button type="button" role="radio" aria-checked=move || { look.track(); (mode() == k).to_string() } aria-label=*label title=format!("{label} theme") on:click=move |_| set_mode(k)>
-                        <Icon name=*icon size=14/>{labels.then_some(*label)}
+                        <Icon name=*icon size=14/>{*label}
                     </button>
                 }
             }).collect_view()}
         </div>
-    }.into_any()
+    }
 }

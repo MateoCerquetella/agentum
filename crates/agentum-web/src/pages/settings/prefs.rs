@@ -33,7 +33,7 @@ pub fn Appearance() -> impl IntoView {
                     }
                 }).collect_view()}
             </div>
-            <ModeSwitch labels=true/>
+            <ModeSwitch/>
             <div class="set-row">
                 <div class="set-label">"Haptics"<div class="small subdue">"A tick on taps, the thread strip and swipes. Saved on this device."</div></div>
                 <div class="set-ctl row">

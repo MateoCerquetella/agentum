@@ -238,7 +238,7 @@ pub async fn look(State(app): State<App>, headers: HeaderMap) -> R<Json<Value>> 
 }
 
 /// The desktop app's Theme menu changes Agentum's look; the web app adopts it from the hub's
-/// `settings` event, so Agentum Notes and Agentum stay on the same theme.
+/// `settings` event where its device hasn't picked its own (Settings → Appearance).
 pub async fn write_look(State(app): State<App>, headers: HeaderMap, Json(body): Json<Value>) -> R<Json<Value>> {
     authorize(&app, &headers).await?;
     let theme = body["theme"]
