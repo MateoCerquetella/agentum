@@ -185,7 +185,7 @@ html[data-theme="studio"] .side-mail-acct:hover, html[data-theme="studio"] .side
 .ucard-accs { display: flex; gap: 4px; padding: 6px 6px 2px; }
 .ucard-accs button { flex: 1; min-width: 0; padding: 4px 8px; border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--subdue); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
 .ucard-accs button.on { background: var(--hl); color: var(--hi); border-color: var(--border-strong); }
-.dock-foot .dock-meter { gap: 5px; padding: 3px 5px; font-size: 11.5px; }
+.dock-foot .dock-meter { gap: 4px; padding: 3px; font-size: 11.5px; }
 .ucard-accs button { padding: 3px 8px; font-size: 11.5px; }
 
 /* A short window: the thread list keeps some rows and the sidebar scrolls, instead of squeezing it away. */
@@ -219,9 +219,11 @@ html[data-theme="studio"] .side-mail-acct:hover, html[data-theme="studio"] .side
 .side-bot-face { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 99px; background: color-mix(in oklch, var(--primary) 14%, transparent); color: var(--primary); transition: transform .3s ease-out; }
 .side-bot-main:hover .side-bot-face { transform: translateY(-2px) scale(1.06); }
 
-/* The footer, one line: each account's limits and their refresh, then Settings and the look. */
+/* The footer: each account's limits and their refresh, then Settings. More meters than fit wrap
+   onto another line rather than run under Settings; the buttons never shrink. */
 .dock-foot { flex-wrap: nowrap; gap: 4px; }
-.dock-foot:not(.collapsed) .dock-meters { flex: 1; min-width: 0; flex-wrap: nowrap; justify-content: flex-start; gap: 0; }
+.dock-foot:not(.collapsed) .dock-meters { flex: 1; min-width: 0; flex-wrap: wrap; justify-content: flex-start; gap: 0; }
+.dock-foot .icon-btn { flex: none; }
 
 /* Studio: the factory's measures (Tailwind's), element by element. */
 html[data-theme="studio"] .sidebar .brand { gap: 8px; padding: 0 8px; }
