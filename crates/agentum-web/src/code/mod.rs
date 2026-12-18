@@ -278,7 +278,8 @@ fn NewThreadPage() -> impl IntoView {
     let effort = RwSignal::new(agentum_ui::store::get("agentum.effort").filter(|m| !m.is_empty()));
     // Full access by default; a pick is remembered.
     let permission = RwSignal::new(agentum_ui::store::get("agentum.permission").and_then(|p| PERMS.into_iter().find(|x| perm_id(*x) == p)).unwrap_or(Permission::Full));
-    let worktree = RwSignal::new(agentum_ui::store::flag("agentum.worktree"));
+    // Every new thread starts in a new worktree; the project checkout is a pick for this one.
+    let worktree = RwSignal::new(true);
     // The worktree chip: a new worktree from `base` (None: the default branch), or an
     // existing worktree of the project (`reuse`, at `existing`).
     let base = RwSignal::new(None::<String>);
@@ -309,7 +310,6 @@ fn NewThreadPage() -> impl IntoView {
         agentum_ui::store::set("agentum.model", model.get().as_deref().unwrap_or(""));
         agentum_ui::store::set("agentum.effort", effort.get().as_deref().unwrap_or(""));
         agentum_ui::store::set("agentum.permission", &perm_id(permission.get()));
-        agentum_ui::store::set("agentum.worktree", if worktree.get() { "1" } else { "" });
         agentum_ui::store::set("agentum.bare", if bare.get() { "1" } else { "" });
     });
     // Defaults: the URL's machine, else the last used, else the main one, else the first online.
@@ -369,7 +369,6 @@ fn NewThreadPage() -> impl IntoView {
     let pick_project = move |name: String| {
         if name == "\u{1f}bare" {
             bare.set(true);
-            worktree.set(false);
             return;
         }
         bare.set(false);
