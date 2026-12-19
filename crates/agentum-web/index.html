@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#232638" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -32,11 +32,10 @@
         document.documentElement.dataset.theme = t === 'factory' ? 'studio' : t; document.documentElement.dataset.scheme = d; } catch (e) {}
     </script>
     <script>
-      // Haptics, as FinanzasArgy's useHaptic, with the overlay iOS 26.5 requires.
-      // Android vibrates. iOS has no Vibration API, and since iOS 26.5 a switch only ticks when a
-      // finger lands on the switch itself, so a scripted click is silent. Every tappable therefore
-      // gets an invisible <input type=checkbox switch> overlay: the tap lands on the switch, and
-      // its click is re-dispatched to the host so the app behaves as before.
+      // Haptics, as FinanzasArgy's useHaptic. Android vibrates on every tap. iOS has no Vibration
+      // API; a scripted click on a hidden switch ticks before iOS 26.5 and is silent after it.
+      // No invisible switch over each tappable for iOS 26.5: the switch took the touch itself, so
+      // taps went dead and lists of buttons would not scroll.
       // Patterns: light (taps, links), selection (tabs, toggles), heavy (destructive),
       // success (2 ticks), error (3). data-haptic="…" overrides; data-haptic="none" silences.
       // window.agentumHaptic(pattern) is for code (toasts); Apple's 26.5 patch makes those silent
@@ -44,7 +43,6 @@
       (function () {
         var VIBRATE = { light: 10, medium: 25, heavy: 50, success: [10, 50, 20], error: [30, 50, 30, 50, 30], selection: 8 };
         var IOS = { light: [1, 0], medium: [1, 0], heavy: [1, 0], success: [2, 80], error: [3, 60], selection: [1, 0] };
-        var IOS_DEVICE = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && navigator.platform === 'MacIntel');
         var CAN_VIBRATE = typeof navigator.vibrate === 'function';
         var label = null, inside = false, ON = true;
         try { ON = localStorage.getItem('agentum.haptics') !== 'off'; } catch (e) {}
@@ -78,18 +76,10 @@
           inside = false;
         }
         window.agentumHaptic = haptic;
-        // Settings → Appearance → Haptics. On iOS, removing the switch overlays is what
-        // actually stops the native ticks; turning it back on rebuilds them.
+        // Settings → Appearance → Haptics.
         window.agentumHaptics = function (on) {
           ON = !!on;
           try { localStorage.setItem('agentum.haptics', ON ? 'on' : 'off'); } catch (e) {}
-          if (!IOS_DEVICE) return;
-          if (!ON) {
-            var els = document.querySelectorAll('input[data-haptic-overlay]');
-            for (var i = 0; i < els.length; i++) els[i].remove();
-          } else if (document.body) {
-            scan(document.body);
-          }
         };
 
         function patternFor(host) {
@@ -111,72 +101,7 @@
             var want = patternFor(t);
             if (want) haptic(want);
           }, true);
-          return;
         }
-        if (!IOS_DEVICE) return;
-
-        var OVERLAY = 'data-haptic-overlay';
-        var TAPPABLE = 'button,[role=button],[role=tab],[role=radio],[role=switch],[role=menuitem],[role=option],a[href]';
-        var SKIP = { INPUT: 1, TEXTAREA: 1, SELECT: 1, OPTION: 1, LABEL: 1, SUMMARY: 1 };
-        // A native switch takes a sideways drag as a flick of its own, so a row that scrolls
-        // sideways (the menu's pages, tabs, chips, cards) would never scroll: no overlay there.
-        function inSideways(host) {
-          for (var el = host.parentElement; el && el !== document.body; el = el.parentElement) {
-            var cs = getComputedStyle(el), x = cs.overflowX;
-            if (x !== 'auto' && x !== 'scroll') continue;
-            // overflow-x reads auto on a plain vertical scroller too: count a row (flex, no wrap)
-            // or a box that is already wider than itself.
-            var row = cs.display.indexOf('flex') >= 0 && cs.flexDirection.indexOf('row') === 0 && cs.flexWrap === 'nowrap';
-            if (row || el.scrollWidth > el.clientWidth + 1) return true;
-          }
-          return false;
-        }
-        function attach(host) {
-          if (!ON || SKIP[host.tagName] || host.disabled || host.isContentEditable) return;
-          if (inSideways(host)) return;
-          if (host.querySelector(':scope > input[' + OVERLAY + ']')) return;
-          if (host.closest('[data-haptic="none"],[data-no-haptic],[aria-disabled="true"],[inert]')) return;
-          var cs = getComputedStyle(host);
-          if (cs.pointerEvents === 'none' || cs.display === 'contents') return;
-          if (cs.position === 'static') host.style.position = 'relative';
-          var sw = document.createElement('input');
-          sw.type = 'checkbox'; sw.setAttribute('switch', ''); sw.setAttribute(OVERLAY, '');
-          sw.setAttribute('aria-hidden', 'true'); sw.tabIndex = -1; sw._hapticHost = host;
-          sw.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;background:transparent;appearance:auto;-webkit-appearance:switch;opacity:0;cursor:inherit;pointer-events:auto;z-index:1;font-size:16px';
-          var ticking = false;
-          sw.addEventListener('change', function (e) { e.stopPropagation(); });
-          sw.addEventListener('click', function (e) {
-            e.stopPropagation();
-            if (ticking) return;
-            var want = patternFor(host);
-            if (want && (want === 'success' || want === 'error')) {
-              var p = IOS[want];
-              for (var i = 1; i < p[0]; i++) setTimeout(function () { ticking = true; sw.click(); ticking = false; }, p[1] * i);
-            }
-            host.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-          });
-          host.appendChild(sw);
-        }
-        function scan(root) {
-          if (!root || root.nodeType !== 1) return;
-          if (root.matches(TAPPABLE)) attach(root);
-          var list = root.querySelectorAll(TAPPABLE);
-          for (var i = 0; i < list.length; i++) attach(list[i]);
-        }
-        function start() {
-          scan(document.body);
-          new MutationObserver(function (ms) {
-            for (var i = 0; i < ms.length; i++) {
-              var added = ms[i].addedNodes, removed = ms[i].removedNodes;
-              for (var j = 0; j < added.length; j++) scan(added[j]);
-              for (var k = 0; k < removed.length; k++) {
-                var host = removed[k]._hapticHost;
-                if (host && host.isConnected) scan(host);
-              }
-            }
-          }).observe(document.body, { childList: true, subtree: true });
-        }
-        if (document.body) start(); else document.addEventListener('DOMContentLoaded', start);
       })();
     </script>
   </head>

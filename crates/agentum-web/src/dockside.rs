@@ -346,7 +346,7 @@ fn Badge(path: String, letter: String) -> impl IntoView {
     let p = path.clone();
     let style = move || { PICKED.with(|s| s.track()); let (bg, fg) = badge_colors(&p); format!("background:{bg};color:{fg}") };
     let root = NodeRef::<leptos::html::Span>::new();
-    agentum_ui::on_window(leptos::ev::mousedown, move |e| {
+    agentum_ui::on_window(leptos::ev::pointerdown, move |e| {
         use wasm_bindgen::JsCast;
         let inside = match (root.get_untracked(), e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok())) {
             (Some(r), Some(t)) => r.contains(Some(&t)),

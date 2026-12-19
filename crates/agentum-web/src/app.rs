@@ -184,10 +184,9 @@ fn Shell() -> impl IntoView {
             mobile_open.set(false);
         }
     });
-    // Swipes on a phone, by touch events: iOS cancels pointer events as soon as it scrolls or a
-    // native control (the haptic switch over every button) takes the drag, so the swipe never
-    // ended. Right from the left edge, or along a page's header, opens the drawer; left across the
-    // open drawer closes it.
+    // Swipes on a phone, by touch events: iOS cancels pointer events as soon as it scrolls, so the
+    // swipe never ended. Right from the left edge, or along a page's header, opens the drawer; left
+    // across the open drawer closes it.
     // A tap anywhere in a message box (not on its buttons) is a tap on its text: the text area is
     // a line or two tall in a box drawn bigger, so a thumb on the box's edge or its button row's
     // empty middle landed on nothing and the box seemed dead.
@@ -213,7 +212,7 @@ fn Shell() -> impl IntoView {
         let target = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
         let inside = |sel: &str| target.as_ref().is_some_and(|t| t.closest(sel).ok().flatten().is_some());
         // A text field's own drag moves the caret or selects text.
-        if inside("textarea,[contenteditable],input:not([data-haptic-overlay]),select") {
+        if inside("textarea,[contenteditable],input,select") {
             return;
         }
         let (x, y) = (t.client_x(), t.client_y());
