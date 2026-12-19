@@ -116,7 +116,7 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
     let models = models_of(machine, tab.into());
     let current_models = models_of(machine, agent.into());
     let root = NodeRef::<leptos::html::Div>::new();
-    on_window(leptos::ev::mousedown, move |e| {
+    on_window(leptos::ev::pointerdown, move |e| {
         if !open.get_untracked() {
             return;
         }

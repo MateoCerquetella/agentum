@@ -411,7 +411,7 @@ pub fn SideFoot(collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl In
     // The card: which account, and where (left, bottom) above its meter.
     let shown = RwSignal::new(None::<(AgentKind, String, f64, f64)>);
     let card = NodeRef::<leptos::html::Div>::new();
-    on_window(leptos::ev::mousedown, move |e: web_sys::MouseEvent| {
+    on_window(leptos::ev::pointerdown, move |e: web_sys::PointerEvent| {
         if shown.get_untracked().is_none() {
             return;
         }
