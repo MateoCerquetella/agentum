@@ -32,12 +32,16 @@ on run argv
 				my focusNotes()
 				key code 53 -- Escape any welcome sheet
 				delay 1
+				click menu bar item "File" of menu bar 1
+				delay 0.5
 				click menu item "New Note" of menu "File" of menu bar 1
 				delay 2
 				my focusNotes()
 				keystroke "Checklist note"
 				key code 36
 				my focusNotes()
+				click menu bar item "Format" of menu bar 1
+				delay 0.5
 				click menu item "Checklist" of menu "Format" of menu bar 1
 				delay 1
 				my focusNotes()
@@ -51,12 +55,15 @@ on run argv
 				key code 126 -- up, to "bread"
 				delay 1
 				my focusNotes()
+				click menu bar item "Format" of menu bar 1
+				delay 0.5
 				click menu item "Mark as Checked" of menu "Format" of menu bar 1
 				delay 2
 				my focusNotes()
 				key code 125 -- down, so the edit is saved with the cursor elsewhere
 			end tell
 			log "frontmost after: " & (name of first process whose frontmost is true)
+			log "notes after UI: " & (count of notes of f)
 		end tell
 	on error e
 		log "UI scripting failed: " & e
