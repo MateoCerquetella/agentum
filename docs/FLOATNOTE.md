@@ -129,13 +129,14 @@ curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum/main/plugi
 `import` copies every note from every account (iCloud, On My Mac and any
 other, but not Recently Deleted) into the desktop app's notes folder as
 Markdown. Each note becomes a file named after its creation time and dated with
-its last change. The desktop app syncs them to Agentum, and your iPhone gets
-them from there. Nothing in Apple Notes changes. macOS asks once whether
-Terminal may control Notes. You can run it again at any time: notes already
-imported are skipped. A note edited in Apple Notes since then is imported again,
-over its earlier copy if you haven't edited that copy in Agentum Notes, or as a
-new note if you have. The record of what was imported is
-`apple-notes-import.json`, next to `device.json`.
+its last change. It also reads Notes' own database for checklist ticks and
+attachments; macOS asks once whether Terminal may control Notes (and may also
+ask for access to Notes' data). The desktop app syncs the notes to Agentum, and
+your iPhone gets them from there. Nothing in Apple Notes changes. You can run
+it again at any time: notes already imported are skipped. A note edited in
+Apple Notes since then is imported again, over its earlier copy if you haven't
+edited that copy in Agentum Notes, or as a new note if you have. The record of
+what was imported is `apple-notes-import.json`, next to `device.json`.
 
 When the notes look right in Agentum Notes, run the same command with `empty`:
 
@@ -145,28 +146,33 @@ curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum/main/plugi
 
 `empty` lists the notes it would delete from Apple Notes and waits for you to
 type `yes`. It only deletes notes that came across intact, haven't changed
-since the import, and still have their copy in the notes folder. It also only
-deletes from iCloud and On My Mac, where deleted notes stay in Recently Deleted
-for 30 days. iCloud deletes them from your iPhone too. It never deletes locked
-notes, shared notes, notes with attachments that didn't come across, or notes
-in which it found a checklist.
+since the import, and still have their copy in the notes folder (and any
+attachment files it saved for them). It also only deletes from iCloud and On My
+Mac, where deleted notes stay in Recently Deleted for 30 days. iCloud deletes
+them from your iPhone too. It never deletes locked notes, shared notes, notes
+with attachments that didn't come across, or notes with a checklist whose ticks
+couldn't be read.
+
+Checklists keep their ticks when Notes' own database can be read; if not, they
+arrive unticked and `empty` leaves those notes in Apple Notes. Images are
+embedded in the note when they are PNG, JPEG, GIF or WebP (or HEIC, TIFF or BMP,
+converted to JPEG) and add up to under about 1.4 MB per note. Other
+attachments, such as PDFs, scans, drawings, audio and larger photos, are copied
+to `Apple Notes attachments` next to the notes folder on that Mac and linked
+from the note, with their path shown. Those saved files stay on that Mac; only
+the note text and embedded images sync to Agentum and your iPhone. If an
+attachment can't be read, the note gets an
+`[Attachment not imported: name]` line and `empty` leaves it in Apple Notes.
 
 Some things don't come across:
 
 - **Locked notes.** Remove the lock in Apple Notes, then run `import` again.
-- **Most attachments.** Apple leaves PDFs, scans, drawings, audio and most photos
-  out of what it gives scripts. Each one leaves an
-  `[Attachment not imported: name]` line in the note. Images that Apple does
-  include are embedded in the note, if they are PNG, JPEG, GIF or WebP and add
-  up to under about 1.4 MB per note.
-- **Checklist ticks.** Apple doesn't tell scripts which items are ticked, so
-  checklists arrive with every item unticked. If Apple gives a checklist as a
-  plain list, it arrives as a bulleted list, and the script can't tell it was a
-  checklist. Check your checklists before you run `empty`.
 - **Highlights and text colours.**
 
-The desktop app shows each note with its Apple Notes date. The hub, and so the
-iPhone, dates an imported note by when it first synced.
+The desktop app shows each note with its Apple Notes date. The hub and the
+iPhone show it under that date too, as long as the desktop app is up to date
+before you run `import`: press **Check for Updates**, under the list in Agentum
+Notes, first. The version with this change ships once it is merged.
 
 ## Use the same notes on both hosts
 

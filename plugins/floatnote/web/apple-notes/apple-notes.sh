@@ -50,7 +50,9 @@ notes() { osascript -l JavaScript "$js" "$@"; }
 say "macOS asks once whether your terminal may control Notes (\"Terminal wants access to control Notes\"): click Allow."
 
 if [ "$command" = import ]; then
-    say "It may also ask about your Documents folder, where the notes folder usually is. Nothing is deleted in this step."
+    say "It may also ask about your Documents folder, where the notes folder usually is, and for access to"
+    say "Notes' own data (for checklist ticks and attachments). Nothing is deleted in this step."
+    say "So your notes keep their Apple Notes dates on Agentum and your iPhone, update the desktop app first: Check for Updates, under the list in Agentum Notes."
     say ""
     notes import
     say ""

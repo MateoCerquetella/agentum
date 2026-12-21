@@ -2,12 +2,13 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { Window } from "happy-dom";
 
 // apple-notes/apple-notes.js runs under osascript on a Mac; here its pure parts, and its import and
 // empty steps against a fake Notes app and a temporary folder.
 const notes = require("../apple-notes/apple-notes.js");
-const { htmlToMarkdown, convertHtml, convertNote, noteId, pickId, validId, notesDir, planImport, planEmpty, reimportTarget } = notes;
+const { htmlToMarkdown, convertHtml, convertNote, noteId, pickId, validId, notesDir, attachmentsDir, planImport, planEmpty, reimportTarget } = notes;
 
 const w = new Window();
 Object.assign(globalThis, {
@@ -268,15 +269,229 @@ describe("planning", () => {
       gmail: "in Gmail, which may not keep deleted notes for 30 days",
       changed: "changed in Apple Notes since the import: run import again",
       attach: "attachments not carried over (Scan.pdf)",
-      check: "has a checklist, and Apple doesn't say which items are ticked",
+      check: "has a checklist whose ticks couldn't be read from Notes' store",
       gone: "its copy, gone.md, isn't in the notes folder any more",
     });
     expect(plan.notImported.map((n) => n.id)).toEqual(["never"]);
   });
 
+  test("empty keeps a note when a saved attachment has gone", () => {
+    const record = { notes: { note: rec({ saved: ["/Users/me/Documents/Apple Notes attachments/2024-01-01 10.00.00/a.pdf"] }) } };
+    const plan = planEmpty([note("note")], record, () => true, () => false);
+    expect(plan.remove).toEqual([]);
+    expect(plan.keep[0].reason).toBe("an attachment it saved isn't in the Apple Notes attachments folder any more");
+  });
+
   test("Recently Deleted is recognised in other languages", () => {
     for (const name of ["Recently Deleted", "Eliminado recientemente", "Eliminados recientemente", "Zuletzt gelöscht", "Suppressions récentes"]) expect(notes.TRASH.test(name)).toBe(true);
     expect(notes.TRASH.test("Notes")).toBe(false);
+  });
+});
+
+// --- Notes' own store: gzip/protobuf notes, checklist ticks, attachments ---
+
+const pbVarint = (n) => {
+  const out = [];
+  n = Math.max(0, Math.floor(n));
+  do {
+    let b = n % 128;
+    n = Math.floor(n / 128);
+    if (n) b |= 0x80;
+    out.push(b);
+  } while (n);
+  return out;
+};
+const pbInt = (num, value) => [...pbVarint(num * 8), ...pbVarint(value)];
+const pbBytes = (num, bytes) => [...pbVarint(num * 8 + 2), ...pbVarint(bytes.length), ...bytes];
+const pbStr = (num, text) => pbBytes(num, [...Buffer.from(text, "utf8")]);
+const pbMsg = (num, parts) => pbBytes(num, parts.flat(Infinity));
+const noteRun = (length, opts = {}) => {
+  const parts = [pbInt(1, length)];
+  if (opts.style !== undefined || opts.done !== undefined || opts.indent !== undefined) {
+    const para = [];
+    if (opts.style !== undefined) para.push(pbInt(1, opts.style));
+    if (opts.indent !== undefined) para.push(pbInt(4, opts.indent));
+    if (opts.done !== undefined) para.push(pbMsg(5, [pbBytes(1, [1, 2, 3]), pbInt(2, opts.done ? 1 : 0)]));
+    parts.push(pbMsg(2, para));
+  }
+  if (opts.attachment) parts.push(pbMsg(12, [pbStr(1, opts.attachment.id), pbStr(2, opts.attachment.uti)]));
+  return pbMsg(5, parts);
+};
+const noteZData = (text, runs) => new Uint8Array(zlib.gzipSync(Buffer.from(pbMsg(2, [pbInt(2, 1), pbMsg(3, [pbStr(2, text), ...runs])]))));
+const galleryZData = (items) => new Uint8Array(zlib.gzipSync(Buffer.from(pbMsg(2, [
+  pbMsg(3, items.map(([order, uuid]) => pbMsg(3, [
+    pbMsg(13, [pbMsg(3, [pbMsg(2, [pbStr(4, uuid)])])]),
+    pbMsg(9, [pbMsg(1, [pbInt(2, order)])]),
+  ]))),
+]))));
+
+describe("Notes' store", () => {
+  test("gunzip reads stored, fixed and dynamic DEFLATE", () => {
+    const text = "Ünïcødé ✓ 🎉 ".repeat(300);
+    for (const options of [{ level: 0 }, { level: 1 }, { level: 6 }, { level: 9 }, { strategy: zlib.constants.Z_FIXED }]) {
+      const gz = zlib.gzipSync(Buffer.from(text), options);
+      expect(Buffer.from(notes.gunzip(new Uint8Array(gz))).toString()).toBe(text);
+    }
+    expect(() => notes.gunzip(new Uint8Array([0, 1, 2]))).toThrow("gzip");
+  });
+
+  test("a note's text, paragraph styles, checklist ticks and attachment runs", () => {
+    const text = "List 🎉\nmilk\nbread\n￼\nend";
+    const data = noteZData(text, [
+      noteRun("List 🎉\n".length, { style: 0 }),
+      noteRun("milk\n".length, { style: 103, done: false }),
+      noteRun("bread\n".length, { style: 103, done: true }),
+      noteRun("￼\n".length, { attachment: { id: "A1", uti: "com.adobe.pdf" } }),
+      noteRun("end".length),
+    ]);
+    expect(notes.noteParagraphs(notes.gunzip(data))).toEqual([
+      { text: "List 🎉", style: 0, indent: 0, attachments: [] },
+      { text: "milk", style: 103, indent: 0, done: false, attachments: [] },
+      { text: "bread", style: 103, indent: 0, done: true, attachments: [] },
+      { text: "￼", style: -1, indent: 0, attachments: [{ id: "A1", uti: "com.adobe.pdf" }] },
+      { text: "end", style: -1, indent: 0, attachments: [] },
+    ]);
+  });
+
+  test("checklist ticks come from the store, and an uncertain match stays unchecked", () => {
+    const html = `<div><h1>Groceries</h1></div><ul class="Apple-checklist"><li>milk</li><li>bread</li></ul>`;
+    const store = {
+      paragraphs: [
+        { text: "Groceries", style: 0, indent: 0, attachments: [] },
+        { text: "milk", style: 103, indent: 0, done: true, attachments: [] },
+        { text: "bread", style: 103, indent: 0, done: false, attachments: [] },
+      ],
+      rows: {},
+      files: [],
+    };
+    const ok = convertNote({ name: "Groceries", html, store, attachments: [] });
+    expect(ok.md).toBe("# Groceries\n\n- [x] milk\n- [ ] bread\n");
+    expect(ok).toMatchObject({ checklist: false, safe: true });
+
+    const odd = convertNote({
+      name: "Groceries",
+      html,
+      store: { paragraphs: [store.paragraphs[0], { ...store.paragraphs[1], text: "milk" }, { ...store.paragraphs[2], text: "eggs" }], rows: {}, files: [] },
+      attachments: [],
+    });
+    expect(odd.md).toBe("# Groceries\n\n- [ ] milk\n- [ ] bread\n");
+    expect(odd).toMatchObject({ checklist: true, safe: false });
+
+    const unstated = convertNote({ name: "Groceries", html, attachments: [] });
+    expect(unstated).toMatchObject({ checklist: true, safe: false, md: "# Groceries\n\n- [ ] milk\n- [ ] bread\n" });
+  });
+
+  test("base64 and byte sniffing read what Notes stores", () => {
+    expect([...notes.fromBase64("AAEC/w==")]).toEqual([0, 1, 2, 255]);
+    expect(notes.sniff(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe("png");
+    expect(notes.sniff(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe("jpeg");
+    expect(notes.sniff(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31]))).toBe("pdf");
+    expect(notes.sniff(new Uint8Array([1, 2, 3]))).toBeNull();
+    expect(notes.fileName("../a:b\u0000.pdf", "fallback")).toBe("-a-b-.pdf");
+    expect(notes.fileName(".hidden", "fallback")).toBe("hidden");
+    expect(notes.fileName("dir/", "fallback")).toBe("dir-");
+    expect(notes.fileName("/", "fallback")).toBe("-");
+  });
+
+  test("attachments are found in Notes' media and fallback folders", () => {
+    expect(notes.locate({ id: "A", uti: "com.adobe.pdf", mediaId: "M", filename: "Scan.pdf", generation: "1_G" },
+      ["Accounts/LocalAccount/Media/M/1_G/Scan.pdf"])).toBe("Accounts/LocalAccount/Media/M/1_G/Scan.pdf");
+    expect(notes.locate({ id: "A", uti: "public.data", mediaId: "M", filename: "photo.jpg" }, ["Accounts/iCloud/Media/M/photo.jpg"])).toBe("Accounts/iCloud/Media/M/photo.jpg");
+    expect(notes.locate({ id: "D", uti: "com.apple.drawing", imageGeneration: "1_G" },
+      ["Accounts/LocalAccount/FallbackImages/D/1_G/FallbackImage.png"])).toBe("Accounts/LocalAccount/FallbackImages/D/1_G/FallbackImage.png");
+    expect(notes.locate({ id: "S", uti: "com.apple.paper.doc.scan", pdfGeneration: "1_G" },
+      ["Accounts/LocalAccount/FallbackPDFs/S/1_G/FallbackPDF.pdf"])).toBe("Accounts/LocalAccount/FallbackPDFs/S/1_G/FallbackPDF.pdf");
+    expect(notes.locate({ id: "A", uti: "com.adobe.pdf", mediaId: "M", filename: "Scan.pdf", generation: "1_G" },
+      ["Accounts/LocalAccount/Media/M/1_H/Scan.pdf"])).toBeNull();
+  });
+
+  test("a gallery's pages come from its mergeable data, in order", () => {
+    const data = galleryZData([[2, "SECOND"], [1, "FIRST"]]);
+    expect(notes.galleryChildren(notes.gunzip(data))).toEqual(["FIRST", "SECOND"]);
+  });
+
+  test("a PDF attachment replaces the placeholder with a link to its saved copy", () => {
+    const html = `<div><h1>PDF note</h1></div><div>The PDF is attached.</div><div><object></object></div>`;
+    const store = {
+      paragraphs: [
+        { text: "PDF note", style: 0, indent: 0, attachments: [] },
+        { text: "The PDF is attached.", style: -1, indent: 0, attachments: [] },
+        { text: "￼", style: -1, indent: 0, attachments: [{ id: "PDF1", uti: "com.adobe.pdf" }] },
+      ],
+      rows: {
+        PDF1: { id: "PDF1", uti: "com.adobe.pdf", mediaId: "MEDIA", filename: "Tickets.pdf", generation: "1_GEN" },
+      },
+      files: ["Accounts/LocalAccount/Media/MEDIA/1_GEN/Tickets.pdf"],
+    };
+    const saved = [];
+    const files = {
+      inspect: (rel) => ({ path: `/store/${rel}`, size: 12, format: "pdf" }),
+      embed: () => null,
+      save: (file, name) => {
+        const dest = `/Users/me/Documents/Apple Notes attachments/note/${name}`;
+        saved.push([file.path, name, dest]);
+        return dest;
+      },
+    };
+    const r = convertNote({ name: "PDF note", html, store, attachments: [] }, { files });
+    expect(r.md).toContain("[Attachment: Tickets.pdf](file:///Users/me/Documents/Apple%20Notes%20attachments/note/Tickets.pdf)");
+    expect(r.md).toContain("/Users/me/Documents/Apple Notes attachments/note/Tickets.pdf");
+    expect(r.md).not.toContain("Attachment not imported");
+    expect(saved).toEqual([["/store/Accounts/LocalAccount/Media/MEDIA/1_GEN/Tickets.pdf", "Tickets.pdf", "/Users/me/Documents/Apple Notes attachments/note/Tickets.pdf"]]);
+    expect(r).toMatchObject({ missing: [], safe: true, embedded: 0, saved: ["/Users/me/Documents/Apple Notes attachments/note/Tickets.pdf"] });
+  });
+
+  test("an image attachment embeds, unless the HTML already has that image", () => {
+    const html = `<div><h1>Photo</h1></div><div><object></object></div>`;
+    const store = {
+      paragraphs: [{ text: "Photo", style: 0, indent: 0, attachments: [] }, { text: "￼", style: -1, indent: 0, attachments: [{ id: "IMG", uti: "public.data" }] }],
+      rows: { IMG: { id: "IMG", uti: "public.data", mediaId: "M", filename: "M", generation: "1_G" } },
+      files: ["Accounts/LocalAccount/Media/M/1_G/M"],
+    };
+    const files = {
+      inspect: () => ({ path: "/store/M", size: 10, format: "png" }),
+      embed: () => "data:image/png;base64,AAAA",
+      save: () => { throw new Error("should embed"); },
+    };
+    const r = convertNote({ name: "Photo", html, store, attachments: [] }, { files });
+    expect(r.md).toBe("# Photo\n\n![](data:image/png;base64,AAAA)\n");
+    expect(r).toMatchObject({ missing: [], safe: true, embedded: 1, saved: [] });
+
+    const already = `<div><h1>Photo</h1></div><div><img src="data:image/png;base64,AAAA"></div><div><object></object></div>`;
+    const r2 = convertNote({ name: "Photo", html: already, store, attachments: [] }, { files });
+    expect(r2).toMatchObject({ missing: [], safe: true, embedded: 0, saved: [] });
+    expect(r2.md.match(/!\[\]/g)).toHaveLength(1);
+  });
+
+  test("gallery pages and attachments that aren't there are carried or named missing", () => {
+    const html = `<div><h1>Scan</h1></div><div><object></object></div>`;
+    const mergeable = Buffer.from(galleryZData([[1, "PAGE1"], [2, "PAGE2"]])).toString("hex");
+    const store = {
+      paragraphs: [{ text: "Scan", style: 0, indent: 0, attachments: [] }, { text: "￼", style: -1, indent: 0, attachments: [{ id: "GAL", uti: "com.apple.notes.gallery" }] }],
+      rows: { GAL: { id: "GAL", uti: "com.apple.notes.gallery", mergeable } },
+      files: ["Accounts/A/Media/M1/1_G/p1.png", "Accounts/A/Media/M2/1_G/p2.png"],
+    };
+    const files = {
+      inspect: (rel) => ({ path: `/store/${rel}`, size: 100, format: "png", rel }),
+      embed: () => null,
+      save: (file, name) => `/attachments/Scan/${name}`,
+    };
+    // The children live in separate rows, referenced by identifier.
+    store.rows.PAGE1 = { id: "PAGE1", uti: "public.png", mediaId: "M1", filename: "p1.png", generation: "1_G" };
+    store.rows.PAGE2 = { id: "PAGE2", uti: "public.png", mediaId: "M2", filename: "p2.png", generation: "1_G" };
+    const r = convertNote({ name: "Scan", html, store, attachments: [] }, { files });
+    expect(r.saved).toEqual(["/attachments/Scan/scanned document 1.png", "/attachments/Scan/scanned document 2.png"]);
+    expect(r.safe).toBe(true);
+
+    store.files = ["Accounts/A/Media/M1/1_G/p1.png"];
+    const missing = convertNote({ name: "Scan", html, store, attachments: [] }, { files });
+    expect(missing).toMatchObject({ safe: false, missing: ["scanned document"], saved: ["/attachments/Scan/scanned document 1.png"] });
+    expect(missing.md).toContain("Attachment not imported: scanned document");
+  });
+
+  test("the attachments folder sits next to the notes folder", () => {
+    expect(attachmentsDir("/Users/me/Documents/Notes")).toBe("/Users/me/Documents/Apple Notes attachments");
+    expect(attachmentsDir("/Users/me/Sync/Notes/")).toBe("/Users/me/Sync/Apple Notes attachments");
   });
 });
 
@@ -435,6 +650,70 @@ describe("import and empty on a fake Mac", () => {
       expect(JSON.parse(fs.readFileSync(io.recordPath, "utf8")).notes.n1.emptied).toBeString();
       // Nothing in the notes folder was touched by empty.
       expect(fs.readdirSync(io.dir)).toHaveLength(5);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("import reads ticks and attachments from Notes' store, and records what it saved", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "apple-notes-store-"));
+    try {
+      const io = fakeIo(root);
+      const created = new Date(2024, 4, 6, 7, 8, 9);
+      const modified = new Date(2024, 5, 1, 12, 0, 0);
+      const nid = "x-coredata://STORE/ICNote/p1";
+      const body = `<div><h1>PDF note</h1></div><div>The PDF is attached.</div><div><object></object></div>`;
+      const zdata = noteZData("PDF note\nThe PDF is attached.\n￼", [
+        noteRun("PDF note\n".length, { style: 0 }),
+        noteRun("The PDF is attached.\n".length),
+        noteRun("￼".length, { attachment: { id: "PDF1", uti: "com.adobe.pdf" } }),
+      ]);
+      let closed = false;
+      io.store = () => ({
+        uuid: "STORE",
+        notes: (pks) => (pks.includes(1) ? { 1: { modified: modified.getTime(), data: zdata } } : {}),
+        rows: { PDF1: { id: "PDF1", uti: "com.adobe.pdf", mediaId: "M1", filename: "Tickets.pdf", generation: "1_GEN" } },
+        files: ["Accounts/ICloud/Media/M1/1_GEN/Tickets.pdf"],
+        close: () => { closed = true; },
+      });
+      io.files = (folder) => ({
+        inspect: (rel) => ({ path: `/store/${rel}`, size: 10, format: "pdf" }),
+        embed: () => null,
+        save: (file, name) => `${folder}/${name}`,
+      });
+      const Notes = fakeNotes({ iCloud: { Notes: [{ id: nid, name: "PDF note", created, modified, body, attachments: [] }] } });
+      const out = quiet(() => notes.runImport(io, Notes));
+      const file = notes.noteId(created);
+      const md = fs.readFileSync(path.join(io.dir, `${file}.md`), "utf8");
+      expect(md).toContain("The PDF is attached.");
+      expect(md).toContain("Attachment: Tickets.pdf");
+      expect(md).not.toContain("Attachment not imported");
+      expect(out).toContain("Attachments carried over: 0 images embedded, 1 file saved in Apple Notes attachments.");
+      expect(out).toContain("Attachments not carried over: 0 notes.");
+      const savedPath = `${io.dir.replace(/\/Notes$/, "")}/Apple Notes attachments/${file}/Tickets.pdf`;
+      const record = JSON.parse(fs.readFileSync(io.recordPath, "utf8"));
+      expect(record.notes[nid]).toMatchObject({ file, safe: true, missing: [], checklist: false, saved: [savedPath] });
+      expect(closed).toBe(true);
+      // empty leaves it while the saved attachment isn't on disk.
+      const plan = quiet(() => notes.runPlanEmpty(io, Notes, path.join(root, "plan")));
+      expect(plan).toContain("an attachment it saved isn't in the Apple Notes attachments folder any more");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("import still runs with HTML only when Notes' store can't be opened", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "apple-notes-nostore-"));
+    try {
+      const io = fakeIo(root);
+      io.store = () => { throw new Error("no access"); };
+      const created = new Date(2024, 4, 6, 7, 8, 9);
+      const modified = new Date(2024, 5, 1, 12, 0, 0);
+      const Notes = fakeNotes({ iCloud: { Notes: [{ id: "n1", name: "Plain", created, modified, body: "<div><h1>Plain</h1></div><div>text</div>" }] } });
+      const out = quiet(() => notes.runImport(io, Notes));
+      expect(out).toContain("Imported 1 note into");
+      expect(out).toContain("Couldn't read Notes' own data (no access)");
+      expect(fs.readFileSync(path.join(io.dir, `${notes.noteId(created)}.md`), "utf8")).toBe("# Plain\n\ntext\n");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
