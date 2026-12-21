@@ -153,9 +153,10 @@ them from your iPhone too. It never deletes locked notes, shared notes, notes
 with attachments that didn't come across, or notes with a checklist whose ticks
 couldn't be read.
 
-Checklists keep their ticks. Images are embedded in the note when they are PNG,
-JPEG, GIF or WebP (or HEIC, TIFF or BMP, converted to JPEG) and add up to under
-about 1.4 MB per note. Other attachments, such as PDFs, scans, drawings, audio
+Checklists keep their ticks when Notes' own database can be read; if not, they
+arrive unticked and `empty` leaves those notes in Apple Notes. Images are
+embedded in the note when they are PNG, JPEG, GIF or WebP (or HEIC, TIFF or BMP,
+converted to JPEG) and add up to under about 1.4 MB per note. Other attachments, such as PDFs, scans, drawings, audio
 and larger photos, are copied to `Apple Notes attachments` next to the notes
 folder on that Mac and linked from the note, with their path shown. Those
 saved files stay on that Mac; only the note text and embedded images sync to
