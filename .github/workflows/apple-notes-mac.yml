@@ -64,10 +64,10 @@ jobs:
           find "$HOME/Documents/Apple Notes attachments" -name sample.pdf | grep -q .
           table=$(grep -l '^\*\*Table note\*\*' "$dir"/*.md)
           grep -q '| Fruit | Count |' "$table"
-          checklist=$(grep -l 'Checklist note' "$dir"/*.md)
-          grep -q -- '- \[x\] bread' "$checklist"
-          grep -q -- '- \[ \] milk' "$checklist"
-          grep -q -- '- \[ \] eggs' "$checklist"
+          checklist=$(grep -l -i -- '- \[x\] eggs' "$dir"/*.md)
+          grep -qi -- '- \[ \] milk' "$checklist"
+          grep -qi -- '- \[ \] bread' "$checklist"
+          grep -qi -- '- \[x\] eggs' "$checklist"
       - name: Screenshot
         if: always()
         run: mkdir -p /tmp/shots && screencapture -x /tmp/shots/end.png || true

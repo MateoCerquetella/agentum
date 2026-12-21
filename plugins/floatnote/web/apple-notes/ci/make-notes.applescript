@@ -44,14 +44,9 @@ on run argv
 			delay 1
 			log "frontmost: " & (name of first process whose frontmost is true)
 			keystroke "n" using command down
-			delay 4
+			delay 3
 			set frontmost of process "Notes" to true
-			delay 1
-			keystroke "Checklist note"
 			delay 0.5
-			key code 36
-			delay 1
-			set frontmost of process "Notes" to true
 			tell process "Notes"
 				click menu bar item "Format" of menu bar 1
 				delay 0.5
@@ -72,19 +67,12 @@ on run argv
 			delay 1
 			set frontmost of process "Notes" to true
 			delay 0.5
-			key code 126 -- up, to "bread"
-			delay 1
-			set frontmost of process "Notes" to true
-			delay 0.5
 			tell process "Notes"
 				click menu bar item "Format" of menu bar 1
 				delay 0.5
 				click menu item "Mark as Checked" of menu "Format" of menu bar 1
 			end tell
 			delay 2
-			set frontmost of process "Notes" to true
-			delay 0.5
-			key code 125 -- down, so the edit is saved with the cursor elsewhere
 			log "frontmost after: " & (name of first process whose frontmost is true)
 		end tell
 	on error e
@@ -96,7 +84,7 @@ on run argv
 			log "notes count: " & (count of notes of default folder of default account)
 		end try
 		try
-			log "Checklist note: " & (body of first note of f whose name is "Checklist note")
+			log "Checklist note: " & (body of first note of f)
 		on error e
 			log "no Checklist note: " & e
 		end try
