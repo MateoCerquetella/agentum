@@ -165,8 +165,10 @@ Some things don't come across:
   checklist. Check your checklists before you run `empty`.
 - **Highlights and text colours.**
 
-The desktop app shows each note with its Apple Notes date. The hub, and so the
-iPhone, dates an imported note by when it first synced.
+The desktop app shows each note with its Apple Notes date. The hub and the
+iPhone show it under that date too, as long as the desktop app is up to date
+before you run `import`: press **Check for Updates**, under the list in Agentum
+Notes, first. The version with this change ships once it is merged.
 
 ## Use the same notes on both hosts
 
