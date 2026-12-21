@@ -31,31 +31,43 @@ jobs:
       - name: Let the job control Notes
         run: bash plugins/floatnote/web/apple-notes/ci/grant.sh
       - name: Check UI scripting
+        if: always()
         run: |
           osascript -e '
-          tell application "TextEdit" to activate
-          delay 1
-          tell application "TextEdit" to log "textedit windows before: " & (count of windows)
+          tell application "Finder"
+            activate
+            delay 1
+            log "finder before: " & (count of windows)
+          end tell
           tell application "System Events"
-            log "found frontmost: " & (name of first process whose frontmost is true)
-            tell process "TextEdit"
-              log "AX windows: " & (count of windows)
-              set w to window 1
-              log "AXMain: " & (value of attribute "AXMain" of w)
+            keystroke "n" using command down
+          end tell
+          delay 2
+          tell application "Finder" to log "finder after: " & (count of windows)
+          ' || true
+          osascript -e '
+          tell application "Notes"
+            activate
+            delay 1
+            log "notes before: " & (count of notes of default folder of default account)
+          end tell
+          delay 1
+          tell application "System Events"
+            set frontmost of process "Notes" to true
+            delay 1
+            tell process "Notes"
+              try
+                perform action "AXRaise" of window 1
+                log "AXMain: " & (value of attribute "AXMain" of window 1)
+              on error e
+                log "raise error: " & e
+              end try
             end tell
             keystroke "n" using command down
           end tell
           delay 2
-          tell application "TextEdit" to log "textedit windows after: " & (count of windows)
-          tell application "Finder" to activate
-          delay 1
-          tell application "Finder" to log "finder windows before: " & (count of windows)
-          tell application "System Events"
-            keystroke "n" using command down
-          end tell
-          delay 2
-          tell application "Finder" to log "finder windows after: " & (count of windows)
-          '
+          tell application "Notes" to log "notes after: " & (count of notes of default folder of default account)
+          ' || true
       - name: Make notes in Notes
         run: |
           printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' | base64 -D > /tmp/dot.png
