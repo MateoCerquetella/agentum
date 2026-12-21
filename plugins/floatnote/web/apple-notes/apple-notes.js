@@ -13,11 +13,12 @@
 // never overwritten.
 //
 // `empty` only deletes notes that were imported intact (no locked note, no attachment left behind, no
-// checklist whose ticks Apple wouldn't tell us), whose modification date is still the imported one,
-// and whose copy is still in the notes folder.
+// checklist whose ticks couldn't be read), whose modification date is still the imported one, and
+// whose copy (and any saved attachment files) is still there.
 //
-// osascript has no DOM, so the converter is a small tokenizer, a tree and a Markdown writer for the
-// HTML subset Apple Notes produces. tests/apple-notes.test.js imports the pure functions under bun.
+// osascript has no DOM or zlib, so the converter is a small tokenizer, a tree and a Markdown writer
+// for the HTML subset Apple Notes produces, and Notes' own gzipped protobuf store is read with a
+// small inflater and protobuf reader. tests/apple-notes.test.js imports the pure functions under bun.
 "use strict";
 
 // data: images are embedded up to this many characters per note: the hub takes note bodies up to 2 MB.
@@ -1847,13 +1848,13 @@ function mac() {
     mkdirs(dir);
     const outPath = `${dir}/out`;
     const errPath = `${dir}/err`;
-    fm.createFileAtPathContentsAttributes(outPath, null, null);
-    fm.createFileAtPathContentsAttributes(errPath, null, null);
+    if (!fm.createFileAtPathContentsAttributes(outPath, $.NSData.data, $())) throw new Error("Couldn't make a temporary file.");
+    if (!fm.createFileAtPathContentsAttributes(errPath, $.NSData.data, $())) throw new Error("Couldn't make a temporary file.");
     const outHandle = $.NSFileHandle.fileHandleForWritingAtPath(outPath);
     const errHandle = $.NSFileHandle.fileHandleForWritingAtPath(errPath);
     const task = $.NSTask.alloc.init;
-    task.launchPath = argv[0];
-    task.arguments = argv.slice(1);
+    task.launchPath = $(argv[0]);
+    task.arguments = $(argv.slice(1));
     task.standardOutput = outHandle;
     task.standardError = errHandle;
     task.launch;
@@ -2111,7 +2112,7 @@ function runImport(io, Notes) {
     checklists: [], failed: [], embedded: 0, saved: 0, storeError: null,
   };
   let store = null;
-  if (typeof io.store === "function") {
+  if (todo.length && typeof io.store === "function") {
     try {
       store = io.store();
     } catch (e) {
@@ -2139,7 +2140,9 @@ function runImport(io, Notes) {
         const stamp = noteId(new Date(note.created || note.modified || Date.now()));
         const target = replace || pickId(stamp, (candidate) => io.exists(`${io.dir}/${candidate}.md`));
         const spec = note.folder.notes.byId(note.id);
-        const fromStore = found && found.paragraphs ? { paragraphs: found.paragraphs, rows: store.rows, files: store.files } : null;
+        const fromStore = found && found.paragraphs
+          ? { paragraphs: found.paragraphs, rows: store.rows, get files() { return store.files; } }
+          : null;
         const files = fromStore && typeof io.files === "function" ? io.files(`${attachDir}/${target}`) : null;
         const result = convertNote({ name: note.name, html: spec.body(), store: fromStore, attachments: readAttachments(spec) }, { files });
         const file = writeNote(io, replace, stamp, result.md, note.modified, target);

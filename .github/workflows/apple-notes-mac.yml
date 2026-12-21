@@ -25,6 +25,7 @@ jobs:
       # A commit, not a branch: raw.githubusercontent.com caches a branch's files for minutes.
       AGENTUM_REF: ${{ github.event.pull_request.head.sha || github.sha }}
       SCRIPT: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.event.pull_request.head.sha || github.sha }}/plugins/floatnote/web/apple-notes/apple-notes.sh
+      JS: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.event.pull_request.head.sha || github.sha }}/plugins/floatnote/web/apple-notes/apple-notes.js
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Let the job control Notes
@@ -36,19 +37,59 @@ jobs:
           printf 'A PDF made for the Apple Notes test.\n' > /tmp/sample.txt
           cupsfilter /tmp/sample.txt > /tmp/sample.pdf 2>/dev/null || printf '%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%%%EOF\n' > /tmp/sample.pdf
           ls -la /tmp/small.png /tmp/sample.pdf
+          # On a fresh runner System Settings reopens a sign-in window over Notes and steals keystrokes.
+          ( while true; do killall -q "System Settings" 2>/dev/null || true; sleep 0.5; done ) &
+          killer=$!
           osascript plugins/floatnote/web/apple-notes/ci/make-notes.applescript /tmp/small.png /tmp/sample.pdf
+          rc=$?
+          kill $killer 2>/dev/null || true
           mkdir -p /tmp/shots && screencapture -x /tmp/shots/made.png || true
+          exit $rc
       - name: What Notes and its store hold
         run: bash plugins/floatnote/web/apple-notes/ci/probe.sh
       - name: Import
         run: curl -fsSL "$SCRIPT" | sh -s import
       - name: The Markdown
         run: |
-          for file in "$HOME"/Documents/Notes/*.md; do echo "== $file"; cat "$file"; done
+          set -e
+          dir="$HOME/Documents/Notes"
+          for file in "$dir"/*.md; do echo "== $file"; cat "$file"; done
           ls -laR "$HOME/Documents/Apple Notes attachments" 2>/dev/null || true
+          test "$(ls "$dir"/*.md | wc -l | tr -d ' ')" -eq 6
+          ! grep -R -q "Attachment not imported" "$dir"
+          image=$(grep -l '^\*\*Image note\*\*' "$dir"/*.md)
+          grep -q 'data:image/png;base64,' "$image"
+          pdf=$(grep -l '^\*\*PDF note\*\*' "$dir"/*.md)
+          grep -q 'Attachment: sample.pdf' "$pdf"
+          find "$HOME/Documents/Apple Notes attachments" -name sample.pdf | grep -q .
+          table=$(grep -l '^\*\*Table note\*\*' "$dir"/*.md)
+          grep -q '| Fruit | Count |' "$table"
+          checklist=$(grep -l 'Checklist note' "$dir"/*.md)
+          grep -q -- '- \[x\] bread' "$checklist"
+          grep -q -- '- \[ \] milk' "$checklist"
+          grep -q -- '- \[ \] eggs' "$checklist"
       - name: Screenshot
         if: always()
         run: mkdir -p /tmp/shots && screencapture -x /tmp/shots/end.png || true
+      - name: Empty Apple Notes
+        run: |
+          set -e
+          curl -fsSL "$JS" -o /tmp/apple-notes.js
+          osascript -l JavaScript /tmp/apple-notes.js plan-empty /tmp/plan
+          echo "== plan"; cat /tmp/plan
+          test "$(grep -c . /tmp/plan)" -eq 6
+          osascript -l JavaScript /tmp/apple-notes.js empty /tmp/plan
+          left=$(osascript -e 'tell application "Notes" to count notes of default folder of default account')
+          echo "Notes left: $left"
+          test "$left" = 0
+          node -e '
+            const fs = require("fs");
+            const home = process.env.HOME;
+            const record = JSON.parse(fs.readFileSync(home + "/Library/Application Support/dev.agentum.floatnote/apple-notes-import.json", "utf8"));
+            const notes = Object.values(record.notes);
+            if (notes.length !== 6 || !notes.every((n) => n.emptied)) throw new Error("not all imported notes were emptied");
+            console.log("Emptied", notes.length, "notes");
+          '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

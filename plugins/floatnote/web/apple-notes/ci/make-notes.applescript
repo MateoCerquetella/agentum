@@ -17,7 +17,7 @@ on run argv
 		make new attachment at end of attachments of n with data (POSIX file pdfPath)
 	end tell
 	-- A checklist, typed as a person would: Notes' scripting can't make one. On a fresh runner System
-	-- Settings opens a sign-in window over everything, so it goes first.
+	-- Settings opens a sign-in window over everything; the workflow kills it while this runs too.
 	try
 		tell application "System Settings" to quit
 	end try
@@ -28,26 +28,32 @@ on run argv
 		tell application "System Events"
 			log "frontmost: " & (name of first process whose frontmost is true)
 			tell process "Notes"
-				set frontmost to true
-				delay 1
+				my focusNotes()
 				key code 53 -- Escape any welcome sheet
 				delay 1
 				click menu item "New Note" of menu "File" of menu bar 1
 				delay 2
+				my focusNotes()
+				log "frontmost before title: " & (name of first process whose frontmost is true)
 				keystroke "Checklist note"
 				key code 36
+				my focusNotes()
 				click menu item "Checklist" of menu "Format" of menu bar 1
 				delay 1
+				my focusNotes()
 				keystroke "milk"
 				key code 36
 				keystroke "bread"
 				key code 36
 				keystroke "eggs"
 				delay 1
+				my focusNotes()
 				key code 126 -- up, to "bread"
 				delay 1
+				my focusNotes()
 				click menu item "Mark as Checked" of menu "Format" of menu bar 1
 				delay 2
+				my focusNotes()
 				key code 125 -- down, so the edit is saved with the cursor elsewhere
 			end tell
 			log "frontmost after: " & (name of first process whose frontmost is true)
@@ -64,3 +70,10 @@ on run argv
 		end try
 	end tell
 end run
+
+on focusNotes()
+	tell application "System Events"
+		tell process "Notes" to set frontmost to true
+	end tell
+	delay 0.5
+end focusNotes
