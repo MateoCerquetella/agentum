@@ -44,21 +44,17 @@ jobs:
           tell application "System Events"
             set frontmost of process "Notes" to true
             delay 1
-            tell process "Notes"
-              log "frontmost2: " & (name of first process whose frontmost is true)
-              log "visible: " & (visible as text) & " frontmost: " & (frontmost as text)
-              log "windows: " & (name of every window as text)
-              set items to {}
-              repeat with mi in (every menu item of menu "File" of menu bar 1)
-                set end of items to ((name of mi as text) & ":" & (enabled of mi as text))
-              end repeat
-              log "file items: " & (items as text)
-              set buttonsList to {}
-              repeat with b in (every button of window 1)
-                set end of buttonsList to ((description of b as text) & "|" & (name of b as text))
-              end repeat
-              log "window buttons: " & (buttonsList as text)
-            end tell
+            log "frontmost2: " & (name of first process whose frontmost is true)
+            set items to {}
+            repeat with mi in (every menu item of menu "File" of menu bar 1 of process "Notes")
+              set end of items to ((name of mi as text) & ":" & (enabled of mi as text))
+            end repeat
+            log "file items: " & (items as text)
+            set buttonsList to {}
+            repeat with b in (every button of window 1 of process "Notes")
+              set end of buttonsList to ((description of b as text) & "|" & (name of b as text))
+            end repeat
+            log "window buttons: " & (buttonsList as text)
           end tell
           ' || true
       - name: Make notes in Notes
