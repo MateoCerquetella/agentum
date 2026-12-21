@@ -1,8 +1,8 @@
 #!/bin/bash
-# CI only (apple-notes-mac.yml): let this GitHub-hosted Mac's job control Notes and read Notes' store,
-# the way actions/runner-images grants its own permissions (rows in the TCC databases). On a
-# hosted runner TCC holds the agent that starts the job responsible, so it is granted along with
-# the shells and osascript.
+# CI only (apple-notes-mac.yml): let this GitHub-hosted Mac's job control Notes and read Notes'
+# store, the way actions/runner-images grants its own permissions (rows in the TCC databases).
+# On a hosted runner TCC holds the agent that starts the job responsible, so it is granted along
+# with the shells and osascript. Writes retry because tccd keeps TCC.db open.
 set -uo pipefail
 
 sw_vers
@@ -12,8 +12,8 @@ clients=(/opt/hca/hosted-compute-agent /usr/local/opt/runner/provisioner/provisi
     /bin/bash /bin/sh /bin/zsh /usr/bin/osascript /usr/bin/sqlite3)
 
 grant() { # database, sudo or not
-    local db=$1 run=$2 cols values
-    cols=$($run sqlite3 "$db" "SELECT count(*) FROM pragma_table_info('access')" 2>&1) || { echo "can't read $db: $cols"; return; }
+    local db=$1 run=$2 cols out ok attempt values
+    cols=$($run sqlite3 -cmd ".timeout 10000" "$db" "SELECT count(*) FROM pragma_table_info('access')" 2>&1) || { echo "can't read $db: $cols"; return 1; }
     echo "$db: access has $cols columns"
     for client in "${clients[@]}"; do
         for row in \
@@ -25,7 +25,7 @@ grant() { # database, sudo or not
             "'kTCCServiceSystemPolicyAppData','$client',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$now"; do
             values=$row
             [ "$cols" -ge 17 ] && values="$row,NULL,NULL,'UNUSED',$now"
-            local ok=0 attempt out
+            ok=0
             for attempt in 1 2 3 4 5; do
                 if out=$($run sqlite3 -cmd ".timeout 10000" "$db" "INSERT OR REPLACE INTO access VALUES($values);" 2>&1); then ok=1; break; fi
                 echo "retry $db write for $client: $out"
@@ -42,9 +42,16 @@ sudo launchctl stop com.apple.tccd 2>/dev/null || true
 sudo killall tccd 2>/dev/null || true
 killall tccd 2>/dev/null || true
 sleep 3
+
+read_tcc() { # database, SQL
+    if [ "$1" = "/Library/Application Support/com.apple.TCC/TCC.db" ]; then
+        sudo sqlite3 -cmd ".timeout 10000" "$1" "$2"
+    else
+        sqlite3 -cmd ".timeout 10000" "$1" "$2"
+    fi
+}
 for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
-    allowed=$($([ "$db" = "/Library/Application Support/com.apple.TCC/TCC.db" ] && echo sudo) sqlite3 -cmd ".timeout 10000" "$db" \
-        "SELECT count(*) FROM access WHERE client IN ('/bin/bash','/usr/bin/osascript') AND service IN ('kTCCServiceAccessibility','kTCCServicePostEvent') AND auth_value=2" 2>&1)
+    allowed=$(read_tcc "$db" "SELECT count(*) FROM access WHERE client IN ('/bin/bash','/usr/bin/osascript') AND service IN ('kTCCServiceAccessibility','kTCCServicePostEvent') AND auth_value=2" 2>&1)
     echo "$db: $allowed UI grants"
     [ "${allowed:-0}" -ge 4 ] || { echo "UI scripting grants missing in $db"; exit 1; }
 done

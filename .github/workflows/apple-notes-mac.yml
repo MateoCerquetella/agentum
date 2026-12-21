@@ -2,7 +2,8 @@ name: Apple Notes on a Mac
 
 # plugins/floatnote/web/apple-notes against the real Notes app on a GitHub-hosted Mac: make notes,
 # import them with apple-notes.sh fetched from this commit (as a user runs it), check the Markdown,
-# then empty Apple Notes and check what was deleted and what was kept.
+# then empty Apple Notes and check they're gone. The Intel macOS 15 pool starts promptly while the
+# arm64 pools are often queued for many minutes.
 on:
   workflow_dispatch:
   push:
