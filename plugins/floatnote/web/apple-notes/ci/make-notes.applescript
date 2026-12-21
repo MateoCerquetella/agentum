@@ -44,9 +44,14 @@ on run argv
 			delay 1
 			log "frontmost: " & (name of first process whose frontmost is true)
 			keystroke "n" using command down
-			delay 3
+			delay 4
 			set frontmost of process "Notes" to true
+			delay 1
+			keystroke "Checklist note"
 			delay 0.5
+			key code 36
+			delay 1
+			set frontmost of process "Notes" to true
 			tell process "Notes"
 				click menu bar item "Format" of menu bar 1
 				delay 0.5
@@ -84,7 +89,7 @@ on run argv
 			log "notes count: " & (count of notes of default folder of default account)
 		end try
 		try
-			log "Checklist note: " & (body of first note of f)
+			log "Checklist note: " & (body of first note of f whose name is "Milk")
 		on error e
 			log "no Checklist note: " & e
 		end try
