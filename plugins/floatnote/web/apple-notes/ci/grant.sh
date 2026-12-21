@@ -19,10 +19,10 @@ grant() { # database, sudo or not
         for row in \
             "'kTCCServiceAppleEvents','$client',1,2,3,1,NULL,NULL,0,'com.apple.Notes',NULL,NULL,$now" \
             "'kTCCServiceAppleEvents','$client',1,2,3,1,NULL,NULL,0,'com.apple.systemevents',NULL,NULL,$now" \
-            "'kTCCServiceAccessibility','$client',1,2,4,1,NULL,NULL,NULL,'UNUSED',NULL,0,$now" \
-            "'kTCCServicePostEvent','$client',1,2,4,1,NULL,NULL,NULL,'UNUSED',NULL,0,$now" \
-            "'kTCCServiceSystemPolicyAllFiles','$client',1,2,4,1,NULL,NULL,NULL,'UNUSED',NULL,0,$now" \
-            "'kTCCServiceSystemPolicyAppData','$client',1,2,4,1,NULL,NULL,NULL,'UNUSED',NULL,0,$now"; do
+            "'kTCCServiceAccessibility','$client',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$now" \
+            "'kTCCServicePostEvent','$client',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$now" \
+            "'kTCCServiceSystemPolicyAllFiles','$client',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$now" \
+            "'kTCCServiceSystemPolicyAppData','$client',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$now"; do
             values=$row
             [ "$cols" -ge 17 ] && values="$row,NULL,NULL,'UNUSED',$now"
             $run sqlite3 "$db" "INSERT OR REPLACE INTO access VALUES($values);" 2>&1 | head -1
