@@ -381,6 +381,18 @@ describe("Notes' store", () => {
     expect(unstated).toMatchObject({ checklist: true, safe: false, md: "# Groceries\n\n- [ ] milk\n- [ ] bread\n" });
   });
 
+  test("base64 and byte sniffing read what Notes stores", () => {
+    expect([...notes.fromBase64("AAEC/w==")]).toEqual([0, 1, 2, 255]);
+    expect(notes.sniff(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe("png");
+    expect(notes.sniff(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]))).toBe("jpeg");
+    expect(notes.sniff(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31]))).toBe("pdf");
+    expect(notes.sniff(new Uint8Array([1, 2, 3]))).toBeNull();
+    expect(notes.fileName("../a:b\u0000.pdf", "fallback")).toBe("-a-b-.pdf");
+    expect(notes.fileName(".hidden", "fallback")).toBe("hidden");
+    expect(notes.fileName("dir/", "fallback")).toBe("dir-");
+    expect(notes.fileName("/", "fallback")).toBe("-");
+  });
+
   test("attachments are found in Notes' media and fallback folders", () => {
     expect(notes.locate({ id: "A", uti: "com.adobe.pdf", mediaId: "M", filename: "Scan.pdf", generation: "1_G" },
       ["Accounts/LocalAccount/Media/M/1_G/Scan.pdf"])).toBe("Accounts/LocalAccount/Media/M/1_G/Scan.pdf");

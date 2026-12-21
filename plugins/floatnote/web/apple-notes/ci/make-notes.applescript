@@ -34,7 +34,6 @@ on run argv
 				click menu item "New Note" of menu "File" of menu bar 1
 				delay 2
 				my focusNotes()
-				log "frontmost before title: " & (name of first process whose frontmost is true)
 				keystroke "Checklist note"
 				key code 36
 				my focusNotes()
@@ -72,8 +71,6 @@ on run argv
 end run
 
 on focusNotes()
-	tell application "System Events"
-		tell process "Notes" to set frontmost to true
-	end tell
+	tell application "System Events" to set frontmost of process "Notes" to true
 	delay 0.5
 end focusNotes
