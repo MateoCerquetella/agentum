@@ -38,17 +38,18 @@ jobs:
             activate
             delay 1
             set f to default folder of default account
-            log "notes before: " & (count of notes of f)
             set n to make new note at f with properties {body:"Hello"}
             delay 2
-            log "after make: " & (count of notes of f) & " body: " & (body of n)
           end tell
           tell application "System Events"
             set frontmost of process "Notes" to true
             delay 1
             tell process "Notes"
-              log "new note enabled: " & (enabled of menu item "New Note" of menu "File" of menu bar 1)
-              log "checklist enabled: " & (enabled of menu item "Checklist" of menu "Format" of menu bar 1)
+              log "new note enabled before click: " & (enabled of menu item "New Note" of menu "File" of menu bar 1)
+              click window 1
+              delay 1
+              log "new note enabled after click: " & (enabled of menu item "New Note" of menu "File" of menu bar 1)
+              log "checklist enabled after click: " & (enabled of menu item "Checklist" of menu "Format" of menu bar 1)
             end tell
             keystroke "world"
             delay 1
