@@ -1870,7 +1870,11 @@ function mac() {
   };
   const entries = (path) => {
     const names = fm.contentsOfDirectoryAtPathError(path, null);
-    return names.isNil() ? [] : ObjC.unwrap(names);
+    if (names.isNil()) return [];
+    const out = [];
+    const count = Number(names.count);
+    for (let k = 0; k < count; k++) out.push(ObjC.unwrap(names.objectAtIndex(k)));
+    return out;
   };
   const isDir = (path) => {
     const attrs = fm.attributesOfItemAtPathError(path, null);

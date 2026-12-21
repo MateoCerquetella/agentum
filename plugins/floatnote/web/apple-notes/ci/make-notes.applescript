@@ -27,6 +27,7 @@ on run argv
 	try
 		tell application "System Events"
 			log "frontmost: " & (name of first process whose frontmost is true)
+			log "UI elements enabled: " & (UI elements enabled)
 			tell process "Notes"
 				my focusNotes()
 				key code 53 -- Escape any welcome sheet
