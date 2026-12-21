@@ -39,8 +39,10 @@ function world({ notes = [] } = {}) {
     if (method === "GET") return reply({ id, md: note?.md ?? "", mtime: note?.mtime ?? 0 });
     if (method === "PUT") {
       if (body.mtime !== undefined && (note?.mtime ?? 0) !== body.mtime) return reply({ error: "changed", note: { id, md: note?.md ?? "", mtime: note?.mtime ?? 0 } }, 409);
-      hub.set(id, { md: body.md, mtime: ++clock });
-      return reply({ mtime: clock });
+      // As the hub: a note new to it keeps the `date` it was written.
+      const mtime = body.mtime === 0 && !note && body.date ? body.date : ++clock;
+      hub.set(id, { md: body.md, mtime });
+      return reply({ mtime });
     }
     if (method === "DELETE") {
       const base = Number(url.searchParams.get("mtime"));
@@ -162,6 +164,8 @@ describe("Notes without the hub (the service worker)", () => {
     await w.offline.wake();
     expect(w.sent).toEqual([`PUT /api/floatnotes/${made.body.id}`]);
     expect(w.hub.get(made.body.id).md).toBe("Idea\n\nA lamp");
+    // It lists under when it was written on the phone, not when it reached the hub.
+    expect(w.hub.get(made.body.id).mtime).toBe(Date.UTC(2026, 11, 21, 15, 0, 0) / 1000);
     expect(w.hub.has(gone.body.id)).toBe(false);
   });
 

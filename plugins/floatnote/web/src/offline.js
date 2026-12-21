@@ -161,7 +161,8 @@ export function notesOffline({ fetch, store, now = () => Date.now(), onLine = ()
       // 409: changed elsewhere since, so it stays (the newer text wins over a delete).
       return !!r && r.status < 500;
     }
-    const r = await send("PUT", url, { md: e.md, mtime: e.base });
+    // A note made here goes with the time it was written, which the hub keeps as its date.
+    const r = await send("PUT", url, { md: e.md, mtime: e.base, ...(e.base === 0 ? { date: e.at / 1000 } : {}) });
     if (!r || r.status >= 500) return false;
     if (r.ok) {
       const { mtime } = await r.json();

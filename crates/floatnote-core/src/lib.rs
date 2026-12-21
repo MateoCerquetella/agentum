@@ -228,6 +228,19 @@ pub fn write_in(dir: &Path, id: &str, md: &str, base: Option<f64>) -> Edit<f64> 
     Ok(Ok(modified(&temp.persist(path).map_err(|e| e.error)?)?))
 }
 
+/// Dates a note (its file's modified time), for a note that arrives with a date of its own: one
+/// imported from Apple Notes, or made on a device that was offline. Returns the mtime it now has.
+pub fn date_in(dir: &Path, id: &str, mtime: f64) -> io::Result<f64> {
+    if !mtime.is_finite() || mtime <= 0.0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad date"));
+    }
+    let path = note_path(dir, id)?;
+    let _lock = lock(dir)?;
+    let file = File::options().write(true).open(&path)?;
+    file.set_modified(UNIX_EPOCH + Duration::from_secs_f64(mtime))?;
+    modified(&file)
+}
+
 pub fn create_in(dir: &Path, stamp: &str, md: &str) -> io::Result<String> {
     note_path(dir, stamp)?;
     let _lock = lock(dir)?;
@@ -345,6 +358,24 @@ mod tests {
     use super::*;
 
     const STAMP: &str = "2026-11-20 15.04.05";
+
+    /// A note that arrives with its own date keeps it: the list sorts by it, and a write that
+    /// carries it as its base still goes through.
+    #[test]
+    fn a_note_keeps_the_date_it_arrives_with() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let old = create_in(dir, STAMP, "Imported\nfrom 2019").unwrap();
+        let new = create_in(dir, "2026-11-21 09.00.00", "Written today").unwrap();
+        let when = 1_552_000_000.5;
+        assert!((date_in(dir, &old, when).unwrap() - when).abs() < 0.001);
+        assert!((read_in(dir, &old).unwrap().mtime - when).abs() < 0.001);
+        assert_eq!(list_in(dir).iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), [new.as_str(), old.as_str()]);
+        let base = read_in(dir, &old).unwrap().mtime;
+        assert!(write_in(dir, &old, "Imported, then edited", Some(base)).unwrap().is_ok());
+        assert_eq!(date_in(dir, &old, f64::NAN).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(date_in(dir, "missing", when).unwrap_err().kind(), io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn floatnote_rules() {

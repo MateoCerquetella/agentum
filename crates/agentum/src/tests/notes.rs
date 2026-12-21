@@ -37,6 +37,23 @@ async fn notes_and_todos() {
     assert_eq!(k.ok("/api/notes?archived=true").await, json!([]));
 }
 
+/// A note made on a phone while offline reaches the hub later, as a write from mtime 0: it keeps the
+/// date it was written (a date ahead is ignored), and an edit to an existing note is dated now.
+#[tokio::test]
+async fn a_note_made_offline_keeps_its_date() {
+    let k = Kit::new().await;
+    let yesterday = chrono::Utc::now().timestamp() as f64 - 86_400.0;
+    let (s, v) = k.put("/api/floatnotes/2026-12-20%2009.00.00", json!({"md": "Written on the train", "mtime": 0, "date": yesterday})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!((v["mtime"].as_f64().unwrap() - yesterday).abs() < 0.001, "{v}");
+    assert!((k.ok("/api/floatnotes/2026-12-20%2009.00.00").await["mtime"].as_f64().unwrap() - yesterday).abs() < 0.001);
+    let edited = k.put("/api/floatnotes/2026-12-20%2009.00.00", json!({"md": "Edited", "mtime": v["mtime"], "date": yesterday})).await.1;
+    assert!(edited["mtime"].as_f64().unwrap() > yesterday + 3_600.0, "{edited}");
+    let ahead = chrono::Utc::now().timestamp() as f64 + 86_400.0;
+    let v = k.put("/api/floatnotes/later", json!({"md": "Clock ahead", "mtime": 0, "date": ahead})).await.1;
+    assert!(v["mtime"].as_f64().unwrap() < ahead - 3_600.0, "{v}");
+}
+
 #[tokio::test]
 async fn floatnote_tidies_a_note() {
     let k = Kit::new().await;
