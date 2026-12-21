@@ -37,6 +37,7 @@ jobs:
           cupsfilter /tmp/sample.txt > /tmp/sample.pdf 2>/dev/null || printf '%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%%%EOF\n' > /tmp/sample.pdf
           ls -la /tmp/small.png /tmp/sample.pdf
           osascript plugins/floatnote/web/apple-notes/ci/make-notes.applescript /tmp/small.png /tmp/sample.pdf
+          mkdir -p /tmp/shots && screencapture -x /tmp/shots/made.png || true
       - name: What Notes and its store hold
         run: bash plugins/floatnote/web/apple-notes/ci/probe.sh
       - name: Import
@@ -47,10 +48,10 @@ jobs:
           ls -laR "$HOME/Documents/Apple Notes attachments" 2>/dev/null || true
       - name: Screenshot
         if: always()
-        run: screencapture -x /tmp/screen.png || true
+        run: mkdir -p /tmp/shots && screencapture -x /tmp/shots/end.png || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: apple-notes-mac
-          path: /tmp/screen.png
+          path: /tmp/shots
           if-no-files-found: ignore

@@ -16,35 +16,51 @@ on run argv
 		set n to make new note at f with properties {body:"<div><h1>PDF note</h1></div><div>The PDF is attached.</div>"}
 		make new attachment at end of attachments of n with data (POSIX file pdfPath)
 	end tell
-	-- A checklist, typed as a person would: Notes' scripting can't make one.
+	-- A checklist, typed as a person would: Notes' scripting can't make one. On a fresh runner System
+	-- Settings opens a sign-in window over everything, so it goes first.
+	try
+		tell application "System Settings" to quit
+	end try
+	delay 1
 	tell application "Notes" to activate
 	delay 2
-	tell application "System Events"
-		tell process "Notes"
-			set frontmost to true
-			key code 53 -- Escape any welcome sheet
-			delay 1
-			keystroke "n" using command down
-			delay 2
-			keystroke "Checklist note"
-			key code 36
-			keystroke "l" using {command down, shift down}
-			delay 1
-			keystroke "milk"
-			key code 36
-			keystroke "bread"
-			key code 36
-			keystroke "eggs"
-			delay 1
-			key code 126 -- up, to "bread"
-			delay 1
-			keystroke "u" using {command down, shift down} -- Format > Mark as Checked
-			delay 2
-			try
-				set formatItems to name of every menu item of menu "Format" of menu bar 1
-				log "Format menu: " & (formatItems as text)
-			end try
+	try
+		tell application "System Events"
+			log "frontmost: " & (name of first process whose frontmost is true)
+			tell process "Notes"
+				set frontmost to true
+				delay 1
+				key code 53 -- Escape any welcome sheet
+				delay 1
+				click menu item "New Note" of menu "File" of menu bar 1
+				delay 2
+				keystroke "Checklist note"
+				key code 36
+				click menu item "Checklist" of menu "Format" of menu bar 1
+				delay 1
+				keystroke "milk"
+				key code 36
+				keystroke "bread"
+				key code 36
+				keystroke "eggs"
+				delay 1
+				key code 126 -- up, to "bread"
+				delay 1
+				click menu item "Mark as Checked" of menu "Format" of menu bar 1
+				delay 2
+				key code 125 -- down, so the edit is saved with the cursor elsewhere
+			end tell
+			log "frontmost after: " & (name of first process whose frontmost is true)
 		end tell
+	on error e
+		log "UI scripting failed: " & e
+	end try
+	delay 5
+	tell application "Notes"
+		try
+			log "Checklist note: " & (body of first note of f whose name is "Checklist note")
+		on error e
+			log "no Checklist note: " & e
+		end try
 	end tell
-	delay 3
 end run
