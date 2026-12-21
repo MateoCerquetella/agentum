@@ -14,9 +14,9 @@ self.addEventListener('install', (e) => { self.skipWaiting(); e.waitUntil(caches
 self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())); });
 
 // The page just loaded becomes the offline copy, and assets of older builds go. The
-// build's assets are all kept (fetched now if missing), so the app opens offline even
-// before a page used them: the note editor, which the Notes panel script loads on
-// demand, too.
+// build's assets and fonts are all kept (fetched now if missing), so the app opens
+// offline even before a page used them: the note editor, which the Notes panel script
+// loads on demand, and the theme's fonts too.
 async function keepShell(r) {
   const c = await caches.open(CACHE);
   const html = await r.clone().text();
@@ -27,6 +27,14 @@ async function keepShell(r) {
     if (!panel || !panel.ok) continue;
     await c.put(p, panel.clone());
     for (const m of (await panel.text()).match(/(?:\.\/|\/assets\/)floatnote-[\w-]+\.(?:js|css)/g) || []) live.add('/assets/' + m.replace(/^\.\/|^\/assets\//, ''));
+  }
+  for (const p of [...live].filter((p) => p.endsWith('.css'))) {
+    const got = (await c.match(p)) || (await fetch(p).catch(() => null));
+    if (!got || !got.ok) continue;
+    if (!(await c.match(p))) await c.put(p, got.clone());
+    const css = await got.text();
+    const font = /url\(\s*["']?(\/[^"')]+?\.woff2)/g;
+    for (let m; (m = font.exec(css));) live.add(m[1]);
   }
   for (const req of await c.keys()) {
     const p = new URL(req.url).pathname;
@@ -55,7 +63,7 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   if (e.request.method !== 'GET' || u.origin !== location.origin || u.pathname.startsWith('/api/')) return;
-  if (u.pathname.startsWith('/assets/')) {
+  if (u.pathname.startsWith('/assets/') || u.pathname.startsWith('/fonts/') || u.pathname === '/JetBrainsMono-Regular.woff2') {
     e.respondWith(caches.open(CACHE).then(async (c) => (await c.match(e.request)) || fetch(e.request).then((r) => { if (r.ok) c.put(e.request, r.clone()); return r; })));
     return;
   }
