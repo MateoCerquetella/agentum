@@ -26,37 +26,43 @@ on run argv
 	delay 2
 	try
 		tell application "System Events"
+			set frontmost of process "Notes" to true
+			delay 1
 			log "frontmost: " & (name of first process whose frontmost is true)
 			log "UI elements enabled: " & (UI elements enabled)
-			tell process "Notes"
-				my focusNotes()
-				key code 53 -- Escape any welcome sheet
-				delay 1
-				my focusNotes()
-				keystroke "n" using command down
-				delay 2
-				my focusNotes()
-				keystroke "Checklist note"
-				key code 36
-				my focusNotes()
-				keystroke "l" using {command down, shift down}
-				delay 1
-				my focusNotes()
-				keystroke "milk"
-				key code 36
-				keystroke "bread"
-				key code 36
-				keystroke "eggs"
-				delay 1
-				my focusNotes()
-				key code 126 -- up, to "bread"
-				delay 1
-				my focusNotes()
-				keystroke "u" using {command down, shift down}
-				delay 2
-				my focusNotes()
-				key code 125 -- down, so the edit is saved with the cursor elsewhere
-			end tell
+			key code 53 -- Escape any welcome sheet
+			delay 1
+			set frontmost of process "Notes" to true
+			delay 0.5
+			keystroke "n" using command down
+			delay 2
+			set frontmost of process "Notes" to true
+			delay 0.5
+			keystroke "Checklist note"
+			key code 36
+			set frontmost of process "Notes" to true
+			delay 0.5
+			keystroke "l" using {command down, shift down}
+			delay 1
+			set frontmost of process "Notes" to true
+			delay 0.5
+			keystroke "milk"
+			key code 36
+			keystroke "bread"
+			key code 36
+			keystroke "eggs"
+			delay 1
+			set frontmost of process "Notes" to true
+			delay 0.5
+			key code 126 -- up, to "bread"
+			delay 1
+			set frontmost of process "Notes" to true
+			delay 0.5
+			keystroke "u" using {command down, shift down}
+			delay 2
+			set frontmost of process "Notes" to true
+			delay 0.5
+			key code 125 -- down, so the edit is saved with the cursor elsewhere
 			log "frontmost after: " & (name of first process whose frontmost is true)
 		end tell
 	on error e
@@ -75,7 +81,3 @@ on run argv
 	end tell
 end run
 
-on focusNotes()
-	tell application "System Events" to set frontmost of process "Notes" to true
-	delay 0.5
-end focusNotes
