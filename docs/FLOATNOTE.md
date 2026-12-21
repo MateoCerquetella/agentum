@@ -117,6 +117,57 @@ edits that haven't been sent yet stay on the phone until they are. Safari keeps
 a Home Screen app's storage, but it can clear a plain browser tab's after about
 a week without visits, so use the Home Screen app.
 
+## Move from Apple Notes
+
+On the Mac that has your Apple Notes, with the desktop app installed and
+connected, paste this in a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum/main/plugins/floatnote/web/apple-notes/apple-notes.sh | sh -s import
+```
+
+`import` copies every note from every account (iCloud, On My Mac and any
+other, but not Recently Deleted) into the desktop app's notes folder as
+Markdown. Each note becomes a file named after its creation time and dated with
+its last change. The desktop app syncs them to Agentum, and your iPhone gets
+them from there. Nothing in Apple Notes changes. macOS asks once whether
+Terminal may control Notes. You can run it again at any time: notes already
+imported are skipped. A note edited in Apple Notes since then is imported again,
+over its earlier copy if you haven't edited that copy in Agentum Notes, or as a
+new note if you have. The record of what was imported is
+`apple-notes-import.json`, next to `device.json`.
+
+When the notes look right in Agentum Notes, run the same command with `empty`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum/main/plugins/floatnote/web/apple-notes/apple-notes.sh | sh -s empty
+```
+
+`empty` lists the notes it would delete from Apple Notes and waits for you to
+type `yes`. It only deletes notes that came across intact, haven't changed
+since the import, and still have their copy in the notes folder. It also only
+deletes from iCloud and On My Mac, where deleted notes stay in Recently Deleted
+for 30 days. iCloud deletes them from your iPhone too. It never deletes locked
+notes, shared notes, notes with attachments that didn't come across, or notes
+in which it found a checklist.
+
+Some things don't come across:
+
+- **Locked notes.** Remove the lock in Apple Notes, then run `import` again.
+- **Most attachments.** Apple leaves PDFs, scans, drawings, audio and most photos
+  out of what it gives scripts. Each one leaves an
+  `[Attachment not imported: name]` line in the note. Images that Apple does
+  include are embedded in the note, if they are PNG, JPEG, GIF or WebP and add
+  up to under about 1.4 MB per note.
+- **Checklist ticks.** Apple doesn't tell scripts which items are ticked, so
+  checklists arrive with every item unticked. If Apple gives a checklist as a
+  plain list, it arrives as a bulleted list, and the script can't tell it was a
+  checklist. Check your checklists before you run `empty`.
+- **Highlights and text colours.**
+
+The desktop app shows each note with its Apple Notes date. The hub, and so the
+iPhone, dates an imported note by when it first synced.
+
 ## Use the same notes on both hosts
 
 The desktop app uses `~/Documents/Notes` by default; the hub uses
