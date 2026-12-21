@@ -34,6 +34,7 @@ describe("Agentum's look in Agentum Notes", () => {
     const light = tokens({ theme: "notes" }, false);
     expect([light.bg, light.primary, light.radius]).toEqual(["#ffffff", "#c99700", "8px"]);
     expect(light.font).toContain("-apple-system");
+    expect(light.font).toContain("'Inter'");
     for (const v of Object.values(quickNoteColors({ theme: "notes" }, true))) expect(v).toMatch(/^#[0-9a-f]{6}$/);
   });
 

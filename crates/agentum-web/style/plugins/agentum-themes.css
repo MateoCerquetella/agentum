@@ -36,15 +36,16 @@ html[data-theme="lavender"][data-scheme="light"] {
   color-scheme: light;
 }
 
-/* ── Notes: macOS Notes. The system's San Francisco type, white paper and a grey sidebar in light,
-   charcoal in dark, and Notes' yellow for the accent (a picked note, checklists, links). Colours
-   are looks.json's "notes", which Agentum Notes on the desktop wears too. ── */
+/* ── Notes: macOS Notes. San Francisco where the device has it (Apple platforms), Inter
+   elsewhere, white paper and a grey sidebar in light, charcoal in dark, and Notes' yellow for the
+   accent (a picked note, checklists, links). Colours are looks.json's "notes", which Agentum Notes
+   on the desktop wears too. ── */
 html[data-theme="notes"] {
   --bg: #1e1e1e; --sidebar: #282828; --widget: #262626; --hl: #353535; --border: #343434; --border-strong: #4a4a4a;
   --hi: #f5f5f7; --text: #e3e3e6; --base: #a1a1a6; --subdue: #7c7c81;
   --primary: #f0be00; --primary-hover: #ffd60a; --positive: #30d158; --negative: #ff6961; --money: #ffd60a; --warm: #ff9f0a; --on-primary: #1d1d1f;
   --chart-1: #f0be00; --chart-2: #30d158; --chart-3: #64d2ff; --chart-4: #ff9f0a; --chart-5: #ff6961; --chart-6: #bf5af2;
-  --radius: 8px; --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', system-ui, sans-serif; --mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  --radius: 8px; --font: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', 'Helvetica Neue', system-ui, sans-serif; --mono: ui-monospace, 'SF Mono', Menlo, monospace;
   color-scheme: dark;
 }
 html[data-theme="notes"][data-scheme="light"] {
