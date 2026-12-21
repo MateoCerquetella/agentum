@@ -25,15 +25,28 @@ grant() { # database, sudo or not
             "'kTCCServiceSystemPolicyAppData','$client',1,2,4,1,NULL,NULL,0,'UNUSED',NULL,0,$now"; do
             values=$row
             [ "$cols" -ge 17 ] && values="$row,NULL,NULL,'UNUSED',$now"
-            $run sqlite3 "$db" "INSERT OR REPLACE INTO access VALUES($values);" 2>&1 | head -1
+            local ok=0 attempt out
+            for attempt in 1 2 3 4 5; do
+                if out=$($run sqlite3 -cmd ".timeout 10000" "$db" "INSERT OR REPLACE INTO access VALUES($values);" 2>&1); then ok=1; break; fi
+                echo "retry $db write for $client: $out"
+                sleep "$attempt"
+            done
+            [ "$ok" = 1 ] || { echo "can't write $db for $client"; return 1; }
         done
     done
 }
 
-grant "/Library/Application Support/com.apple.TCC/TCC.db" sudo
-grant "$HOME/Library/Application Support/com.apple.TCC/TCC.db" ""
+grant "/Library/Application Support/com.apple.TCC/TCC.db" sudo || exit 1
+grant "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "" || exit 1
+sudo launchctl stop com.apple.tccd 2>/dev/null || true
 sudo killall tccd 2>/dev/null || true
 killall tccd 2>/dev/null || true
-sleep 2
+sleep 3
+for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
+    allowed=$($([ "$db" = "/Library/Application Support/com.apple.TCC/TCC.db" ] && echo sudo) sqlite3 -cmd ".timeout 10000" "$db" \
+        "SELECT count(*) FROM access WHERE client IN ('/bin/bash','/usr/bin/osascript') AND service IN ('kTCCServiceAccessibility','kTCCServicePostEvent') AND auth_value=2" 2>&1)
+    echo "$db: $allowed UI grants"
+    [ "${allowed:-0}" -ge 4 ] || { echo "UI scripting grants missing in $db"; exit 1; }
+done
 sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" \
     "SELECT service, client, indirect_object_identifier, auth_value FROM access WHERE indirect_object_identifier='com.apple.Notes' OR service LIKE '%AppData%'" 2>&1 | head -20
