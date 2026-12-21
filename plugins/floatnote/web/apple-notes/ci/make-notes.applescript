@@ -43,25 +43,31 @@ on run argv
 			end try
 			delay 1
 			log "frontmost: " & (name of first process whose frontmost is true)
-			log "UI elements enabled: " & (UI elements enabled)
-			set frontmost of process "Notes" to true
-			delay 0.5
 			keystroke "n" using command down
-			delay 2
+			delay 4
 			set frontmost of process "Notes" to true
-			delay 0.5
+			delay 1
 			keystroke "Checklist note"
-			key code 36
-			set frontmost of process "Notes" to true
 			delay 0.5
-			keystroke "l" using {command down, shift down}
+			key code 36
+			delay 1
+			set frontmost of process "Notes" to true
+			tell process "Notes"
+				click menu bar item "Format" of menu bar 1
+				delay 0.5
+				click menu item "Checklist" of menu "Format" of menu bar 1
+			end tell
 			delay 1
 			set frontmost of process "Notes" to true
 			delay 0.5
 			keystroke "milk"
+			delay 0.5
 			key code 36
+			delay 0.5
 			keystroke "bread"
+			delay 0.5
 			key code 36
+			delay 0.5
 			keystroke "eggs"
 			delay 1
 			set frontmost of process "Notes" to true
@@ -70,7 +76,11 @@ on run argv
 			delay 1
 			set frontmost of process "Notes" to true
 			delay 0.5
-			keystroke "u" using {command down, shift down}
+			tell process "Notes"
+				click menu bar item "Format" of menu bar 1
+				delay 0.5
+				click menu item "Mark as Checked" of menu "Format" of menu bar 1
+			end tell
 			delay 2
 			set frontmost of process "Notes" to true
 			delay 0.5
