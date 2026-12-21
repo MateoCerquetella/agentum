@@ -34,39 +34,22 @@ jobs:
         if: always()
         run: |
           osascript -e '
-          tell application "Finder"
-            activate
-            delay 1
-            log "finder before: " & (count of windows)
-          end tell
-          tell application "System Events"
-            keystroke "n" using command down
-          end tell
-          delay 2
-          tell application "Finder" to log "finder after: " & (count of windows)
-          ' || true
-          osascript -e '
           tell application "Notes"
             activate
             delay 1
-            log "notes before: " & (count of notes of default folder of default account)
+            log "menu notes before: " & (count of notes of default folder of default account)
           end tell
-          delay 1
           tell application "System Events"
             set frontmost of process "Notes" to true
             delay 1
             tell process "Notes"
-              try
-                perform action "AXRaise" of window 1
-                log "AXMain: " & (value of attribute "AXMain" of window 1)
-              on error e
-                log "raise error: " & e
-              end try
+              click menu bar item "File" of menu bar 1
+              delay 0.5
+              click menu item "New Note" of menu "File" of menu bar 1
             end tell
-            keystroke "n" using command down
           end tell
           delay 2
-          tell application "Notes" to log "notes after: " & (count of notes of default folder of default account)
+          tell application "Notes" to log "menu notes after: " & (count of notes of default folder of default account)
           ' || true
       - name: Make notes in Notes
         run: |
