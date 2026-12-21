@@ -94,6 +94,29 @@ The quick note shows locked notes as locked; open them in the Notes window.
 Nobody can recover a forgotten password, so locked notes can't be opened
 without it.
 
+## On your iPhone
+
+There is no App Store app: Agentum itself is the iPhone app. In Safari, open
+Agentum at its HTTPS address, tap **Share → Add to Home Screen**, leave **Open
+as Web App** on, and tap **Add**. Open it from the Home Screen, sign in, and
+open **Notes**.
+
+Notes works offline in the installed app. The phone keeps a copy of every note,
+so with no connection (VPN off, no signal, hub down) Agentum still opens, and you
+can read, edit, create, pin and delete notes. The list says **Offline** and how
+many edits are waiting. When the hub answers again (or when you come back to the
+app), the edits are sent in order. A note changed on both sides settles as it
+does between computers: the version that contains the other wins, and otherwise
+both are kept, the older one as a `… conflict …` note.
+
+The copy is made while you're online: open Agentum once after installing it, and
+it fetches every note in the background, and after that only the notes that
+changed. Notes written elsewhere while the phone was offline show up once it's
+back. Recently Deleted and Tidy need the hub. Signing out deletes the copy, but
+edits that haven't been sent yet stay on the phone until they are. Safari keeps
+a Home Screen app's storage, but it can clear a plain browser tab's after about
+a week without visits, so use the Home Screen app.
+
 ## Use the same notes on both hosts
 
 The desktop app uses `~/Documents/Notes` by default; the hub uses
