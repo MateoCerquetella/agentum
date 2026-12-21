@@ -1,4 +1,4 @@
-//! Agentum's look (Settings → Appearance: Glance or Studio, System / Light / Dark) for what draws
+//! Agentum's look (Settings → Appearance: Glance, Studio or a plugin's look, System / Light / Dark) for what draws
 //! outside the web app: the recorder's live box, and Agentum Notes (`/api/floatnote-device/look`).
 //! The colours are `agentum-web/style/looks.json`, the same table Agentum Notes reads.
 use crate::state::App;
@@ -7,12 +7,17 @@ use std::sync::LazyLock;
 
 static LOOKS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../../agentum-web/style/looks.json")).expect("looks.json"));
 
+/// Whether `looks.json` has light and dark colours for `theme` (glance, studio, notes).
+pub fn has_colors(theme: &str) -> bool {
+    LOOKS.get(theme).is_some_and(|t| t.is_object())
+}
+
 /// The look Agentum is set to: `{theme, mode}`, Glance and the system's light or dark until one is
 /// picked (and for a look a plugin adds, which has no colours here).
 pub async fn current(app: &App) -> Value {
     let st = app.db.kv_get("settings").await.ok().flatten().unwrap_or(json!({}));
     let look = &st["ui"]["look"];
-    let theme = look["theme"].as_str().filter(|t| LOOKS[t].is_object()).unwrap_or("glance");
+    let theme = look["theme"].as_str().filter(|t| has_colors(t)).unwrap_or("glance");
     let mode = look["mode"].as_str().filter(|m| ["light", "dark"].contains(m)).unwrap_or("system");
     json!({"theme": theme, "mode": mode})
 }

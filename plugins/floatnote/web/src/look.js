@@ -1,4 +1,4 @@
-// Agentum's look (Glance or Studio; System, Light or Dark) for Agentum Notes, so the Notes window and
+// Agentum's look (Glance, Studio or Notes; System, Light or Dark) for Agentum Notes, so the Notes window and
 // the Quick Note wear what Agentum wears. The colours are Agentum's own table (looks.json, which the
 // hub's live box reads too); which look is Agentum's comes from the hub (`/api/floatnote-device/look`)
 // and is kept for the next start. In Agentum itself the page's <html data-theme data-scheme> says.

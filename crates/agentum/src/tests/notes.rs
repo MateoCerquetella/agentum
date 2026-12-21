@@ -111,6 +111,10 @@ async fn a_floatnote_device_reaches_only_its_preferences() {
     assert_eq!(device(Method::PUT, "/api/floatnote-device/look", key, Some(json!({"theme": "glance", "mode": "light"}))).await.1, json!({"theme": "glance", "mode": "light"}));
     assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "glance", "mode": "light"}));
     assert_eq!(k.app.db.kv_get("settings").await.unwrap().unwrap()["ui"]["look"], json!({"theme": "glance", "mode": "light", "icon": "blue"}));
+    // The Notes look (a Themes plugin look with colours in looks.json) can be picked from Notes too.
+    assert_eq!(device(Method::PUT, "/api/floatnote-device/look", key, Some(json!({"theme": "notes", "mode": "light"}))).await.1, json!({"theme": "notes", "mode": "light"}));
+    assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "notes", "mode": "light"}));
+    assert_eq!(k.app.db.kv_get("settings").await.unwrap().unwrap()["ui"]["look"], json!({"theme": "notes", "mode": "light", "icon": "blue"}));
     assert_eq!(device(Method::PUT, "/api/floatnote-device/look", "wrong-device-key-0123456789", Some(json!({"theme": "glance", "mode": "light"}))).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(device(Method::PUT, "/api/floatnote-device/look", key, Some(json!({"theme": "nope", "mode": "dark"}))).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(device(Method::PUT, "/api/floatnote-device/look", key, Some(json!({"theme": "glance", "mode": "sepia"}))).await.0, StatusCode::BAD_REQUEST);
