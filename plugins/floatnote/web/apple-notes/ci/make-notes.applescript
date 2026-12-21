@@ -4,9 +4,17 @@ on run argv
 	set pngPath to item 1 of argv
 	set pdfPath to item 2 of argv
 	set pngData to do shell script "base64 < " & quoted form of pngPath & " | tr -d '\\n'"
+	tell application "Notes" to activate
+	delay 3
+	try
+		tell application "System Events"
+			tell process "Notes"
+				if exists button "Continue" of window 1 then click button "Continue" of window 1
+			end tell
+		end tell
+	end try
+	delay 1
 	tell application "Notes"
-		activate
-		delay 3
 		set f to default folder of default account
 		log "account: " & (name of default account) & ", folder: " & (name of f)
 		make new note at f with properties {body:"<div><h1>Plain note</h1></div><div>Just text, and a second line.</div>"}
@@ -28,10 +36,14 @@ on run argv
 		tell application "System Events"
 			set frontmost of process "Notes" to true
 			delay 1
+			try
+				tell process "Notes"
+					if exists button "Continue" of window 1 then click button "Continue" of window 1
+				end tell
+			end try
+			delay 1
 			log "frontmost: " & (name of first process whose frontmost is true)
 			log "UI elements enabled: " & (UI elements enabled)
-			key code 53 -- Escape any welcome sheet
-			delay 1
 			set frontmost of process "Notes" to true
 			delay 0.5
 			keystroke "n" using command down

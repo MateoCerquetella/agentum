@@ -30,33 +30,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Let the job control Notes
         run: bash plugins/floatnote/web/apple-notes/ci/grant.sh
-      - name: Check UI scripting
-        if: always()
-        run: |
-          osascript -e '
-          tell application "Notes"
-            activate
-            delay 1
-            set f to default folder of default account
-            make new note at f with properties {body:"Hello"}
-            delay 2
-          end tell
-          tell application "System Events"
-            set frontmost of process "Notes" to true
-            delay 1
-            log "frontmost2: " & (name of first process whose frontmost is true)
-            set menuNames to {}
-            repeat with mi in (every menu item of menu "File" of menu bar 1 of process "Notes")
-              set end of menuNames to ((name of mi as text) & ":" & (enabled of mi as text))
-            end repeat
-            log "file items: " & (menuNames as text)
-            set buttonsList to {}
-            repeat with b in (every button of window 1 of process "Notes")
-              set end of buttonsList to ((description of b as text) & "|" & (name of b as text))
-            end repeat
-            log "window buttons: " & (buttonsList as text)
-          end tell
-          ' || true
       - name: Make notes in Notes
         run: |
           printf '%s' 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' | base64 -D > /tmp/dot.png
@@ -64,7 +37,6 @@ jobs:
           printf 'A PDF made for the Apple Notes test.\n' > /tmp/sample.txt
           cupsfilter /tmp/sample.txt > /tmp/sample.pdf 2>/dev/null || printf '%%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%%%EOF\n' > /tmp/sample.pdf
           ls -la /tmp/small.png /tmp/sample.pdf
-          sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "SELECT service, client, auth_value FROM access WHERE service LIKE '%Accessibility%' OR service LIKE '%PostEvent%'" || true
           # On a fresh runner System Settings reopens a sign-in window over Notes and steals keystrokes.
           ( while true; do killall -q "System Settings" 2>/dev/null || true; sleep 0.5; done ) &
           killer=$!
