@@ -32,21 +32,29 @@ jobs:
         run: bash plugins/floatnote/web/apple-notes/ci/grant.sh
       - name: Check UI scripting
         run: |
-          for db in "/Library/Application Support/com.apple.TCC/TCC.db" "$HOME/Library/Application Support/com.apple.TCC/TCC.db"; do
-            echo "== $db"
-            sqlite3 "$db" "SELECT service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags, last_modified FROM access WHERE client LIKE '%osascript%' OR client LIKE '%bash%' OR client LIKE '%System Events%' ORDER BY service, client" || true
-          done
           osascript -e '
-          tell application "Finder" to activate
+          tell application "TextEdit" to activate
           delay 1
+          tell application "TextEdit" to log "textedit windows before: " & (count of windows)
           tell application "System Events"
             log "found frontmost: " & (name of first process whose frontmost is true)
+            tell process "TextEdit"
+              log "AX windows: " & (count of windows)
+              set w to window 1
+              log "AXMain: " & (value of attribute "AXMain" of w)
+            end tell
             keystroke "n" using command down
           end tell
+          delay 2
+          tell application "TextEdit" to log "textedit windows after: " & (count of windows)
+          tell application "Finder" to activate
           delay 1
-          tell application "Finder"
-            log "finder windows: " & (count of windows)
+          tell application "Finder" to log "finder windows before: " & (count of windows)
+          tell application "System Events"
+            keystroke "n" using command down
           end tell
+          delay 2
+          tell application "Finder" to log "finder windows after: " & (count of windows)
           '
       - name: Make notes in Notes
         run: |
