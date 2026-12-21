@@ -319,6 +319,24 @@ pub fn Files() -> impl IntoView {
         })
     };
     load();
+    // Offline (the service worker answers from this device's copy) and the edits waiting to go out,
+    // as browser.js passes them on. When the last one is out, the hub's list is the one to show.
+    let offline = RwSignal::new((false, 0u32));
+    let read_offline = |v: &JsValue| {
+        let get = |k: &str| js_sys::Reflect::get(v, &k.into()).unwrap_or(JsValue::UNDEFINED);
+        (get("offline").as_bool().unwrap_or(false), get("pending").as_f64().unwrap_or(0.0) as u32)
+    };
+    if let Some(v) = web_sys::window().and_then(|w| js_sys::Reflect::get(&w, &"agentumNotesOffline".into()).ok()).filter(|v| v.is_object()) {
+        offline.set(read_offline(&v));
+    }
+    on_window(leptos::ev::Custom::<web_sys::Event>::new("notesoffline"), move |e: web_sys::Event| {
+        let now = read_offline(&js_sys::Reflect::get(&e, &"detail".into()).unwrap_or(JsValue::NULL));
+        let (was_offline, was_pending) = offline.get_untracked();
+        offline.set(now);
+        if (was_offline || was_pending > 0) && !now.0 && now.1 == 0 {
+            load();
+        }
+    });
     subscribe(&["app"]);
     on_ws(move |m| {
         if let agentum_proto::api::WsOut::App { payload } = m
@@ -582,6 +600,17 @@ pub fn Files() -> impl IntoView {
                 <div class="an-list-title">
                     <h2>{move || if q.get().trim().is_empty() { view_title(&view_key.get()) } else { "Search" }}</h2>
                     <span>{move || { let n = rows.with(Vec::len); format!("{n} {}", if n == 1 { "note" } else { "notes" }) }}</span>
+                    {move || {
+                        let (off, waiting) = offline.get();
+                        let edits = if waiting == 1 { "1 edit".to_string() } else { format!("{waiting} edits") };
+                        let text = match (off, waiting) {
+                            (true, 0) => "Offline: notes open and save on this device".to_string(),
+                            (true, _) => format!("Offline: {edits} saved here, to sync"),
+                            (false, 0) => return None,
+                            (false, _) => format!("Syncing {edits}…"),
+                        };
+                        Some(view! { <span class="an-offline" role="status">{text}</span> })
+                    }}
                 </div>
                 <Show when=move || view_key.get() != TRASH>
                     <button type="button" class="icon-btn" title="Theme" aria-label="Change theme" on:click=theme_menu><Icon name="palette" size=16/></button>

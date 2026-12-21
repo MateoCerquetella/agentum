@@ -234,3 +234,21 @@ class NoteEditor extends HTMLElement {
 }
 
 customElements.define("agentum-note-editor", NoteEditor);
+
+// Notes offline (the service worker's offline.js): edits made without the hub go out as soon as
+// the network or the app is back, and the Notes page hears whether it's offline (a `notesoffline`
+// event; the last word is kept in `agentumNotesOffline`).
+if (navigator.serviceWorker) {
+  const tell = (type) => navigator.serviceWorker.controller?.postMessage({ type });
+  addEventListener("online", () => tell("agentum:notes-wake"));
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) tell("agentum:notes-wake");
+  });
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    if (event.data?.type !== "agentum:notes-offline") return;
+    window.agentumNotesOffline = { offline: !!event.data.offline, pending: event.data.pending || 0 };
+    dispatchEvent(new CustomEvent("notesoffline", { detail: window.agentumNotesOffline }));
+  });
+  navigator.serviceWorker.startMessages?.();
+  navigator.serviceWorker.ready.then(() => tell("agentum:notes-state")).catch(() => {});
+}

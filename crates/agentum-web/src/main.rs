@@ -21,10 +21,11 @@ fn main() {
     register_service_worker();
 }
 
-/// Push notifications and the home-screen app need the service worker (https only).
+/// Push notifications, the home-screen app and Notes offline need the service worker (https, or
+/// this machine's own address when testing).
 fn register_service_worker() {
     let Some(w) = web_sys::window() else { return };
-    if w.location().protocol().unwrap_or_default() != "https:" {
+    if !w.is_secure_context() {
         return;
     }
     let sw = w.navigator().service_worker();
