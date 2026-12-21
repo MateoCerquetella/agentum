@@ -164,6 +164,11 @@ test("the theme menu changes the look and mode (and so Agentum's theme)", async 
   await until(() => chosen.length === 2, "the mode change");
   expect(chosen[1]).toEqual(["studio", "dark"]);
   expect(button.title).toBe("Theme: Studio · Dark");
+  button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  menu.querySelector('[data-look="notes"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => chosen.length === 3, "the macOS Notes look");
+  expect(chosen[2]).toEqual(["notes", "dark"]);
+  expect(button.title).toBe("Theme: Notes · Dark");
 });
 
 test("the Sync button syncs now, lists what came in, and says why when it can't", async () => {

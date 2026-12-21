@@ -29,6 +29,14 @@ describe("Agentum's look in Agentum Notes", () => {
     for (const v of Object.values(quickNoteColors({ theme: "studio" }, true))) expect(v).toMatch(/^#[0-9a-f]{6}$/);
   });
 
+  test("Notes, the macOS Notes look: white paper and yellow, in the system's type", () => {
+    expect(normalLook({ theme: "notes", mode: "light" })).toEqual({ theme: "notes", mode: "light" });
+    const light = tokens({ theme: "notes" }, false);
+    expect([light.bg, light.primary, light.radius]).toEqual(["#ffffff", "#c99700", "8px"]);
+    expect(light.font).toContain("-apple-system");
+    for (const v of Object.values(quickNoteColors({ theme: "notes" }, true))) expect(v).toMatch(/^#[0-9a-f]{6}$/);
+  });
+
   test("the hub's look is asked for and kept; none without a hub", async () => {
     const storage = store();
     const asked = [];

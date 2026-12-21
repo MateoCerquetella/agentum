@@ -1,10 +1,10 @@
-//! Themes: More looks: Monokai, Lavender, Glass.
+//! Themes: More looks: Monokai, Lavender, Glass, Notes.
 use agentum_plugin::{Group, Manifest};
 
 pub static MANIFEST: Manifest = Manifest {
     id: "themes",
     name: "Themes",
-    description: "More looks: Monokai, Lavender, Glass.",
+    description: "More looks: Monokai, Lavender, Glass, Notes.",
     icon: "palette",
     group: Group::Looks,
     default_on: true,

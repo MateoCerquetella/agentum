@@ -61,6 +61,27 @@ mod tests {
         assert_eq!(LOOKS["glance"]["radius"], "6px");
     }
 
+    /// Notes in looks.json is the Themes plugin's macOS Notes look, colour for colour.
+    #[test]
+    fn notes_is_the_themes_plugins() {
+        let css = include_str!("../../agentum-web/style/plugins/agentum-themes.css");
+        let block = |start: &str| -> String {
+            let at = css.find(start).expect(start);
+            let open = at + css[at..].find('{').unwrap();
+            css[open..open + css[open..].find('}').unwrap()].to_string()
+        };
+        for (scheme, start) in [("dark", "html[data-theme=\"notes\"] {"), ("light", "html[data-theme=\"notes\"][data-scheme=\"light\"] {")] {
+            let b = block(start);
+            for (k, v) in LOOKS["notes"][scheme].as_object().unwrap() {
+                if k == "popover" {
+                    continue;
+                }
+                assert!(b.contains(&format!("--{k}: {};", v.as_str().unwrap())), "notes {scheme} --{k}");
+            }
+        }
+        assert!(block("html[data-theme=\"notes\"] {").contains(&format!("--font: {};", LOOKS["notes"]["font"].as_str().unwrap())));
+    }
+
     #[test]
     fn as_css() {
         let dark = css("studio", "dark");

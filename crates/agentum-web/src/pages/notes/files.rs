@@ -500,7 +500,7 @@ pub fn Files() -> impl IntoView {
         let (current_theme, current_mode) = (theme::theme(), theme::mode());
         menu(&e, &|| {
             let mut items = Vec::new();
-            for (key, label) in [("glance", "Glance"), ("studio", "Studio")] {
+            for (key, label, _) in theme::all_themes() {
                 items.push(PaneAction::new(if current_theme == key { "check" } else { "palette" }, label, move || theme::set_theme(key)));
             }
             for (key, label, icon) in [("system", "System", "monitor"), ("light", "Light", "sun"), ("dark", "Dark", "moon")] {
