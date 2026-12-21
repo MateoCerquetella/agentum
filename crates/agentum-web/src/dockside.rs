@@ -477,8 +477,9 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>, sub
             <div class=move || format!("dk-card{}{}{}", if is_on.get() { " on" } else { "" }, if t.unread { " unread" } else { "" }, if mark.receded() { " receded" } else { "" })
                 on:pointerdown={ let label = title.clone(); move |e| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); agentum_ui::dnd::press(&e, &label, "code", &[("thread", &id_drag)]) } }
                 on:contextmenu=move |e| context_menu(&e, menu_for(&t_menu))
-                on:mouseenter=move |_| timer.set_value(Some(gloo_timers::callback::Timeout::new(500, move || { let _ = hover.try_set(true); })))
-                on:mouseleave=move |_| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); }>
+                // A mouse's hover: a finger's tap left a card standing over the page.
+                on:pointerenter=move |e: web_sys::PointerEvent| if e.pointer_type() == "mouse" { timer.set_value(Some(gloo_timers::callback::Timeout::new(500, move || { let _ = hover.try_set(true); }))) }
+                on:pointerleave=move |_| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); }>
                 <a class="dk-hit" href=format!("/code?thread={}", id_click) data-thread=id_click.clone() aria-label=title.clone() draggable="false"
                     on:click=move |e: leptos::ev::MouseEvent| row_click(e, &id_click)/>
                 <div class="dk-body">

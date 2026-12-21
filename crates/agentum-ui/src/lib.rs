@@ -12,6 +12,7 @@ pub mod api;
 pub mod dnd;
 pub mod diff;
 pub mod fmt;
+pub mod follow;
 pub mod icons;
 pub mod marks;
 pub mod nav;

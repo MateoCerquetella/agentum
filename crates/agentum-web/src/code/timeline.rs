@@ -775,23 +775,21 @@ pub fn Timeline(
     // The tool groups opened by hand (by their first event), kept while the timeline redraws.
     let opened = RwSignal::new(BTreeSet::<u64>::new());
     let scroller = NodeRef::<leptos::html::Div>::new();
-    let stick = RwSignal::new(true);
-    // Keep to the bottom while new things arrive, unless scrolled up.
+    // Keep to the bottom while new things arrive, unless scrolled up (never under a finger).
+    let follow = agentum_ui::follow::Follow::new();
+    scroller.on_load(move |el| follow.watch(&el));
     Effect::new(move |_| {
         items.track();
         partial.track();
-        if !stick.get_untracked() {
-            return;
-        }
         if let Some(el) = scroller.get_untracked() {
-            request_animation_frame(move || el.set_scroll_top(el.scroll_height()));
+            follow.bottom(el.into());
         }
     });
     // ?at=<seq>: scroll to that event (from search).
     Effect::new(move |_| {
         let Some(seq) = at.get() else { return };
         items.track();
-        stick.set(false);
+        follow.set(false);
         // Several thread views stay mounted: look for the event in this timeline, not the page.
         let root = scroller.get_untracked();
         request_animation_frame(move || {
@@ -801,18 +799,13 @@ pub fn Timeline(
             }
         });
     });
-    let on_scroll = move |_| {
-        if let Some(el) = scroller.get_untracked() {
-            stick.set(el.scroll_height() - el.scroll_top() - el.client_height() < 80);
-        }
-    };
     view! {
         {move || job.get().map(|j| view! {
             <div class="timeline" style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
                 <JobFocus job=j items=items summary=summary partial=partial/>
             </div>
         })}
-        <div class="timeline" node_ref=scroller on:scroll=on_scroll style:display=move || if job.get().is_some() { "none" } else { "" } style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
+        <div class="timeline" node_ref=scroller style:display=move || if job.get().is_some() { "none" } else { "" } style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
             <Show when=move || more_before.get()>
                 <button class="btn small" style="margin:0 auto 8px;display:block" on:click=move |_| on_older.run(())>"Earlier"</button>
             </Show>

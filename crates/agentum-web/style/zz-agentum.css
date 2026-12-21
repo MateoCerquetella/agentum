@@ -194,8 +194,12 @@ button.dk-init:hover, button.dk-init[aria-expanded="true"] { transform: scale(1.
 .dk-card.unread .dk-status { color: var(--text); }
 .dk-park { display: none; gap: 0; }
 .dk-park .icon-btn { width: 22px; height: 22px; }
-.dk-card:hover .dk-status.can-park { display: none; }
-.dk-card:hover .dk-park { display: inline-flex; }
+/* A mouse only: on a touch screen a tap would show them, iOS then takes the tap for a hover (no
+   click), and they stay up under the next tap on that side of the row. */
+@media (hover: hover) {
+  .dk-card:hover .dk-status.can-park { display: none; }
+  .dk-card:hover .dk-park { display: inline-flex; }
+}
 .dk-kids { list-style: none; margin: 0 0 4px 22px; padding: 0 0 0 6px; border-left: 1px solid var(--border); }
 .dk-slim { position: relative; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 8px; cursor: pointer; }
 .dk-slim:hover { background: color-mix(in srgb, var(--hl) 70%, transparent); }
