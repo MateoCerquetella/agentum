@@ -45,11 +45,11 @@ jobs:
             set frontmost of process "Notes" to true
             delay 1
             log "frontmost2: " & (name of first process whose frontmost is true)
-            set items to {}
+            set menuNames to {}
             repeat with mi in (every menu item of menu "File" of menu bar 1 of process "Notes")
-              set end of items to ((name of mi as text) & ":" & (enabled of mi as text))
+              set end of menuNames to ((name of mi as text) & ":" & (enabled of mi as text))
             end repeat
-            log "file items: " & (items as text)
+            log "file items: " & (menuNames as text)
             set buttonsList to {}
             repeat with b in (every button of window 1 of process "Notes")
               set end of buttonsList to ((description of b as text) & "|" & (name of b as text))
