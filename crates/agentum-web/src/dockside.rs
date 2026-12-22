@@ -4,7 +4,7 @@
 //! it wakes early if it works or asks) and **settle** (archive; shown for a day). Side chats sit
 //! under their thread. Drag a card (or New thread) to a half to open it there; ⌘-click opens it on the right.
 use crate::code::store::{self, overview};
-use crate::code::{patch_thread, tomorrow_9};
+use crate::code::{machine::MachineTag, patch_thread, rename_thread, tomorrow_9};
 use agentum_ui::marks::AgentMark;
 use agentum_proto::api::{Overview, PatchThread, ThreadSummary};
 use agentum_proto::{Attention, ThreadState};
@@ -250,6 +250,8 @@ thread_local! {
     /// The project whose colours are open. Not in the badge: the list is drawn anew after every
     /// press on it (and every thread update), which closed them the moment they opened.
     static COLORS: RwSignal<Option<String>> = agentum_ui::global(None);
+    /// The thread whose name is being edited in its row (the list holds still meanwhile).
+    static RENAMING: RwSignal<Option<String>> = agentum_ui::global(None);
 }
 
 /// app.rs hands over the hub's settings.
@@ -379,11 +381,12 @@ fn Badge(path: String, letter: String) -> impl IntoView {
 }
 
 fn menu_for(t: &ThreadSummary) -> Vec<PaneAction> {
-    let (a, b, c, d, e, f) = (t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone());
+    let (a, b, c, d, e, f, g) = (t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone());
     let (unread, pinned, archived, title) = (t.unread, t.pinned, t.archived, t.title.clone());
     let mut v = vec![
         PaneAction::new("split", "Open beside", move || navigate("code", Where::Right, &[("thread", &a)])),
         PaneAction::new("terminal", "Its terminal beside", move || navigate("panel", Where::Right, &[("tab", "terminal"), ("thread", &f)])),
+        PaneAction::new("edit", "Rename", move || start_rename(&g)),
         PaneAction::new("eye", if unread { "Mark as read" } else { "Mark as unread" }, move || patch_thread(&b, PatchThread { read: Some(unread), ..Default::default() })),
         PaneAction::new("pin", if pinned { "Unpin" } else { "Pin" }, move || patch_thread(&c, PatchThread { pinned: Some(!pinned), ..Default::default() })),
     ];
@@ -410,6 +413,25 @@ fn menu_for(t: &ThreadSummary) -> Vec<PaneAction> {
     v
 }
 
+fn start_rename(id: &str) {
+    RENAMING.with(|r| r.set(Some(id.to_string())));
+}
+
+/// A row's name, or the field to change it (its menu's Rename, or a double-click on the row).
+#[component]
+fn RowTitle(t: ThreadSummary) -> impl IntoView {
+    let (id, title) = (StoredValue::new(t.id), StoredValue::new(t.title));
+    let on = move || RENAMING.with(|r| r.with(|r| id.with_value(|i| r.as_ref() == Some(i))));
+    view! {
+        <Show when=on fallback=move || view! { <span class="dk-title">{title.with_value(|t| if t.is_empty() { "New thread".to_string() } else { t.clone() })}</span> }>
+            <agentum_ui::ui::NameEdit value=title.get_value() class="dk-title" on_done=Callback::new(move |name: Option<String>| {
+                RENAMING.with(|r| r.set(None));
+                if let Some(name) = name { rename_thread(&id.get_value(), name) }
+            })/>
+        </Show>
+    }
+}
+
 fn open_thread(e: &leptos::ev::MouseEvent, id: &str) {
     open_at(e, id, "")
 }
@@ -420,7 +442,7 @@ fn open_at(e: &leptos::ev::MouseEvent, id: &str, job: &str) {
 }
 
 /// The row link under a pointer event: its thread, and its sub-agent on a sub-agent row.
-fn hit_thread(e: &leptos::ev::PointerEvent) -> Option<(String, String)> {
+fn hit_thread(e: &web_sys::MouseEvent) -> Option<(String, String)> {
     use wasm_bindgen::JsCast;
     let a = e.target()?.dyn_into::<web_sys::Element>().ok()?.closest("a.dk-hit[data-thread]").ok()??;
     Some((a.get_attribute("data-thread")?, a.get_attribute("data-job").unwrap_or_default()))
@@ -447,16 +469,12 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>, sub
     // Anything not running or asking can be parked (a failed thread too).
     let can_park = !working(&t) && t.asking.is_none() && t.state != ThreadState::Waiting;
     let title = if t.title.is_empty() { "New thread".to_string() } else { t.title.clone() };
-    let mut meta = vec![];
-    if let Some(b) = &t.branch {
-        meta.push(view! { <span class="dk-branch">{b.clone()}</span> }.into_any());
-    }
-    meta.push(view! { <span>{t.machine.clone()}</span> }.into_any());
+    let branch = t.branch.clone().map(|b| view! { <span class="dk-branch">{b}</span> });
     let badges = crate::plugins::thread_row(&t);
     let hover = RwSignal::new(false);
     let timer = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
     let t_hover = t.clone();
-    let (id_click, id_drag, id_snooze, id_settle) = (id.clone(), id.clone(), id.clone(), id.clone());
+    let (id_click, id_drag, id_snooze, id_settle, id_name) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
     let t_menu = t.clone();
     let has_kids = !kids.is_empty();
     let kids_open = RwSignal::new(true);
@@ -477,6 +495,8 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>, sub
             <div class=move || format!("dk-card{}{}{}", if is_on.get() { " on" } else { "" }, if t.unread { " unread" } else { "" }, if mark.receded() { " receded" } else { "" })
                 on:pointerdown={ let label = title.clone(); move |e| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); agentum_ui::dnd::press(&e, &label, "code", &[("thread", &id_drag)]) } }
                 on:contextmenu=move |e| context_menu(&e, menu_for(&t_menu))
+                // On the row itself, not its buttons (Settle, the sub-agents' toggle).
+                on:dblclick=move |e| if hit_thread(&e).is_some() { start_rename(&id_name) }
                 // A mouse's hover: a finger's tap left a card standing over the page.
                 on:pointerenter=move |e: web_sys::PointerEvent| if e.pointer_type() == "mouse" { timer.set_value(Some(gloo_timers::callback::Timeout::new(500, move || { let _ = hover.try_set(true); }))) }
                 on:pointerleave=move |_| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); }>
@@ -484,10 +504,10 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>, sub
                     on:click=move |e: leptos::ev::MouseEvent| row_click(e, &id_click)/>
                 <div class="dk-body">
                     <div class="dk-l1">
-                        <span class="dk-title">{title.clone()}</span>
+                        <RowTitle t=t.clone()/>
                         {t.pinned.then(|| view! { <Icon name="pin" size=11 class="dk-pin"/> })}
                     </div>
-                    <div class="dk-l2">{meta}{badges}</div>
+                    <div class="dk-l2"><MachineTag id=t.machine.clone()/>{branch}{badges}</div>
                 </div>
                 <div class="dk-right">
                     <div class="dk-r1">
@@ -593,7 +613,7 @@ fn Slim(t: ThreadSummary, on: Signal<Vec<String>>, #[prop(optional)] restore: Op
             <a class="dk-hit" href=format!("/code?thread={}", id_c) data-thread=id_c.clone() draggable="false"
                 on:click=move |e: leptos::ev::MouseEvent| row_click(e, &id_c)/>
             <span class=format!("dk-agent um-{}", t.agent.id())><AgentMark agent=t.agent size=13/></span>
-            <span class="dk-title">{if t.title.is_empty() { "New thread".to_string() } else { t.title.clone() }}</span>
+            <RowTitle t=t.clone()/>
             <span class="dk-status">{when}</span>
             <StatusMark mark=mark_of(&[&t], agentum_ui::fmt::now_ms()) id=id.clone() dot=true/>
             {restore.map(|r| view! {
@@ -744,14 +764,15 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
     let clock = RwSignal::new(now_ms());
     let tick = StoredValue::new_local(Some(gloo_timers::callback::Interval::new(60_000, move || clock.set(now_ms()))));
     on_cleanup(move || tick.set_value(None));
-    // The list as drawn. Every thread update draws it anew (new cards), so it holds still from a
-    // press on it until the press or the drag ends: a card replaced under the pointer loses the
-    // click, never starts its drag, or ends it (Chrome drops a drag whose source goes away).
+    // The list as drawn. Every thread update draws it anew (new cards), so it holds still while a
+    // name is edited in it, and from a press on it until the press or the drag ends: a card
+    // replaced under the pointer loses the click, never starts its drag, or ends it (Chrome drops
+    // a drag whose source goes away).
     let held = RwSignal::new(false);
     let ov = RwSignal::new(live.get_untracked());
     let now = RwSignal::new(clock.get_untracked());
     Effect::new(move |_| {
-        if held.get() || agentum_ui::dnd::dragging().get() {
+        if held.get() || agentum_ui::dnd::dragging().get() || RENAMING.with(|r| r.with(Option::is_some)) {
             live.track();
             clock.track();
         } else {

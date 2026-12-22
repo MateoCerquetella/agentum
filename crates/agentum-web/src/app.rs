@@ -553,8 +553,26 @@ fn Shell() -> impl IntoView {
                                 <Icon name="sidebar"/></button>
                         </Show>
                     })}
-                    <span class="title truncate">{move || ctx.title.get().filter(|t| !t.is_empty()).unwrap_or_else(|| def().map(|d| d.title).unwrap_or("").to_string())}</span>
-                    {move || ctx.sub.get().map(|s| view! { <span class="pane-sub truncate">{s}</span> })}
+                    <Show when=move || ctx.renaming.get() && ctx.rename.with(Option::is_some) fallback=move || view! {
+                        <span class="title truncate" class:can-rename=move || ctx.rename.with(Option::is_some) title=move || ctx.rename.with(|r| r.as_ref().map(|_| "Double-click to rename"))
+                            on:dblclick=move |_| if ctx.rename.with_untracked(Option::is_some) { ctx.renaming.set(true) }>
+                            {move || ctx.title.get().filter(|t| !t.is_empty()).unwrap_or_else(|| def().map(|d| d.title).unwrap_or("").to_string())}
+                        </span>
+                    }>
+                        {
+                            // Whose name it is when the edit starts: another thread can come on screen meanwhile.
+                            let save = ctx.rename.get_untracked();
+                            view! {
+                                <agentum_ui::ui::NameEdit value=ctx.title.get_untracked().unwrap_or_default() class="title" on_done=Callback::new(move |name: Option<String>| {
+                                    ctx.renaming.set(false);
+                                    if let (Some(save), Some(name)) = (save, name) { save.try_run(name); }
+                                })/>
+                            }
+                        }
+                    </Show>
+                    {move || ctx.sub.get().map(|s| view! {
+                        <span class="pane-sub truncate">{ctx.machine.get().map(|m| { let off = crate::code::machine::offline(m.clone()); view! { <agentum_ui::planets::Planet machine=m off=off/> } })}{s}</span>
+                    })}
                     <span class="grow"/>
                     <div id=nav::tools_id(slot) class="row"/>
                     // New pane and Close are the desktop's panes; a phone has one page (zz-mobile.css).
@@ -563,7 +581,7 @@ fn Shell() -> impl IntoView {
                         let run = a.run;
                         let on = a.on;
                         view! {
-                            <button class=move || format!("icon-btn{}{}", if on.is_some_and(|s| s.get()) { " on" } else { "" }, if a.danger { " danger" } else { "" }) title=a.label.clone() on:click=move |_| run.run(())>
+                            <button class=move || format!("icon-btn{}{}", if on.is_some_and(|s| s.get()) { " on" } else { "" }, if a.danger { " danger" } else { "" }) title=a.label.clone() on:click=move |_| run()>
                                 <Icon name=a.icon/>
                             </button>
                         }

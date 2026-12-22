@@ -48,6 +48,9 @@ pub fn Picker(
     #[prop(optional)]
     footer: Option<ViewFn>,
     #[prop(optional, into)] disabled: Signal<bool>,
+    /// The groups are machines ("mars", "mars · offline"): a planet before each one's name.
+    #[prop(optional)]
+    planets: bool,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
     let q = RwSignal::new(String::new());
@@ -121,7 +124,10 @@ pub fn Picker(
                                 let head = (it.group != last && !it.group.is_empty()).then(|| it.group.clone());
                                 last = it.group.clone();
                                 view! {
-                                    {head.map(|g| view! { <div class="pk-group">{g}</div> })}
+                                    {head.map(|g| {
+                                        let planet = planets.then(|| view! { <crate::planets::Planet machine=g.split(" · ").next().unwrap_or(&g) off=g.contains(" · ")/> });
+                                        view! { <div class="pk-group">{planet}{g}</div> }
+                                    })}
                                     <button type="button" class=move || format!("pk-item{}{}", if sel.get() == i { " sel" } else { "" }, if it.disabled { " off" } else { "" })
                                         disabled=it.disabled on:mouseenter=move |_| sel.set(i) on:click=move |_| pick(i)>
                                         {(!it.icon.is_empty()).then(|| view! { <Icon name=it.icon size=14/> })}
@@ -159,7 +165,7 @@ pub fn Menu(#[prop(into)] items: Signal<Vec<PaneAction>>, #[prop(optional, into)
                     <div class="pk-list">{move || items.get().into_iter().map(|a| {
                         let run = a.run;
                         view! {
-                            <button type="button" class=if a.danger { "pk-item danger" } else { "pk-item" } on:click=move |_| { open.set(false); run.run(()) }>
+                            <button type="button" class=if a.danger { "pk-item danger" } else { "pk-item" } on:click=move |_| { open.set(false); run() }>
                                 <Icon name=a.icon size=14/><span class="pk-label">{a.label.clone()}</span>
                             </button>
                         }
@@ -205,7 +211,7 @@ pub fn ContextMenuLayer() -> impl IntoView {
                     <div class="pk-list">{items.into_iter().map(|a| {
                         let run = a.run;
                         view! {
-                            <button type="button" class=if a.danger { "pk-item danger" } else { "pk-item" } on:click=move |_| { c.set(None); run.run(()) }>
+                            <button type="button" class=if a.danger { "pk-item danger" } else { "pk-item" } on:click=move |_| { c.set(None); run() }>
                                 <Icon name=a.icon size=14/><span class="pk-label">{a.label.clone()}</span>
                             </button>
                         }

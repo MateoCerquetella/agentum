@@ -6,6 +6,7 @@
 //! - [`ui`]: toasts, confirm dialogs, modals.
 //! - [`nav`]: opening pages and reading/writing URL params from anywhere.
 //! - [`icons`]: the icon set.
+//! - [`planets`]: each machine's planet.
 //! - [`fmt`]: times and sizes for people.
 //! - [`store`]: localStorage.
 pub mod api;
@@ -17,6 +18,7 @@ pub mod icons;
 pub mod marks;
 pub mod nav;
 pub mod picker;
+pub mod planets;
 pub mod store;
 pub mod ui;
 pub mod ws;

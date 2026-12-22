@@ -827,10 +827,11 @@ async fn detail(State(app): State<App>, Path(id): Path<String>, Query(q): Query<
     let summary = app.code.summary(&id).ok_or_else(not_found)?;
     let id2 = id.clone();
     let limit = q.limit.unwrap_or(400).clamp(20, 2000);
-    let (evs, more) = app.db.call(move |c| db::events(c, &id2, q.before, limit)).await?;
-    let events = evs.into_iter().map(|e| view_of(&app, &id, e)).collect();
+    let ((evs, more), (asked, turn_at)) = app.db.call(move |c| Ok((db::events(c, &id2, q.before, limit)?, if q.before.is_none() { db::asked(c, &id2)? } else { Default::default() }))).await?;
+    let views = |evs: Vec<Event>| evs.into_iter().map(|e| view_of(&app, &id, e)).collect();
+    let (events, asked) = (views(evs), views(asked));
     let partial = if q.before.is_none() { app.code.partial.lock().unwrap().get(&id).map(|m| m.values().cloned().collect()).unwrap_or_default() } else { vec![] };
-    Ok(Json(ThreadDetail { summary, events, more_before: more, partial }))
+    Ok(Json(ThreadDetail { summary, events, more_before: more, partial, asked, turn_at }))
 }
 
 async fn patch(State(app): State<App>, Path(id): Path<String>, Json(p): Json<PatchThread>) -> R<Json<ThreadSummary>> {

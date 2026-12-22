@@ -80,6 +80,16 @@ pub fn bytes(n: u64) -> String {
     }
 }
 
+/// How long something took, for milliseconds: "8s", "3m 05s", "1h 02m" (never "0s").
+pub fn took(ms: i64) -> String {
+    let s = (ms / 1000).max(1);
+    match s {
+        ..60 => format!("{s}s"),
+        60..3600 => format!("{}m {:02}s", s / 60, s % 60),
+        _ => format!("{}h {:02}m", s / 3600, s % 3600 / 60),
+    }
+}
+
 /// "12.3k" tokens.
 pub fn tokens(n: u64) -> String {
     if n < 1000 {
@@ -93,7 +103,7 @@ pub fn tokens(n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{bytes, tokens};
+    use super::{bytes, tokens, took};
 
     #[test]
     fn bytes_roll_over_when_rounding_reaches_the_next_unit() {
@@ -101,6 +111,16 @@ mod tests {
         assert_eq!(bytes(1536), "2 KB");
         assert_eq!(bytes(1_048_575), "1.0 MB");
         assert_eq!(bytes(1_073_741_823), "1.0 GB");
+    }
+
+    #[test]
+    fn durations_read_short() {
+        assert_eq!(took(-5_000), "1s");
+        assert_eq!(took(400), "1s");
+        assert_eq!(took(59_900), "59s");
+        assert_eq!(took(185_000), "3m 05s");
+        assert_eq!(took(3_720_000), "1h 02m");
+        assert_eq!(took(90_000_000), "25h 00m");
     }
 
     #[test]
