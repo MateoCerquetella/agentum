@@ -29,6 +29,7 @@ mod phone;
 mod reports;
 mod services;
 mod statements;
+mod trips;
 #[cfg(test)]
 #[path = "tests/mod.rs"]
 mod http_tests;
@@ -43,7 +44,9 @@ pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(mailread::SCHEMA)?;
     c.execute_batch(phone::SCHEMA)?;
     c.execute_batch(services::SCHEMA)?;
+    c.execute_batch(trips::SCHEMA)?;
     statements::upgrade(c);
+    services::upgrade(c);
     Ok(())
 }
 
@@ -78,7 +81,7 @@ pub fn start(app: App) {
 
 /// Splits and tags of entries that are gone.
 fn tidy(c: &rusqlite::Connection) {
-    let _ = c.execute_batch("DELETE FROM fin_splits WHERE entry_id NOT IN (SELECT id FROM fin_entries); DELETE FROM fin_entry_tags WHERE entry_id NOT IN (SELECT id FROM fin_entries); DELETE FROM fin_service_not WHERE entry_id NOT IN (SELECT id FROM fin_entries);");
+    let _ = c.execute_batch("DELETE FROM fin_splits WHERE entry_id NOT IN (SELECT id FROM fin_entries); DELETE FROM fin_entry_tags WHERE entry_id NOT IN (SELECT id FROM fin_entries); DELETE FROM fin_service_not WHERE entry_id NOT IN (SELECT id FROM fin_entries); DELETE FROM fin_trip_entries WHERE entry_id NOT IN (SELECT id FROM fin_entries);");
 }
 
 pub const SCHEMA: &str = "
@@ -111,6 +114,7 @@ pub fn routes() -> Router<App> {
         .merge(mailread::routes())
         .merge(phone::routes())
         .merge(services::routes())
+        .merge(trips::routes())
         .route("/api/finance/accounts", get(accounts))
         .route("/api/finance/summary", get(summary))
         .route("/api/finance/meta", get(meta))
@@ -735,16 +739,16 @@ pub fn month_bounds(m: &str) -> Option<(NaiveDate, NaiveDate)> {
 fn net_by_category(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate) -> rusqlite::Result<Vec<(Option<String>, i64, i64)>> {
     let fx = fx::Fx::load(c)?;
     let mut st = c.prepare(&format!(
-        "SELECT category_id, currency, SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END)
-         FROM {} WHERE date >= ?1 AND date <= ?2 GROUP BY category_id, currency", extras::counted_sql()
+        "SELECT category_id, currency, substr(date, 1, 7), SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END), SUM(CASE WHEN amount < 0 THEN -amount ELSE 0 END)
+         FROM {} WHERE date >= ?1 AND date <= ?2 GROUP BY category_id, currency, substr(date, 1, 7)", extras::counted_sql()
     ))?;
     // Each currency in the base one, then one row per category.
     let mut out: BTreeMap<Option<String>, (i64, i64)> = BTreeMap::new();
-    for row in st.query_map(params![from.to_string(), to.to_string()], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)))? {
-        let (cat, cur, o, i) = row?;
+    for row in st.query_map(params![from.to_string(), to.to_string()], |r| Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, i64>(4)?)))? {
+        let (cat, cur, month, o, i) = row?;
         let e = out.entry(cat).or_default();
-        e.0 += fx.to_base(o, &cur);
-        e.1 += fx.to_base(i, &cur);
+        e.0 += fx.on(o, &cur, &month);
+        e.1 += fx.on(i, &cur, &month);
     }
     Ok(out.into_iter().map(|(k, (o, i))| (k, o, i)).collect())
 }

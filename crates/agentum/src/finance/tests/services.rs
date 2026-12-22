@@ -202,3 +202,22 @@ async fn what_a_service_needs() {
     }
     assert_eq!(k.fails(Method::PUT, &format!("{URL}/nope"), Some(json!({"name": "x"}))).await.0, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn a_year_shows_what_was_paid_each_month() {
+    let k = Kit::new().await;
+    let a = k.account("Checking", "Depository", "USD", "1000", "2020-01-01").await;
+    let id = k.service(json!({"name": "Power", "month": "2025-10", "also": "powerdigital, www.power"})).await;
+    k.spend(&a, "2025-10-05", "Power Co", "30").await;
+    k.spend(&a, "2025-12-07", "SHOP*PowerDigital 77", "40").await;
+    let y = k.get(&format!("{URL}/year?year=2025")).await;
+    let row = find(&y["items"], "id", &id);
+    let st: Vec<_> = row["months"].as_array().unwrap().iter().map(|m| m["status"].as_str().unwrap_or("-")).collect();
+    assert_eq!(st[8..], ["-", "paid", "late", "paid"]);
+    assert_eq!((row["total_e4"].as_i64(), row["months"][11]["on"].as_str(), y["paid_e4"][11].as_i64()), (Some(700_000), Some("2025-12-07"), Some(400_000)));
+    // This year stops at this month.
+    let now = k.today();
+    let y = k.get(&format!("{URL}/year")).await;
+    let months = find(&y["items"], "id", &id)["months"].as_array().unwrap().iter().filter(|m| !m.is_null()).count();
+    assert_eq!(months, now.format("%m").to_string().parse::<usize>().unwrap());
+}

@@ -10,11 +10,13 @@ mod cards;
 mod mailfinds;
 mod side;
 mod charts;
+mod logo;
 mod manage;
 mod planning;
 mod reports;
 mod services;
 mod trend;
+mod trips;
 mod tx;
 
 use trend::NetChart;
@@ -70,11 +72,12 @@ fn label(day: &str) -> String {
 /// The tabs, each with the pages it holds: (name, page) in ?tab=. A tab opens its first page; the
 /// others are a line of links under the tabs.
 type Pages = &'static [(&'static str, &'static str)];
-const TABS: [(&str, Pages); 5] = [
+const TABS: [(&str, Pages); 6] = [
     ("Overview", &[("Overview", "")]),
     ("Transactions", &[("All", "transactions"), ("From mail", "mail"), ("Categories", "categories"), ("Rules", "rules")]),
     ("Cards", &[("Cards", "cards")]),
     ("Services", &[("Checklist", "services"), ("Recurring", "recurring")]),
+    ("Trips", &[("Trips", "trips")]),
     ("Reports", &[("Trends", "reports"), ("Budget", "budget")]),
 ];
 
@@ -125,7 +128,10 @@ fn Finance() -> impl IntoView {
     let account = use_param("account");
     let is = move |t: &str| account.with(|a| a.as_deref().unwrap_or("").is_empty()) && tab.get().as_deref().unwrap_or("") == t;
     let open = move |t: &str| {
-        set_param("account", None);
+        // What a link into Transactions filtered by doesn't follow you to another tab.
+        for k in ["account", "category", "q", "from", "to", "trip"] {
+            set_param(k, None);
+        }
         set_param("tab", (!t.is_empty()).then_some(t));
     };
     let on_tx = move || is("transactions");
@@ -187,6 +193,7 @@ fn Finance() -> impl IntoView {
             </Show>
             {move || account.get().filter(|a| !a.is_empty()).map(|id| view! { <accounts::AccountPage id=id meta=meta/> })}
             <Show when=move || is("reports")><reports::Reports currency=Signal::derive(cur)/></Show>
+            <Show when=move || is("trips")><trips::Trips currency=Signal::derive(cur)/></Show>
             <Show when=move || is("services")><services::Services meta=meta currency=Signal::derive(cur)/></Show>
             <Show when=move || is("recurring")><planning::Recurring currency=Signal::derive(cur)/></Show>
             <Show when=move || is("cards")><cards::Cards/></Show>
