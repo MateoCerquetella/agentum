@@ -186,6 +186,12 @@ fn listen() {
     on("pointerup", Box::new(|e| released(e.unchecked_into())), false);
     on("pointercancel", Box::new(|_| if PRESS.with(|p| p.borrow().is_some()) { end() }), false);
     on("blur", Box::new(|_| if PRESS.with(|p| p.borrow().is_some()) { end() }), false);
+    // The press is ours: the browser neither selects text with it nor starts its own drag. In
+    // Firefox a drag left the page selected, and the next press on a row then dragged that
+    // selection: a pointercancel, and nothing opened.
+    for name in ["selectstart", "dragstart"] {
+        on(name, Box::new(|e| if pressed() { e.prevent_default() }), true);
+    }
     // Before the page's own handlers: the release ends the drag, not a click on what's under it.
     on(
         "click",
