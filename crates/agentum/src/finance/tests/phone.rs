@@ -156,3 +156,57 @@ async fn mail_from_a_wallet_you_have_is_read_whatever_its_subject() {
     assert_eq!(read, vec!["acct:INBOX:1", "acct:INBOX:4"]);
     assert_eq!(m.requests().len(), 2);
 }
+
+/// The model is off for days (a game, the computer asleep): everything waits, nothing is asked or
+/// lost, and it all goes in on its own day when the model is back.
+#[tokio::test]
+async fn payments_wait_for_the_model_and_go_in_on_their_own_day() {
+    let k = Kit::new().await;
+    let mp = k.account("Mercado Pago", "Depository", "ARS", "0", "2026-01-01").await;
+    let token = s(&k.post("/api/finance/phone/token", json!({})).await, "token");
+    let _off = model(&k, |_| None).await;
+    for (title, days) in [("Pagaste $ 1.500", 5), ("Pagaste $ 7.000", 3), ("Pagaste $ 900", 0)] {
+        let id = s(&send(&k, Some(&token), json!({"app": "Mercado Pago", "title": title})).await.1, "id");
+        k.sql(&format!("UPDATE fin_phone SET at=at-{days}*86400 WHERE id='{id}'")).await;
+    }
+    for _ in 0..3 {
+        assert_eq!(crate::finance::phone::read(&k.app).await.unwrap(), Vec::<Value>::new());
+        k.app.db.call(|c| crate::retention::sweep(c, now_ts() + 40 * 86_400)).await.unwrap();
+    }
+    assert_eq!(k.get("/api/finance/phone").await["waiting"], 3);
+    assert_eq!(k.int("SELECT (SELECT count(*) FROM fin_mail_finds) + (SELECT count(*) FROM fin_mail_seen)").await, 0);
+
+    let _on = model(&k, reading).await;
+    crate::finance::phone::read(&k.app).await.unwrap();
+    assert_eq!(k.get("/api/finance/phone").await["waiting"], 0);
+    let day = |ago: i64| (k.today() - chrono::Duration::days(ago)).to_string();
+    let got: Vec<(i64, String)> = entries(&k, &mp).await.into_iter().map(|e| (e.0, e.2)).collect();
+    assert_eq!(got, vec![(9_000_000, day(0)), (15_000_000, day(5)), (70_000_000, day(3))]);
+}
+
+/// A payment the model can't make out is asked, not dropped, and doesn't hold up the ones after it.
+#[tokio::test]
+async fn a_payment_the_model_cant_read_is_asked() {
+    let k = Kit::new().await;
+    let mp = k.account("Mercado Pago", "Depository", "ARS", "0", "2026-01-01").await;
+    let token = s(&k.post("/api/finance/phone/token", json!({})).await, "token");
+    let _m = model(&k, |user| match user.lines().find_map(|l| l.strip_prefix("Title: ")).unwrap_or("") {
+        "Pagaste en Kiosco" => Some("Sorry, I can't tell.".into()),
+        "Compra aprobada" => Some(json!({"kind": "purchase", "merchant": "Rappi", "summary": "Rappi"}).to_string()),
+        "Pagaste $ 300" => Some(json!({"kind": "purchase", "merchant": "Quiosco", "amount": 300, "currency": "ARS", "summary": "Quiosco", "confidence": 0.2}).to_string()),
+        "Tu resumen está listo" => Some(json!({"kind": "statement"}).to_string()),
+        other => reading(&format!("Title: {other}")),
+    }).await;
+    for (title, body) in [("Pagaste en Kiosco", "$ 800"), ("Compra aprobada", "Rappi"), ("Pagaste $ 300", "Quiosco"), ("Tu resumen está listo", ""), ("Pagaste $ 900", "Subte")] {
+        send(&k, Some(&token), json!({"app": "Mercado Pago", "title": title, "body": body})).await;
+    }
+    crate::finance::phone::read(&k.app).await.unwrap();
+    assert_eq!(k.get("/api/finance/phone").await["waiting"], 0);
+    assert_eq!(entries(&k, &mp).await.iter().map(|e| e.0).collect::<Vec<_>>(), vec![9_000_000], "only the clear one goes in by itself");
+    let f = k.get("/api/finance/mail").await;
+    let q = |subject: &str| s(find(&f["finds"], "subject", subject), "question");
+    assert_eq!(q("Pagaste en Kiosco"), "Add this one by hand, its amount wasn't clear: Pagaste en Kiosco $ 800");
+    assert_eq!(q("Compra aprobada"), "Add this one by hand, its amount wasn't clear: Compra aprobada Rappi");
+    assert_eq!(q("Pagaste $ 300"), "Add ARS 300.00 to Mercado Pago? Quiosco");
+    assert!(f["finds"].as_array().unwrap().iter().all(|x| x["subject"] != "Tu resumen está listo"));
+}

@@ -299,7 +299,7 @@ pub(super) async fn read_one(app: &App, book: &Book, cand: &Candidate, key: &str
     let msgs = vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": user})];
     let answer = if pdfs.is_empty() { crate::llm::complete_long(app, msgs, 700, crate::llm::Prio::Bg).await } else { crate::llm::complete_big(app, msgs, 8000, crate::llm::Prio::Bg, 24_576).await };
     let Some(out) = answer else { return Ok(None) };
-    let v = crate::llm::extract_json(&out).or_else(|| crate::llm::repair_json(&out)).unwrap_or(json!({"kind": "none"}));
+    let v = crate::llm::extract_json(&out).or_else(|| crate::llm::repair_json(&out)).unwrap_or(json!({"kind": if cand.account == PHONE { "" } else { "none" }}));
     let kind = s(&v, "kind");
     // By number, as asked; a model that answers with the name (or "3" as text) still counts.
     let pick = |k: &str, list: &[(String, String)]| match &v[k] {
@@ -315,38 +315,48 @@ pub(super) async fn read_one(app: &App, book: &Book, cand: &Candidate, key: &str
     let category = pick("category", cats);
     let (kind2, key2) = (kind.clone(), key.to_string());
     app.db.call(move |c| c.execute("INSERT OR REPLACE INTO fin_mail_seen (msg, at, kind) VALUES (?1,?2,?3)", params![key2, now_ts(), kind2])).await?;
-    if !matches!(kind.as_str(), "statement" | "purchase" | "income" | "transfer_out" | "bill") || v["confidence"].as_f64().unwrap_or(1.0) < 0.4 {
+    let movement = matches!(kind.as_str(), "purchase" | "income" | "transfer_out");
+    let sure = v["confidence"].as_f64().unwrap_or(1.0) >= 0.4;
+    let amount = if kind == "statement" { num(&v["total"]) } else { num(&v["amount"]) }.filter(|a| *a != 0);
+    // From your phone, only what the model says isn't money is dropped: a payment it couldn't make
+    // out (no amount, not sure, no real answer) is asked instead of lost.
+    let unclear = cand.account == PHONE && if movement { amount.is_none() || !sure } else { !matches!(kind.as_str(), "none" | "statement" | "bill") };
+    if !unclear && (!(movement || matches!(kind.as_str(), "statement" | "bill")) || !sure || amount.is_none()) {
         return Ok(Some(json!({"msg": key, "kind": "none", "subject": cand.subject})));
     }
-    let amount = if kind == "statement" { num(&v["total"]) } else { num(&v["amount"]) };
-    if amount.is_none_or(|a| a == 0) {
-        return Ok(Some(json!({"msg": key, "kind": "none", "subject": cand.subject})));
-    }
+    let kind = if unclear && !movement { "purchase".to_string() } else { kind };
+    // With no amount to show, what the notification said.
+    let summary = if amount.is_some() { s(&v, "summary") } else { format!("{} {}", cand.subject, body.replace("body: ", "").replace('\n', " ")).trim().chars().take(160).collect() };
     // What the phone sends comes as it happens (a tap, a payment's notification): its day is the day
     // it came, whatever the model makes of it.
     let sent_on = || chrono::DateTime::from_timestamp(cand.ts, 0).map(|d| d.with_timezone(&book.tz).date_naive().to_string()).unwrap_or_default();
     let when = if kind == "bill" { s(&v, "due_date") } else if kind == "statement" { s(&v, "closing_date") } else if cand.account == PHONE { sent_on() } else { s(&v, "date") };
     let cur = v["currency"].as_str().map(|c| c.to_uppercase()).filter(|c| c.len() == 3);
     let id = new_id();
-    let row = (id.clone(), key.to_string(), kind.clone(), s(&v, "summary"), v.to_string(), account.clone(), category.clone(), amount, cur.clone(), when.clone(), cand.subject.clone(), cand.from.clone());
+    let row = (id.clone(), key.to_string(), kind.clone(), summary, v.to_string(), account.clone(), category.clone(), amount, cur.clone(), when.clone(), cand.subject.clone(), cand.from.clone());
     app.db
         .call(move |c| c.execute(
             "INSERT INTO fin_mail_finds (id, msg, kind, summary, data, account_id, category_id, amount, currency, date, status, subject, sender, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'new',?11,?12,?13)",
             params![row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9, row.10, row.11, now_ts()]))
         .await?;
     // Straight in when allowed: a statement that adds up, or a movement with its account known.
-    let auto = (kind == "statement" && auto_statements) || (matches!(kind.as_str(), "purchase" | "income" | "transfer_out") && auto_moves);
+    let auto = !unclear && ((kind == "statement" && auto_statements) || (movement && auto_moves));
     let outcome = if auto && account.is_some() { add_find(app, &id, json!({})).await.ok() } else { None };
     Ok(Some(json!({"msg": key, "kind": kind, "summary": s(&v, "summary"), "added": outcome.map(|o| o["status"].clone())})))
 }
 
 /// After a read: Finance's pages update, and what still needs a yes or no goes to your phone.
 pub(super) async fn tell(app: &App, report: &[Value]) {
-    let n = report.iter().filter(|r| r["kind"].as_str().is_some_and(|k| k != "none")).count();
-    if n == 0 {
+    let found = |r: &&Value| r["kind"].as_str().is_some_and(|k| k != "none");
+    if !report.iter().any(|r| found(&r)) {
         return;
     }
     app.emit(json!({"kind": "finance"}));
+    // What went in by itself isn't a question.
+    let n = report.iter().filter(found).filter(|r| r["added"].is_null()).count();
+    if n == 0 {
+        return;
+    }
     let asks = questions(app, 3).await.unwrap_or_default();
     if !asks.is_empty() {
         let _ = crate::push::send_all(app, json!({"title": if n == 1 { "Finance has a question".to_string() } else { format!("Finance has {n} questions") },
@@ -505,6 +515,7 @@ fn question(f: &Value, names: &BTreeMap<String, String>) -> String {
         ("statement", Some(a)) => format!("Add the {a} statement closed {day}, {amount}?"),
         ("statement", None) => format!("A statement closed {day}, {amount}: which account is it?"),
         ("bill", _) => format!("Remind you of this bill, {amount}, due {day}? {what}"),
+        _ if amount.is_empty() => format!("Add this one by hand, its amount wasn't clear: {what}"),
         ("income", Some(a)) => format!("Add {amount} received into {a}? {what}"),
         (_, Some(a)) => format!("Add {amount} to {a}? {what}"),
         (_, None) => format!("{what}, {amount}: which account was it?"),

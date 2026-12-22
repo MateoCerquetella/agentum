@@ -151,7 +151,7 @@ pub fn IphoneCard() -> impl IntoView {
                     view! { <span class="small subdue">{format!("{last}{waiting}")}</span> }
                 })}
             </div>
-            <div class="small muted">"Every payment your wallets and banks tell your iPhone about, and every Apple Pay tap, comes to Finance as it happens. Your own model reads it and adds it to the account it came from (or asks you on Today, as you choose in Finance). The emails and statements about the same payments later find it already there."</div>
+            <div class="small muted">"Every payment your wallets and banks tell your iPhone about, and every Apple Pay tap, comes to Finance as it happens. Your own model reads it and adds it to the account it came from (or asks you on Today, as you choose in Finance). While your model is off they wait here, and go in on their own day when it's back. The emails and statements about the same payments later find them already there."</div>
             {move || match info.get() {
                 None => view! { <div class="muted small">"Loading…"</div> }.into_any(),
                 Some(v) => match v["token"].as_str().map(str::to_string) {
