@@ -32,7 +32,7 @@ It is all Rust: the server, the agent daemon, and the web app (Leptos compiled t
 - Each thread has diffs, git, pull requests, files, an editor, terminals, side chats, scheduled
   messages, a per-project browser (Surf) and a Secrets tab for `.env` keys.
 - A **Board** of every agent's work, kanban style (Ideas, Needs you, Working, Review, Done).
-- New threads in the project checkout or a fresh worktree, a sidebar that sorts what needs you,
+- New threads in a fresh worktree by default (or the project checkout), a sidebar that sorts what needs you,
   each agent's subscription usage, and ⌘K to search everything that was said.
 
 **All in one**: any page opens in either half of the screen, so Mail can sit beside a coding
