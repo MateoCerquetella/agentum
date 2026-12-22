@@ -1,294 +1,296 @@
-//! The phone's bottom thread strip, as Dockside's on the iPhone: previous/next and a
-//! swipeable title, so one thumb can move between the threads that are waiting.
+//! The phone's thread pager: swipe a thread sideways and the next one comes in under the finger, as
+//! pages do in a native app. The dots over the composer say where you are and which of the threads
+//! around it wait for you. The order is the Agents list's, which doesn't move when a thread is read
+//! or an agent finishes (by urgency, reading one reshuffled them and swiping skipped the others).
 use crate::code::store::overview;
-use crate::dockside::snoozed;
-use agentum_proto::api::ThreadSummary;
+use crate::stack::EDGE;
+use crate::swipe::{self, Drag, Step};
+use agentum_proto::api::{Overview, ThreadSummary};
 use agentum_proto::{Attention, ThreadState};
 use agentum_ui::prelude::*;
 use wasm_bindgen::JsCast;
 
-fn rank(t: &ThreadSummary) -> u8 {
-    match t.attention {
-        Attention::NeedsYou => 0,
-        Attention::Ready => 1,
-        Attention::Working => 2,
-        Attention::Settled => 3,
+/// Threads idle for longer are left out (they're faded in the list).
+const STALE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// How long a page takes to glide home (ms): style/code/mobile-nav.css's.
+const GLIDE: u32 = 320;
+/// The gap between two pages (px).
+const GAP: f64 = 12.0;
+/// Dots shown at most; the row slides along when there are more threads.
+const DOTS: usize = 9;
+
+/// The threads to swipe through, in the Agents list's order: what is asking, running, unread, or
+/// quiet for less than a week, and always the one on screen (first if the list doesn't have it).
+fn nav_threads(o: &Overview, current: Option<&str>, now: i64) -> Vec<ThreadSummary> {
+    let find = |id: &str| o.threads.iter().find(|t| t.id == id);
+    let live = |t: &&ThreadSummary| Some(t.id.as_str()) == current || t.attention != Attention::Settled || now - t.updated_at <= STALE_MS;
+    let mut list: Vec<ThreadSummary> = crate::dockside::order(o, now).iter().filter_map(|id| find(id)).filter(live).cloned().collect();
+    if let Some(t) = current.and_then(find).filter(|t| !list.iter().any(|x| x.id == t.id)) {
+        list.insert(0, t.clone());
     }
-}
-
-/// Idle threads from the last week are still in the strip: the agent is done and it's your turn.
-const IDLE_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-
-/// The current thread plus every visible thread that is active, unread, or idle and waiting on
-/// you (top-level, from the last week), most urgent first.
-fn nav_threads(all: &[ThreadSummary], current: &str, now: i64) -> Vec<ThreadSummary> {
-    let mut list: Vec<ThreadSummary> = all
-        .iter()
-        .filter(|t| {
-            !t.archived
-                && (t.id == current
-                    || (!snoozed(t, now)
-                        && (t.attention != Attention::Settled || (t.parent.is_none() && now - t.updated_at <= IDLE_WINDOW_MS))))
-        })
-        .cloned()
-        .collect();
-    list.sort_by(|a, b| {
-        rank(a)
-            .cmp(&rank(b))
-            .then_with(|| b.updated_at.cmp(&a.updated_at))
-            .then_with(|| b.created_at.cmp(&a.created_at))
-            .then_with(|| a.id.cmp(&b.id))
-    });
     list
 }
 
-fn neighbor(list: &[ThreadSummary], current: &str, dir: i32) -> Option<String> {
-    if list.len() < 2 {
-        return None;
-    }
-    let i = list.iter().position(|t| t.id == current)?;
-    let n = list.len() as i32;
-    Some(list[((i as i32 + dir).rem_euclid(n)) as usize].id.clone())
+/// Which `n` of `total` dots to show so that `at` is among them, near the middle.
+fn window(at: usize, total: usize, n: usize) -> std::ops::Range<usize> {
+    let from = at.saturating_sub(n / 2).min(total.saturating_sub(n));
+    from..(from + n).min(total)
 }
 
-fn project_title(path: &str) -> String {
-    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_string()
-}
-
-fn project_letter(path: &str) -> String {
-    project_title(path).chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "•".into())
-}
-
-fn status(t: &ThreadSummary) -> &'static str {
+fn tone(t: &ThreadSummary) -> &'static str {
     match t.attention {
-        Attention::NeedsYou if t.state == ThreadState::Error => "Failed",
-        Attention::NeedsYou => "Needs you",
-        Attention::Ready => "Unread",
-        Attention::Working => "Working",
-        Attention::Settled => "Your turn",
+        Attention::NeedsYou if t.state == ThreadState::Error => " failed",
+        Attention::NeedsYou => " asks",
+        Attention::Ready => " unread",
+        Attention::Working => " working",
+        Attention::Settled => "",
     }
+}
+
+/// A page on its way: the thread leaving, and the one coming in from the right (1) or left (-1).
+/// Nothing comes in past the last one.
+#[derive(Clone, PartialEq)]
+struct Turn {
+    from: String,
+    to: Option<String>,
+    dir: i32,
 }
 
 #[derive(Clone, Copy)]
-struct Gesture {
-    id: i32,
-    x: i32,
-    y: i32,
-    cancelled: bool,
+pub struct Pager {
+    threads: Memo<Vec<ThreadSummary>>,
+    active: Signal<Option<String>>,
+    turn: RwSignal<Option<Turn>>,
+    /// Put a thread's page in the pane (hidden until it shows).
+    mount: Callback<String>,
+    root: NodeRef<leptos::html::Div>,
+    slot: u8,
+    timer: StoredValue<Option<gloo_timers::callback::Timeout>, LocalStorage>,
 }
 
-#[component]
-pub fn MobileThreadNav(id: String, summary: Signal<Option<ThreadSummary>>, at: Where, active: Signal<bool>) -> impl IntoView {
-    let id_threads = id.clone();
-    let threads = Memo::new(move |_| overview().with(|o| o.as_ref().map(|o| nav_threads(&o.threads, &id_threads, now_ms())).unwrap_or_default()));
-    let id_current = id.clone();
-    let current = Memo::new(move |_| threads.get().into_iter().find(|t| t.id == id_current).or_else(|| summary.get()));
-    let id_index = id.clone();
-    let index = Memo::new(move |_| threads.get().iter().position(|t| t.id == id_index).unwrap_or(0));
-    let total = Memo::new(move |_| threads.get().len().max(1));
-    let title = Memo::new(move |_| current.get().map(|t| if t.title.trim().is_empty() { "New thread".to_string() } else { t.title.clone() }).unwrap_or_else(|| "Thread".to_string()));
+impl Pager {
+    /// `root`: the box the threads' pages are in. Call while building the page.
+    pub fn new(active: Signal<Option<String>>, mount: Callback<String>, root: NodeRef<leptos::html::Div>) -> Self {
+        let threads = Memo::new(move |_| overview().with(|o| o.as_ref().map(|o| nav_threads(o, active.get().as_deref(), now_ms())).unwrap_or_default()));
+        let pager = Self { threads, active, turn: RwSignal::new(None), mount, root, slot: agentum_ui::nav::slot(), timer: StoredValue::new_local(None) };
+        pager.listen();
+        // The threads on either side load a moment after this one, so a swipe finds them drawn.
+        let ahead = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
+        Effect::new(move |_| {
+            let on = active.get().is_some() && narrow();
+            ahead.set_value(on.then(|| gloo_timers::callback::Timeout::new(700, move || [1, -1].into_iter().filter_map(|d| pager.neighbor(d)).for_each(|id| mount.run(id)))));
+        });
+        on_cleanup(move || {
+            ahead.set_value(None);
+            pager.timer.set_value(None);
+        });
+        pager
+    }
 
-    let navigating = RwSignal::new(false);
-    let dragging = RwSignal::new(false);
-    let dx = RwSignal::new(0.0);
-    let leaving = RwSignal::new(None::<i32>);
-    let start = RwSignal::new(None::<Gesture>);
-    let timer = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
-    on_cleanup(move || timer.set_value(None));
-    let nav_ref = NodeRef::<leptos::html::Nav>::new();
-    // This strip's own thread page: every thread opened stays mounted (hidden), so the first
-    // .code-thread in the document is often another one.
-    let page = move || nav_ref.get_untracked().and_then(|n| n.closest(".code-thread").ok().flatten());
+    fn at(self) -> Option<usize> {
+        let id = self.active.get()?;
+        self.threads.with(|v| v.iter().position(|t| t.id == id))
+    }
 
-    // Pages stay mounted, so leaving one parked it mid-slide (strip pushed aside, arrows off,
-    // page faded) and coming back to it, as a quick back-and-forth does, found it stuck there.
-    // Whenever this page is shown or hidden: back to rest, and slide in if a swipe brought it.
-    Effect::new(move |prev: Option<bool>| {
-        let on = active.get();
-        if prev.is_some_and(|p| p != on) {
-            timer.set_value(None);
-            start.set(None);
-            navigating.set(false);
-            dragging.set(false);
-            leaving.set(None);
-            dx.set(0.0);
-            if let Some(el) = page() {
-                let list = el.class_list();
-                let _ = list.remove_4("thread-out-next", "thread-out-prev", "thread-in-next", "thread-in-prev");
-                if on {
-                    if let Some(dir) = crate::code::store::take_slide() {
-                        let _ = el.dyn_ref::<web_sys::HtmlElement>().map(|h| h.offset_width());
-                        let _ = list.add_1(if dir > 0 { "thread-in-next" } else { "thread-in-prev" });
-                    }
-                }
-            }
+    fn neighbor(self, dir: i32) -> Option<String> {
+        let at = untrack(|| self.at())?.checked_add_signed(dir as isize)?;
+        self.threads.with_untracked(|v| v.get(at).map(|t| t.id.clone()))
+    }
+
+    /// The thread's page is on screen: the one open, or on its way in or out.
+    pub fn shows(self, id: &str) -> bool {
+        self.active.with(|a| a.as_deref() == Some(id)) || self.turn.with(|t| t.as_ref().is_some_and(|t| t.from == id || t.to.as_deref() == Some(id)))
+    }
+
+    /// The thread's page comes in from that side.
+    pub fn enters(self, id: &str, dir: i32) -> bool {
+        self.turn.with(|t| t.as_ref().is_some_and(|t| t.dir == dir && t.to.as_deref() == Some(id)))
+    }
+
+    pub fn turning(self) -> bool {
+        self.turn.with(Option::is_some)
+    }
+
+    fn el(self) -> Option<web_sys::HtmlElement> {
+        self.root.get_untracked().map(|r| r.unchecked_into())
+    }
+
+    fn place(self, x: &str) {
+        if let Some(el) = self.el() {
+            let _ = el.style().set_property("--dx", x);
         }
-        on
-    });
+    }
 
-    let id_move = id.clone();
-    let move_dir = Callback::new(move |dir: i32| {
-        if navigating.get_untracked() {
+    fn begin(self, dir: i32) {
+        self.finish();
+        let Some(from) = self.active.get_untracked() else { return };
+        let to = self.neighbor(dir);
+        if let Some(id) = &to {
+            self.mount.run(id.clone());
+        }
+        self.place("0px");
+        self.turn.set(Some(Turn { from, to, dir }));
+    }
+
+    /// Glide to the thread coming in (`go`), or back.
+    fn settle(self, go: bool) {
+        let Some(turn) = self.turn.get_untracked() else { return };
+        if let Some(el) = self.el() {
+            let _ = el.class_list().add_1("settling");
+        }
+        self.timer.set_value(Some(gloo_timers::callback::Timeout::new(GLIDE, move || self.finish())));
+        let Some(to) = turn.to.filter(|_| go) else { return self.place("0px") };
+        self.place(&format!("calc({}% + {}px)", -100 * turn.dir, -GAP * f64::from(turn.dir)));
+        agentum_ui::ui::haptic("selection");
+        // The thread changes at once (its title with it), in the same history entry: Back leaves
+        // the threads instead of walking through every one swiped past.
+        for (key, value) in [("job", None), ("at", None), ("thread", Some(to.as_str()))] {
+            agentum_ui::nav::set_param_at(self.slot, key, value);
+        }
+    }
+
+    fn finish(self) {
+        self.timer.set_value(None);
+        if self.turn.with_untracked(Option::is_some) {
+            self.turn.set(None);
+        }
+        if let Some(el) = self.el() {
+            let _ = el.class_list().remove_1("settling");
+            let _ = el.style().remove_property("--dx");
+        }
+    }
+
+    /// The dots' arrows: the same turn without a finger.
+    fn step(self, dir: i32) {
+        if self.neighbor(dir).is_none() {
             return;
         }
-        let Some(target) = neighbor(&threads.get_untracked(), &id_move, dir) else { return };
-        navigating.set(true);
-        dragging.set(false);
-        leaving.set(Some(dir));
-        dx.set(if dir > 0 { -150.0 } else { 150.0 });
-        timer.set_value(None);
-        if let Some(el) = page() {
-            let _ = el.class_list().add_1(if dir > 0 { "thread-out-next" } else { "thread-out-prev" });
-        }
-        let handle = gloo_timers::callback::Timeout::new(160, move || {
-            crate::code::store::slide(dir);
-            navigate("code", at, &[("thread", &target)]);
+        self.begin(dir);
+        // Once the page coming in is drawn beside this one.
+        request_animation_frame(move || {
+            let _ = self.el().map(|el| el.offset_width());
+            self.settle(true)
         });
-        timer.set_value(Some(handle));
-    });
+    }
 
-    let prev = move_dir.clone();
-    let next = move_dir.clone();
-    let key = move_dir.clone();
-    let up = move_dir.clone();
-    let touch_up = move_dir.clone();
-    let can = Signal::derive(move || threads.get().len() >= 2 && !navigating.get());
-
-    view! {
-        <nav node_ref=nav_ref class="tg-nav" aria-label="Thread navigation" aria-busy=move || navigating.get().to_string()>
-            <button type="button" class="tg-arrow" title="Previous thread" aria-label="Previous thread"
-                disabled=move || !can.get() on:click=move |_| prev.run(-1)>
-                <Icon name="chevron-left" size=18/>
-            </button>
-            <div class=move || if dragging.get() { "tg-swipe dragging" } else { "tg-swipe" }
-                style=move || {
-                    let x = dx.get();
-                    if x != 0.0 || leaving.get().is_some() {
-                        format!("transform:translateX({x}px);opacity:{}", if leaving.get().is_some() { "0.4" } else { "1" })
-                    } else {
-                        String::new()
-                    }
-                }
-                role="group" tabindex="0" aria-label="Thread position; left and right arrows change thread"
-                on:keydown=move |e: web_sys::KeyboardEvent| {
-                    if e.key() == "ArrowLeft" || e.key() == "ArrowRight" {
-                        e.prevent_default();
-                        key.run(if e.key() == "ArrowLeft" { -1 } else { 1 });
-                    }
-                }
-                // A finger: touch events (below). iOS cancels a touch's pointer events once it
-                // scrolls, so the swipe never ended.
-                on:pointerdown=move |e: web_sys::PointerEvent| {
-                    e.stop_propagation();
-                    if e.pointer_type() == "touch" || !e.is_primary() || e.button() != 0 || navigating.get_untracked() {
-                        start.set(None);
-                        return;
-                    }
-                    start.set(Some(Gesture { id: e.pointer_id(), x: e.client_x(), y: e.client_y(), cancelled: false }));
-                    dragging.set(true);
-                    leaving.set(None);
-                    dx.set(0.0);
-                    if let Some(t) = e.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) {
-                        let _ = t.set_pointer_capture(e.pointer_id());
-                    }
-                }
-                on:pointermove=move |e: web_sys::PointerEvent| {
-                    e.stop_propagation();
-                    let Some(g) = start.get_untracked() else { return };
-                    if g.id != e.pointer_id() {
-                        return;
-                    }
-                    let (x, y) = (e.client_x() - g.x, e.client_y() - g.y);
-                    let cancelled = g.cancelled || y.abs() > 20;
-                    if cancelled != g.cancelled {
-                        start.set(Some(Gesture { cancelled, ..g }));
-                    }
-                    if cancelled {
-                        dx.set(0.0);
-                    } else {
-                        dx.set(x.clamp(-150, 150) as f64);
-                    }
-                }
-                on:pointerup=move |e: web_sys::PointerEvent| {
-                    e.stop_propagation();
-                    let Some(g) = start.get_untracked() else { return };
-                    start.set(None);
-                    dragging.set(false);
-                    let (x, y) = (e.client_x() - g.x, e.client_y() - g.y);
-                    if !g.cancelled && !navigating.get_untracked() && x.abs() >= 56 && x.abs() > y.abs() * 2 {
-                        agentum_ui::ui::haptic("selection");
-                        up.run(if x < 0 { 1 } else { -1 });
-                    } else {
-                        dx.set(0.0);
-                    }
-                }
-                on:pointercancel=move |_| { start.set(None); dragging.set(false); dx.set(0.0); }
-                on:touchstart=move |e: web_sys::TouchEvent| {
-                    e.stop_propagation();
-                    let one = e.touches().length() == 1;
-                    match e.touches().get(0).filter(|_| one && !navigating.get_untracked()) {
-                        Some(t) => {
-                            start.set(Some(Gesture { id: t.identifier(), x: t.client_x(), y: t.client_y(), cancelled: false }));
-                            dragging.set(true);
-                            leaving.set(None);
-                            dx.set(0.0);
+    fn listen(self) {
+        let held = StoredValue::new_local(None::<(Drag, web_sys::Element)>);
+        on_window(leptos::ev::touchstart, move |e| {
+            let start = swipe::finger(&e).filter(|(x, _, on)| {
+                let ours = self.root.get_untracked().is_some_and(|r| r.contains(Some(on)));
+                // The left edge goes back to the list; a menu or the side panel keeps its own drags.
+                ours && narrow() && *x > EDGE && self.active.with_untracked(Option::is_some) && !swipe::taken(on) && on.closest(".pk-pop,.code-rail,.surf-frame").ok().flatten().is_none()
+            });
+            held.set_value(start.map(|(x, y, on)| (Drag::start(x, y, e.time_stamp()), on)));
+        });
+        on_window(leptos::ev::touchmove, move |e| {
+            let (Some((mut drag, on)), Some((x, y, _)), Some(root)) = (held.get_value(), swipe::finger(&e), self.el()) else { return };
+            match drag.moved(x, y, e.time_stamp()) {
+                Step::Scroll => return held.set_value(None),
+                Step::Waiting => {}
+                Step::Sideways { first } => {
+                    if first {
+                        if swipe::scrolls_sideways(&on, &root, drag.dx()) {
+                            return held.set_value(None);
                         }
-                        None => start.set(None),
+                        self.begin(if drag.dx() < 0.0 { 1 } else { -1 });
                     }
+                    let Some(turn) = self.turn.get_untracked() else { return held.set_value(None) };
+                    // Not past where it set off (the other neighbour isn't there); past the last
+                    // thread the page only gives a little.
+                    let dx = if turn.dir > 0 { drag.dx().min(0.0) } else { drag.dx().max(0.0) };
+                    self.place(&format!("{}px", if turn.to.is_some() { dx } else { dx * 0.25 }));
                 }
-                on:touchmove=move |e: web_sys::TouchEvent| {
-                    let Some(g) = start.get_untracked() else { return };
-                    let Some(t) = e.touches().get(0) else { return };
-                    let (x, y) = (t.client_x() - g.x, t.client_y() - g.y);
-                    // Sideways: the strip's, not the page's scroll.
-                    if !g.cancelled && x.abs() > y.abs() && e.cancelable() {
-                        e.prevent_default();
-                    }
-                    let cancelled = g.cancelled || y.abs() > 20;
-                    if cancelled != g.cancelled {
-                        start.set(Some(Gesture { cancelled, ..g }));
-                    }
-                    dx.set(if cancelled { 0.0 } else { x.clamp(-150, 150) as f64 });
-                }
-                on:touchend=move |e: web_sys::TouchEvent| {
-                    let Some(g) = start.get_untracked() else { return };
-                    start.set(None);
-                    dragging.set(false);
-                    let Some(t) = e.changed_touches().get(0) else { dx.set(0.0); return };
-                    let (x, y) = (t.client_x() - g.x, t.client_y() - g.y);
-                    if !g.cancelled && !navigating.get_untracked() && x.abs() >= 56 && x.abs() > y.abs() * 2 {
-                        agentum_ui::ui::haptic("selection");
-                        touch_up.run(if x < 0 { 1 } else { -1 });
-                    } else {
-                        dx.set(0.0);
-                    }
-                }
-                on:touchcancel=move |_| { start.set(None); dragging.set(false); dx.set(0.0); }
-                on:lostpointercapture=move |_| {
-                    start.set(None);
-                    if leaving.get_untracked().is_none() {
-                        dragging.set(false);
-                        dx.set(0.0);
-                    }
-                }>
-                <span class="tg-heading">
-                    {move || current.get().map(|t| view! {
-                        <span class="tg-project" title=project_title(&t.project)>{project_letter(&t.project)}</span>
-                    })}
-                    <strong class="tg-title" title=move || title.get()>{move || title.get()}</strong>
-                </span>
-                <span class="tg-meta">
-                    {move || current.get().map(|t| view! {
-                        <span class="tg-status">{status(&t)}</span>
-                        <span aria-hidden="true">"·"</span>
-                    })}
-                    <span class="tg-position">{move || format!("{} / {}", index.get() + 1, total.get())}</span>
-                </span>
-            </div>
-            <button type="button" class="tg-arrow" title="Next thread" aria-label="Next thread"
-                disabled=move || !can.get() on:click=move |_| next.run(1)>
-                <Icon name="chevron-right" size=18/>
+            }
+            held.set_value(Some((drag, on)));
+        });
+        let lift = move |t: f64, cancelled: bool| {
+            let Some((drag, _)) = held.try_update_value(Option::take).flatten() else { return };
+            let Some(turn) = self.turn.get_untracked().filter(|_| drag.dx() != 0.0) else { return };
+            let width = self.el().map(|r| r.offset_width() as f64).unwrap_or(1.0);
+            self.settle(!cancelled && drag.turn(width, t) == -turn.dir);
+        };
+        on_window(leptos::ev::touchend, move |e| lift(e.time_stamp(), false));
+        on_window(leptos::ev::touchcancel, move |e| lift(e.time_stamp(), true));
+    }
+}
+
+/// Where the thread is among the others: a dot each, in its state's colour.
+#[component]
+pub fn ThreadDots(pager: Pager) -> impl IntoView {
+    let total = move || pager.threads.with(Vec::len);
+    let arrow = move |dir: i32, label: &'static str, icon: &'static str| {
+        view! {
+            <button type="button" class="tg-step" title=label aria-label=label on:click=move |_| pager.step(dir)
+                disabled=move || pager.at().and_then(|i| i.checked_add_signed(dir as isize)).is_none_or(|i| i >= total())>
+                <Icon name=icon size=16/>
             </button>
-        </nav>
+        }
+    };
+    view! {
+        <Show when=move || { total() > 1 }>
+            <nav class="tg-nav" aria-label="Threads">
+                {arrow(-1, "Previous thread", "chevron-left")}
+                <span class="tg-dots" role="img" aria-label=move || format!("Thread {} of {}", pager.at().unwrap_or(0) + 1, total())>
+                    {move || {
+                        let at = pager.at().unwrap_or(0);
+                        let shown = window(at, total(), DOTS);
+                        pager.threads.with(|v| shown.clone().map(|i| {
+                            // The row goes on past a small dot at its end.
+                            let more = (i == shown.start && i > 0) || (i + 1 == shown.end && i + 1 < v.len());
+                            view! { <i class=format!("tg-dot{}{}{}", tone(&v[i]), if i == at { " on" } else { "" }, if more { " more" } else { "" })/> }
+                        }).collect_view())
+                    }}
+                </span>
+                {arrow(1, "Next thread", "chevron-right")}
+            </nav>
+        </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thread(id: &str, created: i64, more: Value) -> Value {
+        let mut t = json!({
+            "id": id, "machine": "mars", "agent": "codex", "permission": "ask", "project": "/src/app", "cwd": "/src/app",
+            "title": "", "state": "idle", "attention": "settled", "unread": false, "pinned": false, "archived": false,
+            "created_at": created, "updated_at": created, "last_seq": 0,
+        });
+        t.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        t
+    }
+
+    fn ids(threads: &[Value], current: &str, now: i64) -> Vec<String> {
+        let o: Overview = serde_json::from_value(json!({"machines": [], "threads": threads})).expect("an overview");
+        nav_threads(&o, Some(current), now).into_iter().map(|t| t.id).collect()
+    }
+
+    #[test]
+    fn reading_a_thread_keeps_its_place() {
+        let unread = json!({"attention": "ready", "unread": true});
+        let mut v = vec![thread("a", 4, json!({})), thread("b", 3, unread.clone()), thread("c", 2, unread), thread("side", 1, json!({"parent": "a"}))];
+        // As the list: newest first, a side chat under its thread.
+        assert_eq!(ids(&v, "b", 5), ["a", "side", "b", "c"]);
+        v[1] = thread("b", 3, json!({"updated_at": 9}));
+        assert_eq!(ids(&v, "b", 9), ["a", "side", "b", "c"]);
+    }
+
+    #[test]
+    fn quiet_for_a_week_is_left_out_but_never_the_open_one() {
+        let v = [thread("old", 1, json!({})), thread("asks", 1, json!({"attention": "needs-you"})), thread("done", 1, json!({"archived": true}))];
+        let later = STALE_MS + 2;
+        assert_eq!(ids(&v, "asks", later), ["asks"]);
+        assert_eq!(ids(&v, "old", later), ["old", "asks"]);
+        assert_eq!(ids(&v, "done", later), ["done", "asks"]);
+    }
+
+    #[test]
+    fn the_dots_follow_the_thread() {
+        assert_eq!(window(0, 3, 9), 0..3);
+        assert_eq!(window(0, 20, 9), 0..9);
+        assert_eq!(window(10, 20, 9), 6..15);
+        assert_eq!(window(19, 20, 9), 11..20);
     }
 }

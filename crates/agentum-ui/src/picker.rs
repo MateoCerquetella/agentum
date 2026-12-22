@@ -21,9 +21,11 @@ pub struct PickItem {
     pub keep_open: bool,
 }
 
-fn contains(root: &NodeRef<leptos::html::Div>, target: Option<web_sys::EventTarget>) -> bool {
+/// Whether a press was on a picker's chip or its list. Not on the picker's own box: on a phone that
+/// is the dimmed page behind the sheet, and a tap there closes it.
+pub fn contains(root: &NodeRef<leptos::html::Div>, target: Option<web_sys::EventTarget>) -> bool {
     let (Some(root), Some(t)) = (root.get_untracked(), target) else { return false };
-    t.dyn_ref::<web_sys::Node>().is_some_and(|n| root.contains(Some(n)))
+    t.dyn_ref::<web_sys::Node>().is_some_and(|n| root.contains(Some(n)) && !root.is_same_node(Some(n)))
 }
 
 /// A chip and its popover list. `children` is what the chip shows.
