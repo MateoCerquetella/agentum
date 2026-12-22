@@ -55,7 +55,7 @@ fn thin(p: Vec<Point>) -> Vec<Point> {
 }
 
 /// Round gridlines around [lo, hi]: (bottom, top, the lines' values), four or five of them.
-fn nice(lo: f64, hi: f64) -> (f64, f64, Vec<f64>) {
+pub(super) fn nice(lo: f64, hi: f64) -> (f64, f64, Vec<f64>) {
     let (lo, hi) = if hi - lo < 1e-9 {
         let pad = (hi.abs() * 0.05).max(1.0);
         (lo - pad, hi + pad)
@@ -121,7 +121,7 @@ fn curve(xs: &[f64], ys: &[f64]) -> String {
 }
 
 /// 125000 → "$125k", 1250000 → "$1.25M", for the gridlines.
-fn short_money(v: f64, cur: &str) -> String {
+pub(super) fn short_money(v: f64, cur: &str) -> String {
     let a = v.abs();
     let (n, unit) = if a >= 1e9 {
         (a / 1e9, "B")

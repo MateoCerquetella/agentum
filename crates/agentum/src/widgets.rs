@@ -6,7 +6,7 @@ use axum::{extract::{Path, Query, State}, Json};
 use futures::future::join_all;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{collections::{HashMap, HashSet}, time::Duration};
 
 const UA: &str = "Mozilla/5.0 (X11; Linux aarch64) agentum/1.0";
 
@@ -17,7 +17,9 @@ pub fn default_widgets() -> Value {
       {"id":"clock","type":"clock","title":"Clock","options":{"hour-format":"24h","timezones":[{"timezone":"Etc/UTC","label":"UTC"},{"timezone":"America/New_York","label":"New York"},{"timezone":"Europe/London","label":"London"},{"timezone":"Asia/Tokyo","label":"Tokyo"}]}},
       {"id":"brief","type":"brief","title":"Brief","options":{}},
       {"id":"dolar","type":"dolar","title":"Dólar","options":{"casas":["oficial","blue","bolsa","contadoconliqui","tarjeta"]}},
-      {"id":"hacker-news","type":"hacker-news","title":"Hacker News","options":{"sort-by":"top","limit":20,"collapse-after":10}},
+      {"id":"hacker-news","type":"hacker-news","title":"Hacker News","options":{"sort-by":"top","limit":30}},
+      {"id":"argentina","type":"rss","title":"Argentina","options":{"limit":36,"order":"turns","style":"horizontal-cards","feeds":[{"url":"https://www.ambito.com/rss/pages/home.xml","title":"Ámbito"},{"url":"https://www.infobae.com/arc/outboundfeeds/rss/category/politica/","title":"Infobae"},{"url":"https://www.infobae.com/arc/outboundfeeds/rss/category/economia/","title":"Infobae"},{"url":"https://www.infobae.com/arc/outboundfeeds/rss/category/sociedad/","title":"Infobae"},{"url":"https://www.cronista.com/files/rss/news.xml","title":"El Cronista"}]}},
+      {"id":"sky","type":"sky","title":"Sky","options":{}},
       {"id":"news","type":"rss","title":"News","options":{"limit":30,"collapse-after":13,"feeds":[{"url":"https://www.ft.com/technology?format=rss","title":"Financial Times"},{"url":"https://feeds.a.dj.com/rss/RSSMarketsMain.xml","title":"Wall Street Journal"}]}},
       {"id":"mail","type":"mail","title":"Mail","options":{}},
       {"id":"markets-index","type":"markets","title":"Markets","options":{"markets":[{"symbol":"SPY","name":"S&P 500"},{"symbol":"DX-Y.NYB","name":"Dollar Index"},{"symbol":"BTC-USD","name":"Bitcoin"}]}},
@@ -29,30 +31,29 @@ pub fn default_widgets() -> Value {
 }
 
 /// The widgets the default layout needs, which an older saved list may not have yet.
-const CORE: &[&str] = &["dolar"];
+const CORE: &[&str] = &["hacker-news", "argentina", "sky", "dolar"];
 
-/// The brief across the top, then the calendar and the dollar, the news, and the markets.
+/// The news with everything else beside it. A page's `view` is how it's drawn: "pictures",
+/// "columns" (when it says nothing) or "reader".
 pub fn default_layout() -> Value {
     json!({"pages":[
-      {"name":"Dashboard","columns":[
-        {"size":"top","widgets":["brief"]},
-        {"size":"small","widgets":["calendar","dolar","todo"]},
-        {"size":"full","widgets":["hacker-news","news"]},
-        {"size":"small","widgets":["markets-index","finance","clock"]}]},
+      {"name":"Dashboard","view":"pictures","columns":[
+        {"size":"small","widgets":["sky","calendar","todo"]},
+        {"size":"full","widgets":["hacker-news","argentina"]},
+        {"size":"small","widgets":["dolar","markets-index","finance","clock"]}]},
       {"name":"More","columns":[
         {"size":"small","widgets":["weather-home","mail"]},
-        {"size":"full","widgets":["lobsters"]}]}
+        {"size":"full","widgets":["news","lobsters"]}]}
     ]})
 }
 
-/// The widget types the "+ Add widget" panel offers, with their option fields.
 pub fn types() -> Value {
     json!({
       "markets": {"label":"Markets","fields":[{"key":"markets","kind":"items","label":"Symbols","fields":[{"key":"symbol","label":"Symbol","hint":"Yahoo Finance ticker, e.g. AAPL, BTC-USD, ^MERV, ARS=X"},{"key":"name","label":"Name"}]},{"key":"sort-by","kind":"choice","label":"Sort by","options":[["","As listed"],["change","Change %"],["absolute-change","Absolute change"]]}]},
       "watchlist": {"label":"Watchlist","fields":[{"key":"layout","kind":"choice","label":"Layout","options":[["list","One long list"],["sections","Sections"],["tabs","Tabs"]]},{"key":"order","kind":"choice","label":"Order","options":[["","As listed"],["az","A→Z"],["za","Z→A"]]},{"key":"categories","kind":"items","label":"Categories","fields":[{"key":"title","label":"Category"},{"key":"markets","kind":"items","label":"Symbols","fields":[{"key":"symbol","label":"Symbol"},{"key":"name","label":"Name"}]}]}]},
       "weather": {"label":"Weather","fields":[{"key":"location","label":"Location","hint":"City, Country"},{"key":"units","kind":"choice","label":"Units","options":[["metric","Metric (°C)"],["imperial","Imperial (°F)"]]},{"key":"hour-format","kind":"choice","label":"Hour format","options":[["24h","24h"],["12h","12h"]]}]},
       "clock": {"label":"World clock","fields":[{"key":"hour-format","kind":"choice","label":"Hour format","options":[["24h","24h"],["12h","12h"]]},{"key":"timezones","kind":"items","label":"Time zones","fields":[{"key":"timezone","label":"Time zone","hint":"IANA name, e.g. Europe/Madrid"},{"key":"label","label":"Label"}]}]},
-      "rss": {"label":"RSS feeds","fields":[{"key":"style","kind":"choice","label":"Style","options":[["vertical-list","List"],["horizontal-cards","Cards"]]},{"key":"limit","kind":"number","label":"Items"},{"key":"collapse-after","kind":"number","label":"Show before 'more'"},{"key":"feeds","kind":"items","label":"Feeds","fields":[{"key":"url","label":"Feed URL"},{"key":"title","label":"Title"}]}]},
+      "rss": {"label":"RSS feeds","fields":[{"key":"style","kind":"choice","label":"Style","options":[["vertical-list","List"],["horizontal-cards","Cards"]]},{"key":"order","kind":"choice","label":"Order","options":[["newest","Newest first"],["turns","Take turns, in this order"]]},{"key":"limit","kind":"number","label":"Items"},{"key":"collapse-after","kind":"number","label":"Show before 'more'"},{"key":"feeds","kind":"items","label":"Feeds","fields":[{"key":"url","label":"Feed URL"},{"key":"title","label":"Title"}]}]},
       "reddit": {"label":"Reddit","fields":[{"key":"subreddit","label":"Subreddit","hint":"Without r/"},{"key":"collapse-after","kind":"number","label":"Show before 'more'"}]},
       "hacker-news": {"label":"Hacker News","fields":[{"key":"sort-by","kind":"choice","label":"Sort by","options":[["top","Top"],["new","New"],["best","Best"]]},{"key":"limit","kind":"number","label":"Items"},{"key":"collapse-after","kind":"number","label":"Show before 'more'"}]},
       "lobsters": {"label":"Lobsters","fields":[{"key":"sort-by","kind":"choice","label":"Sort by","options":[["hot","Hot"],["new","New"]]},{"key":"limit","kind":"number","label":"Items"},{"key":"collapse-after","kind":"number","label":"Show before 'more'"}]},
@@ -71,6 +72,7 @@ pub fn types() -> Value {
       "calendar": {"label":"Calendar","fields":[]},
       "mail": {"label":"Mail numbers","fields":[]},
       "brief": {"label":"Morning brief","fields":[]},
+      "sky": {"label":"Sky","fields":[]},
       "usage": {"label":"Agent usage","fields":[]},
       "finance": {"label":"Finance","fields":[]}
     })
@@ -149,13 +151,14 @@ pub async fn widget_data(State(app): State<App>, Path(id): Path<String>) -> R<Js
             "videos" => videos(&a, &o).await,
             "dolar" => dolar(&a, &o).await,
             "server" => crate::server_stats::data(&a, &o).await,
+            "sky" => Ok(crate::today::sky(&a).await),
             _ => Ok(json!({})),
         }
     }).await?;
     Ok(Json(v))
 }
 
-async fn get_json(app: &App, url: &str) -> anyhow::Result<Value> {
+pub async fn get_json(app: &App, url: &str) -> anyhow::Result<Value> {
     let mut r = app.http.get(upstream(app, url)).header("User-Agent", UA).header("Accept", "application/json");
     if url.starts_with("https://api.github.com") {
         if let Ok(t) = std::env::var("GITHUB_TOKEN") { r = r.bearer_auth(t); }
@@ -311,6 +314,14 @@ async fn dolar(app: &App, o: &Value) -> anyhow::Result<Value> {
     Ok(json!({"rates": rows, "oficial": oficial}))
 }
 
+/// The start of a story's summary, cut between words.
+fn first_lines(text: &str) -> String {
+    match text.char_indices().nth(400) {
+        Some((end, _)) => format!("{}…", text[..end].rsplit_once(' ').map_or(&text[..end], |x| x.0).trim_end_matches([',', '.', ';', ':'])),
+        None => text.to_string(),
+    }
+}
+
 async fn fetch_feed(app: &App, url: &str, title: &str) -> anyhow::Result<Vec<Value>> {
     let body = app.http.get(upstream(app, url)).header("User-Agent", UA).timeout(Duration::from_secs(12)).send().await?.bytes().await?;
     let f = feed_rs::parser::parse(&body[..])?;
@@ -318,29 +329,61 @@ async fn fetch_feed(app: &App, url: &str, title: &str) -> anyhow::Result<Vec<Val
     Ok(f.entries.into_iter().map(|e| {
         let link = e.links.first().map(|l| l.href.clone()).unwrap_or_default();
         let when = e.published.or(e.updated).map(|d| d.timestamp());
-        let image = e.media.iter().flat_map(|m| m.thumbnails.iter().map(|t| t.image.uri.clone()).chain(m.content.iter().filter_map(|c| c.url.as_ref().map(|u| u.to_string())))).next();
+        let image = e.media.iter().flat_map(|m| m.thumbnails.iter().map(|t| t.image.uri.clone()).chain(m.content.iter().filter_map(|c| c.url.as_ref().map(|u| u.to_string())))).next().map(sized);
         let desc = e.summary.map(|s| strip_tags(&s.content)).unwrap_or_default();
-        json!({"title": e.title.map(|t| t.content).unwrap_or_default(), "url": link, "time": when, "source": src, "image": image, "description": desc.chars().take(240).collect::<String>()})
+        json!({"title": e.title.map(|t| t.content).unwrap_or_default(), "url": link, "time": when, "source": src, "image": image, "description": first_lines(&desc)})
     }).collect())
 }
 
+/// Many newspapers (Infobae, El Cronista) share one image service, and their feeds ask it for the
+/// original, megabytes wide: ask for the size a page needs.
+fn sized(image: String) -> String {
+    match url::Url::parse(&image) {
+        Ok(mut u) if u.path().contains("/resizer/v2/") => {
+            let keep: Vec<(String, String)> = u.query_pairs().filter(|(k, _)| k != "width" && k != "height").map(|(k, v)| (k.into(), v.into())).collect();
+            u.query_pairs_mut().clear().extend_pairs(keep).append_pair("width", "1000");
+            u.into()
+        }
+        _ => image,
+    }
+}
+
+/// The feeds as one list, newest first; or `order: turns`, one story from each source in the order
+/// they're listed (feeds with the same title are one source), so a busy one can't fill the list.
 async fn rss(app: &App, o: &Value) -> anyhow::Result<Value> {
     let feeds = arr(o, "feeds");
     let all = join_all(feeds.iter().map(|f| async move { fetch_feed(app, &s(f, "url"), &s(f, "title")).await.unwrap_or_default() })).await;
     let mut items: Vec<Value> = all.into_iter().flatten().collect();
     items.sort_by_key(|i| -i["time"].as_i64().unwrap_or(0));
+    let mut seen = HashSet::new();
+    items.retain(|i| seen.insert(s(i, "url")));
+    if s(o, "order") == "turns" {
+        let mut taken: HashMap<String, usize> = HashMap::new();
+        items.sort_by_cached_key(|i| {
+            let source = s(i, "source");
+            let turn = taken.entry(source.clone()).or_default();
+            *turn += 1;
+            (*turn, feeds.iter().position(|f| s(f, "title") == source))
+        });
+    }
     items.truncate(num(o, "limit", 25) as usize);
     Ok(json!({"items": items}))
 }
 
+/// The stories, each with its article's picture and summary (as a feed's items have).
 async fn hacker_news(app: &App, o: &Value) -> anyhow::Result<Value> {
     let sort = match s(o, "sort-by").as_str() { "new" => "new", "best" => "best", _ => "top" };
     let ids = get_json(app, &format!("https://hacker-news.firebaseio.com/v0/{sort}stories.json")).await?;
     let ids: Vec<i64> = ids.as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).take(num(o, "limit", 15) as usize).collect()).unwrap_or_default();
-    let items = join_all(ids.iter().map(|id| async move { get_json(app, &format!("https://hacker-news.firebaseio.com/v0/item/{id}.json")).await.ok() })).await;
-    Ok(json!({"items": items.into_iter().flatten().map(|i| json!({
-        "title": i["title"], "url": i.get("url").cloned().unwrap_or(json!(format!("https://news.ycombinator.com/item?id={}", i["id"]))),
+    let items = join_all(ids.iter().map(|id| async move {
+        let i = get_json(app, &format!("https://hacker-news.firebaseio.com/v0/item/{id}.json")).await.ok()?;
+        let about = crate::hn::article(app, *id, i["url"].as_str()).await;
+        Some((i, about))
+    })).await;
+    Ok(json!({"items": items.into_iter().flatten().map(|(i, about)| json!({
+        "id": i["id"], "title": i["title"], "url": i.get("url").cloned().unwrap_or(json!(format!("https://news.ycombinator.com/item?id={}", i["id"]))),
         "comments_url": format!("https://news.ycombinator.com/item?id={}", i["id"]), "score": i["score"], "comments": i["descendants"], "time": i["time"],
+        "image": about["image"], "description": about["description"],
         "domain": url::Url::parse(i["url"].as_str().unwrap_or("")).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
     })).collect::<Vec<_>>()}))
 }
@@ -544,10 +587,14 @@ pub async fn site_icon(State(app): State<App>, Path(domain): Path<String>) -> ax
     ([(header::CONTENT_TYPE, ty), (header::CACHE_CONTROL, "private, max-age=604800"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], img).into_response()
 }
 async fn fetch_site_icon(app: &App, domain: &str) -> Option<Vec<u8>> {
-    let r = app.http.get(upstream(app, &format!("https://icons.duckduckgo.com/ip3/{domain}.ico"))).header("User-Agent", UA).timeout(Duration::from_secs(10)).send().await.ok()?;
-    if !r.status().is_success() { return None; }
-    let b = r.bytes().await.ok()?;
-    (b.len() < 256 * 1024 && bitmap_type(&b).is_some()).then(|| b.to_vec())
+    // The pages leave the "www." off, and some sites only have an icon with it.
+    for host in [domain.to_string(), format!("www.{domain}")] {
+        let r = app.http.get(upstream(app, &format!("https://icons.duckduckgo.com/ip3/{host}.ico"))).header("User-Agent", UA).timeout(Duration::from_secs(10)).send().await.ok()?;
+        if !r.status().is_success() { continue; }
+        let b = r.bytes().await.ok()?;
+        if b.len() < 256 * 1024 && bitmap_type(&b).is_some() { return Some(b.to_vec()); }
+    }
+    None
 }
 /// The image type of a bitmap by its first bytes, or None for anything else.
 fn bitmap_type(b: &[u8]) -> Option<&'static str> {
@@ -584,6 +631,13 @@ mod tests {
         assert_eq!(bitmap_type(&[0, 0, 1, 0, 1]), Some("image/x-icon"));
         assert_eq!(bitmap_type(b"<svg onload=alert(1)>"), None);
         assert_eq!(bitmap_type(b"<html>"), None);
+    }
+
+    #[test]
+    fn a_long_summary_is_cut_between_words() {
+        assert_eq!(first_lines("Corta."), "Corta.");
+        let cut = first_lines(&"años, ".repeat(100));
+        assert!(cut.ends_with(" años…") && cut.chars().count() <= 401, "{cut}");
     }
 
     #[test]

@@ -33,7 +33,7 @@ pub fn FinanceMail() -> impl IntoView {
             })}
             <div class="card col" style="padding:14px;gap:12px">
                 {flag("enabled", "Read my mail for money", "Every 30 minutes your model reads new mail that looks like it's about money: statements from any bank or card, invoices and bills, transfers and salary, trips you book (Despegar), and anything from a wallet or bank you have as an account (Mercado Pago, Wallbit) except its ads. Shop receipts are skipped. What it finds, it asks you on Today: yes or no. Nothing leaves your machines.")}
-                {flag("auto_statements", "Add statements that add up", "A statement goes in by itself, with every line, when its lines add up to its total to the cent. Otherwise it waits in Finance → From mail.")}
+                {flag("auto_statements", "Add statements that add up", "A statement goes in by itself, with every line, when its lines add up to its total to the cent. Otherwise it waits in Finance → Transactions → From mail.")}
                 {flag("auto_transactions", "Add purchases and transfers by themselves", "Off: you get asked on Today (and on your phone) first.")}
                 {flag("auto_phone", "Add what your iPhone sends by itself", "A payment your iPhone tells Agentum about goes in when its account is known. Off: you get asked on Today first. Set it up in Integrations.")}
                 <label class="row" style="gap:10px">

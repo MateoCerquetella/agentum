@@ -12,6 +12,7 @@ mod look;
 mod mail;
 mod notes;
 mod finance;
+mod hn;
 mod floatnote;
 mod floatnote_device;
 mod floatnote_sync;
@@ -159,6 +160,7 @@ fn router(app: App) -> Router {
         .route("/api/widgets/{id}", axum::routing::delete(widgets::delete_widget))
         .route("/api/widgets/{id}/data", get(widgets::widget_data))
         .route("/api/chart", get(widgets::chart))
+        .route("/api/hn/{id}", get(hn::story))
         .route("/api/icons/si/{name}", get(widgets::simple_icon))
         .route("/api/icons/site/{domain}", get(widgets::site_icon))
         .merge(accounts::routes())

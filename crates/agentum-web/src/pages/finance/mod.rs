@@ -13,6 +13,7 @@ mod charts;
 mod manage;
 mod planning;
 mod reports;
+mod services;
 mod trend;
 mod tx;
 
@@ -66,7 +67,16 @@ fn label(day: &str) -> String {
     d.to_locale_date_string("default", &o).into()
 }
 
-const TABS: [(&str, &str); 10] = [("Overview", ""), ("Transactions", "transactions"), ("Budget", "budget"), ("Reports", "reports"), ("Cards", "cards"), ("From mail", "mail"), ("Recurring", "recurring"), ("Goals", "goals"), ("Categories", "categories"), ("Rules", "rules")];
+/// The tabs, each with the pages it holds: (name, page) in ?tab=. A tab opens its first page; the
+/// others are a line of links under the tabs.
+type Pages = &'static [(&'static str, &'static str)];
+const TABS: [(&str, Pages); 5] = [
+    ("Overview", &[("Overview", "")]),
+    ("Transactions", &[("All", "transactions"), ("From mail", "mail"), ("Categories", "categories"), ("Rules", "rules")]),
+    ("Cards", &[("Cards", "cards")]),
+    ("Services", &[("Checklist", "services"), ("Recurring", "recurring")]),
+    ("Reports", &[("Trends", "reports"), ("Budget", "budget")]),
+];
 
 const RANGES: [(&str, i32); 5] = [("1M", 1), ("3M", 3), ("6M", 6), ("1Y", 12), ("All", 0)];
 
@@ -92,17 +102,32 @@ fn Finance() -> impl IntoView {
         })
     };
     load_meta();
+    // What the mail found and still asks about: the number beside "From mail".
+    let waiting = RwSignal::new(0usize);
+    let load_waiting = move || {
+        spawn_local(async move {
+            if let Ok(v) = api_get::<Value>("/finance/mail").await {
+                waiting.set(v["finds"].as_array().map(|f| f.iter().filter(|x| matches!(x["status"].as_str(), Some("new" | "review"))).count()).unwrap_or(0));
+            }
+        })
+    };
+    load_waiting();
     subscribe(&["app"]);
     on_ws(move |m| {
         if let WsOut::App { payload } = m {
             if payload["kind"] == "finance" {
                 load();
+                load_waiting();
             }
         }
     });
     let tab = use_param("tab");
     let account = use_param("account");
     let is = move |t: &str| account.with(|a| a.as_deref().unwrap_or("").is_empty()) && tab.get().as_deref().unwrap_or("") == t;
+    let open = move |t: &str| {
+        set_param("account", None);
+        set_param("tab", (!t.is_empty()).then_some(t));
+    };
     let on_tx = move || is("transactions");
     let on_budget = move || is("budget");
     let on_overview = move || is("");
@@ -146,16 +171,24 @@ fn Finance() -> impl IntoView {
             })}
             <Show when=move || data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
                 <div class="fin-tabs" role="tablist" aria-label="Finance">
-                    {TABS.into_iter().map(|(name, t)| view! {
-                        <button role="tab" aria-selected=move || is(t).to_string() class=move || if is(t) { "on" } else { "" }
-                            on:click=move |_| { set_param("account", None); set_param("tab", (!t.is_empty()).then_some(t)) }>{name}</button>
+                    {TABS.into_iter().map(|(name, pages)| {
+                        let on = move || pages.iter().any(|p| is(p.1));
+                        view! { <button role="tab" aria-selected=move || on().to_string() class=move || if on() { "on" } else { "" } on:click=move |_| open(pages[0].1)>{name}</button> }
                     }).collect_view()}
                 </div>
+                {move || TABS.into_iter().find(|(_, pages)| pages.len() > 1 && pages.iter().any(|p| is(p.1))).map(|(name, pages)| view! {
+                    <nav class="fin-pages" aria-label=name>
+                        {pages.iter().map(|&(name, t)| view! {
+                            <button class=move || if is(t) { "on" } else { "" } aria-current=move || is(t).then_some("page") on:click=move |_| open(t)>{name}
+                                {(t == "mail").then(|| move || Some(waiting.get()).filter(|n| *n > 0).map(|n| view! { <b>{n}</b> }))}</button>
+                        }).collect_view()}
+                    </nav>
+                })}
             </Show>
             {move || account.get().filter(|a| !a.is_empty()).map(|id| view! { <accounts::AccountPage id=id meta=meta/> })}
             <Show when=move || is("reports")><reports::Reports currency=Signal::derive(cur)/></Show>
+            <Show when=move || is("services")><services::Services meta=meta currency=Signal::derive(cur)/></Show>
             <Show when=move || is("recurring")><planning::Recurring currency=Signal::derive(cur)/></Show>
-            <Show when=move || is("goals")><planning::Goals meta=meta currency=Signal::derive(cur)/></Show>
             <Show when=move || is("cards")><cards::Cards/></Show>
             <Show when=move || is("mail")><mailfinds::MailFinds meta=meta/></Show>
             <Show when=move || is("categories")><manage::Categories/></Show>
@@ -250,10 +283,11 @@ fn Finance() -> impl IntoView {
 /// The dashboard's Finance widget: net worth, this month's spending against the plan, what's due next.
 #[component]
 pub fn FinanceW() -> impl IntoView {
-    let (sum, bud, rec) = (RwSignal::new(None::<Value>), RwSignal::new(None::<Value>), RwSignal::new(None::<Value>));
+    let (sum, bud, rec, svc) = (RwSignal::new(None::<Value>), RwSignal::new(None::<Value>), RwSignal::new(None::<Value>), RwSignal::new(None::<Value>));
     let load = move || spawn_local(async move {
         if let Ok(v) = api_get::<Value>("/finance/summary").await { sum.set(Some(v)); }
         if let Ok(v) = api_get::<Value>("/finance/budget").await { bud.set(Some(v)); }
+        if let Ok(v) = api_get::<Value>("/finance/services").await { svc.set(Some(v)); }
         if let Ok(v) = api_get::<Value>("/finance/recurring").await { rec.set(Some(v)); }
     });
     load();
@@ -288,7 +322,20 @@ pub fn FinanceW() -> impl IntoView {
                     view! { <span class="bud-bar"><i style=format!("width:{pct:.0}%;background:{}", if p > b { "var(--negative)" } else { "var(--primary)" })/></span> }
                 })}
             </button>
-            {move || rec.with(|d| d.as_ref().and_then(|d| d["items"].as_array().and_then(|a| a.iter().find(|x| x["income"] != true && x["status"] != "later").cloned()))).map(|r| view! {
+            // Your services once you have a list; until then, what your history says is next.
+            {move || svc.with(|d| d.as_ref().and_then(|d| d["items"].as_array().filter(|a| !a.is_empty()).cloned())).map(|all| {
+                let next = all.iter().find(|x| x["status"] != "paid").cloned();
+                let done = all.iter().filter(|x| x["status"] == "paid").count();
+                view! {
+                    <button class="finw-row" on:click=move |_| go("services")>
+                        <span class="fin-label">"Services"</span>
+                        <span class="bud-line"><span class="grow truncate">{next.as_ref().map(|n| n["name"].as_str().unwrap_or("").to_string()).unwrap_or_else(|| "All paid this month".into())}</span>
+                            <span class="bud-spent">{next.as_ref().and_then(|n| n["amount_e4"].as_i64().map(|a| money(a, n["currency"].as_str().unwrap_or(""))))}</span></span>
+                        <span class="small subdue">{format!("{}{done} of {} paid", next.as_ref().and_then(|n| n["due"].as_str()).map(|d| format!("due {} · ", planning::day_label(d))).unwrap_or_default(), all.len())}</span>
+                    </button>
+                }
+            })}
+            {move || rec.with(|d| d.as_ref().and_then(|d| d["items"].as_array().and_then(|a| a.iter().find(|x| x["income"] != true && x["status"] != "later").cloned()))).filter(|_| svc.with(|d| d.as_ref().is_some_and(|d| d["items"].as_array().is_none_or(|a| a.is_empty())))).map(|r| view! {
                 <button class="finw-row" on:click=move |_| go("recurring")>
                     <span class="fin-label">"Next payment"</span>
                     <span class="bud-line"><span class="grow truncate">{r["name"].as_str().unwrap_or("").to_string()}</span>
@@ -330,14 +377,14 @@ fn Rates() -> impl IntoView {
             let missing: Vec<String> = v["missing"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
             let sources = v["ars_sources"].as_array().cloned().unwrap_or_default();
             view! {
-                <div class="fx">
+                <div class="fin-fx">
                     <Icon name="globe" size=13/>
                     {rows.iter().map(|x| {
                         let src = x["source"].as_str().unwrap_or("").to_string();
                         let label = sources.iter().find(|s| s["id"].as_str() == Some(src.as_str())).and_then(|s| s["label"].as_str()).unwrap_or(if src == "manual" { "your rate" } else { "" }).to_string();
                         view! { <span>{format!("1 {base} = {} {} · {label} · {}", fmt_rate(x["rate"].as_f64().unwrap_or(0.0)), x["currency"].as_str().unwrap_or(""), ago(x["updated_at"].as_i64().unwrap_or(0)))}</span> }
                     }).collect_view()}
-                    {(!missing.is_empty()).then(|| view! { <span class="fx-missing">{format!("No rate for {} yet: it's counted as {base}.", missing.join(", "))}</span> })}
+                    {(!missing.is_empty()).then(|| view! { <span class="fin-fx-missing">{format!("No rate for {} yet: it's counted as {base}.", missing.join(", "))}</span> })}
                     <button class="btn small" on:click=move |_| editing.update(|e| *e = !*e)>"Change"</button>
                 </div>
                 <Show when=move || editing.get()>
@@ -346,13 +393,13 @@ fn Rates() -> impl IntoView {
                         let cur = v["in_use"].as_array().and_then(|a| a.first()).and_then(|x| x.as_str()).unwrap_or("ARS").to_string();
                         let c2 = cur.clone();
                         view! {
-                            <div class="fx-edit">
+                            <div class="fin-fx-edit">
                                 {(cur == "ARS").then(|| sources.iter().map(|s| {
                                     let (id, l) = (s["id"].as_str().unwrap_or("").to_string(), s["label"].as_str().unwrap_or("").to_string());
                                     let c = cur.clone();
                                     view! { <button class="btn small" on:click=move |_| set(c.clone(), id.clone(), None)>{l}</button> }
                                 }).collect_view())}
-                                <input class="fx-input" inputmode="decimal" placeholder=format!("{c2} per {base}") prop:value=manual on:input=move |e| manual.set(event_target_value(&e))/>
+                                <input class="fin-fx-input" inputmode="decimal" placeholder=format!("{c2} per {base}") prop:value=manual on:input=move |e| manual.set(event_target_value(&e))/>
                                 <button class="btn small primary" on:click=move |_| set(c2.clone(), "manual".into(), Some(manual.get_untracked()))>"Use this rate"</button>
                             </div>
                         }

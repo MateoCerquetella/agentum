@@ -1,11 +1,16 @@
-//! The Dashboard: your widgets in columns (small, full, small), one tab per page, as Glance drew
-//! them, now native. Layout and widget settings live on the hub (GET /api/dashboard, PUT
-//! /api/dashboard/layout, PUT /api/widgets). "Edit layout" (the pencil in the pane's header):
-//! drag widgets within or between columns, remove them (×), change one's settings (gear), and add
-//! more from the panel (+ Add widget: drag in, or +; or create a new one of any type).
+//! The Dashboard: a tab per page, and each page's widgets drawn the way its switch says. "Pictures"
+//! puts the news in front with everything else beside it, "Columns" is the layout as you arranged
+//! it, "Reader" has the stories and the open one side by side under a band with the rest. Layout,
+//! view and widget settings live on the hub (GET /api/dashboard, PUT /api/dashboard/layout, PUT
+//! /api/widgets). "Edit layout" (the pencil in the pane's header) is always in columns: drag widgets
+//! within or between them, remove them (×), change one's settings (gear), and add more from the
+//! panel (+ Add widget: drag in, or +; or create a new one of any type).
+mod band;
 mod chart;
 mod editor;
 mod home;
+mod news;
+mod story;
 mod widgets;
 
 use super::Pane;
@@ -23,6 +28,9 @@ pub fn page(pane: Pane) -> AnyView {
 }
 
 type Cols = Vec<(String, Vec<String>)>;
+
+/// How a page's widgets are drawn: (its name in the layout, icon, label).
+const VIEWS: [(&str, &str, &str); 3] = [("pictures", "landscape", "Pictures"), ("columns", "columns", "Columns"), ("reader", "panel-left", "Reader")];
 
 /// A column's width by its size: "full" takes what's left, "small" is Glance's side column, and
 /// "rail" the wider side column beside Today. A "top" column spans the row instead (no track).
@@ -72,12 +80,26 @@ fn Dashboard(pane: Pane) -> impl IntoView {
     let by_id = Memo::new(move |_| -> HashMap<String, Value> { data.with(|d| d.as_ref().and_then(|d| d["widgets"].as_array().map(|a| a.iter().map(|w| (w["id"].as_str().unwrap_or("").to_string(), w.clone())).collect())).unwrap_or_default()) });
     let types = Memo::new(move |_| data.with(|d| d.as_ref().map(|d| d["types"].clone()).unwrap_or_default()));
 
-    // Layout changes: this page's columns, saved on the hub.
-    let save_cols = move |c: Cols| {
+    let view = Memo::new(move |_| {
+        if editing.get() {
+            return "columns";
+        }
+        let v = pages.with(|p| p.get(pg.get()).and_then(|p| p["view"].as_str()).unwrap_or("columns").to_string());
+        VIEWS.iter().find(|x| x.0 == v).map_or("columns", |x| x.0)
+    });
+    // The page's widgets in reading order: the news, and the rest.
+    let split = Memo::new(move |_| -> (Vec<Value>, Vec<Value>) {
+        let ids: Vec<String> = cols.with(|c| c.iter().flat_map(|c| c.1.clone()).collect());
+        by_id.with(|m| ids.iter().filter_map(|i| m.get(i).cloned()).partition(news::is_news))
+    });
+    let desk = news::Desk::provide();
+
+    // A change to this page of the layout, saved on the hub.
+    let save_page = move |key: &'static str, value: Value| {
         let i = pg.get_untracked();
         let mut layout = data.with_untracked(|d| d.as_ref().map(|d| d["layout"].clone()).unwrap_or_default());
         if let Some(p) = layout["pages"].get_mut(i) {
-            p["columns"] = json!(c.iter().map(|(size, ids)| json!({"size": size, "widgets": ids})).collect::<Vec<_>>());
+            p[key] = value;
         }
         data.update(|d| {
             if let Some(d) = d {
@@ -90,6 +112,7 @@ fn Dashboard(pane: Pane) -> impl IntoView {
             }
         });
     };
+    let save_cols = move |c: Cols| save_page("columns", json!(c.iter().map(|(size, ids)| json!({"size": size, "widgets": ids})).collect::<Vec<_>>()));
     let place = move |id: String, col: usize, at: usize| {
         let mut c = cols.get_untracked();
         if col >= c.len() {
@@ -126,7 +149,7 @@ fn Dashboard(pane: Pane) -> impl IntoView {
         target.set(None);
     };
 
-    // The pane header's pencil.
+    // The pane header's switch and pencil.
     let tools = RwSignal::new_local(None::<web_sys::Element>);
     let id = agentum_ui::nav::tools_id(agentum_ui::nav::slot());
     Effect::new(move |_| {
@@ -139,7 +162,7 @@ fn Dashboard(pane: Pane) -> impl IntoView {
         let editable = types.with_untracked(|t| t.get(&ty).is_some());
         let (id1, id2, id3, id4) = (id.clone(), id.clone(), id.clone(), id.clone());
         let w2 = w.clone();
-        let ty_c = format!("{ty}{}{}", if widgets::frameless(&w) { " frameless" } else { "" }, if widgets::headless(&w) { " headless" } else { "" });
+        let ty_c = format!("{ty}{}", if widgets::headless(&w) { " headless" } else { "" });
         view! {
             <section class=move || format!("dw dwt-{ty_c}{}{}{}", if editing.get() { " editing" } else { "" }, if dragging.get().as_deref() == Some(id1.as_str()) { " dragging" } else { "" },
                     if target.get().is_some_and(|(c, i)| c == ci && cols.with(|cs| cs.get(c).and_then(|x| x.1.get(i)) == Some(&id1))) { " drop-before" } else { "" })
@@ -220,6 +243,13 @@ fn Dashboard(pane: Pane) -> impl IntoView {
         <div class=move || if editing.get() { "dash adash editing" } else { "dash adash" }>
             {move || tools.get().map(|el| view! {
                 <leptos::portal::Portal mount=el>
+                    <Show when=move || !editing.get()>
+                        <div class="dash-views" role="group" aria-label="View">
+                            {VIEWS.into_iter().map(|(v, icon, label)| view! {
+                                <button aria-pressed=move || (view.get() == v).to_string() title=label on:click=move |_| if view.get_untracked() != v { save_page("view", json!(v)) }><Icon name=icon size=15/><span>{label}</span></button>
+                            }).collect_view()}
+                        </div>
+                    </Show>
                     <button class=move || if editing.get() { "icon-btn on" } else { "icon-btn" } title=move || if editing.get() { "Done editing" } else { "Edit layout" }
                         on:click=move |_| { editing.update(|e| *e = !*e); if !editing.get_untracked() { drawer.set(false) } }>
                         <Icon name=Signal::derive(move || if editing.get() { "check".to_string() } else { "edit".to_string() })/>
@@ -231,7 +261,7 @@ fn Dashboard(pane: Pane) -> impl IntoView {
                     <div class="dash-tabs" role="tablist">
                         {move || pages.get().into_iter().enumerate().map(|(i, p)| view! {
                             <button role="tab" aria-selected=move || (pg.get() == i).to_string() class=move || if pg.get() == i { "on" } else { "" }
-                                on:click=move |_| { page.set(i); store::set(PAGE_KEY, &i.to_string()) }>{p["name"].as_str().unwrap_or("Page").to_string()}</button>
+                                on:click=move |_| { desk.show(None); page.set(i); store::set(PAGE_KEY, &i.to_string()) }>{p["name"].as_str().unwrap_or("Page").to_string()}</button>
                         }).collect_view()}
                     </div>
                     <span class="grow"/>
@@ -245,10 +275,41 @@ fn Dashboard(pane: Pane) -> impl IntoView {
             </Show>
             <Show when=move || !err.get().is_empty()><div class="small err" style="padding:8px 14px">{move || err.get()}</div></Show>
             {move || data.with(|d| d.is_none()).then(|| view! { <div class="empty">"Loading…"</div> })}
-            <div class=move || cols.with(|c| if c.iter().any(|(s, _)| s == "rail") { "dash-cols has-rail" } else { "dash-cols" })
-                style=move || format!("--cols:{}", cols.with(|c| c.iter().filter(|(s, _)| s != "top").map(|(s, _)| track(s)).collect::<Vec<_>>().join(" ")))>
-                {move || { pg.track(); cols.with(|c| c.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>()) }.into_iter().enumerate().map(|(i, s)| column(i, s)).collect_view()}
-            </div>
+            {move || match view.get() {
+                "columns" => view! {
+                    <div class="dash-scroll">
+                        <div class=move || cols.with(|c| if c.iter().any(|(s, _)| s == "rail") { "dash-cols has-rail" } else { "dash-cols" })
+                            style=move || format!("--cols:{}", cols.with(|c| c.iter().filter(|(s, _)| s != "top").map(|(s, _)| track(s)).collect::<Vec<_>>().join(" ")))>
+                            {move || { pg.track(); cols.with(|c| c.iter().map(|(s, _)| s.clone()).collect::<Vec<_>>()) }.into_iter().enumerate().map(|(i, s)| column(i, s)).collect_view()}
+                        </div>
+                    </div>
+                    <news::OpenStory/>
+                }.into_any(),
+                // Only once there's a layout: the reader picks its tab from the stories it's given.
+                _ if data.with(Option::is_none) => ().into_any(),
+                v => {
+                    let (news, rest) = split.get();
+                    let feeds: Vec<news::Feed> = news.iter().map(news::Feed::new).collect();
+                    if v == "reader" {
+                        return view! { {(!rest.is_empty()).then(|| view! { <band::Band widgets=rest/> })}<news::Reader feeds=feeds/> }.into_any();
+                    }
+                    let pics = if rest.is_empty() { "dash-pics alone" } else { "dash-pics" };
+                    view! {
+                        <div class="dash-scroll">
+                            <div class=pics>
+                                <main>{(!feeds.is_empty()).then(|| view! { <news::Pictures feeds=feeds/> })}</main>
+                                <aside>{rest.into_iter().map(|w| view! {
+                                    <section class=format!("dw dwt-{}{}", w["type"].as_str().unwrap_or(""), if widgets::headless(&w) { " headless" } else { "" })>
+                                        <header class="dw-head"><h2>{w["title"].as_str().unwrap_or("").to_string()}</h2></header>
+                                        <div class="dw-body">{widgets::body(&w)}</div>
+                                    </section>
+                                }).collect_view()}</aside>
+                            </div>
+                        </div>
+                        <news::OpenStory/>
+                    }.into_any()
+                }
+            }}
             <Show when=move || drawer.get()>
                 <aside class="dash-drawer" aria-label="Add widgets">
                     <div class="row">

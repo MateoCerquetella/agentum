@@ -43,6 +43,7 @@ Cursor, or the provider you set for OpenCode).
 | Any public web page | A request to the URL the chat model picks (private and LAN addresses are refused) | Chat with web on, **after you approve each page** (a link you wrote yourself opens without asking) |
 | `dolarapi.com` | Nothing personal (downloads ARS rates) | Finance with ARS accounts |
 | Dashboard sources (Yahoo Finance, Hacker News, Lobsters, Reddit, YouTube, RSS, GitHub, jsDelivr, sites you monitor) | The tickers, feeds, repos and URLs you configure; `GITHUB_TOKEN` to GitHub if set | Dashboard widgets you show |
+| The sites of the stories on the Dashboard, and `icons.duckduckgo.com` for their icons | The hub reads each Hacker News article's page for its picture and summary; your browser loads the stories' pictures, so their hosts see your IP address | When the Dashboard shows news |
 | An email's unsubscribe link or address | One-click unsubscribe, or an email from you | When you press Unsubscribe |
 | Coding agents (Anthropic, OpenAI, Cursor, your OpenCode provider) | Your prompts, the repository files and command output the agent sees, the thread's history | Every coding thread; from chat only after you approve |
 | `api.anthropic.com`, `api2.cursor.sh` | The agent's own token, to read usage limits | Usage meter |
@@ -116,6 +117,8 @@ files listed after the tables. "Until you delete it" means nothing removes it on
 | `fin_mail_seen` | Which emails the model already read for money | 400 days (past the 365 it looks back) |
 | `fin_mail_finds` | What the model found in mail or in what your phone sent: amount, date, sender, subject | Added or dismissed: 180 days; waiting for you: until you act |
 | `fin_phone` | What your iPhone's Shortcuts automations sent: a wallet or bank app's notification (app, title, text) or an Apple Pay tap (card, merchant, amount) | 7 days after the model read it; until then, kept for it |
+| `fin_services`, `fin_service_paid` | The bills you pay every month (name, usual amount, due day) and which months you ticked as paid | Until you remove the service |
+| `fin_service_not` | Transactions you said don't pay a service | With their transactions or the service |
 | `fin_recurring_dismissed` | Recurring charges you dismissed | No cleanup |
 | `fin_rates` | Exchange rates (not personal) | Replaced |
 

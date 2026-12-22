@@ -362,11 +362,34 @@ pub fn payee_key(name: &str) -> String {
         .join(" ")
 }
 
+/// One transaction, as [`find_recurring`] reads it: id, name, day, amount, account, category.
+pub type Row = (String, String, NaiveDate, i64, String, Option<String>);
+
+/// The last 800 days of transactions of these kinds. A payment into a card isn't income, so it
+/// doesn't count: the account it came from has the other side.
+pub fn history(c: &rusqlite::Connection, today: NaiveDate, kinds: &[&str]) -> rusqlite::Result<Vec<Row>> {
+    let since = (today - chrono::Duration::days(800)).to_string();
+    let kinds = kinds.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(",");
+    let rows = c
+        .prepare(&format!("SELECT id, name, date, amount, account_id, category_id FROM fin_entries WHERE kind IN ({kinds}) AND NOT (kind='cc_payment' AND amount<0) AND date >= ?1 AND date <= ?2"))?
+        .query_map(params![since, today.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?)))?
+        .filter_map(Result::ok)
+        .filter_map(|(id, n, d, a, acc, cat)| Some((id, n, date(&d)?, a, acc, cat)))
+        .collect();
+    Ok(rows)
+}
+pub const RECURRING_KINDS: &[&str] = &["standard", "loan_payment", "cc_payment"];
+
+/// What you said isn't a recurring payment.
+pub fn dismissed(c: &rusqlite::Connection) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+    c.prepare("SELECT key FROM fin_recurring_dismissed")?.query_map([], |r| r.get(0))?.collect()
+}
+
 /// Payments (and income) that come back on a schedule: three or more with the same payee, at a
 /// steady interval (weekly, monthly, yearly). Each with its usual amount, when it's due next,
 /// and whether that's soon or overdue.
-pub fn find_recurring(entries: &[(String, String, NaiveDate, i64, String, Option<String>)], today: NaiveDate) -> Vec<Value> {
-    let mut groups: BTreeMap<(String, String, bool), Vec<&(String, String, NaiveDate, i64, String, Option<String>)>> = BTreeMap::new();
+pub fn find_recurring(entries: &[Row], today: NaiveDate) -> Vec<Value> {
+    let mut groups: BTreeMap<(String, String, bool), Vec<&Row>> = BTreeMap::new();
     for e in entries {
         let key = payee_key(&e.1);
         if key.is_empty() {
@@ -378,8 +401,10 @@ pub fn find_recurring(entries: &[(String, String, NaiveDate, i64, String, Option
     for ((account, key, income), mut v) in groups {
         v.sort_by_key(|e| e.2);
         // One per month at most (two charges the same month aren't a schedule).
+        let charges = v.len();
         v.dedup_by_key(|e| (e.2.year(), e.2.month()));
-        if v.len() < 3 {
+        // Somewhere you go several times a month (a supermarket) isn't a bill.
+        if v.len() < 3 || charges * 2 > v.len() * 3 {
             continue;
         }
         let mut gaps: Vec<i64> = v.windows(2).map(|w| (w[1].2 - w[0].2).num_days()).collect();
@@ -421,17 +446,10 @@ async fn recurring(State(app): State<App>) -> R<Json<Value>> {
     let v = app
         .db
         .call(move |c| {
-            let since = (today - chrono::Duration::days(800)).to_string();
-            let rows: Vec<(String, String, NaiveDate, i64, String, Option<String>)> = c
-                .prepare("SELECT id, name, date, amount, account_id, category_id FROM fin_entries WHERE kind IN ('standard','loan_payment','cc_payment') AND date >= ?1 AND date <= ?2")?
-                .query_map(params![since, today.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?)))?
-                .filter_map(Result::ok)
-                .filter_map(|(id, n, d, a, acc, cat)| Some((id, n, date(&d)?, a, acc, cat)))
-                .collect();
-            let gone: std::collections::BTreeSet<String> = c.prepare("SELECT key FROM fin_recurring_dismissed")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+            let gone = dismissed(c)?;
             let names: BTreeMap<String, (String, String)> = c.prepare("SELECT id, name, currency FROM fin_accounts")?.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?.collect::<Result<_, _>>()?;
             let fx = super::fx::Fx::load(c)?;
-            let mut list = find_recurring(&rows, today);
+            let mut list = find_recurring(&history(c, today, RECURRING_KINDS)?, today);
             list.retain(|r| !gone.contains(r["key"].as_str().unwrap_or("")));
             for r in &mut list {
                 let acct = names.get(r["account_id"].as_str().unwrap_or(""));

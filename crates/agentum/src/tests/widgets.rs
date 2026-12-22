@@ -56,7 +56,7 @@ async fn the_layout_and_the_widgets_are_kept_on_the_hub() {
     // An older saved list without a widget the layout needs gets it back.
     k.app.db.kv_set("dash.widgets", &json!([{"id": "clock", "type": "clock", "title": "Clock", "options": {}}])).await.unwrap();
     let ids: Vec<String> = k.ok("/api/dashboard").await["widgets"].as_array().unwrap().iter().map(|w| w["id"].as_str().unwrap().to_string()).collect();
-    assert_eq!(ids, ["clock", "dolar"]);
+    assert_eq!(ids, ["clock", "dolar", "hacker-news", "argentina", "sky"]);
     // A widget with nothing to fetch answers empty.
     assert_eq!(data(&k, "clock").await, json!({}));
 }
@@ -239,7 +239,8 @@ async fn feeds_and_link_sites() {
     let items = v["items"].as_array().unwrap();
     assert_eq!(items.len(), 2, "an item that doesn't load is left out");
     assert_eq!((items[0]["domain"].clone(), items[0]["comments"].clone()), (json!("thing.example"), json!(4)));
-    assert_eq!((items[1]["url"].clone(), items[1]["domain"].clone()), (json!("https://news.ycombinator.com/item?id=12"), Value::Null));
+    // No link of its own and no discussion (as a job post has none): the page leaves both out.
+    assert_eq!((items[1]["url"].clone(), items[1]["domain"].clone(), items[1]["comments"].clone()), (json!("https://news.ycombinator.com/item?id=12"), Value::Null, Value::Null));
 
     add(&k, json!({"id": "lo", "type": "lobsters", "options": {"sort-by": "new"}})).await;
     let v = data(&k, "lo").await;
@@ -327,6 +328,7 @@ async fn logos_and_favicons_are_fetched_once_and_only_safe_ones() {
         "/cdn.jsdelivr.net/npm/simple-icons@latest/icons/widgettestevil.svg" => bytes(200, "image/svg+xml", "<svg onload=\"alert(1)\"></svg>"),
         "/icons.duckduckgo.com/ip3/widgettest.example.ico" => bytes(200, "image/png", p2.clone()),
         "/icons.duckduckgo.com/ip3/widgettest-html.example.ico" => bytes(200, "text/html", "<html>"),
+        "/icons.duckduckgo.com/ip3/www.widgettest-www.example.ico" => bytes(200, "image/png", p2.clone()),
         _ => reply(404, json!({})),
     })
     .await;
@@ -353,6 +355,8 @@ async fn logos_and_favicons_are_fetched_once_and_only_safe_ones() {
     assert_eq!(b, png);
     assert!(k.dir.path().join("icons/site/widgettest.example").exists());
     assert_eq!(k.get("/api/icons/site/widgettest-html.example").await.0, StatusCode::NOT_FOUND);
+    let (st, _, _) = k.send(Method::GET, "/api/icons/site/widgettest-www.example", None, &[("cookie", &c)]).await;
+    assert_eq!(st, StatusCode::OK, "its icon is only under www.");
     for bad in ["localhost", ".example.com", "a..b", "a_b.example"] {
         assert_eq!(k.get(&format!("/api/icons/site/{bad}")).await.0, StatusCode::BAD_REQUEST, "{bad}");
     }
@@ -365,4 +369,68 @@ async fn logos_and_favicons_are_fetched_once_and_only_safe_ones() {
 fn helpers() {
     assert_eq!(crate::widgets::urlencode("^MERV ARS=X"), "%5EMERV+ARS%3DX");
     assert_eq!(crate::widgets::strip_tags("<p>a\n <b>b</b> &amp; c</p>"), "a b & c");
+}
+
+/// The reader's story, its comments in Hacker News's order with their replies; one whose comments
+/// don't load still opens, and an unknown one says so.
+#[tokio::test]
+async fn a_hacker_news_story_with_its_comments() {
+    let k = Kit::new().await;
+    internet(&k, |g| match g.path.as_str() {
+        "/hacker-news.firebaseio.com/v0/item/7.json" => reply(200, json!({"id": 7, "title": "Ask HN: why?", "text": "Tell me.<script>x</script>", "score": 30, "time": 1_796_000_000, "descendants": 4, "kids": [72, 71, 73]})),
+        "/hacker-news.firebaseio.com/v0/item/8.json" => reply(200, json!({"id": 8, "title": "Just posted", "score": 1, "time": 1_796_000_000, "descendants": 1, "kids": [81]})),
+        "/hacker-news.firebaseio.com/v0/item/9.json" => reply(200, Value::Null),
+        "/hacker-news.firebaseio.com/v0/item/71.json" => reply(200, json!({"id": 71, "by": "ann", "text": "First in", "time": 10})),
+        "/hacker-news.firebaseio.com/v0/item/72.json" => reply(200, json!({"id": 72, "deleted": true, "time": 11, "kids": [74]})),
+        "/hacker-news.firebaseio.com/v0/item/73.json" => reply(200, json!({"id": 73, "by": "eve", "dead": true, "text": "Buy now", "time": 12})),
+        "/hacker-news.firebaseio.com/v0/item/74.json" => reply(200, json!({"id": 74, "by": "bob", "text": "<i>Best</i>", "time": 13})),
+        _ => reply(404, json!({})),
+    })
+    .await;
+    let v = k.ok("/api/hn/7").await;
+    assert_eq!((v["title"].clone(), v["total"].clone(), v["url"].clone(), v["image"].clone()), (json!("Ask HN: why?"), json!(4), Value::Null, Value::Null));
+    assert_eq!(v["html"], "Tell me.&lt;script&gt;x&lt;/script&gt;");
+    assert_eq!(v["comments"], json!([
+        {"by": "[deleted]", "time": 11, "html": "", "replies": [{"by": "bob", "time": 13, "html": "<i>Best</i>", "replies": []}]},
+        {"by": "ann", "time": 10, "html": "First in", "replies": []}]));
+    let v = k.ok("/api/hn/8").await;
+    assert_eq!((v["total"].clone(), v["comments"].clone()), (json!(1), json!([])));
+    let (st, e) = k.get("/api/hn/9").await;
+    assert_eq!((st, e["error"].clone()), (StatusCode::INTERNAL_SERVER_ERROR, json!("Hacker News has no story 9")));
+}
+
+/// A feed list that takes turns: a source per turn in the order listed (sections of one paper count
+/// as one), the same story once, and its picture at the size a page needs.
+#[tokio::test]
+async fn feeds_that_take_turns() {
+    let k = Kit::new().await;
+    fn feed(site: &str, items: &[(&str, u32)]) -> String {
+        let items: String = items.iter().map(|(t, hour)| format!(
+            r#"<item><title>{t}</title><link>https://{site}/{t}</link><pubDate>Tue, 22 Dec 2026 {hour:02}:00:00 +0000</pubDate><enclosure length="0" type="image/jpeg" url="https://{site}/resizer/v2/{t}.jpg?auth=k&amp;width=6000&amp;height=4000"/></item>"#)).collect();
+        format!(r#"<rss version="2.0"><channel><title>x</title>{items}</channel></rss>"#)
+    }
+    internet(&k, |g| match g.path.as_str() {
+        "/first.example/feed" => bytes(200, "application/rss+xml", feed("first.example", &[("a1", 8), ("a2", 7)])),
+        "/busy.example/one" => bytes(200, "application/rss+xml", feed("busy.example", &[("b1", 12), ("b3", 10)])),
+        "/busy.example/two" => bytes(200, "application/rss+xml", feed("busy.example", &[("b2", 11), ("b1", 12)])),
+        _ => reply(404, json!({})),
+    })
+    .await;
+    let feeds = json!([{"url": "https://first.example/feed", "title": "First"}, {"url": "https://busy.example/one", "title": "Busy"}, {"url": "https://busy.example/two", "title": "Busy"}]);
+    let titles = |v: &Value| v["items"].as_array().unwrap().iter().map(|i| i["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    add(&k, json!({"id": "t", "type": "rss", "options": {"order": "turns", "limit": 4, "feeds": feeds}})).await;
+    let v = data(&k, "t").await;
+    assert_eq!(titles(&v), ["a1", "b1", "a2", "b2"]);
+    assert_eq!(v["items"][0]["image"], "https://first.example/resizer/v2/a1.jpg?auth=k&width=1000");
+    add(&k, json!({"id": "n", "type": "rss", "options": {"feeds": feeds}})).await;
+    assert_eq!(titles(&data(&k, "n").await), ["b1", "b2", "b3", "a1", "a2"]);
+}
+
+/// The sky needs the date and the weather, and writes no brief for it.
+#[tokio::test]
+async fn the_sky_without_a_brief() {
+    let k = Kit::new().await;
+    let v = data(&k, "sky").await;
+    assert_eq!((v["day"].as_str().unwrap().len(), v["lang"].clone(), v["weather"].clone()), (10, json!("en"), Value::Null));
+    assert_eq!(k.app.db.kv_get("today.brief").await.unwrap(), None);
 }

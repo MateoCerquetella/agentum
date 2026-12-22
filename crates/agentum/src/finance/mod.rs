@@ -27,6 +27,7 @@ pub mod mailread;
 mod manage;
 mod phone;
 mod reports;
+mod services;
 mod statements;
 #[cfg(test)]
 #[path = "tests/mod.rs"]
@@ -41,6 +42,7 @@ pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(mailimport::SCHEMA)?;
     c.execute_batch(mailread::SCHEMA)?;
     c.execute_batch(phone::SCHEMA)?;
+    c.execute_batch(services::SCHEMA)?;
     statements::upgrade(c);
     Ok(())
 }
@@ -76,7 +78,7 @@ pub fn start(app: App) {
 
 /// Splits and tags of entries that are gone.
 fn tidy(c: &rusqlite::Connection) {
-    let _ = c.execute_batch("DELETE FROM fin_splits WHERE entry_id NOT IN (SELECT id FROM fin_entries); DELETE FROM fin_entry_tags WHERE entry_id NOT IN (SELECT id FROM fin_entries);");
+    let _ = c.execute_batch("DELETE FROM fin_splits WHERE entry_id NOT IN (SELECT id FROM fin_entries); DELETE FROM fin_entry_tags WHERE entry_id NOT IN (SELECT id FROM fin_entries); DELETE FROM fin_service_not WHERE entry_id NOT IN (SELECT id FROM fin_entries);");
 }
 
 pub const SCHEMA: &str = "
@@ -108,6 +110,7 @@ pub fn routes() -> Router<App> {
         .merge(mailimport::routes())
         .merge(mailread::routes())
         .merge(phone::routes())
+        .merge(services::routes())
         .route("/api/finance/accounts", get(accounts))
         .route("/api/finance/summary", get(summary))
         .route("/api/finance/meta", get(meta))

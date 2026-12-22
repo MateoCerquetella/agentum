@@ -3,7 +3,7 @@
 //! AI reply). Cross-module API below is a contract: keep the signatures.
 mod account;
 mod api;
-mod bulk;
+pub mod bulk;
 mod cache;
 mod categorize;
 pub(crate) mod enrich;
