@@ -14,7 +14,7 @@ if [[ "$platform" == webkit ]]; then
     # Agentum's fonts (fonts.css), from the hub's public files.
     mkdir -p "$out/fonts"
     cp ../../../crates/agentum/public/JetBrainsMono-Regular.woff2 ../../../crates/agentum/public/fonts/geist-latin-wght-normal.woff2 \
-        ../../../crates/agentum/public/fonts/geist-mono-latin-wght-normal.woff2 "$out/fonts/"
+        ../../../crates/agentum/public/fonts/geist-mono-latin-wght-normal.woff2 ../../../crates/agentum/public/fonts/InterVariable.woff2 "$out/fonts/"
     cp src/notes.css "$out/notes.css"
 elif [[ "$platform" == browser ]]; then
     scratch=$(mktemp -d)

@@ -16,6 +16,7 @@ mod extras;
 mod ledger;
 mod mail;
 mod manage;
+mod phone;
 mod rates;
 mod statements;
 

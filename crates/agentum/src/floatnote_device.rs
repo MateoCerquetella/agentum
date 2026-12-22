@@ -231,7 +231,7 @@ async fn setup_script(
         .into_response())
 }
 
-/// Agentum's look (Glance or Studio, System / Light / Dark), for Agentum Notes to wear.
+/// Agentum's look (Glance, Studio or Notes; System / Light / Dark), for Agentum Notes to wear.
 pub async fn look(State(app): State<App>, headers: HeaderMap) -> R<Json<Value>> {
     authorize(&app, &headers).await?;
     Ok(Json(crate::look::current(&app).await))
@@ -243,8 +243,8 @@ pub async fn write_look(State(app): State<App>, headers: HeaderMap, Json(body): 
     authorize(&app, &headers).await?;
     let theme = body["theme"]
         .as_str()
-        .filter(|t| matches!(*t, "glance" | "studio"))
-        .ok_or_else(|| bad("theme is glance or studio"))?;
+        .filter(|t| crate::look::has_colors(t))
+        .ok_or_else(|| bad("theme is glance, studio or notes"))?;
     let mode = body["mode"]
         .as_str()
         .filter(|m| ["system", "light", "dark"].contains(m))

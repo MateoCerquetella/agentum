@@ -76,6 +76,7 @@ const TEMPLATE = `
       <span class="nd-theme-label">Look</span>
       <button type="button" role="menuitemradio" data-look="glance" aria-checked="false">Glance</button>
       <button type="button" role="menuitemradio" data-look="studio" aria-checked="false">Studio</button>
+      <button type="button" role="menuitemradio" data-look="notes" aria-checked="false">Notes</button>
     </div>
     <div class="nd-theme-group">
       <span class="nd-theme-label">Mode</span>
@@ -97,6 +98,8 @@ const TEMPLATE = `
   <div class="nd-toast" role="status" hidden></div>
 </div>`;
 
+/** The looks the theme menu offers (looks.json has their colours). */
+const LOOK_NAMES = { glance: "Glance", studio: "Studio", notes: "Notes" };
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAY_MS = 86_400_000;
 
@@ -222,7 +225,7 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
   const currentLook = () => {
     const look = (getTheme && getTheme()) || {};
     return {
-      theme: look.theme === "studio" ? "studio" : "glance",
+      theme: LOOK_NAMES[look.theme] ? look.theme : "glance",
       mode: ["system", "light", "dark"].includes(look.mode) ? look.mode : "system",
     };
   };
@@ -230,7 +233,7 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     const look = currentLook();
     for (const b of themeMenu.querySelectorAll("[data-look]")) b.setAttribute("aria-checked", String(b.dataset.look === look.theme));
     for (const b of themeMenu.querySelectorAll("[data-mode]")) b.setAttribute("aria-checked", String(b.dataset.mode === look.mode));
-    themeButton.title = `Theme: ${look.theme === "studio" ? "Studio" : "Glance"} · ${look.mode[0].toUpperCase()}${look.mode.slice(1)}`;
+    themeButton.title = `Theme: ${LOOK_NAMES[look.theme]} · ${look.mode[0].toUpperCase()}${look.mode.slice(1)}`;
     themeButton.setAttribute("aria-label", themeButton.title);
   };
   const openTheme = () => {

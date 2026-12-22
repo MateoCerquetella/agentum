@@ -1,4 +1,4 @@
-/* The Themes plugin's looks: Monokai, Lavender and Glass. Each sets the tokens Glance and Studio set
+/* The Themes plugin's looks: Monokai, Lavender, Glass and Notes. Each sets the tokens Glance and Studio set
    at the end of index.css (--bg … --radius, --font), for dark and light. Pages are drawn with
    Glance's base rules, so these are colour, type and surface changes only. */
 
@@ -33,6 +33,26 @@ html[data-theme="lavender"][data-scheme="light"] {
   --hi: #1f1b2e; --text: #302c40; --base: #60576f; --subdue: #8a8299;
   --primary: #76509e; --primary-hover: #5f3e84; --positive: #337047; --negative: #a64155; --money: #865b18; --warm: #865b18; --on-primary: #ffffff;
   --chart-1: #76509e; --chart-2: #337047; --chart-3: #3d63a8; --chart-4: #865b18; --chart-5: #a64155; --chart-6: #2b7d74;
+  color-scheme: light;
+}
+
+/* ── Notes: macOS Notes. San Francisco where the device has it (Apple platforms), Inter
+   elsewhere, white paper and a grey sidebar in light, charcoal in dark, and Notes' yellow for the
+   accent (a picked note, checklists, links). Colours are looks.json's "notes", which Agentum Notes
+   on the desktop wears too. ── */
+html[data-theme="notes"] {
+  --bg: #1e1e1e; --sidebar: #282828; --widget: #262626; --hl: #353535; --border: #343434; --border-strong: #4a4a4a;
+  --hi: #f5f5f7; --text: #e3e3e6; --base: #a1a1a6; --subdue: #7c7c81;
+  --primary: #f0be00; --primary-hover: #ffd60a; --positive: #30d158; --negative: #ff6961; --money: #ffd60a; --warm: #ff9f0a; --on-primary: #1d1d1f;
+  --chart-1: #f0be00; --chart-2: #30d158; --chart-3: #64d2ff; --chart-4: #ff9f0a; --chart-5: #ff6961; --chart-6: #bf5af2;
+  --radius: 8px; --font: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', 'Helvetica Neue', system-ui, sans-serif; --mono: ui-monospace, 'SF Mono', Menlo, monospace;
+  color-scheme: dark;
+}
+html[data-theme="notes"][data-scheme="light"] {
+  --bg: #ffffff; --sidebar: #f0efed; --widget: #ffffff; --hl: #ebe9e6; --border: #e3e1dd; --border-strong: #cfccc7;
+  --hi: #1d1d1f; --text: #2c2c2e; --base: #6e6e73; --subdue: #8e8e93;
+  --primary: #c99700; --primary-hover: #b08400; --positive: #248a3d; --negative: #d70015; --money: #a87a00; --warm: #c25e00; --on-primary: #1d1d1f;
+  --chart-1: #c99700; --chart-2: #248a3d; --chart-3: #0071e3; --chart-4: #c25e00; --chart-5: #d70015; --chart-6: #8944ab;
   color-scheme: light;
 }
 
@@ -85,4 +105,6 @@ html[data-theme="glass"] :is(.ml-pane, .code-rail) { background: var(--glass-sol
 /* Geist looks: the type Studio uses. */
 html:is([data-theme="lavender"], [data-theme="glass"]) body { font: 14px/1.5 var(--font); letter-spacing: -0.006em; }
 html:is([data-theme="lavender"], [data-theme="glass"]) :is(code, pre, kbd, samp, .mono) { font-family: var(--mono); letter-spacing: 0; }
-html:is([data-theme="monokai"], [data-theme="lavender"], [data-theme="glass"]) .btn.primary { color: var(--on-primary); }
+html[data-theme="notes"] body { font: 14px/1.45 var(--font); }
+html[data-theme="notes"] :is(code, pre, kbd, samp, .mono) { font-family: var(--mono); }
+html:is([data-theme="monokai"], [data-theme="lavender"], [data-theme="glass"], [data-theme="notes"]) .btn.primary { color: var(--on-primary); }

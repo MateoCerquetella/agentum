@@ -187,6 +187,10 @@ struct Put {
     md: String,
     #[serde(default)]
     base_rev: i64,
+    /// The note's date on the device. A note new to the hub keeps it (one imported from Apple
+    /// Notes, or made while offline), so it lists under its own date, not the day it synced.
+    #[serde(default)]
+    mtime: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -284,6 +288,7 @@ async fn write(State(app): State<App>, headers: HeaderMap, Path(id): Path<String
     }
     let _guard = lock().await;
     let r = row(&app, &id).await?;
+    let new_here = r.as_ref().is_none_or(|r| r.deleted);
     match r {
         Some(r) if r.rev != b.base_rev => return Ok(conflict(current(&app, &id).await?)),
         Some(r) if r.deleted && r.rev == b.base_rev => {}
@@ -297,6 +302,10 @@ async fn write(State(app): State<App>, headers: HeaderMap, Path(id): Path<String
     let written = tokio::task::spawn_blocking(move || floatnote_core::write_in(&d, &id2, &md2, base)).await?.map_err(anyhow::Error::from)?;
     match written {
         Ok(mtime) => {
+            let mtime = match b.mtime.filter(|_| new_here) {
+                Some(when) => floatnote::date_note(&app, &id, when, mtime).await,
+                None => mtime,
+            };
             let rev = record(&app, &id, Some(&md), mtime).await?;
             Ok(Json(json!({"id": id, "rev": rev, "mtime": mtime, "hash": hash(&md)})).into_response())
         }
@@ -371,6 +380,33 @@ mod tests {
         let status = reply.status();
         let bytes = to_bytes(reply.into_body(), 1024 * 1024).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    /// A note new to the hub keeps the date it has on the device (an Apple Notes import lists under
+    /// 2019, not under the day it synced); an edit is dated when it's made, and a date ahead is ignored.
+    #[tokio::test]
+    async fn a_new_note_keeps_its_own_date() {
+        unsafe { std::env::set_var("AGENTUM_FLOATNOTE_DEVICE_KEY", "test-device-key-0123456789abcdef") };
+        let (app, temp) = app().await;
+        app.db.call(|c| crate::db::migrate(c)).await.unwrap();
+        let router = routes().with_state(app.clone());
+        let mtime_of = |id: &str| floatnote_core::read_in(&temp.path().join("notes"), id).unwrap().mtime;
+        let in_2019 = 1_552_000_000.0;
+
+        let (s, v) = request(&router, Method::PUT, "/api/floatnote-device/notes/old", json!({"md": "From Apple Notes", "base_rev": 0, "mtime": in_2019})).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert!((v["mtime"].as_f64().unwrap() - in_2019).abs() < 0.001 && (mtime_of("old") - in_2019).abs() < 0.001, "{v}");
+        let (_, d) = request(&router, Method::GET, "/api/floatnote-device/notes?cursor=0", Value::Null).await;
+        assert!((d["notes"][0]["mtime"].as_f64().unwrap() - in_2019).abs() < 0.001, "the delta carries the date: {d}");
+
+        let (_, v) = request(&router, Method::PUT, "/api/floatnote-device/notes/old", json!({"md": "Edited today", "base_rev": 1, "mtime": in_2019})).await;
+        assert!(v["mtime"].as_f64().unwrap() > in_2019 + 1e8, "an edit is dated now: {v}");
+
+        let ahead = chrono::Utc::now().timestamp() as f64 + 86_400.0 * 365.0;
+        let (_, v) = request(&router, Method::PUT, "/api/floatnote-device/notes/ahead", json!({"md": "Clock ahead", "base_rev": 0, "mtime": ahead})).await;
+        assert!(v["mtime"].as_f64().unwrap() < ahead - 86_400.0, "a date ahead is ignored: {v}");
+        let (_, v) = request(&router, Method::PUT, "/api/floatnote-device/notes/plain", json!({"md": "No date", "base_rev": 0})).await;
+        assert!(v["mtime"].as_f64().unwrap() > in_2019 + 1e8);
     }
 
     #[tokio::test]

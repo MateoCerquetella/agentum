@@ -115,7 +115,8 @@ files listed after the tables. "Until you delete it" means nothing removes it on
 | `fin_statements` | Card statements (PDFs in `finance/statements/`) | Until you delete them |
 | `fin_mail_imports` | Which statement emails were imported | 400 days (past the 150 it looks back) |
 | `fin_mail_seen` | Which emails the model already read for money | 400 days (past the 365 it looks back) |
-| `fin_mail_finds` | What the model found in mail: amount, date, sender, subject | Added or dismissed: 180 days; waiting for you: until you act |
+| `fin_mail_finds` | What the model found in mail or in what your phone sent: amount, date, sender, subject | Added or dismissed: 180 days; waiting for you: until you act |
+| `fin_phone` | What your iPhone's Shortcuts automations sent: a wallet or bank app's notification (app, title, text) or an Apple Pay tap (card, merchant, amount) | 7 days after the model read it; until then, kept for it |
 | `fin_recurring_dismissed` | Recurring charges you dismissed | No cleanup |
 | `fin_rates` | Exchange rates (not personal) | Replaced |
 

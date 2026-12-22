@@ -1,6 +1,7 @@
 //! Integrations: apps that send things to Agentum. Meetings come from the recorder (crates/eardrop),
 //! a small program on each computer that records calls and uploads them with a token made here; the
-//! hub transcribes and summarizes them.
+//! hub transcribes and summarizes them. Your iPhone sends Finance what you pay, from Shortcuts
+//! automations (finance/phone.rs on the hub).
 //! The same card is Meetings' on the Plugins page.
 use agentum_ui::prelude::*;
 
@@ -23,6 +24,7 @@ pub fn Integrations() -> impl IntoView {
     view! {
         <div class="col" style="gap:14px">
             <EardropCard/>
+            <IphoneCard/>
             <super::whatsapp::WhatsApp/>
         </div>
     }
@@ -108,3 +110,74 @@ pub fn EardropCard() -> impl IntoView {
 }
 
 
+
+/// One step of a Shortcuts automation, as the person does it on the iPhone.
+fn step(text: &'static str) -> impl IntoView {
+    view! { <div class="small">{text}</div> }
+}
+
+/// The iPhone: Shortcuts automations send a wallet's or bank's notifications and Apple Pay taps
+/// to Finance, which your own model turns into transactions.
+#[component]
+pub fn IphoneCard() -> impl IntoView {
+    let info = RwSignal::new(None::<Value>);
+    let load = move || {
+        spawn_local(async move {
+            match api_get::<Value>("/finance/phone").await {
+                Ok(v) => info.set(Some(v)),
+                Err(e) => toast_bad(e.message),
+            }
+        })
+    };
+    load();
+    let make = move |again: bool| {
+        spawn_local(async move {
+            if again && !confirm("Make a new token?".to_string(), "Your iPhone stops sending until you put the new one in its automations.", "New token", true).await {
+                return;
+            }
+            match api_post::<Value>("/finance/phone/token", &json!({})).await {
+                Ok(_) => load(),
+                Err(e) => toast_bad(e.message),
+            }
+        })
+    };
+    let origin = StoredValue::new(web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default());
+    view! {
+        <div class="card col" style="padding:14px;gap:10px">
+            <div class="row"><Icon name="credit-card" size=15/><b class="grow">"iPhone"</b>
+                {move || info.get().map(|v| {
+                    let last = v["last"].as_i64().map(|t| format!("last sent {}", ago(t))).unwrap_or_default();
+                    let waiting = v["waiting"].as_i64().filter(|n| *n > 0).map(|n| format!(" · {n} waiting for your model")).unwrap_or_default();
+                    view! { <span class="small subdue">{format!("{last}{waiting}")}</span> }
+                })}
+            </div>
+            <div class="small muted">"Every payment your wallets and banks tell your iPhone about, and every Apple Pay tap, comes to Finance as it happens. Your own model reads it and adds it to the account it came from (or asks you on Today, as you choose in Finance). While your model is off they wait here, and go in on their own day when it's back. The emails and statements about the same payments later find them already there."</div>
+            {move || match info.get() {
+                None => view! { <div class="muted small">"Loading…"</div> }.into_any(),
+                Some(v) => match v["token"].as_str().map(str::to_string) {
+                    None => view! {
+                        <div class="row"><button class="btn primary" on:click=move |_| make(false)><Icon name="link" size=13/>"Set up the iPhone"</button></div>
+                    }.into_any(),
+                    Some(tok) => view! {
+                        <div class="col" style="gap:6px;border-top:1px solid var(--border);padding-top:10px">
+                            <b class="small">"Wallet and bank notifications (iOS 27), one shortcut per app"</b>
+                            {step("1. In Shortcuts, make a new shortcut. Tap Automation, then Notification, and pick the app (Mercado Pago). Tap the arrow beside it and leave Confirm Before Run off.")}
+                            {step("2. Add Get Contents of URL with this address. Tap Show More and set Method to POST:")}
+                            {cmd(format!("{}/hooks/finance", origin.get_value()))}
+                            {step("3. Under Headers, add Authorization with:")}
+                            {cmd(format!("Bearer {tok}"))}
+                            {step("4. Request Body JSON, with three Text fields: app (type Mercado Pago), title (the notification's Title) and body (its Message).")}
+                            {step("5. Tap ⓘ, Privacy, and turn on Allow Running When Locked. Then run it once by hand: \"nothing to read\" means it's connected.")}
+                            {step("6. For Wallbit and your bank, duplicate the shortcut and change the app in both places.")}
+                            <b class="small" style="margin-top:6px">"Apple Pay taps"</b>
+                            {step("1. A new shortcut: Automation, Transaction. Pick the cards whose own app doesn't notify you of each payment. Confirm Before Run off.")}
+                            {step("2. The same Get Contents of URL, with card (the card), merchant (Merchant) and amount (Amount).")}
+                            <div class="small subdue">"Your iPhone has to reach this address (at home, or over your VPN). iOS sometimes skips a notification: the emails fill those gaps."</div>
+                            <div class="row"><button class="btn ghost small danger" on:click=move |_| make(true)>"New token"</button></div>
+                        </div>
+                    }.into_any(),
+                },
+            }}
+        </div>
+    }
+}
