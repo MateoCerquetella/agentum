@@ -1,8 +1,8 @@
-//! Finance reports: month by month over a range, counted the way the budget counts (ordinary
-//! transactions and loan payments, net of refunds; not moves between your own accounts, card
-//! payments, one-off events or excluded entries; money out is spending, money in is income).
-//! Income, spending and what was saved; spending per category; assets and debts at each month's
-//! end; and the totals a money-flow chart needs (where income came from, where it went).
+//! Finance reports: month by month or day by day over a range, counted the way the budget counts
+//! (ordinary transactions and loan payments, net of refunds; not moves between your own accounts,
+//! card payments, one-off events or excluded entries; money out is spending, money in is income).
+//! Income, spending and what was saved; spending per category, per account and per place; assets and
+//! debts at the end of each month or day; and the totals a money-flow chart needs.
 use super::*;
 use chrono::Datelike;
 
@@ -12,9 +12,11 @@ pub fn routes() -> Router<App> {
 
 #[derive(Deserialize)]
 struct RangeQ {
-    /// First and last month, YYYY-MM (default: the 12 months to this one).
+    /// First and last month (YYYY-MM) or day (YYYY-MM-DD); default: the 12 months to this one.
     from: Option<String>,
     to: Option<String>,
+    /// "day": a value per day (a year at most) instead of per month.
+    by: Option<String>,
 }
 
 /// The months from `from` to `to`, inclusive.
@@ -31,42 +33,76 @@ pub fn months_between(from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
     v
 }
 
-pub fn report(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate, today: NaiveDate) -> rusqlite::Result<Value> {
-    let months = months_between(from, to);
-    let end = months.last().and_then(|m| month_bounds(&m.format("%Y-%m").to_string())).map(|b| b.1).unwrap_or(to);
-    let keys: Vec<String> = months.iter().map(|m| m.format("%Y-%m").to_string()).collect();
-    let idx = |d: &str| keys.iter().position(|k| d.starts_with(k.as_str()));
+/// The days from `from` to `to`, inclusive.
+fn days_between(from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
+    from.iter_days().take_while(|d| *d <= to).take(366).collect()
+}
+
+/// A purchase in installments is one place: "Shop (cuota 02/06)" → "Shop".
+fn place(name: &str) -> &str {
+    name.split(" (cuota ").next().unwrap_or(name).trim()
+}
+
+struct Row {
+    /// Which month or day of the report it falls on.
+    at: usize,
+    month: String,
+    cat: Option<String>,
+    amount: i64,
+    account: (String, String),
+    name: String,
+}
+
+/// The biggest first, without what came to nothing.
+fn ranked<K>(m: BTreeMap<K, i64>, top: usize) -> Vec<(K, i64)> {
+    let mut v: Vec<(K, i64)> = m.into_iter().filter(|x| x.1 > 0).collect();
+    v.sort_by_key(|x| -x.1);
+    v.truncate(top);
+    v
+}
+
+pub fn report(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate, daily: bool, today: NaiveDate) -> rusqlite::Result<Value> {
+    let (steps, fmt) = if daily { (days_between(from, to), "%Y-%m-%d") } else { (months_between(from, to), "%Y-%m") };
+    let keys: Vec<String> = steps.iter().map(|m| m.format(fmt).to_string()).collect();
     let cats: BTreeMap<String, (String, Option<String>)> = c
         .prepare("SELECT id, name, color FROM fin_categories")?
         .query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))))?
         .collect::<Result<_, _>>()?;
-    // Net per (month, category): out minus in.
-    let mut net: BTreeMap<(usize, Option<String>), (i64, i64)> = BTreeMap::new();
     let fx = super::fx::Fx::load(c)?;
-    let mut st = c.prepare(&format!("SELECT date, category_id, amount, currency FROM {} WHERE date >= ?1 AND date <= ?2", super::extras::counted_sql()))?;
-    for row in st.query_map(params![from.to_string(), end.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?)))? {
-        let (d, cat, amt, cur) = row?;
-        let amt = fx.to_base(amt, &cur);
-        let Some(i) = idx(&d) else { continue };
-        let e = net.entry((i, cat)).or_default();
-        if amt > 0 { e.0 += amt } else { e.1 += -amt }
+    let mut rows: Vec<Row> = vec![];
+    // Net per (month, category): what went out less what came in.
+    let mut net: BTreeMap<(String, Option<String>), i64> = BTreeMap::new();
+    let mut st = c.prepare(&format!("SELECT date, category_id, amount, currency, account_id, account, name FROM {} WHERE date >= ?1 AND date <= ?2", super::extras::counted_sql()))?;
+    let found = st.query_map(params![from.to_string(), to.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, (r.get::<_, String>(4)?, r.get::<_, String>(5)?), r.get::<_, String>(6)?)))?;
+    for row in found {
+        let (d, cat, amount, cur, account, name) = row?;
+        let Some(at) = keys.iter().position(|k| d.starts_with(k.as_str())) else { continue };
+        let amount = fx.on(amount, &cur, &d);
+        let month = d.get(..7).unwrap_or_default().to_string();
+        *net.entry((month.clone(), cat.clone())).or_default() += amount;
+        rows.push(Row { at, month, cat, amount, account, name });
     }
-    let n = months.len();
+    let n = keys.len();
     let (mut income, mut spending) = (vec![0i64; n], vec![0i64; n]);
     let mut by_cat: BTreeMap<Option<String>, Vec<i64>> = BTreeMap::new();
     let mut income_by_cat: BTreeMap<Option<String>, i64> = BTreeMap::new();
-    for ((i, cat), (out, inn)) in &net {
-        // Uncategorized keeps both sides; a category nets its refunds first.
-        let (sp, inc) = if cat.is_none() { (*out, *inn) } else { ((out - inn).max(0), (inn - out).max(0)) };
-        spending[*i] += sp;
-        income[*i] += inc;
-        if sp > 0 {
-            by_cat.entry(cat.clone()).or_insert_with(|| vec![0; n])[*i] += sp;
-        }
-        if inc > 0 {
-            *income_by_cat.entry(cat.clone()).or_default() += inc;
+    let mut by_account: BTreeMap<(String, String), i64> = BTreeMap::new();
+    let mut by_place: BTreeMap<String, i64> = BTreeMap::new();
+    for r in rows {
+        // Uncategorized keeps both sides. A category is one or the other for the whole month, so a
+        // refund lowers its spending on the day it came instead of counting as income.
+        let out = if r.cat.is_none() { r.amount > 0 } else { net[&(r.month.clone(), r.cat.clone())] >= 0 };
+        if out {
+            spending[r.at] += r.amount;
+            by_cat.entry(r.cat).or_insert_with(|| vec![0; n])[r.at] += r.amount;
+            *by_account.entry(r.account).or_default() += r.amount;
+            *by_place.entry(place(&r.name).to_string()).or_default() += r.amount;
+        } else {
+            income[r.at] -= r.amount;
+            *income_by_cat.entry(r.cat).or_default() -= r.amount;
         }
     }
+    by_cat.retain(|_, v| v.iter().sum::<i64>() > 0);
     let name = |cat: &Option<String>| cat.as_ref().and_then(|id| cats.get(id)).map(|x| x.0.clone()).unwrap_or_else(|| "No category".into());
     let color = |cat: &Option<String>| cat.as_ref().and_then(|id| cats.get(id)).and_then(|x| x.1.clone());
     let mut categories: Vec<Value> = by_cat
@@ -91,19 +127,21 @@ pub fn report(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate, today: N
         }
         (a, d)
     };
-    let balance_sheet: Vec<Value> = months
+    let accounts: Vec<Value> = ranked(by_account, usize::MAX).into_iter().map(|((id, name), v)| json!({"id": id, "name": name, "total_e4": v})).collect();
+    let places: Vec<Value> = ranked(by_place, 10).into_iter().map(|(name, v)| json!({"name": name, "total_e4": v})).collect();
+    let balance_sheet: Vec<Value> = steps
         .iter()
         .map(|m| {
-            let last = m.checked_add_months(chrono::Months::new(1)).and_then(|x| x.pred_opt()).unwrap_or(*m).min(today);
+            let last = if daily { *m } else { m.checked_add_months(chrono::Months::new(1)).and_then(|x| x.pred_opt()).unwrap_or(*m) }.min(to).min(today);
             let (a, d) = at(last);
             json!({"assets_e4": a, "debts_e4": d})
         })
         .collect();
     let (ti, ts): (i64, i64) = (income.iter().sum(), spending.iter().sum());
     Ok(json!({
-        "from": keys.first(), "to": keys.last(), "months": keys,
+        "from": keys.first(), "to": keys.last(), "by": if daily { "day" } else { "month" }, "months": keys, "monthly_rates": fx.monthly(),
         "income_e4": income, "spending_e4": spending, "saved_e4": income.iter().zip(&spending).map(|(i, s)| i - s).collect::<Vec<_>>(),
-        "categories": categories, "sources": sources, "balance_sheet": balance_sheet,
+        "categories": categories, "sources": sources, "accounts": accounts, "places": places, "balance_sheet": balance_sheet,
         "totals": {"income_e4": ti, "spending_e4": ts, "saved_e4": ti - ts, "savings_rate": if ti > 0 { ((ti - ts) as f64 / ti as f64 * 1000.0).round() / 10.0 } else { 0.0 },
             "avg_income_e4": ti / n.max(1) as i64, "avg_spending_e4": ts / n.max(1) as i64},
     }))
@@ -111,12 +149,22 @@ pub fn report(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate, today: N
 
 async fn reports(State(app): State<App>, Query(q): Query<RangeQ>) -> R<Json<Value>> {
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
-    let to = q.to.as_deref().and_then(month_bounds).map(|b| b.0).unwrap_or_else(|| today.with_day(1).unwrap_or(today));
-    let from = q.from.as_deref().and_then(month_bounds).map(|b| b.0).unwrap_or_else(|| to.checked_sub_months(chrono::Months::new(11)).unwrap_or(to));
+    // A day as it is; a month from its first day or to its last.
+    let first = |v: &str| date(v).or_else(|| month_bounds(v).map(|b| b.0));
+    let last = |v: &str| date(v).or_else(|| month_bounds(v).map(|b| b.1));
+    let to = q.to.as_deref().and_then(last).or_else(|| month_bounds(&today.to_string()).map(|b| b.1)).unwrap_or(today);
+    let from = q.from.as_deref().and_then(first).unwrap_or_else(|| {
+        let m = to.with_day(1).unwrap_or(to);
+        m.checked_sub_months(chrono::Months::new(11)).unwrap_or(m)
+    });
     if from > to {
         return Err(bad("from must be before to"));
     }
-    let v = app.db.call(move |c| report(c, from, to, today)).await?;
+    let daily = q.by.as_deref() == Some("day");
+    if daily && (to - from).num_days() > 365 {
+        return Err(bad("a year at most, day by day"));
+    }
+    let v = app.db.call(move |c| report(c, from, to, daily, today)).await?;
     Ok(Json(v))
 }
 
@@ -143,7 +191,7 @@ mod tests {
               ('5','a','2026-11-03',900000,'USD','To card','cc_payment',NULL,0),
               ('6','a','2026-11-04',50000,'USD','Coffee','standard',NULL,0),
               ('7','cc','2026-11-01',100000,'USD','Opening','opening_anchor',NULL,0);").unwrap();
-        let r = report(&c, d("2026-10-01"), d("2026-11-01"), d("2026-11-30")).unwrap();
+        let r = report(&c, d("2026-10-01"), d("2026-11-30"), false, d("2026-11-30")).unwrap();
         assert_eq!(r["months"], json!(["2026-10", "2026-11"]));
         assert_eq!(r["income_e4"], json!([3_000_000, 0]));
         assert_eq!(r["spending_e4"], json!([400_000, 250_000]));
@@ -155,5 +203,30 @@ mod tests {
         assert_eq!(r["balance_sheet"][0], json!({"assets_e4": 3_600_000, "debts_e4": 0}));
         assert_eq!(r["balance_sheet"][1], json!({"assets_e4": 2_450_000, "debts_e4": 100_000}));
         assert_eq!(r["totals"]["savings_rate"], 78.3);
+    }
+
+    #[test]
+    fn day_by_day_adds_up_to_the_month() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        super::super::migrate(&c).unwrap();
+        c.execute_batch("INSERT INTO fin_accounts (id, name, kind, currency, created_at) VALUES ('a','Checking','Depository','USD',0), ('cc','Card','CreditCard','USD',0);
+            INSERT INTO fin_categories (id, name, kind) VALUES ('food','Food','expense'), ('pay','Payroll','income');
+            INSERT INTO fin_entries (id, account_id, date, amount, currency, name, kind, category_id, created_at) VALUES
+              ('1','a','2026-10-05',-3000000,'USD','Salary','standard','pay',0),
+              ('2','cc','2026-10-06',500000,'USD','Market (cuota 01/02)','standard','food',0),
+              ('3','cc','2026-10-07',-100000,'USD','Market','standard','food',0),
+              ('4','a','2026-10-08',300000,'USD','Bakery','standard','food',0),
+              ('5','a','2026-10-20',900000,'USD','Later','standard','food',0);").unwrap();
+        let r = report(&c, d("2026-10-05"), d("2026-10-08"), true, d("2026-11-30")).unwrap();
+        assert_eq!(r["months"], json!(["2026-10-05", "2026-10-06", "2026-10-07", "2026-10-08"]));
+        assert_eq!(r["income_e4"], json!([3_000_000, 0, 0, 0]));
+        // The refund lowers its own day; it isn't income.
+        assert_eq!(r["spending_e4"], json!([0, 500_000, -100_000, 300_000]));
+        assert_eq!(r["totals"]["spending_e4"], 700_000);
+        assert_eq!(r["places"], json!([{"name": "Market", "total_e4": 400_000}, {"name": "Bakery", "total_e4": 300_000}]));
+        assert_eq!(r["accounts"], json!([{"id": "cc", "name": "Card", "total_e4": 400_000}, {"id": "a", "name": "Checking", "total_e4": 300_000}]));
+        // By month, the same days give the same totals.
+        let m = report(&c, d("2026-10-05"), d("2026-10-08"), false, d("2026-11-30")).unwrap();
+        assert_eq!((m["months"].clone(), m["totals"]["spending_e4"].clone(), m["totals"]["income_e4"].clone()), (json!(["2026-10"]), json!(700_000), json!(3_000_000)));
     }
 }

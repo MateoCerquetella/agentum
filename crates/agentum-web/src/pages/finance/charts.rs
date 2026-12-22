@@ -1,6 +1,6 @@
 //! Finance's charts: bars (side by side or stacked) and lines over months, with a legend that reads
 //! the month under the pointer, and a money-flow chart (where income came from on the left, where
-//! it went on the right, what was saved at the bottom). The shapes are SVG stretched to the width;
+//! it went on the right, what was saved at the bottom), a pie of a whole's parts and a ranking. The shapes are SVG stretched to the width;
 //! every text is HTML over it, so it keeps its size and shape on a phone and on a wide screen.
 use super::money;
 use super::trend::{nice, short_money};
@@ -13,11 +13,18 @@ pub struct Series {
     pub values: Vec<i64>,
 }
 
-/// "2026-11" → "Nov" (with the year on January and on the first label).
+/// "2026-11" → "Nov" (with the year on January and on the first label); "2026-11-05" → "Nov 5".
 pub fn month_short(m: &str, first: bool) -> String {
     let p: Vec<u32> = m.split('-').filter_map(|x| x.parse().ok()).collect();
     if p.len() < 2 {
         return m.to_string();
+    }
+    if let Some(day) = p.get(2) {
+        let d = js_sys::Date::new_with_year_month_day(p[0], p[1] as i32 - 1, *day as i32);
+        let o = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&o, &"month".into(), &"short".into());
+        let _ = js_sys::Reflect::set(&o, &"day".into(), &"numeric".into());
+        return d.to_locale_date_string("default", &o).into();
     }
     let d = js_sys::Date::new_with_year_month_day(p[0], p[1] as i32 - 1, 1);
     let o = js_sys::Object::new();
@@ -279,6 +286,114 @@ pub fn Flow(#[prop(into)] sources: Signal<Vec<(String, String, i64)>>, #[prop(in
     }
 }
 
+/// One part of a whole: its id (what a click opens), name, colour and value.
+#[derive(Clone, PartialEq)]
+pub struct Part {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub value: i64,
+}
+
+/// Each part's start and length around the ring, as parts of 100.
+fn slices(values: &[i64]) -> Vec<(f64, f64)> {
+    let total = values.iter().map(|v| (*v).max(0)).sum::<i64>().max(1) as f64;
+    let mut at = 0.0;
+    values.iter().map(|v| {
+        let len = (*v).max(0) as f64 / total * 100.0;
+        let start = at;
+        at += len;
+        (start, len)
+    }).collect()
+}
+
+/// A share as text: "<1%" for one that rounds to nothing.
+fn percent(v: i64, total: i64) -> String {
+    let p = v as f64 / total.max(1) as f64 * 100.0;
+    if v > 0 && p < 1.0 { "<1%".into() } else { format!("{p:.0}%") }
+}
+
+/// A pie with its total in the middle and every part listed beside it with its amount and share.
+/// Pointing at a slice or its row reads it in the middle; a click opens it (an empty id doesn't).
+#[component]
+pub fn Pie(#[prop(into)] parts: Signal<Vec<Part>>, #[prop(into)] currency: Signal<String>, on_open: Callback<String>) -> impl IntoView {
+    let hover = RwSignal::new(None::<usize>);
+    // Other parts, other slices: nothing stays picked.
+    Effect::new(move |_| {
+        parts.track();
+        hover.set(None);
+    });
+    // The circle's radius that makes its way round 100 units long, so a dash is a percentage.
+    const R: f64 = 15.915_494;
+    let total = move || parts.with(|p| p.iter().map(|x| x.value).sum::<i64>());
+    view! {
+        <Show when=move || parts.with(|p| !p.is_empty()) fallback=|| view! { <div class="small subdue">"Nothing spent in these dates."</div> }>
+            <div class="fc-pie">
+                <div class="fc-ring">
+                    <svg viewBox="0 0 42 42" role="img" aria-label="Pie chart">
+                        {move || {
+                            let p = parts.get();
+                            slices(&p.iter().map(|x| x.value).collect::<Vec<_>>()).into_iter().zip(p).enumerate().map(|(i, ((start, len), x))| {
+                                // A hair between slices, unless the slice is that thin itself.
+                                let shown = if len > 1.2 && len < 100.0 { len - 0.4 } else { len };
+                                let id = x.id.clone();
+                                view! {
+                                    <circle cx="21" cy="21" r=R style=format!("stroke:{}", x.color) stroke-dasharray=format!("{shown:.3} {:.3}", 100.0 - shown) stroke-dashoffset=format!("{:.3}", 25.0 - start)
+                                        class:dim=move || hover.get().is_some_and(|h| h != i) class:link=!x.id.is_empty()
+                                        on:pointerenter=move |_| hover.set(Some(i)) on:pointerleave=move |_| hover.set(None)
+                                        on:click=move |_| if !id.is_empty() { on_open.run(id.clone()) }/>
+                                }
+                            }).collect_view()
+                        }}
+                    </svg>
+                    <div class="fc-hole">
+                        {move || {
+                            let picked = hover.get().and_then(|i| parts.with(|p| p.get(i).cloned()));
+                            let (name, v) = picked.map_or_else(|| ("Total".to_string(), total()), |p| (p.name, p.value));
+                            view! { <span class="truncate">{name}</span><b>{short_money(units(v), &currency.get())}</b> }
+                        }}
+                    </div>
+                </div>
+                <div class="fc-parts">
+                    {move || {
+                        let (all, cur) = (total(), currency.get());
+                        parts.get().into_iter().enumerate().map(|(i, x)| {
+                            let id = x.id.clone();
+                            view! {
+                                <button disabled=x.id.is_empty() class:dim=move || hover.get().is_some_and(|h| h != i)
+                                    on:pointerenter=move |_| hover.set(Some(i)) on:pointerleave=move |_| hover.set(None) on:click=move |_| on_open.run(id.clone())>
+                                    <i style=format!("background:{}", x.color)/><span class="grow truncate">{x.name}</span><b>{money(x.value, &cur)}</b><span class="subdue">{percent(x.value, all)}</span>
+                                </button>
+                            }
+                        }).collect_view()
+                    }}
+                </div>
+            </div>
+        </Show>
+    }
+}
+
+/// The biggest first, each a bar as long as its share of the biggest. A click opens it.
+#[component]
+pub fn Ranked(#[prop(into)] parts: Signal<Vec<Part>>, #[prop(into)] currency: Signal<String>, on_open: Callback<String>) -> impl IntoView {
+    view! {
+        <Show when=move || parts.with(|p| !p.is_empty()) fallback=|| view! { <div class="small subdue">"Nothing spent in these dates."</div> }>
+            <div class="fc-rank">
+                {move || {
+                    let (p, cur) = (parts.get(), currency.get());
+                    let top = p.iter().map(|x| x.value).max().unwrap_or(1).max(1) as f64;
+                    p.into_iter().map(|x| view! {
+                        <button on:click=move |_| on_open.run(x.id.clone())>
+                            <span class="grow truncate">{x.name}</span><b>{money(x.value, &cur)}</b>
+                            <i><u style=format!("width:{:.1}%;background:{}", x.value as f64 / top * 100.0, x.color)/></i>
+                        </button>
+                    }).collect_view()
+                }}
+            </div>
+        </Show>
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +413,12 @@ mod tests {
         assert!(h.iter().all(|x| *x >= 16.0) && h[0] > 200.0, "{h:?}");
         // When every one has room, they're in proportion.
         assert_eq!(fit(&[300.0, 100.0], 200.0, 16.0), vec![150.0, 50.0]);
+    }
+
+    #[test]
+    fn a_pie_goes_all_the_way_round() {
+        assert_eq!(slices(&[500, 300, 200]), vec![(0.0, 50.0), (50.0, 30.0), (80.0, 20.0)]);
+        assert_eq!(slices(&[]), vec![]);
+        assert_eq!((percent(1, 1_000), percent(0, 10), percent(254, 1_000)), ("<1%".to_string(), "0%".to_string(), "25%".to_string()));
     }
 }

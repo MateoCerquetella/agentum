@@ -139,7 +139,7 @@ pub fn Cards() -> impl IntoView {
                         <section class="card-tile">
                             <div class={ let n = c["name"].as_str().unwrap_or("").to_lowercase(); if n.contains("master") { "card-face mc" } else if n.contains("amex") || n.contains("american") { "card-face amex" } else { "card-face" } }>
                                 <div class="small">{c["institution"].as_str().filter(|x| !x.is_empty()).map(str::to_string).unwrap_or_else(|| "Credit card".into())}</div>
-                                <div class="card-name">{c["name"].as_str().unwrap_or("").to_string()}</div>
+                                <div class="card-name"><super::logo::AccountIcon name=c["name"].as_str().unwrap_or("") kind="CreditCard"/>{c["name"].as_str().unwrap_or("").to_string()}</div>
                                 <div class="card-bal">{money(c["balance_e4"].as_i64().unwrap_or(0), &cur)}<span>" owed now"</span></div>
                             </div>
                             <div class="card-body">

@@ -84,3 +84,33 @@ async fn pesos_take_the_chosen_dollar_from_dolarapi() {
     k.post("/api/finance/rates/refresh", json!({})).await;
     assert_eq!(api.requests().len(), before);
 }
+
+#[tokio::test]
+async fn spending_takes_its_own_months_average() {
+    let k = Kit::new().await;
+    k.account("Checking", "Depository", "USD", "100", "2026-01-01").await;
+    let visa = k.account("Visa", "CreditCard", "ARS", "0", "2026-01-01").await;
+    let _today = dolarapi(&k).await;
+    let past = fake(|path, _| match path {
+        "/v1/cotizaciones/dolares/blue" => (200, json!([
+            {"fecha": "2026-02-01", "venta": 1000.0}, {"fecha": "2026-02-02", "venta": 1200.0}, {"fecha": "2026-03-01", "venta": 1250.0}, {"fecha": "2026-03-02", "venta": 0}])),
+        _ => (500, json!({})),
+    })
+    .await;
+    k.set("AGENTUM_FINANCE_HISTORY_URL", &past.url);
+    k.spend(&visa, "2026-02-10", "Market", "1100").await;
+    k.spend(&visa, "2026-03-10", "Market", "1250").await;
+    k.spend(&visa, "2026-04-10", "Market", "1500.5").await;
+    k.put("/api/finance/rates", json!({"currency": "ARS", "source": "blue"})).await;
+    // February's average, March's, and today's for a month without one.
+    let r = k.get("/api/finance/reports?from=2026-02&to=2026-04").await;
+    assert_eq!((r["spending_e4"].clone(), r["monthly_rates"].clone()), (json!([10_000, 10_000, 10_000]), json!(true)));
+    // The budget counts the same.
+    assert_eq!(k.get("/api/finance/budget?month=2026-02").await["spent_e4"], 10_000);
+    // Asked once a day; a dollar without history falls back to today's rate.
+    k.post("/api/finance/rates/refresh", json!({})).await;
+    assert_eq!(past.requests().len(), 1);
+    k.put("/api/finance/rates", json!({"currency": "ARS", "source": "oficial"})).await;
+    let r = k.get("/api/finance/reports?from=2026-02&to=2026-02").await;
+    assert_eq!((r["totals"]["spending_e4"].as_i64(), r["monthly_rates"].clone()), (Some(7_857), json!(false)));
+}

@@ -32,7 +32,7 @@ pub fn counted_sql() -> String {
     let kinds = BUDGET_KINDS.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(",");
     format!(
         "(SELECT e.date AS date, COALESCE(sp.category_id, CASE WHEN sp.entry_id IS NULL THEN e.category_id END) AS category_id,
-                 COALESCE(sp.amount, e.amount) AS amount, a.currency AS currency
+                 COALESCE(sp.amount, e.amount) AS amount, a.currency AS currency, a.id AS account_id, a.name AS account, e.name AS name
           FROM fin_entries e JOIN fin_accounts a ON a.id = e.account_id LEFT JOIN fin_splits sp ON sp.entry_id = e.id
           WHERE e.kind IN ({kinds}) AND e.excluded = 0)"
     )

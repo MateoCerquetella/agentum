@@ -272,7 +272,7 @@ pub fn AccountPage(id: String, meta: RwSignal<Option<Value>>) -> impl IntoView {
             <div class="fin-top">
                 <div class="fin-net">
                     <div class="fin-label">{move || format!("{}{}", get("group").as_str().unwrap_or(""), get("institution").as_str().map(|i| format!(" · {i}")).unwrap_or_default())}</div>
-                    <div class="acct-name">{move || get("name").as_str().unwrap_or("").to_string()}
+                    <div class="acct-name">{move || view! { <super::logo::AccountIcon name=get("name").as_str().unwrap_or("") kind=get("kind").as_str().unwrap_or("")/> }}{move || get("name").as_str().unwrap_or("").to_string()}
                         {move || archived().then(|| view! { <span class="fin-chip small">"Archived"</span> })}</div>
                     <div class="fin-big">{move || money(get("balance_e4").as_i64().unwrap_or(0), &cur.get())}</div>
                     <div class="small subdue">{move || if get("liability") == true { "owed" } else { "" }}</div>

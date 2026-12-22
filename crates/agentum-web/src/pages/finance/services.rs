@@ -12,7 +12,7 @@ fn today() -> String {
     format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date())
 }
 /// "2026-12" and 1 → "2027-01".
-fn shift(month: &str, by: i32) -> String {
+pub(super) fn shift(month: &str, by: i32) -> String {
     let p: Vec<i32> = month.split('-').filter_map(|x| x.parse().ok()).collect();
     let n = p.first().unwrap_or(&2026) * 12 + p.get(1).unwrap_or(&1) - 1 + by;
     format!("{:04}-{:02}", n.div_euclid(12), n.rem_euclid(12) + 1)
