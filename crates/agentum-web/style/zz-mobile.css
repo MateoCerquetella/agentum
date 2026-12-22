@@ -173,6 +173,14 @@ html, body { overscroll-behavior: none; }
   .code-thread .timeline .msg .md { font-size: 16px; line-height: 1.5; }
   .code-thread .timeline .msg.user .md { padding: 9px 14px; border-radius: 20px 20px 6px 20px; }
   .code-thread .work-head { min-height: 32px; font-size: 14px; }
+  /* The pinned messages: one word of label, rows a finger can hit. */
+  .pins { padding: 0 6px 0 16px; }
+  .pin-go { padding: 8px 0; font-size: 14px; }
+  .pin-label { width: 38px; }
+  .pin-label i { display: none; }
+  .pin-more { width: 36px; height: 36px; }
+  .pin-full { margin: -36px 0 8px 48px; padding: 8px 74px 0 0; font-size: 15px; line-height: 1.45; }
+  html[data-theme] .pane:has(.thread-slots) > .pane-head > .name-edit.title { height: 36px; font-size: 17px; }
 
   /* The composer is one line until it is written in: then its tools open under the text. A file, a
      menu or a draft keeps it open. */

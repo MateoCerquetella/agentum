@@ -177,6 +177,24 @@ pub fn events(c: &Connection, thread: &str, before: Option<u64>, limit: u32) -> 
     Ok((v, more))
 }
 
+/// The person's first message and their latest (one if they are the same; not one that a stop
+/// dropped from the queue), and when the latest turn started.
+pub fn asked(c: &Connection, thread: &str) -> rusqlite::Result<(Vec<Event>, Option<i64>)> {
+    let one = |sql: &str| -> rusqlite::Result<Option<Event>> {
+        Ok(c.prepare_cached(sql)?.query_row([thread], |r| r.get::<_, String>(0)).optional()?.and_then(|s| serde_json::from_str(&s).ok()))
+    };
+    let first = one("SELECT data FROM code_events WHERE thread=?1 AND kind='user' ORDER BY seq LIMIT 1")?;
+    let last = one(
+        "SELECT data FROM code_events u WHERE thread=?1 AND kind='user' AND NOT EXISTS(
+            SELECT 1 FROM code_events d WHERE d.thread=u.thread AND d.seq>u.seq AND d.kind='dequeued'
+              AND d.data->>'$.seq_of_user'=u.seq AND d.data->>'$.dropped')
+         ORDER BY seq DESC LIMIT 1",
+    )?;
+    let last = last.filter(|l| first.as_ref().is_none_or(|f| f.seq != l.seq));
+    let turn = c.prepare_cached("SELECT ts FROM code_events WHERE thread=?1 AND kind='turn-started' ORDER BY seq DESC LIMIT 1")?.query_row([thread], |r| r.get(0)).optional()?;
+    Ok((first.into_iter().chain(last).collect(), turn))
+}
+
 pub fn events_after(c: &Connection, thread: &str, after: u64) -> rusqlite::Result<Vec<Event>> {
     let mut st = c.prepare_cached("SELECT data FROM code_events WHERE thread=?1 AND seq>?2 ORDER BY seq")?;
     let v = st.query_map(params![thread, after as i64], |r| r.get::<_, String>(0))?.filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok())).collect();

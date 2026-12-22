@@ -8,6 +8,7 @@
 use leptos::prelude::*;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Where {
@@ -62,14 +63,16 @@ pub fn page_key(slot: u8) -> &'static str {
 pub struct PaneAction {
     pub icon: &'static str,
     pub label: String,
-    pub run: Callback<()>,
+    /// Not a `Callback`: that goes with the view that made it, and a row's menu outlives the row
+    /// (its list is drawn anew while the menu is open).
+    pub run: Arc<dyn Fn() + Send + Sync>,
     /// Shown pressed (a toggle that is on).
     pub on: Option<Signal<bool>>,
     pub danger: bool,
 }
 impl PaneAction {
     pub fn new(icon: &'static str, label: impl Into<String>, run: impl Fn() + Send + Sync + 'static) -> Self {
-        PaneAction { icon, label: label.into(), run: Callback::new(move |_| run()), on: None, danger: false }
+        PaneAction { icon, label: label.into(), run: Arc::new(run), on: None, danger: false }
     }
     pub fn toggled(mut self, on: Signal<bool>) -> Self {
         self.on = Some(on);
@@ -92,6 +95,12 @@ pub struct PaneCtx {
     pub title: RwSignal<Option<String>>,
     /// A muted line beside the title (machine · project · branch).
     pub sub: RwSignal<Option<String>>,
+    /// The machine the page works on: its planet goes before `sub`.
+    pub machine: RwSignal<Option<String>>,
+    /// The title can be renamed (a thread's): a double-click on it edits it, and this gets the name.
+    pub rename: RwSignal<Option<Callback<String>>>,
+    /// The title is being edited now.
+    pub renaming: RwSignal<bool>,
     /// Icon buttons in the header, before maximize/close.
     pub actions: RwSignal<Vec<PaneAction>>,
     /// The header's ⋯ menu.
@@ -113,12 +122,15 @@ pub struct PaneTool {
 }
 impl PaneCtx {
     pub fn new(slot: u8) -> Self {
-        PaneCtx { slot, right: on_right(slot), title: RwSignal::new(None), sub: RwSignal::new(None), actions: RwSignal::new(vec![]), menu: RwSignal::new(vec![]), tools: RwSignal::new(vec![]) }
+        PaneCtx { slot, right: on_right(slot), title: RwSignal::new(None), sub: RwSignal::new(None), machine: RwSignal::new(None), rename: RwSignal::new(None), renaming: RwSignal::new(false), actions: RwSignal::new(vec![]), menu: RwSignal::new(vec![]), tools: RwSignal::new(vec![]) }
     }
     /// Safe after the pane is gone (a page's cleanup can run after its pane's).
     pub fn clear(&self) {
         let _ = self.title.try_set(None);
         let _ = self.sub.try_set(None);
+        let _ = self.machine.try_set(None);
+        let _ = self.rename.try_set(None);
+        let _ = self.renaming.try_set(false);
         let _ = self.actions.try_set(vec![]);
         let _ = self.menu.try_set(vec![]);
         let _ = self.tools.try_set(vec![]);

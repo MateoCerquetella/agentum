@@ -369,15 +369,53 @@ pub fn Modal(#[prop(into)] title: String, on_close: Callback<()>, #[prop(optiona
     }
 }
 
+/// A name edited in place: Enter or a press elsewhere saves it, Esc leaves it as it was (None).
+#[component]
+pub fn NameEdit(value: String, #[prop(into)] class: String, on_done: Callback<Option<String>>) -> impl IntoView {
+    let input = NodeRef::<leptos::html::Input>::new();
+    Effect::new(move |_| {
+        if let Some(i) = input.get() {
+            // Here, not in the view: that sets it after this runs, which loses the selection.
+            i.set_value(&value);
+            let _ = i.focus();
+            i.select();
+        }
+    });
+    // Once: saving takes the input away, which blurs it too.
+    let over = StoredValue::new(false);
+    let done = move |save: bool| {
+        if over.try_get_value() == Some(false) {
+            over.set_value(true);
+            on_done.run(input.get_untracked().filter(|_| save).map(|i| i.value()));
+        }
+    };
+    view! {
+        <input node_ref=input class=format!("name-edit {class}") aria-label="Name" maxlength="200" autocomplete="off"
+            // The row or header under it doesn't take the press as its own (open, drag).
+            on:pointerdown=|e| e.stop_propagation() on:pointerup=|e| e.stop_propagation() on:dblclick=|e| e.stop_propagation()
+            on:keydown=move |e| {
+                let save = e.key() == "Enter" && !e.is_composing();
+                if save || e.key() == "Escape" {
+                    e.prevent_default();
+                    e.stop_propagation();
+                    done(save)
+                }
+            }
+            on:blur=move |_| done(true)/>
+    }
+}
+
 /// Scroll `el` into view inside its nearest vertically scrolling ancestor, and only that one.
 /// Unlike `scrollIntoView`, it never scrolls the page or a clipped container (sideways or not).
+/// The element's `scroll-margin-top` is left free over it (what lies over the scroller's top).
 pub fn reveal(el: &web_sys::Element, smooth: bool) {
     let Some(win) = web_sys::window() else { return };
     let mut p = el.parent_element();
     while let Some(s) = p {
         let overflow = win.get_computed_style(&s).ok().flatten().and_then(|cs| cs.get_property_value("overflow-y").ok()).unwrap_or_default();
         if (overflow == "auto" || overflow == "scroll") && s.scroll_height() > s.client_height() {
-            let top = s.scroll_top() as f64 + el.get_bounding_client_rect().top() - s.get_bounding_client_rect().top() - 8.0;
+            let margin = win.get_computed_style(el).ok().flatten().and_then(|cs| cs.get_property_value("scroll-margin-top").ok()).and_then(|m| m.trim_end_matches("px").parse::<f64>().ok()).unwrap_or(0.0);
+            let top = s.scroll_top() as f64 + el.get_bounding_client_rect().top() - s.get_bounding_client_rect().top() - margin.max(8.0);
             let o = web_sys::ScrollToOptions::new();
             o.set_top(top.max(0.0));
             o.set_behavior(if smooth { web_sys::ScrollBehavior::Smooth } else { web_sys::ScrollBehavior::Auto });

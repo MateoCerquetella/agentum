@@ -516,11 +516,37 @@ async fn a_threads_detail_pages_back_through_its_events() {
     assert_eq!(d.events[1].html, None);
     let d: ThreadDetail = serde_json::from_value(k.get("/api/code/threads/t_detail0001?before=11&limit=20").await.1).unwrap();
     assert_eq!((d.events.len(), d.events[0].event.seq, d.more_before, d.partial.len()), (10, 1, false, 0));
+    assert!(d.asked.is_empty());
     // The rendered HTML is kept: a second read is the same.
     let again: ThreadDetail = serde_json::from_value(k.get("/api/code/threads/t_detail0001?before=11&limit=20").await.1).unwrap();
     assert_eq!(again.events, d.events);
     assert!(k.app.code.html.lock().unwrap().contains_key(&("t_detail0001".to_string(), 1)));
     assert_eq!(k.get("/api/code/threads/t_nothere000").await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_threads_detail_carries_its_first_and_latest_message_however_far_back() {
+    use agentum_proto::EventKind;
+    let k = kit().await;
+    k.put(&thread("t_asked00001", "jupiter"), true).await;
+    let notes = |from: u64, to: u64| (from..=to).map(|i| ev(i, EventKind::Notice { text: format!("n{i}") }));
+    let mut evs = vec![user(1, "the **first**"), ev(2, EventKind::TurnStarted { turn: 1 }), user(3, "the latest"), ev(4, EventKind::TurnStarted { turn: 2 })];
+    evs.extend(notes(5, 40));
+    k.store_events("t_asked00001", evs).await;
+    let detail = async || serde_json::from_value::<ThreadDetail>(k.get("/api/code/threads/t_asked00001?limit=20").await.1).unwrap();
+    let d = detail().await;
+    assert_eq!(d.events[0].event.seq, 21);
+    assert_eq!(d.asked.iter().map(|e| e.event.seq).collect::<Vec<_>>(), [1, 3]);
+    assert_eq!(d.asked[0].html.as_deref(), Some("<p>the <strong>first</strong></p>\n"));
+    assert_eq!(d.turn_at, Some(ev(4, EventKind::TurnStarted { turn: 2 }).ts));
+    // One that a stop took out of the queue was never sent.
+    k.store_events("t_asked00001", vec![user(41, "never mind"), ev(42, EventKind::Dequeued { seq_of_user: 41, dropped: true })]).await;
+    assert_eq!(detail().await.asked.iter().map(|e| e.event.seq).collect::<Vec<_>>(), [1, 3]);
+    // A single message comes once.
+    k.put(&thread("t_asked00002", "jupiter"), true).await;
+    k.store_events("t_asked00002", vec![user(1, "only")]).await;
+    let d: ThreadDetail = serde_json::from_value(k.get("/api/code/threads/t_asked00002").await.1).unwrap();
+    assert_eq!((d.asked.len(), d.turn_at), (1, None));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

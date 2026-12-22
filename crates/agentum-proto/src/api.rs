@@ -178,6 +178,13 @@ pub struct ThreadDetail {
     /// Text streaming right now, by item (so a page opened mid-turn sees it).
     #[serde(default)]
     pub partial: Vec<Partial>,
+    /// The person's first message and their latest one (one if they are the same), wherever they
+    /// are in the thread. Not with `?before=`.
+    #[serde(default)]
+    pub asked: Vec<EventView>,
+    /// When the latest turn started. Not with `?before=`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_at: Option<Ms>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

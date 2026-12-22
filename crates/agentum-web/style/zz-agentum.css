@@ -7,6 +7,16 @@
 .pane-head { gap: 6px; }
 .pane-head .title { min-width: 0; font-weight: 600; color: var(--hi); }
 .pane-sub { min-width: 0; color: var(--subdue); font-size: 12px; margin-left: 4px; }
+.pane-sub .planet { margin-right: 6px; vertical-align: -2.5px; }
+.pane-head .title.can-rename { cursor: text; -webkit-app-region: no-drag; app-region: no-drag; }
+/* A machine: its planet and its name, the planet grey while it isn't connected. */
+.planet { flex: none; }
+.planet.off { filter: grayscale(1); opacity: .5; }
+.machine { display: inline-flex; align-items: center; gap: 5px; min-width: 0; white-space: nowrap; }
+.pk-group > .planet { margin-right: 6px; vertical-align: -3px; }
+/* A name edited in place (NameEdit): the same text, in a field. (:root, over the theme's inputs.) */
+:root .name-edit { min-width: 0; padding: 0 5px; margin: 0 -6px; border: 1px solid var(--primary); border-radius: 6px; outline: none; background: var(--bg); color: var(--hi); }
+.pane-head .name-edit.title { flex: 1 1 320px; max-width: 520px; height: 30px; margin: 0 0 0 -6px; }
 .pane-head .icon-btn.on { color: var(--primary); background: var(--hl); }
 .pane-head .icon-btn.danger { color: var(--negative); }
 
@@ -57,6 +67,7 @@
 .home-recent-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: 9px; background: transparent; color: var(--text); text-align: left; font-size: 13px; }
 .home-recent-row:hover { background: var(--hl); color: var(--hi); }
 .home-recent-row .pk-dim { font-size: 12px; white-space: nowrap; }
+.home-recent-at { display: inline-flex; align-items: center; gap: 10px; }
 
 /* ── the thread view ── */
 /* Visited threads stack in the pane: one visible, the rest kept (scroll, draft, panel and all). */
@@ -166,15 +177,16 @@ button.dk-init:hover, button.dk-init[aria-expanded="true"] { transform: scale(1.
 .dk-card.on { background: var(--hl); }
 .dk-hit { position: absolute; inset: 0; border: 0; background: transparent; border-radius: inherit; cursor: pointer; }
 .dk-card > :not(.dk-hit):not(.hover-card), .dk-slim > :not(.dk-hit) { position: relative; pointer-events: none; }
-.dk-card .dk-park, .dk-card .dk-park *, .dk-card .dk-kids-btn, .dk-card .dk-kids-btn *, .dk-slim .dk-restore, .dk-slim .dk-restore * { pointer-events: auto; }
+.dk-card .dk-park, .dk-card .dk-park *, .dk-card .dk-kids-btn, .dk-card .dk-kids-btn *, .dk-slim .dk-restore, .dk-slim .dk-restore *, .dk .name-edit { pointer-events: auto; }
 .dk-body { flex: 1; min-width: 0; }
 .dk-l1 { display: flex; align-items: center; gap: 5px; min-width: 0; }
 .dk-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; color: var(--base); }
 .dk-card.unread .dk-title, .dk-card.on .dk-title { color: var(--hi); }
 .dk-card.unread .dk-title { font-weight: 650; }
+.dk .name-edit.dk-title { overflow: visible; height: 22px; margin-block: -1px; font-size: 13px; color: var(--hi); font-weight: 500; }
 .dk-pin { color: var(--subdue); flex: none; }
 .dk-l2 { display: flex; align-items: center; gap: 6px; margin-top: 2px; height: 16px; min-width: 0; overflow: hidden; color: var(--subdue); font-size: 11px; white-space: nowrap; }
-.dk-branch { font-family: var(--mono, ui-monospace, monospace); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; max-width: 55%; }
+.dk-branch { font-family: var(--mono, ui-monospace, monospace); font-size: 10.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* Running inner agents, nested under their thread like Dockside's child agents: a tree line that
    turns working-gold, a tick per row, the task on top and who runs it / what it does now below. */
 .dk-subs { list-style: none; margin: 0 0 4px 22px; padding: 0 0 0 10px; border-left: 1px solid var(--dk-working); }
