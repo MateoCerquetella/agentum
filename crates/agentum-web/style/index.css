@@ -70,15 +70,19 @@ button.chip:hover { color: var(--hi); border-color: var(--border-strong); }
 .drop-zones > div { margin: 8px; border: 2px dashed transparent; border-radius: 10px; display: grid; place-items: center; color: var(--primary); font-size: 12px; }
 .drop-zones.active > div { border-color: var(--border-strong); background: color-mix(in srgb, var(--sidebar) 40%, transparent); }
 .drop-zones > div.over { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); }
-/* Three or four panes: a 2×2 grid (the third spans the bottom row). */
-.main.quad { display: grid; grid-template-rows: 1fr 1fr; }
+/* Three or four panes, clockwise: left, right, under the right, under the left. With three, the left
+   one keeps its full height. The drop zones follow the same areas. */
+.main.quad, .drop-zones.active.quad { display: grid; grid-template: "a b" 1fr "d c" 1fr / 1fr 1fr; }
+.main.quad.three, .drop-zones.active.quad.three { grid-template-areas: "a b" "a c"; }
+.quad > :is([data-slot="0"], [data-zone="0"]) { grid-area: a; }
+.quad > :is([data-slot="1"], [data-zone="1"]) { grid-area: b; }
+.quad > :is([data-slot="2"], [data-zone="2"]) { grid-area: c; }
+.quad > :is([data-slot="3"], [data-zone="3"]) { grid-area: d; }
 .main.quad > .pane { min-height: 0; }
+.main.quad > .pane[data-slot="3"] { border-left: 0; }
 .main.quad > .pane[data-slot="2"], .main.quad > .pane[data-slot="3"] { border-top: 1px solid var(--border); }
 html[data-theme="studio"] .main.quad > .pane { border-top: 0; }
 .main.quad > .quad-split { position: absolute; top: 0; bottom: 0; width: 9px; margin: 0; transform: translateX(-50%); z-index: 6; }
-.drop-zones.active.quad { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
-.drop-zones.active.quad.three.band { grid-template-rows: 3fr 1fr; }
-.drop-zones.active.quad.three > div:nth-child(3) { grid-column: 1 / -1; }
 .splitter { width: 5px; margin: 0 -2px; cursor: col-resize; z-index: 5; flex: none; }
 .splitter:hover { background: var(--primary); opacity: .4; }
 .mobile-bar, .edge { display: none; }

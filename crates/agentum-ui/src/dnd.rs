@@ -155,15 +155,17 @@ fn released(e: web_sys::PointerEvent) {
     let dragged = PRESS.with(|p| p.borrow().as_ref().map(|p| p.ghost.is_some()));
     match dragged {
         Some(true) => {
-            let o = take();
             let landed = PRESS.with(|p| p.borrow_mut().as_mut().and_then(|p| p.landed.take()));
-            end();
             SWALLOW_CLICK.with(|s| s.set(true));
             gloo_timers::callback::Timeout::new(0, || SWALLOW_CLICK.with(|s| s.set(false))).forget();
-            if let (Some(o), Some(f)) = (o, ON_DROP.with(|d| d.borrow().clone()))
-                && f(o, e.client_x() as f64, e.client_y() as f64)
-                && let Some(l) = landed
-            {
+            // Dropped before the drag ends: the zones depend on what's carried, and one that was
+            // already open landed on another zone than the one lit, so nothing happened.
+            let took = match (carried(), ON_DROP.with(|d| d.borrow().clone())) {
+                (Some(o), Some(f)) => f(o, e.client_x() as f64, e.client_y() as f64),
+                _ => false,
+            };
+            end();
+            if let Some(l) = landed.filter(|_| took) {
                 l()
             }
         }
