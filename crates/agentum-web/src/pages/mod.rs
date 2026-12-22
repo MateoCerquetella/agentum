@@ -105,8 +105,8 @@ pub const PAGES: &[PageDef] = &[
     PageDef { id: "settings", title: "Settings", icon: "settings", side: None, view: settings::page, plugin: None },
 ];
 
-/// The sidebar's default order of personal pages (Today opens from the Dashboard's brief; the
-/// Secretary has its own card).
+/// The sidebar's default order of personal pages (Today opens from "Go to…", or the Dashboard's
+/// sky or brief; the Secretary has its own card).
 pub const NAV: &[&str] = &["dashboard", "chat", "mail", "calendar", "notes", "finance", "meetings", "whatsapp", "wiki"];
 
 pub fn def(id: &str) -> Option<PageDef> {

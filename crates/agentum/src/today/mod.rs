@@ -14,6 +14,11 @@ use axum::{extract::{Query, State}, routing::{get, post}, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+/// What Today's ASCII sky is drawn from, without writing a brief: {day, lang, weather}.
+pub async fn sky(app: &App) -> Value {
+    json!({"day": now(app).date_naive().to_string(), "lang": i18n::Lang::of(app).code(), "weather": brief::weather(app).await})
+}
+
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/brief", get(|State(a): State<App>| async move { Json(brief::get(&a).await) }))
