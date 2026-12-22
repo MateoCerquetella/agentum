@@ -78,7 +78,7 @@ pub fn start(app: App) {
 
 /// Splits and tags of entries that are gone.
 fn tidy(c: &rusqlite::Connection) {
-    let _ = c.execute_batch("DELETE FROM fin_splits WHERE entry_id NOT IN (SELECT id FROM fin_entries); DELETE FROM fin_entry_tags WHERE entry_id NOT IN (SELECT id FROM fin_entries);");
+    let _ = c.execute_batch("DELETE FROM fin_splits WHERE entry_id NOT IN (SELECT id FROM fin_entries); DELETE FROM fin_entry_tags WHERE entry_id NOT IN (SELECT id FROM fin_entries); DELETE FROM fin_service_not WHERE entry_id NOT IN (SELECT id FROM fin_entries);");
 }
 
 pub const SCHEMA: &str = "

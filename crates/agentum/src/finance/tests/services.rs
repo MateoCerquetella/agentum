@@ -103,6 +103,12 @@ async fn a_transaction_with_its_name_pays_it_by_itself() {
     k.tick(&power, json!({"month": m})).await;
     assert_eq!(find(&k.month(&m).await["items"], "id", &power)["paid"]["auto"], true);
     assert_eq!(k.int("SELECT count(*) FROM fin_entries WHERE name LIKE 'Edenor%'").await, 1);
+    // Said "that isn't it" and then deleted the transaction: nothing about it is kept.
+    k.tick(&power, json!({"month": m, "paid": false})).await;
+    assert_eq!(k.int("SELECT count(*) FROM fin_service_not").await, 1);
+    let e = k.text("SELECT id FROM fin_entries WHERE name LIKE 'Edenor%'").await.unwrap();
+    k.delete(&format!("/api/finance/entries/{e}")).await;
+    assert_eq!(k.int("SELECT count(*) FROM fin_service_not").await, 0);
 }
 
 #[tokio::test]
