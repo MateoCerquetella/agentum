@@ -97,9 +97,10 @@ without it.
 ## On your iPhone
 
 There is no App Store app: Agentum itself is the iPhone app. In Safari, open
-Agentum at its HTTPS address, tap **Share → Add to Home Screen**, leave **Open
-as Web App** on, and tap **Add**. Open it from the Home Screen, sign in, and
-open **Notes**.
+your Agentum HTTPS address on its **Notes** page (`/notes`), tap **Share → Add
+to Home Screen**, leave **Open as Web App** on, and tap **Add**. The Home Screen
+icon is named **Notes** and opens straight to Notes instead of the dashboard.
+Open it once while online and sign in.
 
 Notes works offline in the installed app. The phone keeps a copy of every note,
 so with no connection (VPN off, no signal, hub down) Agentum still opens, and you
