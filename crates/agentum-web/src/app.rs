@@ -369,11 +369,14 @@ fn Shell() -> impl IntoView {
         // One pane open, dropped on the left half: it opens beside it, on the left (what was
         // there moves right), not over it. A narrow window has one zone, which replaces.
         let wide = !web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
-        if pages.len() == 1 && target == 0 && wide {
-            if !same(0) {
-                write_all(vec![o.page.clone(), pages[0].clone()], vec![o.params.clone(), ps[0].clone()], true)
-            }
-            return;
+        // The one already open takes the half it's dropped on, beside a new thread: "Open on the
+        // right" did nothing for the thread you had just clicked.
+        if pages.len() == 1 && wide && (target == 0 || same(0)) {
+            let mut two = vec![(o.page.clone(), o.params.clone())];
+            let beside = if same(0) { ("code".to_string(), BTreeMap::from([("thread".to_string(), String::new())])) } else { (pages[0].clone(), ps[0].clone()) };
+            two.insert(if target == 0 { 1 } else { 0 }, beside);
+            let (pages, ps) = two.into_iter().unzip();
+            return write_all(pages, ps, true);
         }
         match (0..pages.len()).find(|&j| j != target && same(j)) {
             Some(j) if target < pages.len() => {

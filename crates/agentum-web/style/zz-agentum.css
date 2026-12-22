@@ -92,7 +92,8 @@
 @media (max-width: 760px) { .drop-zones.active { grid-template-columns: 1fr; } }
 
 /* ── Dockside ── */
-.dk { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+/* No text selection: a drag that starts between two rows would select the whole page. */
+.dk { display: flex; flex-direction: column; min-height: 0; flex: 1; user-select: none; -webkit-user-select: none; }
 .dk-head { display: flex; align-items: center; gap: 7px; padding: 8px 12px 4px; color: var(--subdue); font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .07em; }
 .dk-count { font-variant-numeric: tabular-nums; color: var(--subdue); font-size: 11px; font-weight: 400; }
 .dk-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px 10px; }
