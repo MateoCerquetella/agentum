@@ -45,6 +45,8 @@ CSS=agentum-$(hash "$CSSF").css
 mv "$CSSF" "$DIST/assets/$CSS" && chmod 644 "$DIST/assets/$CSS"
 cp -r crates/agentum/public/. "$DIST/"
 (cd plugins/floatnote/web && bun install --frozen-lockfile)
+# Offline Notes for the service worker (public/sw.js loads it with importScripts).
+bun build plugins/floatnote/web/src/offline-sw.js --minify --format=iife --outfile "$DIST/notes-offline.js" > /dev/null
 PANEL=$(plugins/floatnote/web/build.sh browser "$PWD/$DIST/assets")
 # Mermaid for ```mermaid blocks in markdown: loaded on demand by the web app.
 (cd "$WEB/mermaid" && bun install --frozen-lockfile)

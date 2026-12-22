@@ -128,8 +128,10 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
     await call("write", { id: await copyId(call, id), md });
   }
 
-  async function put(id, md, baseRev) {
-    return request("PUT", `/notes/${encodeURIComponent(id)}`, { body: { md, base_rev: baseRev || 0 } });
+  /** `mtime`: the note's date here, for a note new to the hub (it keeps it: an Apple Notes import
+   *  lists under its own date there, not the day it synced). */
+  async function put(id, md, baseRev, mtime) {
+    return request("PUT", `/notes/${encodeURIComponent(id)}`, { body: { md, base_rev: baseRev || 0, ...(mtime > 0 ? { mtime } : {}) } });
   }
 
   /**
@@ -280,7 +282,7 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
       if (state && !state.deleted && state.hash === hash) continue;
       // A brand-new empty note (the quick note's blank page) has nothing to share yet.
       if (!state && !note.md.trim()) continue;
-      const response = await put(summary.id, note.md, state?.rev);
+      const response = await put(summary.id, note.md, state?.rev, !state || state.deleted ? Number(note.mtime) : 0);
       if (response.status === 200) {
         const body = response.body || {};
         remember(summary.id, body.rev, body.hash || hash, !!body.deleted);

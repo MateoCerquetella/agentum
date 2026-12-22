@@ -1,4 +1,4 @@
-//! Appearance, per device: a look (Glance or Studio) and a mode (System, Light, Dark).
+//! Appearance, per device: a look (Glance or Studio, plus looks plugins add) and a mode (System, Light, Dark).
 //! html[data-theme] is the look and html[data-scheme] the light or dark it resolves to;
 //! each look's tokens are at the end of index.css. Each device keeps its own (a laptop on Studio,
 //! a desktop on Glance): a pick is also saved on the hub, and a device that hasn't picked yet follows

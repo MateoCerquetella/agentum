@@ -86,6 +86,14 @@ async fn create(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Note>> {
     floatnote_sync::record(&app, &note.id, Some(&note.md), note.mtime).await?;
     Ok(Json(note))
 }
+/// The date a note arrived with (`when`, seconds), when it's in the past: the file's mtime after
+/// `written`. Anything else (a date ahead, or the file gone meanwhile) keeps `written`.
+pub(crate) async fn date_note(app: &App, id: &str, when: f64, written: f64) -> f64 {
+    if !(when.is_finite() && when > 0.0 && when < written) { return written; }
+    let (d, id) = (dir(app), id.to_string());
+    blocking(move || floatnote_core::date_in(&d, &id, when)).await.ok().and_then(Result::ok).unwrap_or(written)
+}
+
 async fn write(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Value>) -> R<Response> {
     if !valid_id(&id) { return Err(bad("bad note id")); }
     let _guard = floatnote_sync::lock().await;
@@ -93,6 +101,11 @@ async fn write(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Val
     let (md_record, id_write) = (md.clone(), id.clone());
     match blocking(move || write_in(&d, &id_write, &md, base)).await?.map_err(anyhow::Error::from)? {
         Ok(m) => {
+            // A note made on a phone while offline (base 0: new here) keeps the date it was written.
+            let m = match b["date"].as_f64().filter(|_| base == Some(0.0)) {
+                Some(when) => date_note(&app, &id, when, m).await,
+                None => m,
+            };
             floatnote_sync::record(&app, &id, Some(&md_record), m).await?;
             Ok(Json(json!({"mtime": m})).into_response())
         }

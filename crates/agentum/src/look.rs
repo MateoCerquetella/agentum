@@ -1,4 +1,4 @@
-//! Agentum's look (Settings → Appearance: Glance or Studio, System / Light / Dark) for what draws
+//! Agentum's look (Settings → Appearance: Glance, Studio or a plugin's look, System / Light / Dark) for what draws
 //! outside the web app: the recorder's live box, and Agentum Notes (`/api/floatnote-device/look`).
 //! The colours are `agentum-web/style/looks.json`, the same table Agentum Notes reads.
 use crate::state::App;
@@ -7,12 +7,17 @@ use std::sync::LazyLock;
 
 static LOOKS: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../../agentum-web/style/looks.json")).expect("looks.json"));
 
+/// Whether `looks.json` has light and dark colours for `theme` (glance, studio, notes).
+pub fn has_colors(theme: &str) -> bool {
+    LOOKS.get(theme).is_some_and(|t| t.is_object())
+}
+
 /// The look Agentum is set to: `{theme, mode}`, Glance and the system's light or dark until one is
 /// picked (and for a look a plugin adds, which has no colours here).
 pub async fn current(app: &App) -> Value {
     let st = app.db.kv_get("settings").await.ok().flatten().unwrap_or(json!({}));
     let look = &st["ui"]["look"];
-    let theme = look["theme"].as_str().filter(|t| LOOKS[t].is_object()).unwrap_or("glance");
+    let theme = look["theme"].as_str().filter(|t| has_colors(t)).unwrap_or("glance");
     let mode = look["mode"].as_str().filter(|m| ["light", "dark"].contains(m)).unwrap_or("system");
     json!({"theme": theme, "mode": mode})
 }
@@ -59,6 +64,27 @@ mod tests {
             }
         }
         assert_eq!(LOOKS["glance"]["radius"], "6px");
+    }
+
+    /// Notes in looks.json is the Themes plugin's macOS Notes look, colour for colour.
+    #[test]
+    fn notes_is_the_themes_plugins() {
+        let css = include_str!("../../agentum-web/style/plugins/agentum-themes.css");
+        let block = |start: &str| -> String {
+            let at = css.find(start).expect(start);
+            let open = at + css[at..].find('{').unwrap();
+            css[open..open + css[open..].find('}').unwrap()].to_string()
+        };
+        for (scheme, start) in [("dark", "html[data-theme=\"notes\"] {"), ("light", "html[data-theme=\"notes\"][data-scheme=\"light\"] {")] {
+            let b = block(start);
+            for (k, v) in LOOKS["notes"][scheme].as_object().unwrap() {
+                if k == "popover" {
+                    continue;
+                }
+                assert!(b.contains(&format!("--{k}: {};", v.as_str().unwrap())), "notes {scheme} --{k}");
+            }
+        }
+        assert!(block("html[data-theme=\"notes\"] {").contains(&format!("--font: {};", LOOKS["notes"]["font"].as_str().unwrap())));
     }
 
     #[test]

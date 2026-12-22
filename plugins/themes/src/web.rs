@@ -1,4 +1,4 @@
-//! Themes's web part: three looks in Settings → Appearance. Their CSS is
+//! Themes's web part: four looks in Settings → Appearance. Their CSS is
 //! crates/agentum-web/style/plugins/agentum-themes.css (in the app's stylesheet, not the wasm).
 use agentum_plugin::web::WebPlugin;
 use agentum_plugin::Manifest;
@@ -15,6 +15,7 @@ impl WebPlugin for Plugin {
             ("monokai", "Monokai", "The editor palette on warm charcoal, mono type"),
             ("lavender", "Lavender", "Lavender: soft violet, Geist"),
             ("glass", "Glass", "Translucent chrome over a soft wallpaper"),
+            ("notes", "Notes", "Like macOS Notes: San Francisco, white paper, yellow"),
         ]
     }
 }
