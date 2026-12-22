@@ -1,13 +1,36 @@
 //! Finance › Trips: a card per trip with its photo, dates and what it cost. New ones come from
 //! your calendar or by hand. A trip opens to its categories and transactions, where you take out
 //! what wasn't part of it and add what was (the flights bought before).
-use super::charts::{Part, Pie};
+use super::charts::{Bars, Part, Pie, Series};
 use super::{label, money};
 use agentum_proto::api::WsOut;
 use agentum_ui::prelude::*;
 
 const PALETTE: [&str; 8] = ["#4f7cff", "#e5734a", "#2e9e8f", "#c25bd6", "#d9a400", "#5aa0d6", "#d95b7a", "#7a8f3a"];
 
+/// How many days and suggestions a trip shows before you ask for the rest, and how many bars fit.
+const DAYS: usize = 7;
+const MAYBE: usize = 6;
+const MAX_BARS: usize = 92;
+
+fn category(x: &Value) -> String {
+    x["category"].as_str().unwrap_or("No category").to_string()
+}
+/// Every day from one to another, both included, as YYYY-MM-DD.
+fn calendar(from: &str, to: &str) -> Vec<String> {
+    let d = js_sys::Date::new(&format!("{from}T12:00:00Z").into());
+    let mut out = vec![];
+    while !d.get_time().is_nan() && out.len() < 400 {
+        let day: String = d.to_iso_string().into();
+        let day = day[..10].to_string();
+        if day.as_str() > to {
+            break;
+        }
+        out.push(day);
+        d.set_utc_date(d.get_utc_date() + 1);
+    }
+    out
+}
 fn text(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or("").to_string()
 }
@@ -223,31 +246,98 @@ fn Trip(id: String, currency: Signal<String>) -> impl IntoView {
             }
         }
     });
-    let parts = Signal::derive(move || data.with(|d| d.as_ref().map(|d| items(d, "categories")).unwrap_or_default()).iter().enumerate().map(|(i, c)| Part {
-        id: String::new(),
-        name: text(c, "name"),
-        color: c["color"].as_str().map(str::to_string).unwrap_or_else(|| PALETTE[i % PALETTE.len()].into()),
-        value: c["total_e4"].as_i64().unwrap_or(0),
-    }).collect::<Vec<_>>());
-    let rows = move |k: &'static str, inside: bool| {
-        let base = currency.get();
-        data.with(|d| d.as_ref().map(|d| items(d, k)).unwrap_or_default()).into_iter().map(|x| {
-            let entry = text(&x, "id");
-            let (cur, e4) = (text(&x, "currency"), x["amount_e4"].as_i64().unwrap_or(0));
-            let own = (cur != base).then(|| money(e4, &cur));
-            view! {
-                <div class="rec-row">
-                    <div class="svc-found"><span class="fin-tx-name truncate">{text(&x, "name")}</span>
-                        <span class="fin-tx-sub truncate">{[label(&text(&x, "date")), text(&x, "category"), text(&x, "account")].into_iter().filter(|s| !s.is_empty()).chain(own).collect::<Vec<_>>().join(" · ")}</span></div>
-                    <span class="fin-amt">{money(x["base_e4"].as_i64().unwrap_or(0), &base)}</span>
-                    {if inside {
-                        view! { <button class="icon-btn" title="Not part of this trip" aria-label="Not part of this trip" on:click=move |_| include(entry.clone(), false)><Icon name="x" size=13/></button> }.into_any()
-                    } else {
-                        view! { <button class="btn small" on:click=move |_| include(entry.clone(), true)>"Add"</button> }.into_any()
-                    }}
-                </div>
+    // Prices in pesos instead: a tap on any of them turns them all.
+    let pesos = RwSignal::new(false);
+    let can = Memo::new(move |_| data.with(|d| d.as_ref().is_some_and(|d| ["entries", "maybe"].iter().any(|k| d[*k].as_array().is_some_and(|a| a.iter().any(|x| x["ars_e4"].is_i64()))))));
+    let shown = Signal::derive(move || if pesos.get() && can.get() { "ARS".to_string() } else { currency.get() });
+    let price = move |x: &Value| x[if pesos.get() && can.get() { "ars_e4" } else { "base_e4" }].as_i64().unwrap_or(0);
+    let flip = move |_| if can.get_untracked() { pesos.update(|p| *p = !*p) };
+    let hint = move || match (can.get(), pesos.get()) {
+        (false, _) => "",
+        (_, true) => "Tap for dollars",
+        (_, false) => "Tap for pesos, at the rate of its month",
+    };
+    // One category's transactions only (empty: all of them).
+    let only = RwSignal::new(String::new());
+    let all_days = RwSignal::new(false);
+    let all_maybe = RwSignal::new(false);
+    let inside = Memo::new(move |_| data.with(|d| d.as_ref().map(|d| items(d, "entries")).unwrap_or_default()));
+    let sum = move |v: &[Value]| v.iter().map(price).sum::<i64>();
+    let parts = Signal::derive(move || {
+        let all = inside.get();
+        data.with(|d| d.as_ref().map(|d| items(d, "categories")).unwrap_or_default()).iter().enumerate().map(|(i, c)| {
+            let name = text(c, "name");
+            Part {
+                value: all.iter().filter(|x| category(x) == name).map(price).sum(),
+                color: c["color"].as_str().map(str::to_string).unwrap_or_else(|| PALETTE[i % PALETTE.len()].into()),
+                id: name.clone(),
+                name,
             }
+        }).collect::<Vec<_>>()
+    });
+    let span = Memo::new(move |_| data.with(|d| d.as_ref().map(|d| (text(d, "start"), text(d, "end"))).unwrap_or_default()));
+    let every_day = Memo::new(move |_| { let (a, b) = span.get(); calendar(&a, &b) });
+    let per_day = Signal::derive(move || {
+        let all = inside.get();
+        vec![Series { name: "Spent".into(), color: PALETTE[0].into(), values: every_day.get().iter().map(|d| all.iter().filter(|x| text(x, "date") == *d).map(price).sum()).collect() }]
+    });
+    let facts = move || {
+        let (all, (start, end), cur) = (inside.get(), span.get(), shown.get());
+        let (there, booked): (Vec<Value>, Vec<Value>) = all.iter().cloned().partition(|x| { let d = text(x, "date"); d >= start && d <= end });
+        let n = every_day.with(|d| d.len()).max(1) as i64;
+        let mut out = vec![("Total".to_string(), money(sum(&all), &cur), format!("{} payments", all.len())), ("A day there".into(), money(sum(&there) / n, &cur), "without what you booked apart".into())];
+        if !booked.is_empty() {
+            out.push(("Booked apart".into(), money(sum(&booked), &cur), "before or after the trip".into()));
+        }
+        if let Some(x) = all.iter().max_by_key(|x| price(x)) {
+            out.push(("Biggest".into(), money(price(x), &cur), text(x, "name")));
+        }
+        out.into_iter().map(|(name, v, sub)| view! {
+            <button class="trip-fact" title=hint on:click=flip><span>{name}</span><b>{v}</b><small class="truncate">{sub}</small></button>
         }).collect_view()
+    };
+    let row = move |x: Value, inside: bool, day: bool| {
+        let entry = text(&x, "id");
+        let (cur, e4) = (text(&x, "currency"), x["amount_e4"].as_i64().unwrap_or(0));
+        let own = (cur != shown.get()).then(|| money(e4, &cur));
+        let sub = [if day { label(&text(&x, "date")) } else { String::new() }, text(&x, "category"), text(&x, "account")].into_iter().filter(|s| !s.is_empty()).chain(own).collect::<Vec<_>>().join(" · ");
+        view! {
+            <div class="rec-row">
+                <div class="svc-found"><span class="fin-tx-name truncate">{text(&x, "name")}</span><span class="fin-tx-sub truncate">{sub}</span></div>
+                <button class="fin-amt trip-price" title=hint on:click=flip>{money(price(&x), &shown.get())}</button>
+                {if inside {
+                    view! { <button class="icon-btn" title="Not part of this trip" aria-label="Not part of this trip" on:click=move |_| include(entry.clone(), false)><Icon name="x" size=13/></button> }.into_any()
+                } else {
+                    view! { <button class="btn small" on:click=move |_| include(entry.clone(), true)>"Add"</button> }.into_any()
+                }}
+            </div>
+        }
+    };
+    // The transactions day by day, with each day's sum.
+    let by_day = move || {
+        let pick = only.get();
+        let rows: Vec<Value> = inside.get().into_iter().filter(|x| pick.is_empty() || category(x) == pick).collect();
+        let groups: Vec<Vec<Value>> = rows.chunk_by(|a, b| a["date"] == b["date"]).map(<[Value]>::to_vec).collect();
+        let hidden = if all_days.get() { 0 } else { groups.len().saturating_sub(DAYS) };
+        let show = groups.len() - hidden;
+        view! {
+            {groups.into_iter().take(show).map(|g| view! {
+                <div class="fin-group">
+                    <div class="fin-group-h"><span class="grow">{label(&text(&g[0], "date"))}</span><button class="fin-amt trip-price" title=hint on:click=flip>{money(sum(&g), &shown.get())}</button></div>
+                    {g.into_iter().map(|x| row(x, true, false)).collect_view()}
+                </div>
+            }).collect_view()}
+            {(hidden > 0).then(|| view! { <button class="btn small acct-back" on:click=move |_| all_days.set(true)>{format!("Show {hidden} more day{}", if hidden == 1 { "" } else { "s" })}</button> })}
+        }
+    };
+    let maybe = move || {
+        let mut rows = data.with(|d| d.as_ref().map(|d| items(d, "maybe")).unwrap_or_default());
+        let hidden = if all_maybe.get() { 0 } else { rows.len().saturating_sub(MAYBE) };
+        rows.truncate(rows.len() - hidden);
+        view! {
+            <div class="fin-group">{rows.into_iter().map(|x| row(x, false, true)).collect_view()}</div>
+            {(hidden > 0).then(|| view! { <button class="btn small acct-back" on:click=move |_| all_maybe.set(true)>{format!("Show {hidden} more")}</button> })}
+        }
     };
     let count = move |k: &'static str| data.with(|d| d.as_ref().and_then(|d| d[k].as_array().map(|a| a.len())).unwrap_or(0));
     let has_photo = Memo::new(move |_| data.with(|d| d.as_ref().is_some_and(|d| d["photo"].is_i64())));
@@ -258,7 +348,7 @@ fn Trip(id: String, currency: Signal<String>) -> impl IntoView {
                 <span class="trip-in">
                     <b>{text(&t, "name")}</b>
                     <span>{format!("{} · {}", dates(&t), days(t["days"].as_i64().unwrap_or(1)))}</span>
-                    <span class="trip-sum">{money(t["total_e4"].as_i64().unwrap_or(0), &currency.get())}<small>{format!(" · {} a day", money(t["per_day_e4"].as_i64().unwrap_or(0), &currency.get()))}</small></span>
+                    <button class="trip-sum trip-price" title=hint on:click=flip>{move || money(sum(&inside.get()), &shown.get())}</button>
                     {t["credit"].as_str().map(|c| view! { <small class="truncate">{c.to_string()}</small> })}
                 </span>
             </div>
@@ -278,15 +368,29 @@ fn Trip(id: String, currency: Signal<String>) -> impl IntoView {
         {move || editing.get().then(|| data.get_untracked()).flatten().map(|t| view! {
             <Form draft=Draft { id: id.get_value(), name: text(&t, "name"), place: text(&t, "place"), start: text(&t, "start"), end: text(&t, "end") } on_done=Callback::new(move |_| editing.set(false))/>
         })}
-        <section class="rep-card"><h3>"What it went on"</h3><Pie parts=parts currency=currency on_open=Callback::new(|_: String| {})/></section>
         <Show when=move || count("entries") != 0>
-            <h3 class="acct-h">"Part of this trip"</h3>
-            <div class="fin-group">{move || rows("entries", true)}</div>
+            <div class="trip-facts">{facts}</div>
+            <Show when=move || can.get()>
+                <div class="small subdue">"Tap a price to change between dollars and pesos. Pesos use the average rate of each purchase's month."</div>
+            </Show>
+        </Show>
+        <section class="rep-card"><h3>"What it went on"</h3>
+            <Pie parts=parts currency=shown on_open=Callback::new(move |c: String| only.update(|o| *o = if *o == c { String::new() } else { c }))/>
+        </section>
+        <Show when=move || count("entries") != 0 && every_day.with(|d| (2..=MAX_BARS).contains(&d.len()))>
+            <section class="rep-card"><h3>"Day by day"</h3><Bars labels=every_day series=per_day currency=shown/></section>
+        </Show>
+        <Show when=move || count("entries") != 0>
+            <div class="rep-dates">
+                <h3 class="acct-h">"Part of this trip"</h3>
+                {move || Some(only.get()).filter(|c| !c.is_empty()).map(|c| view! { <button class="chip on" title="Show every category" on:click=move |_| only.set(String::new())>{c}<Icon name="x" size=11/></button> })}
+            </div>
+            {by_day}
         </Show>
         <Show when=move || count("maybe") != 0>
             <h3 class="acct-h">"Also this trip?"</h3>
             <div class="small subdue">"Travel bought around it, and other payments from those days."</div>
-            <div class="fin-group">{move || rows("maybe", false)}</div>
+            {maybe}
         </Show>
     }
 }

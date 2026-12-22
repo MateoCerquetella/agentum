@@ -69,6 +69,11 @@ impl Fx {
             _ => self.to_base(e4, cur),
         }
     }
+    /// An amount of the base currency in `cur`, at the rate of that day's month (`on`, backwards).
+    pub fn back(&self, e4: i64, cur: &str, day: &str) -> Option<i64> {
+        let month = day.get(..7).and_then(|m| self.months.get(&(cur.to_string(), m.to_string())));
+        month.or_else(|| self.rates.get(cur)).filter(|_| cur != self.base).map(|r| (e4 as f64 * r).round() as i64)
+    }
     /// An amount from one currency to another through the base; None without the rates.
     pub fn convert(&self, e4: i64, from: &str, to: &str) -> Option<i64> {
         if from == to {
