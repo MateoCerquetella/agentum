@@ -5,7 +5,7 @@ use agentum_proto::api::WsOut;
 use agentum_ui::nav::Where;
 use agentum_ui::prelude::*;
 
-fn on_finance(f: impl Fn() + 'static) {
+pub(super) fn on_finance(f: impl Fn() + 'static) {
     subscribe(&["app"]);
     on_ws(move |m| {
         if let WsOut::App { payload } = m {
@@ -15,7 +15,7 @@ fn on_finance(f: impl Fn() + 'static) {
         }
     });
 }
-fn day_label(day: &str) -> String {
+pub(super) fn day_label(day: &str) -> String {
     let p: Vec<u32> = day.split('-').filter_map(|x| x.parse().ok()).collect();
     if p.len() != 3 {
         return day.to_string();
@@ -27,7 +27,7 @@ fn day_label(day: &str) -> String {
     }
     d.to_locale_date_string("default", &o).into()
 }
-fn when(days: i64) -> String {
+pub(super) fn when(days: i64) -> String {
     match days {
         d if d < 0 => format!("{} day{} late", -d, if d == -1 { "" } else { "s" }),
         0 => "today".into(),

@@ -13,6 +13,7 @@ mod charts;
 mod manage;
 mod planning;
 mod reports;
+mod services;
 mod trend;
 mod tx;
 
@@ -73,7 +74,7 @@ const TABS: [(&str, Pages); 5] = [
     ("Overview", &[("Overview", "")]),
     ("Transactions", &[("All", "transactions"), ("From mail", "mail"), ("Categories", "categories"), ("Rules", "rules")]),
     ("Cards", &[("Cards", "cards")]),
-    ("Recurring", &[("Recurring", "recurring")]),
+    ("Services", &[("This month", "services"), ("Recurring", "recurring")]),
     ("Reports", &[("Trends", "reports"), ("Budget", "budget")]),
 ];
 
@@ -186,6 +187,7 @@ fn Finance() -> impl IntoView {
             </Show>
             {move || account.get().filter(|a| !a.is_empty()).map(|id| view! { <accounts::AccountPage id=id meta=meta/> })}
             <Show when=move || is("reports")><reports::Reports currency=Signal::derive(cur)/></Show>
+            <Show when=move || is("services")><services::Services meta=meta currency=Signal::derive(cur)/></Show>
             <Show when=move || is("recurring")><planning::Recurring currency=Signal::derive(cur)/></Show>
             <Show when=move || is("cards")><cards::Cards/></Show>
             <Show when=move || is("mail")><mailfinds::MailFinds meta=meta/></Show>
@@ -281,10 +283,11 @@ fn Finance() -> impl IntoView {
 /// The dashboard's Finance widget: net worth, this month's spending against the plan, what's due next.
 #[component]
 pub fn FinanceW() -> impl IntoView {
-    let (sum, bud, rec) = (RwSignal::new(None::<Value>), RwSignal::new(None::<Value>), RwSignal::new(None::<Value>));
+    let (sum, bud, rec, svc) = (RwSignal::new(None::<Value>), RwSignal::new(None::<Value>), RwSignal::new(None::<Value>), RwSignal::new(None::<Value>));
     let load = move || spawn_local(async move {
         if let Ok(v) = api_get::<Value>("/finance/summary").await { sum.set(Some(v)); }
         if let Ok(v) = api_get::<Value>("/finance/budget").await { bud.set(Some(v)); }
+        if let Ok(v) = api_get::<Value>("/finance/services").await { svc.set(Some(v)); }
         if let Ok(v) = api_get::<Value>("/finance/recurring").await { rec.set(Some(v)); }
     });
     load();
@@ -319,7 +322,20 @@ pub fn FinanceW() -> impl IntoView {
                     view! { <span class="bud-bar"><i style=format!("width:{pct:.0}%;background:{}", if p > b { "var(--negative)" } else { "var(--primary)" })/></span> }
                 })}
             </button>
-            {move || rec.with(|d| d.as_ref().and_then(|d| d["items"].as_array().and_then(|a| a.iter().find(|x| x["income"] != true && x["status"] != "later").cloned()))).map(|r| view! {
+            // Your services once you have a list; until then, what your history says is next.
+            {move || svc.with(|d| d.as_ref().and_then(|d| d["items"].as_array().filter(|a| !a.is_empty()).cloned())).map(|all| {
+                let next = all.iter().find(|x| x["status"] != "paid").cloned();
+                let done = all.iter().filter(|x| x["status"] == "paid").count();
+                view! {
+                    <button class="finw-row" on:click=move |_| go("services")>
+                        <span class="fin-label">"Services"</span>
+                        <span class="bud-line"><span class="grow truncate">{next.as_ref().map(|n| n["name"].as_str().unwrap_or("").to_string()).unwrap_or_else(|| "All paid this month".into())}</span>
+                            <span class="bud-spent">{next.as_ref().and_then(|n| n["amount_e4"].as_i64().map(|a| money(a, n["currency"].as_str().unwrap_or(""))))}</span></span>
+                        <span class="small subdue">{format!("{}{done} of {} paid", next.as_ref().and_then(|n| n["due"].as_str()).map(|d| format!("due {} · ", planning::day_label(d))).unwrap_or_default(), all.len())}</span>
+                    </button>
+                }
+            })}
+            {move || rec.with(|d| d.as_ref().and_then(|d| d["items"].as_array().and_then(|a| a.iter().find(|x| x["income"] != true && x["status"] != "later").cloned()))).filter(|_| svc.with(|d| d.as_ref().is_some_and(|d| d["items"].as_array().is_none_or(|a| a.is_empty())))).map(|r| view! {
                 <button class="finw-row" on:click=move |_| go("recurring")>
                     <span class="fin-label">"Next payment"</span>
                     <span class="bud-line"><span class="grow truncate">{r["name"].as_str().unwrap_or("").to_string()}</span>
