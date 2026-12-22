@@ -411,6 +411,14 @@ button.trip:hover { transform: translateY(-2px); }
 .trip-in b { font-size: 16px; font-weight: 600; color: #fff; }
 .trip-in small { font-size: 11px; font-weight: 400; opacity: .85; }
 .trip-sum { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.trip-price { padding: 0; border: 0; background: none; box-shadow: none; color: inherit; font: inherit; font-variant-numeric: tabular-nums; text-align: left; cursor: pointer; }
+.trip-price.fin-amt { padding: 6px 4px; color: var(--hi); }
+.trip-price.trip-sum { align-self: flex-start; font-size: 24px; font-weight: 600; color: #fff; }
+.trip-price:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
+.trip-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.trip-fact { min-width: 0; height: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--widget); box-shadow: none; text-align: left; font-size: 12px; cursor: pointer; }
+.trip-fact b { font-size: 16px; font-weight: 600; color: var(--hi); font-variant-numeric: tabular-nums; }
+.trip-fact small { max-width: 100%; font-size: 11px; opacity: .75; }
 .trip-badge { position: absolute; top: 10px; left: 10px; padding: 3px 9px; border-radius: 99px; background: rgb(0 0 0 / .55); color: #fff; font-size: 11px; }
 .trip-pick { position: relative; cursor: pointer; }
 .trip-pick.busy { opacity: .5; pointer-events: none; }

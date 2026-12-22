@@ -57,6 +57,26 @@ async fn a_trip_counts_its_days_and_what_you_add() {
 }
 
 #[tokio::test]
+async fn a_trip_has_its_prices_in_pesos_too() {
+    let k = Kit::new().await;
+    let usd = k.account("Card", "CreditCard", "USD", "0", "2026-01-01").await;
+    let add = |a: String, day: &'static str, name: &'static str, amount: &'static str| { let k = &k; async move {
+        k.post("/api/finance/entries", json!({"account_id": a, "date": day, "name": name, "amount": amount})).await;
+    } };
+    add(usd.clone(), "2026-05-02", "Dinner", "40").await;
+    let id = s(&k.post(URL, json!({"name": "Lisboa", "start": "2026-05-01", "end": "2026-06-05"})).await, "id");
+    let pesos = |t: &Value| t["entries"].as_array().unwrap().iter().map(|x| x["ars_e4"].as_i64()).collect::<Vec<_>>();
+    // No rate, no pesos.
+    assert_eq!(pesos(&k.get(&format!("{URL}/{id}")).await), [None]);
+    k.sql("INSERT INTO kv (k, v) VALUES ('finance.base', '\"USD\"'); INSERT INTO fin_rates VALUES ('ARS', 1700.0, 'blue', 0); INSERT INTO fin_rate_months VALUES ('ARS', 'blue', '2026-05', 1500.0, 0);").await;
+    let ars = k.account("Pesos", "CreditCard", "ARS", "0", "2026-01-01").await;
+    add(ars, "2026-05-03", "Taxi", "1000.01").await;
+    add(usd, "2026-06-01", "Museum", "10").await;
+    // Its own month's rate, the exact pesos of what was paid in pesos, and today's rate without a month.
+    assert_eq!(pesos(&k.get(&format!("{URL}/{id}")).await), [Some(600_000_000), Some(10_000_100), Some(170_000_000)]);
+}
+
+#[tokio::test]
 async fn the_calendar_suggests_trips_until_you_add_or_dismiss_them() {
     let k = Kit::new().await;
     let day = |n: i64| k.today() - chrono::Duration::days(n);

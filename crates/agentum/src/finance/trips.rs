@@ -59,6 +59,8 @@ struct Spent {
     amount: i64,
     currency: String,
     base: i64,
+    /// In pesos, when they aren't the base and have a rate.
+    pesos: Option<i64>,
     category: Option<String>,
     color: Option<String>,
     account: String,
@@ -80,10 +82,16 @@ fn spent(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate) -> rusqlite::
              ORDER BY e.date, e.created_at"))?
         .query_map(params![from.to_string(), to.to_string()], |r| {
             let day: String = r.get(1)?;
-            Ok(Spent { id: r.get(0)?, date: date(&day).unwrap_or(from), name: r.get(2)?, amount: r.get(3)?, currency: r.get(4)?, base: 0, category: r.get(5)?, color: r.get(6)?, account: r.get(7)? })
+            Ok(Spent { id: r.get(0)?, date: date(&day).unwrap_or(from), name: r.get(2)?, amount: r.get(3)?, currency: r.get(4)?, base: 0, pesos: None, category: r.get(5)?, color: r.get(6)?, account: r.get(7)? })
         })?
         .collect::<Result<_, _>>()?;
-    Ok(rows.into_iter().map(|mut x| { x.base = fx.on(x.amount, &x.currency, &x.date.to_string()); x }).collect())
+    Ok(rows.into_iter().map(|mut x| {
+        let day = x.date.to_string();
+        x.base = fx.on(x.amount, &x.currency, &day);
+        // What was paid in pesos is that, to the cent.
+        x.pesos = fx.back(x.base, "ARS", &day).map(|p| if x.currency == "ARS" { x.amount } else { p });
+        x
+    }).collect())
 }
 
 /// What you said about a transaction: trip → (transaction → in or out).
@@ -217,7 +225,7 @@ async fn one(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>> {
         .call(move |c| {
             let Some(t) = trips(c)?.into_iter().find(|t| t.id == id) else { return Ok(None) };
             let (inside, maybe) = sort_out(&t, around(c, &t)?, &picks(c)?);
-            let row = |x: &Spent| json!({"id": x.id, "date": x.date.to_string(), "name": x.name, "amount_e4": x.amount, "currency": x.currency, "base_e4": x.base, "category": x.category, "account": x.account});
+            let row = |x: &Spent| json!({"id": x.id, "date": x.date.to_string(), "name": x.name, "amount_e4": x.amount, "currency": x.currency, "base_e4": x.base, "ars_e4": x.pesos, "category": x.category, "account": x.account});
             let mut cats: BTreeMap<String, (Option<String>, i64)> = BTreeMap::new();
             for x in &inside {
                 let e = cats.entry(x.category.clone().unwrap_or_else(|| "No category".into())).or_insert((x.color.clone(), 0));
