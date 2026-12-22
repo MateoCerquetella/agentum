@@ -775,23 +775,21 @@ pub fn Timeline(
     // The tool groups opened by hand (by their first event), kept while the timeline redraws.
     let opened = RwSignal::new(BTreeSet::<u64>::new());
     let scroller = NodeRef::<leptos::html::Div>::new();
-    let stick = RwSignal::new(true);
-    // Keep to the bottom while new things arrive, unless scrolled up.
+    // Keep to the bottom while new things arrive, unless scrolled up (never under a finger).
+    let follow = agentum_ui::follow::Follow::new();
+    scroller.on_load(move |el| follow.watch(&el));
     Effect::new(move |_| {
         items.track();
         partial.track();
-        if !stick.get_untracked() {
-            return;
-        }
         if let Some(el) = scroller.get_untracked() {
-            request_animation_frame(move || el.set_scroll_top(el.scroll_height()));
+            follow.bottom(el.into());
         }
     });
     // ?at=<seq>: scroll to that event (from search).
     Effect::new(move |_| {
         let Some(seq) = at.get() else { return };
         items.track();
-        stick.set(false);
+        follow.set(false);
         // Several thread views stay mounted: look for the event in this timeline, not the page.
         let root = scroller.get_untracked();
         request_animation_frame(move || {
@@ -801,18 +799,13 @@ pub fn Timeline(
             }
         });
     });
-    let on_scroll = move |_| {
-        if let Some(el) = scroller.get_untracked() {
-            stick.set(el.scroll_height() - el.scroll_top() - el.client_height() < 80);
-        }
-    };
     view! {
         {move || job.get().map(|j| view! {
             <div class="timeline" style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
                 <JobFocus job=j items=items summary=summary partial=partial/>
             </div>
         })}
-        <div class="timeline" node_ref=scroller on:scroll=on_scroll style:display=move || if job.get().is_some() { "none" } else { "" } style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
+        <div class="timeline" node_ref=scroller style:display=move || if job.get().is_some() { "none" } else { "" } style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
             <Show when=move || more_before.get()>
                 <button class="btn small" style="margin:0 auto 8px;display:block" on:click=move |_| on_older.run(())>"Earlier"</button>
             </Show>
@@ -950,12 +943,10 @@ pub fn Timeline(
     }
 }
 
-/// "Thu 26 Nov 23:22" (local time) for milliseconds.
+/// "Thu, Nov 26 11:22 PM" (local time, in the browser's language) for milliseconds.
 fn when_label(ms: i64) -> String {
-    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64));
-    const D: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    const M: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    format!("{} {} {} {:02}:{:02}", D[d.get_day() as usize % 7], d.get_date(), M[d.get_month() as usize % 12], d.get_hours(), d.get_minutes())
+    let day = crate::pages::mail::lib::fmt_date(ms as f64, None, &[("weekday", "short"), ("day", "numeric"), ("month", "short")]);
+    format!("{day} {}", clock(ms))
 }
 
 #[cfg(test)]

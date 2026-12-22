@@ -17,7 +17,6 @@ use agentum_ui::prelude::*;
 use leptos::portal::Portal;
 use std::cell::RefCell;
 use std::rc::Rc;
-use wasm_bindgen::JsCast;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Tool {
@@ -146,7 +145,7 @@ struct St {
     born: StoredValue<Option<String>>,
     abort: StoredValue<Option<web_sys::AbortController>, LocalStorage>,
     rec: StoredValue<Option<voice::Recording>, LocalStorage>,
-    follow: StoredValue<bool>,
+    follow: agentum_ui::follow::Follow,
     round_at: StoredValue<usize>,
     via_voice: StoredValue<bool>,
     load_gen: StoredValue<u32>,
@@ -156,15 +155,9 @@ struct St {
 
 impl St {
     fn scroll_down(self) {
-        if !self.follow.get_value() {
-            return;
+        if let Some(e) = self.scroll.get_untracked() {
+            self.follow.bottom(e.into());
         }
-        let el = self.scroll;
-        request_animation_frame(move || {
-            if let Some(e) = el.get_untracked() {
-                e.set_scroll_top(e.scroll_height());
-            }
-        });
     }
     fn push(self, m: Msg) {
         self.msgs.update(|v| v.push((m.k, ArcRwSignal::new(m))));
@@ -276,7 +269,7 @@ impl St {
         };
         let Ok(ctl) = web_sys::AbortController::new() else { return };
         self.abort.set_value(Some(ctl.clone()));
-        self.follow.set_value(true);
+        self.follow.set(true);
         self.via_voice.set_value(false);
         voice::stop();
         let k = next_key();
@@ -409,7 +402,7 @@ impl St {
         }
         self.abort.set_value(None);
         self.born.set_value(None);
-        self.follow.set_value(true);
+        self.follow.set(true);
         if self.nobody.get_untracked() {
             self.text.set(String::new());
             self.reset_height();
@@ -548,13 +541,15 @@ fn Secretary(pane: Pane) -> impl IntoView {
         born: StoredValue::new(None),
         abort: StoredValue::new_local(None),
         rec: StoredValue::new_local(None),
-        follow: StoredValue::new(true),
+        follow: agentum_ui::follow::Follow::new(),
         round_at: StoredValue::new(0),
         via_voice: StoredValue::new(false),
         load_gen: StoredValue::new(0),
         scroll: NodeRef::new(),
         input: NodeRef::new(),
     };
+    // It keeps to the latest message unless you scroll up (never under a finger).
+    st.scroll.on_load(move |el| st.follow.watch(&el));
     // A ```ui block's buttons and forms post here, as if typed.
     provide_context(agentum_ui::nav::SendHere(Callback::new(move |t: String| st.send(t, None))));
     let list_open = RwSignal::new(agentum_ui::store::get("agentum.chat.list").as_deref() == Some("open"));
@@ -612,7 +607,7 @@ fn Secretary(pane: Pane) -> impl IntoView {
                         (k, ArcRwSignal::new(msg))
                     }).collect();
                     st.msgs.set(lines);
-                    st.follow.set_value(true);
+                    st.follow.set(true);
                     st.scroll_down();
                 }
                 Err(_) => {
@@ -706,11 +701,7 @@ fn Secretary(pane: Pane) -> impl IntoView {
         <div class="chat">
             <Show when=move || list_open.get()><ChatList st=st/></Show>
             <div class="chat-main">
-                <div node_ref=st.scroll class="chat-scroll" on:scroll=move |e| {
-                    if let Some(el) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) {
-                        st.follow.set_value(el.scroll_height() - el.scroll_top() - el.client_height() < 64);
-                    }
-                }>
+                <div node_ref=st.scroll class="chat-scroll">
                     <Show when=move || st.loading.get()><div class="empty">"Loading chat…"</div></Show>
                     <Show when=move || !st.loading.get() && st.msgs.with(|m| m.is_empty())>
                         <div class="chat-empty">

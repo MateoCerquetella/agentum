@@ -19,12 +19,14 @@ red    #fecaca #b91c1c #4c0909
 mono   #eef0f8 #3a3d46 #121317
 "
 
-# $1 accent, $2 top, $3 bottom, $4 1 = full-bleed square (maskable, apple), glyph smaller
+# $1 accent, $2 top, $3 bottom, $4 1 = full-bleed square (maskable, apple): no edge line (iOS
+# rounds the square itself, and a drawn edge showed as a frame) and the glyph inside Android's
+# safe circle (80%), big enough to read on a home screen
 svg() {
   local tile glyph
   if [ "$4" = 1 ]; then
     tile='<rect width="512" height="512" fill="url(#bg)"/>'
-    glyph='transform="translate(256 256) scale(.62) translate(-256 -256)"'
+    glyph='transform="translate(256 256) scale(.74) translate(-256 -256)"'
   else
     tile='<rect width="512" height="512" rx="116" fill="url(#bg)"/><rect x="6" y="6" width="500" height="500" rx="111" fill="none" stroke="#fff" stroke-opacity=".07" stroke-width="4"/>'
     glyph=''
@@ -58,6 +60,8 @@ echo "$COLORS" | while read -r name accent top bottom; do
   rsvg-convert -w 180 -h 180 "$d/full.svg" -o "$d/apple-touch-icon.png"
 done
 rm -f icons/*/full.svg
+# Teal is the default: the hub serves it from the top of public/.
+cp icons/teal/* .
 echo "icons: $(ls icons | tr '\n' ' ')"
 
 # The push notification's badge (Android draws only its alpha, in white): the glyph alone.

@@ -51,15 +51,23 @@ pub fn now_min() -> i32 {
 pub fn local_iso(day: &str, m: i32) -> String {
     format!("{day}T{}:00", hm(m.min(1439)))
 }
-pub fn locale(lang: &str) -> &'static str {
-    if lang == "es" { "es-AR" } else { "en-GB" }
+pub fn locale(lang: &str) -> String {
+    if lang == "es" { "es-AR".into() } else { crate::pages::calendar::util::english() }
+}
+/// An "HH:MM" as the browser writes a time of day ("2:30 PM"); "24:00" is the end of the day.
+pub fn shown(t: &str) -> String {
+    if t == "24:00" { crate::pages::calendar::util::end_of_day() } else { clock_min(mins(t)) }
 }
 fn noon_ms(iso: &str) -> f64 {
     to_date(day_of(iso)).get_time()
 }
+/// "Wednesday, December 16" (or "miércoles, 16 de diciembre"): the day as Today's heading writes it.
+pub fn long_day(iso: &str, lang: &str) -> String {
+    fmt_date(noon_ms(iso), Some(&locale(lang)), &[("weekday", "long"), ("day", "numeric"), ("month", "long")])
+}
 /// "Wed, 18 Nov".
 pub fn day_name(iso: &str, lang: &str) -> String {
-    fmt_date(noon_ms(iso), Some(locale(lang)), &[("weekday", "short"), ("day", "numeric"), ("month", "short")])
+    fmt_date(noon_ms(iso), Some(&locale(lang)), &[("weekday", "short"), ("day", "numeric"), ("month", "short")])
 }
 pub fn fmt_day(s: &str) -> String {
     fmt_date(noon_ms(s), None, &[("weekday", "short"), ("day", "numeric"), ("month", "short")])
@@ -74,9 +82,9 @@ pub fn when_text(start: &str, end: &str, all_day: bool) -> String {
         let last = if e > s { add_days(&e, -1) } else { s.clone() };
         return if last == s { format!("{} · all day", fmt_day(&s)) } else { format!("{} – {} · all day", fmt_day(&s), fmt_day(&last)) };
     }
-    let (a, b) = (hm(min_of(start)), hm(min_of(if end.is_empty() { start } else { end })));
+    let (a, b) = (clock_min(min_of(start)), clock_min(min_of(if end.is_empty() { start } else { end })));
     if e == s || (e == add_days(&s, 1) && min_of(end) == 0) {
-        return format!("{} · {a}–{}", fmt_day(&s), if e == s { b } else { "24:00".into() });
+        return format!("{} · {a}–{}", fmt_day(&s), if e == s { b } else { crate::pages::calendar::util::end_of_day() });
     }
     format!("{} {a} – {} {b}", fmt_day(&s), fmt_day(&e))
 }
@@ -484,7 +492,7 @@ impl TodoActs {
     pub fn due(self, t: &Todo, day: &str, min: Option<Option<i32>>) {
         let m = min.unwrap_or_else(|| due_of(&t.due).and_then(|d| d.min));
         let lang = self.lang.get_untracked();
-        let said = if day.is_empty() { format!("{} → {}", t.title, super::i18n::tr(&lang, "Inbox")) } else { format!("{} → {}{}", t.title, day_name(day, &lang), min.flatten().map(|m| format!(" {}", hm(m))).unwrap_or_default()) };
+        let said = if day.is_empty() { format!("{} → {}", t.title, super::i18n::tr(&lang, "Inbox")) } else { format!("{} → {}{}", t.title, day_name(day, &lang), min.flatten().map(|m| format!(" {}", clock_min(m))).unwrap_or_default()) };
         self.put(t, json!({"due": if day.is_empty() { String::new() } else { due_str(day, m) }}), Some(said))
     }
     pub async fn add(self, title: String, due: String, label: Option<String>) -> bool {
@@ -494,7 +502,7 @@ impl TodoActs {
                 self.todos.update(|ts| ts.push(Todo::of(&x)));
                 let tr = |s: &str| super::i18n::tr(&lang, s);
                 toast(match due_of(&due) {
-                    Some(d) => format!("{} {}{}", tr("To-do for"), day_name(&d.day, &lang), d.min.map(|m| format!(" {}", hm(m))).unwrap_or_default()),
+                    Some(d) => format!("{} {}{}", tr("To-do for"), day_name(&d.day, &lang), d.min.map(|m| format!(" {}", clock_min(m))).unwrap_or_default()),
                     None => tr("To-do in your Inbox"),
                 });
                 true

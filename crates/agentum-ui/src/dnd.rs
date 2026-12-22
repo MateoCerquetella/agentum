@@ -59,6 +59,11 @@ pub fn read(e: &web_sys::DragEvent) -> Option<Open> {
     serde_json::from_str(&s).ok().or_else(|| CARRIED.with(|c| c.borrow().clone()))
 }
 
+/// What the drag in progress carries (it stays).
+pub fn carried() -> Option<Open> {
+    CARRIED.with(|c| c.borrow().clone())
+}
+
 /// What the drag carries if no drop took it yet (it's then gone).
 pub fn take() -> Option<Open> {
     CARRIED.with(|c| c.borrow_mut().take())

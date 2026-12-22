@@ -6,13 +6,26 @@
 use crate::code::store::{self, overview};
 use crate::code::{patch_thread, tomorrow_9};
 use agentum_ui::marks::AgentMark;
-use agentum_proto::api::{PatchThread, ThreadSummary};
+use agentum_proto::api::{Overview, PatchThread, ThreadSummary};
 use agentum_proto::{Attention, ThreadState};
 use agentum_ui::nav::Where;
 use agentum_ui::prelude::*;
 
 fn project_name(path: &str) -> String {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_string()
+}
+
+/// The heading a thread goes under: its repo's folder name, so the same project cloned on two
+/// machines (different paths) is one heading. A machine's home folder (No project) stays apart.
+fn group_key(o: &Overview, t: &ThreadSummary) -> String {
+    let home = o.machines.iter().any(|m| m.id == t.machine && m.home == t.project);
+    if home { format!("{}:{}", t.machine, t.project) } else { project_name(&t.project) }
+}
+
+/// Where a saved key (order, colour) sits for `key`: the key itself, or the project path saved
+/// before headings joined machines.
+fn saved_is(saved: &str, key: &str) -> bool {
+    saved == key || (saved.contains('/') && !key.contains(':') && project_name(saved) == key)
 }
 
 pub(crate) fn snoozed(t: &ThreadSummary, now: i64) -> bool {
@@ -27,7 +40,8 @@ pub struct Groups {
     pub settled: Vec<ThreadSummary>,
 }
 
-pub fn group(all: &[ThreadSummary], now: i64, q: &str) -> Groups {
+pub fn group(o: &Overview, now: i64, q: &str) -> Groups {
+    let all = &o.threads;
     let q = q.trim().to_lowercase();
     let hit = |t: &ThreadSummary| q.is_empty() || t.title.to_lowercase().contains(&q) || t.project.to_lowercase().contains(&q) || t.branch.as_deref().unwrap_or("").to_lowercase().contains(&q);
     let open: Vec<&ThreadSummary> = all.iter().filter(|t| !t.archived && !snoozed(t, now)).collect();
@@ -36,17 +50,18 @@ pub fn group(all: &[ThreadSummary], now: i64, q: &str) -> Groups {
     // after, by name).
     let mut projects: Vec<String> = vec![];
     for t in &roots {
-        if !projects.contains(&t.project) {
-            projects.push(t.project.clone());
+        let k = group_key(o, t);
+        if !projects.contains(&k) {
+            projects.push(k);
         }
     }
     let saved: Vec<String> = ORDER.with(|o| o.get());
-    projects.sort_by_cached_key(|p| (saved.iter().position(|s| s == p).unwrap_or(usize::MAX), project_name(p).to_lowercase(), p.clone()));
+    projects.sort_by_cached_key(|p| (saved.iter().position(|s| saved_is(s, p)).unwrap_or(usize::MAX), project_name(p).to_lowercase(), p.clone()));
     let mut out = vec![];
     for p in projects {
         let mut fam: Vec<(ThreadSummary, Vec<ThreadSummary>)> = roots
             .iter()
-            .filter(|t| t.project == p)
+            .filter(|t| group_key(o, t) == p)
             .map(|r| {
                 let mut kids: Vec<ThreadSummary> = open.iter().filter(|c| c.parent.as_ref() == Some(&r.id)).map(|c| (*c).clone()).collect();
                 kids.sort_by(|a, b| b.created_at.cmp(&a.created_at));
@@ -67,8 +82,8 @@ pub fn group(all: &[ThreadSummary], now: i64, q: &str) -> Groups {
 }
 
 /// The visible order (roots and their children), for ⌘⇧[ ].
-pub fn order(all: &[ThreadSummary], now: i64) -> Vec<String> {
-    group(all, now, "").projects.into_iter().flat_map(|(_, fam)| fam.into_iter().flat_map(|(r, kids)| std::iter::once(r.id).chain(kids.into_iter().map(|k| k.id)))).collect()
+pub fn order(o: &Overview, now: i64) -> Vec<String> {
+    group(o, now, "").projects.into_iter().flat_map(|(_, fam)| fam.into_iter().flat_map(|(r, kids)| std::iter::once(r.id).chain(kids.into_iter().map(|k| k.id)))).collect()
 }
 
 fn working(t: &ThreadSummary) -> bool {
@@ -269,10 +284,16 @@ fn move_project(shown: &[String], moved: &str, target: &str, before: bool) {
     save_order(v);
 }
 
+/// The colour you picked for the heading `key` (or, before headings joined machines, for a path of
+/// that name).
+fn picked_color(v: &Value, key: &str) -> Option<String> {
+    v[key].as_str().or_else(|| v.as_object()?.iter().find(|(p, _)| saved_is(p, key)).and_then(|(_, c)| c.as_str())).map(str::to_string)
+}
+
 /// The project's badge colours: the one you picked, else Dockside's automatic one (FNV-1a of the
 /// path; the first 12).
 fn badge_colors(project: &str) -> (&'static str, &'static str) {
-    let picked = PICKED.with(|p| p.with(|v| v[project].as_str().and_then(|c| PALETTE.iter().find(|x| x.0.eq_ignore_ascii_case(c)).copied())));
+    let picked = PICKED.with(|p| p.with(|v| picked_color(v, project).and_then(|c| PALETTE.iter().find(|x| x.0.eq_ignore_ascii_case(&c)).copied())));
     if let Some(c) = picked {
         return c;
     }
@@ -285,17 +306,27 @@ fn badge_colors(project: &str) -> (&'static str, &'static str) {
 }
 
 fn pick_color(path: String, color: &str) {
-    let body = json!({"path": path, "color": color});
+    // Colours saved by path before headings joined machines go: the heading's own wins from now on.
+    let old: Vec<String> = PICKED.with(|p| p.with_untracked(|v| v.as_object().map(|o| o.keys().filter(|k| **k != path && saved_is(k, &path)).cloned().collect()).unwrap_or_default()));
+    let mut bodies = vec![json!({"path": path, "color": color})];
+    bodies.extend(old.iter().map(|k| json!({"path": k, "color": ""})));
     // Shown at once; the hub tells every page (settings event).
     PICKED.with(|p| p.update(|v| {
         if !v.is_object() {
             *v = json!({});
         }
-        if color.is_empty() { v.as_object_mut().map(|o| o.remove(&path)); } else { v[&path] = json!(color); }
+        let o = v.as_object_mut().expect("an object");
+        for k in &old {
+            o.remove(k);
+        }
+        if color.is_empty() { o.remove(&path); } else { o.insert(path.clone(), json!(color)); }
     }));
     spawn_local(async move {
-        if let Err(e) = api_put::<Value>("/settings/project-color", &body).await {
-            toast_bad(e.message);
+        for body in bodies {
+            if let Err(e) = api_put::<Value>("/settings/project-color", &body).await {
+                toast_bad(e.message);
+                return;
+            }
         }
     });
 }
@@ -315,7 +346,7 @@ fn Badge(path: String, letter: String) -> impl IntoView {
     let p = path.clone();
     let style = move || { PICKED.with(|s| s.track()); let (bg, fg) = badge_colors(&p); format!("background:{bg};color:{fg}") };
     let root = NodeRef::<leptos::html::Span>::new();
-    agentum_ui::on_window(leptos::ev::mousedown, move |e| {
+    agentum_ui::on_window(leptos::ev::pointerdown, move |e| {
         use wasm_bindgen::JsCast;
         let inside = match (root.get_untracked(), e.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok())) {
             (Some(r), Some(t)) => r.contains(Some(&t)),
@@ -334,7 +365,7 @@ fn Badge(path: String, letter: String) -> impl IntoView {
                     {PALETTE.iter().map(|&(bg, _)| {
                         let path = path.clone();
                         let p2 = path.clone();
-                        let on = move || PICKED.with(|s| s.with(|v| v[&p2].as_str().is_some_and(|c| c.eq_ignore_ascii_case(bg))));
+                        let on = move || PICKED.with(|s| s.with(|v| picked_color(v, &p2).is_some_and(|c| c.eq_ignore_ascii_case(bg))));
                         view! {
                             <button type="button" class=move || if on() { "dk-sw on" } else { "dk-sw" } style=format!("background:{bg}") title=bg
                                 on:click=move |_| { pick_color(path.clone(), bg); close() }/>
@@ -446,8 +477,9 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>, sub
             <div class=move || format!("dk-card{}{}{}", if is_on.get() { " on" } else { "" }, if t.unread { " unread" } else { "" }, if mark.receded() { " receded" } else { "" })
                 on:pointerdown={ let label = title.clone(); move |e| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); agentum_ui::dnd::press(&e, &label, "code", &[("thread", &id_drag)]) } }
                 on:contextmenu=move |e| context_menu(&e, menu_for(&t_menu))
-                on:mouseenter=move |_| timer.set_value(Some(gloo_timers::callback::Timeout::new(500, move || { let _ = hover.try_set(true); })))
-                on:mouseleave=move |_| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); }>
+                // A mouse's hover: a finger's tap left a card standing over the page.
+                on:pointerenter=move |e: web_sys::PointerEvent| if e.pointer_type() == "mouse" { timer.set_value(Some(gloo_timers::callback::Timeout::new(500, move || { let _ = hover.try_set(true); }))) }
+                on:pointerleave=move |_| { let _ = timer.try_set_value(None); let _ = hover.try_set(false); }>
                 <a class="dk-hit" href=format!("/code?thread={}", id_click) data-thread=id_click.clone() aria-label=title.clone() draggable="false"
                     on:click=move |e: leptos::ev::MouseEvent| row_click(e, &id_click)/>
                 <div class="dk-body">
@@ -638,25 +670,28 @@ fn Project(path: String, fam: Vec<(ThreadSummary, Vec<ThreadSummary>)>, on: Sign
     };
     let key = format!("agentum.dk.fold.{path}");
     let open = RwSignal::new(agentum_ui::store::get(&key).as_deref() != Some("1"));
-    let name = project_name(&path);
     let n = fam.len();
-    let machine = fam.first().map(|(r, _)| r.machine.clone()).unwrap_or_default();
-    // A thread started with No project works in its machine's home folder.
-    let home = overview().with_untracked(|o| o.as_ref().and_then(|o| o.machines.iter().find(|m| m.id == machine).map(|m| m.home == path)).unwrap_or(false));
-    let name = if home { format!("No project · {machine}") } else { name };
-    let (p2, m2) = (path.clone(), machine.clone());
+    // `path` is the heading's key (the folder name); + starts in the newest thread's folder and machine.
+    let newest = fam.iter().map(|(r, _)| r).max_by_key(|r| r.created_at);
+    let (folder, machine) = newest.map(|r| (r.project.clone(), r.machine.clone())).unwrap_or_default();
+    // A thread started with No project works in its machine's home folder (key machine:home).
+    let name = if path.contains(':') { format!("No project · {machine}") } else { path.clone() };
+    let mut folders: Vec<String> = fam.iter().map(|(r, _)| format!("{} · {}", r.project, r.machine)).collect();
+    folders.sort();
+    folders.dedup();
+    let (p2, m2) = (folder.clone(), machine.clone());
     let letter = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "•".into());
     view! {
         <section class=drag_class on:dragover=on_dragover on:drop=on_drop>
             <div class="dk-proj-h" draggable="true" on:dragstart=on_dragstart on:dragend=on_dragend on:contextmenu=on_menu>
                 <Badge path=path.clone() letter=letter/>
-                <button class="dk-proj-btn" aria-expanded=move || open.get().to_string() title=path.clone()
+                <button class="dk-proj-btn" aria-expanded=move || open.get().to_string() title=folders.join("\n")
                     on:click=move |_| { open.update(|o| *o = !*o); agentum_ui::store::set(&key, if open.get_untracked() { "" } else { "1" }) }>
                     <span class="dk-proj-name">{name.clone()}</span>
                     <span class="dk-count">{n}</span>
                     <Icon name="chevron" size=12 class=Signal::derive(move || if open.get() || force { "dk-chev open".to_string() } else { "dk-chev".to_string() })/>
                 </button>
-                <button class="icon-btn dk-proj-new" title=format!("New thread in {name} · drag to a side of the window")
+                <button class="icon-btn dk-proj-new" title=format!("New thread in {name} on {machine} · drag to a side of the window")
                     on:pointerdown={ let (m, p) = (m2.clone(), p2.clone()); move |e| agentum_ui::dnd::press(&e, &format!("New thread in {}", p.rsplit('/').next().unwrap_or(&p)), "code", &[("thread", ""), ("machine", &m), ("project", &p)]) }
                     on:click=move |_| navigate("code", Where::Replace, &[("thread", ""), ("machine", &m2), ("project", &p2)])><Icon name="plus" size=13/></button>
             </div>
@@ -755,7 +790,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
     let on = Signal::derive(move || open_in.iter().filter_map(|s| s.get()).filter(|t| !t.is_empty()).collect::<Vec<_>>());
     let current = Signal::derive(move || on.with(|v| v.first().cloned()));
     // ⌘⇧[ / ] open the previous and next visible thread. (Not ⌘1–9: the browser's tabs use those.)
-    let visible = Memo::new(move |_| ov.with(|o| o.as_ref().map(|o| order(&o.threads, now.get())).unwrap_or_default()));
+    let visible = Memo::new(move |_| ov.with(|o| o.as_ref().map(|o| order(o, now.get())).unwrap_or_default()));
     agentum_ui::on_window(leptos::ev::keydown, move |e| {
         if !(e.meta_key() || e.ctrl_key()) {
             return;
@@ -794,7 +829,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                     {empty.then(|| view! { <p class="dk-empty">"No threads yet."</p> })}
                 }.into_any();
             }
-            let g = group(&o.threads, now.get(), &q);
+            let g = group(o, now.get(), &q);
             let total = g.projects.len() + g.snoozed.len() + g.settled.len();
             view! {
                 {{
@@ -823,7 +858,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                     </div>
                 </Show>
                 <div class="dk-head"><span>{move || if dock_on() { "Projects" } else { "Threads" }}</span>
-                    <span class="dk-count">{move || ov.with(|o| o.as_ref().map(|o| group(&o.threads, now.get(), "").projects.len()).unwrap_or(0))}</span>
+                    <span class="dk-count">{move || ov.with(|o| o.as_ref().map(|o| group(o, now.get(), "").projects.len()).unwrap_or(0))}</span>
                     <span class="grow"/>
                     <button class=move || format!("dk-subs-btn{}", if subs.get() { " on" } else { " off" })
                         aria-pressed=move || subs.get().to_string()
@@ -862,5 +897,51 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                 </div>
             </div>
         </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn thread(id: &str, machine: &str, project: &str) -> ThreadSummary {
+        serde_json::from_value(json!({
+            "id": id, "machine": machine, "agent": "claude-code", "permission": "ask", "project": project, "cwd": project,
+            "title": "", "state": "idle", "attention": "settled", "unread": false, "pinned": false, "archived": false,
+            "created_at": 1000, "updated_at": 1000, "last_seq": 0,
+        }))
+        .expect("a thread summary")
+    }
+
+    #[test]
+    fn one_heading_per_project_across_machines() {
+        let o: Overview = serde_json::from_value(json!({
+            "machines": [
+                {"id": "jupiter", "name": "jupiter", "online": true, "home": "/home/ada"},
+                {"id": "mac", "name": "mac", "online": true, "home": "/Users/ada"},
+            ],
+            "threads": [
+                thread("a", "jupiter", "/home/ada/src/empirical-factory"),
+                thread("b", "mac", "/Users/ada/work/empirical-factory/"),
+                thread("c", "jupiter", "/home/ada"),
+                thread("d", "mac", "/Users/ada"),
+            ],
+        }))
+        .expect("an overview");
+        let g = group(&o, 0, "");
+        let heads: Vec<(&str, usize)> = g.projects.iter().map(|(k, fam)| (k.as_str(), fam.len())).collect();
+        // Home folders sort by their last part (ada), as before.
+        assert_eq!(heads, [("jupiter:/home/ada", 1), ("mac:/Users/ada", 1), ("empirical-factory", 2)]);
+    }
+
+    #[test]
+    fn settings_saved_by_path_still_apply() {
+        assert!(saved_is("/home/ada/src/empirical-factory", "empirical-factory"));
+        assert!(saved_is("empirical-factory", "empirical-factory"));
+        assert!(!saved_is("/home/ada/src/agentum", "empirical-factory"));
+        assert!(!saved_is("/home/ada", "jupiter:/home/ada"));
+        let v = json!({"/Users/ada/empirical-factory": "#4f7cff"});
+        assert_eq!(picked_color(&v, "empirical-factory").as_deref(), Some("#4f7cff"));
+        assert_eq!(picked_color(&json!({"empirical-factory": "#d9a400", "/x/empirical-factory": "#4f7cff"}), "empirical-factory").as_deref(), Some("#d9a400"));
     }
 }

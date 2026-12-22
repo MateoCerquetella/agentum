@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
     <meta name="theme-color" content="#232638" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -32,11 +32,135 @@
         document.documentElement.dataset.theme = t === 'factory' ? 'studio' : t; document.documentElement.dataset.scheme = d; } catch (e) {}
     </script>
     <script>
-      // Haptics, as FinanzasArgy's useHaptic, with the overlay iOS 26.5 requires.
-      // Android vibrates. iOS has no Vibration API, and since iOS 26.5 a switch only ticks when a
-      // finger lands on the switch itself, so a scripted click is silent. Every tappable therefore
-      // gets an invisible <input type=checkbox switch> overlay: the tap lands on the switch, and
-      // its click is re-dispatched to the host so the app behaves as before.
+      // Taps on a touch screen land, once each. iOS takes a tap for a hover and sends no click when
+      // a button or link appears on screen while the finger is down (an agent's output arriving, the
+      // Agents list redrawn, a :hover rule), so taps went dead at random. A short, still touch on
+      // something tappable clicks it when the finger lifts, and the browser's own click (late, and
+      // maybe on whatever opened under the finger) is cancelled. Text fields, selects, labels and
+      // anything marked data-tap="native" keep the browser's own tap.
+      (function () {
+        if (!('ontouchend' in window)) return;
+        var TAP = 'button,a[href],summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],[role=switch],[role=checkbox],[role=radio],input[type=checkbox],input[type=radio],input[type=button],input[type=submit],input[type=reset]';
+        var FIELD = 'select,textarea,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]),[contenteditable]:not([contenteditable=false])';
+        var NATIVE = 'label,[data-tap=native],' + FIELD;
+        var press = null, lifted = null, ghosts = [], fling = null;
+        function far(e, p) { return Math.abs(e.clientX - p.x) + Math.abs(e.clientY - p.y) > 12; }
+        function tappable(t) {
+          if (!t || !t.closest || t.closest(NATIVE)) return null;
+          var el = t.closest(TAP);
+          if (el) return el;
+          // Anything else drawn as clickable (cursor: pointer).
+          for (var n = t, i = 0; n && n !== document.body && i < 8; n = n.parentElement, i++)
+            if (getComputedStyle(n).cursor === 'pointer') return n;
+          return null;
+        }
+        // A list scrolling under the finger: the touch is a scroll (or stops a fling), not a tap.
+        addEventListener('scroll', function (e) {
+          var box = e.target === document ? document.documentElement : e.target;
+          fling = { box: box, at: e.timeStamp };
+          if (press && box.contains && box.contains(press.el)) press = null;
+        }, { capture: true, passive: true });
+        addEventListener('pointerdown', function (e) {
+          press = null;
+          if (e.pointerType !== 'touch' || !e.isPrimary) return;
+          var el = tappable(e.target);
+          if (!el || (fling && e.timeStamp - fling.at < 150 && fling.box.contains && fling.box.contains(el))) return;
+          press = { el: el, id: e.pointerId, x: e.clientX, y: e.clientY, sx: e.screenX, sy: e.screenY, at: e.timeStamp };
+        }, true);
+        addEventListener('pointermove', function (e) { if (press && e.pointerId === press.id && far(e, press)) press = null; }, true);
+        addEventListener('pointercancel', function () { press = null; }, true);
+        addEventListener('pointerup', function (e) {
+          var p = press;
+          press = null;
+          if (!p || e.pointerId !== p.id || far(e, p) || e.timeStamp - p.at > 650) return;
+          lifted = p;
+          // The touchend right after clicks. This is for one that never reaches the window (the
+          // element touched was taken out of the page under the finger).
+          setTimeout(function () { if (lifted === p) fire(); }, 0);
+        }, true);
+        addEventListener('touchend', function (e) {
+          if (!lifted) return;
+          if (e.cancelable) e.preventDefault();
+          fire();
+        }, true);
+        addEventListener('touchcancel', function () { lifted = null; }, true);
+        // The browser's own click after one of these taps.
+        addEventListener('click', function (e) {
+          if (!e.isTrusted || !ghosts.length) return;
+          var now = performance.now();
+          ghosts = ghosts.filter(function (g) { return g.until > now; });
+          for (var i = 0; i < ghosts.length; i++) {
+            if (Math.abs(e.clientX - ghosts[i].x) + Math.abs(e.clientY - ghosts[i].y) < 30) {
+              ghosts.splice(i, 1);
+              e.preventDefault();
+              e.stopImmediatePropagation();
+              return;
+            }
+          }
+        }, true);
+        function fire() {
+          var p = lifted;
+          lifted = null;
+          // Redrawn under the finger (a list that updated): what is there now.
+          var el = p.el.isConnected ? p.el : tappable(document.elementFromPoint(p.x, p.y));
+          if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return;
+          ghosts.push({ x: p.x, y: p.y, until: performance.now() + 600 });
+          var o = { bubbles: true, cancelable: true, composed: true, view: window, detail: 1, button: 0, buttons: 1, clientX: p.x, clientY: p.y, screenX: p.sx, screenY: p.sy };
+          var down = el.dispatchEvent(new MouseEvent('mousedown', o));
+          o.buttons = 0;
+          // As a real tap: a text field loses focus (and the keyboard goes), unless the page keeps
+          // it by cancelling mousedown, as a composer's own buttons do.
+          var a = document.activeElement;
+          if (down && a && a !== el && !el.contains(a) && a.matches && a.matches(FIELD)) a.blur();
+          el.dispatchEvent(new MouseEvent('mouseup', o));
+          el.dispatchEvent(new MouseEvent('click', o));
+        }
+      })();
+      // The page itself never scrolls (its panes do). iOS scrolls it to show a text field above the
+      // keyboard and can leave it there once the keyboard goes: the screen then sat higher than it
+      // was drawn, and taps and swipes landed beside what they touched. Back to the top as soon as
+      // no text field has the focus.
+      (function () {
+        var FIELD = 'select,textarea,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]),[contenteditable]:not([contenteditable=false])';
+        function settle() {
+          var a = document.activeElement;
+          if (a && a.matches && a.matches(FIELD)) return;
+          if (window.visualViewport && visualViewport.scale > 1.01) return;
+          if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+        }
+        function soon() { setTimeout(settle, 80); }
+        addEventListener('focusout', soon);
+        addEventListener('scroll', soon, { passive: true });
+        if (window.visualViewport) visualViewport.addEventListener('resize', soon);
+      })();
+      // The installed app takes a new version: coming back to the front with the hub serving another
+      // build, it reloads. Not while something is typed in a field (a reload would lose it).
+      (function () {
+        var last = 0;
+        function check() {
+          var mine = document.querySelector('link[rel=modulepreload]');
+          mine = mine && mine.getAttribute('href');
+          if (!mine || Date.now() - last < 30000) return;
+          last = Date.now();
+          fetch('/', { cache: 'no-store', credentials: 'same-origin' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (html) {
+            var now = /rel="modulepreload" href="(\/assets\/[^"]+)"/.exec(html);
+            if (!now || now[1] === mine) return;
+            var typed = Array.prototype.some.call(document.querySelectorAll('textarea,input:not([type]),input[type=text],input[type=search],[contenteditable=true]'), function (f) {
+              return ((f.value !== undefined ? f.value : f.textContent) || '').trim() !== '';
+            });
+            if (!typed) location.reload();
+          }).catch(function () {});
+        }
+        document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') check(); });
+        addEventListener('pageshow', function (e) { if (e.persisted) check(); });
+        addEventListener('online', check);
+      })();
+    </script>
+    <script>
+      // Haptics, as FinanzasArgy's useHaptic. Android vibrates on every tap. iOS has no Vibration
+      // API; a scripted click on a hidden switch ticks before iOS 26.5 and is silent after it.
+      // No invisible switch over each tappable for iOS 26.5: the switch took the touch itself, so
+      // taps went dead and lists of buttons would not scroll.
       // Patterns: light (taps, links), selection (tabs, toggles), heavy (destructive),
       // success (2 ticks), error (3). data-haptic="…" overrides; data-haptic="none" silences.
       // window.agentumHaptic(pattern) is for code (toasts); Apple's 26.5 patch makes those silent
@@ -44,7 +168,6 @@
       (function () {
         var VIBRATE = { light: 10, medium: 25, heavy: 50, success: [10, 50, 20], error: [30, 50, 30, 50, 30], selection: 8 };
         var IOS = { light: [1, 0], medium: [1, 0], heavy: [1, 0], success: [2, 80], error: [3, 60], selection: [1, 0] };
-        var IOS_DEVICE = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && navigator.platform === 'MacIntel');
         var CAN_VIBRATE = typeof navigator.vibrate === 'function';
         var label = null, inside = false, ON = true;
         try { ON = localStorage.getItem('agentum.haptics') !== 'off'; } catch (e) {}
@@ -78,18 +201,10 @@
           inside = false;
         }
         window.agentumHaptic = haptic;
-        // Settings → Appearance → Haptics. On iOS, removing the switch overlays is what
-        // actually stops the native ticks; turning it back on rebuilds them.
+        // Settings → Appearance → Haptics.
         window.agentumHaptics = function (on) {
           ON = !!on;
           try { localStorage.setItem('agentum.haptics', ON ? 'on' : 'off'); } catch (e) {}
-          if (!IOS_DEVICE) return;
-          if (!ON) {
-            var els = document.querySelectorAll('input[data-haptic-overlay]');
-            for (var i = 0; i < els.length; i++) els[i].remove();
-          } else if (document.body) {
-            scan(document.body);
-          }
         };
 
         function patternFor(host) {
@@ -111,72 +226,7 @@
             var want = patternFor(t);
             if (want) haptic(want);
           }, true);
-          return;
         }
-        if (!IOS_DEVICE) return;
-
-        var OVERLAY = 'data-haptic-overlay';
-        var TAPPABLE = 'button,[role=button],[role=tab],[role=radio],[role=switch],[role=menuitem],[role=option],a[href]';
-        var SKIP = { INPUT: 1, TEXTAREA: 1, SELECT: 1, OPTION: 1, LABEL: 1, SUMMARY: 1 };
-        // A native switch takes a sideways drag as a flick of its own, so a row that scrolls
-        // sideways (the menu's pages, tabs, chips, cards) would never scroll: no overlay there.
-        function inSideways(host) {
-          for (var el = host.parentElement; el && el !== document.body; el = el.parentElement) {
-            var cs = getComputedStyle(el), x = cs.overflowX;
-            if (x !== 'auto' && x !== 'scroll') continue;
-            // overflow-x reads auto on a plain vertical scroller too: count a row (flex, no wrap)
-            // or a box that is already wider than itself.
-            var row = cs.display.indexOf('flex') >= 0 && cs.flexDirection.indexOf('row') === 0 && cs.flexWrap === 'nowrap';
-            if (row || el.scrollWidth > el.clientWidth + 1) return true;
-          }
-          return false;
-        }
-        function attach(host) {
-          if (!ON || SKIP[host.tagName] || host.disabled || host.isContentEditable) return;
-          if (inSideways(host)) return;
-          if (host.querySelector(':scope > input[' + OVERLAY + ']')) return;
-          if (host.closest('[data-haptic="none"],[data-no-haptic],[aria-disabled="true"],[inert]')) return;
-          var cs = getComputedStyle(host);
-          if (cs.pointerEvents === 'none' || cs.display === 'contents') return;
-          if (cs.position === 'static') host.style.position = 'relative';
-          var sw = document.createElement('input');
-          sw.type = 'checkbox'; sw.setAttribute('switch', ''); sw.setAttribute(OVERLAY, '');
-          sw.setAttribute('aria-hidden', 'true'); sw.tabIndex = -1; sw._hapticHost = host;
-          sw.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;border:0;background:transparent;appearance:auto;-webkit-appearance:switch;opacity:0;cursor:inherit;pointer-events:auto;z-index:1;font-size:16px';
-          var ticking = false;
-          sw.addEventListener('change', function (e) { e.stopPropagation(); });
-          sw.addEventListener('click', function (e) {
-            e.stopPropagation();
-            if (ticking) return;
-            var want = patternFor(host);
-            if (want && (want === 'success' || want === 'error')) {
-              var p = IOS[want];
-              for (var i = 1; i < p[0]; i++) setTimeout(function () { ticking = true; sw.click(); ticking = false; }, p[1] * i);
-            }
-            host.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-          });
-          host.appendChild(sw);
-        }
-        function scan(root) {
-          if (!root || root.nodeType !== 1) return;
-          if (root.matches(TAPPABLE)) attach(root);
-          var list = root.querySelectorAll(TAPPABLE);
-          for (var i = 0; i < list.length; i++) attach(list[i]);
-        }
-        function start() {
-          scan(document.body);
-          new MutationObserver(function (ms) {
-            for (var i = 0; i < ms.length; i++) {
-              var added = ms[i].addedNodes, removed = ms[i].removedNodes;
-              for (var j = 0; j < added.length; j++) scan(added[j]);
-              for (var k = 0; k < removed.length; k++) {
-                var host = removed[k]._hapticHost;
-                if (host && host.isConnected) scan(host);
-              }
-            }
-          }).observe(document.body, { childList: true, subtree: true });
-        }
-        if (document.body) start(); else document.addEventListener('DOMContentLoaded', start);
       })();
     </script>
   </head>

@@ -123,8 +123,7 @@ pub(super) fn date_of(ts: i64) -> js_sys::Date {
     js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ts as f64 * 1000.0))
 }
 pub(super) fn hhmm(ts: i64) -> String {
-    let d = date_of(ts);
-    format!("{:02}:{:02}", d.get_hours(), d.get_minutes())
+    clock(ts * 1000)
 }
 /// The local day of a timestamp, YYYY-MM-DD.
 pub(super) fn ymd(ts: i64) -> String {

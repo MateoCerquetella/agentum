@@ -43,7 +43,7 @@ pub fn Launcher(ctx: PaneCtx) -> impl IntoView {
         }
         now
     });
-    agentum_ui::on_window(leptos::ev::mousedown, move |e| {
+    agentum_ui::on_window(leptos::ev::pointerdown, move |e| {
         let inside = root.get_untracked().zip(e.target()).is_some_and(|(r, t)| {
             use wasm_bindgen::JsCast;
             t.dyn_ref::<web_sys::Node>().is_some_and(|n| r.contains(Some(n)))

@@ -2,7 +2,7 @@
 //! the weather), who's waiting on you (WhatsApp and mail, each with its reply), and your agents.
 use super::widgets::load_brief;
 use crate::code::store::overview;
-use crate::pages::calendar::util::{add_days, hm, min_of, mins, now_min, today_str};
+use crate::pages::calendar::util::{add_days, min_of, mins, now_min, today_str};
 use agentum_proto::{Attention, ThreadState};
 use agentum_ui::nav::Where;
 use agentum_ui::prelude::*;
@@ -148,7 +148,7 @@ pub fn DayW() -> impl IntoView {
         let step = if hi - lo > 16 * 60 { 180 } else { 120 };
         let ticks: Vec<i32> = ((lo + step - 1) / step * step..hi).step_by(step as usize).collect();
         let left: Vec<&Ev> = evs.iter().filter(|e| tm || e.to > nm).collect();
-        let next = left.first().map(|e| if !tm && e.from <= nm { format!("on now: {}", e.title) } else { format!("{} at {}", if tm { "first" } else { "next" }, hm(e.from)) });
+        let next = left.first().map(|e| if !tm && e.from <= nm { format!("on now: {}", e.title) } else { format!("{} at {}", if tm { "first" } else { "next" }, clock_min(e.from)) });
         let meta = [Some(if tm && !today_evs.with(|e| e.is_empty()) { "Nothing left today".to_string() } else { String::new() }), Some(plural(evs.len(), "event", "events")), next]
             .into_iter()
             .flatten()
@@ -178,7 +178,7 @@ pub fn DayW() -> impl IntoView {
                     } else {
                         view! {
                             <div class="hd-track" style=format!("height:{}px", evs.len().min(LANES) * 24 + 26)>
-                                {ticks.iter().map(|t| view! { <span class="hd-hr" style=format!("left:{}%", pct(*t))><i>{hm(*t)}</i></span> }).collect_view()}
+                                {ticks.iter().map(|t| view! { <span class="hd-hr" style=format!("left:{}%", pct(*t))><i>{clock_mark(*t)}</i></span> }).collect_view()}
                                 {evs.iter().take(LANES).enumerate().map(|(i, e)| {
                                     let (a, z) = (pct(e.from), pct(e.to));
                                     let past = !tm && e.to <= nm;
@@ -189,7 +189,7 @@ pub fn DayW() -> impl IntoView {
                                     view! {
                                         <span class=format!("hd-ev k-{kind}{}{}", if past { " past" } else { "" }, if live { " live" } else { "" }) style=format!("left:{a}%;width:{}%;top:{}px", (z - a).max(0.6), 4 + i * 24)/>
                                         <span class=format!("hd-lbl{}{}", if a > 62.0 { " before" } else { "" }, if past { " past" } else { "" }) style=lbl>
-                                            {e.title.clone()}<small>{format!(" {}–{}{}", hm(e.from), hm(e.to), if e.cal.is_empty() { String::new() } else { format!(" · {}", e.cal) })}</small>
+                                            {e.title.clone()}<small>{format!(" {}–{}{}", clock_min(e.from), clock_min(e.to), if e.cal.is_empty() { String::new() } else { format!(" · {}", e.cal) })}</small>
                                         </span>
                                     }
                                 }).collect_view()}

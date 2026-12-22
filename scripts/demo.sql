@@ -19,10 +19,10 @@ CREATE TEMP TABLE m (account, folder, uid, ago, from_name, from_addr, to_addrs, 
 INSERT INTO m (account, folder, uid, ago, from_name, from_addr, to_addrs, subject, flags, category, thrid, snippet, body, facts, list_unsub) VALUES
 -- Personal
 ('personal','INBOX',101,  14,'Jamie Chen','jamie.chen@example.com','alex.rivera@example.com,priya.n@example.com,sam.okafor@example.com','Re: Cabin weekend — final plan','\Seen','personal','cabin',
- 'Booked! The cabin is ours from Saturday 11:00. I''ll bring the board games, Priya has the groceries list.',
+ 'Booked! The cabin is ours from Saturday 11 AM. I''ll bring the board games, Priya has the groceries list.',
 'Hi all,
 
-Booked! The cabin at Pine Hollow is ours from Saturday 11:00 until Sunday 16:00. Check-in code arrives the morning of.
+Booked! The cabin at Pine Hollow is ours from Saturday 11 AM until Sunday 4 PM. Check-in code arrives the morning of.
 
 Here''s where we landed:
 
@@ -50,9 +50,9 @@ Sam','{}',''),
  'Your aunt is visiting this weekend, come for lunch on Sunday if you''re back from the cabin in time.',
 'Hi love,
 
-Your aunt Lucía is visiting this weekend. Come for lunch on Sunday if you''re back from the cabin in time? I''m making the lemon chicken.
+Your aunt Carol is visiting this weekend. Come for lunch on Sunday if you''re back from the cabin in time? I''m making the lemon chicken.
 
-Besos,
+Love,
 Mom','{}',''),
 ('personal','INBOX', 97, 130,'Bluebird Bank','alerts@bluebird-bank.example','alex.rivera@example.com','Your verification code','\Seen','otp','',
  'Your Bluebird Bank code is 482 913. It expires in 10 minutes.',
@@ -68,7 +68,7 @@ Mom','{}',''),
 Read online: https://fieldnotes.example/142','{}','<https://fieldnotes.example/unsubscribe>'),
 ('personal','INBOX', 95, 520,'Corner Grocer','orders@cornergrocer.example','alex.rivera@example.com','Your order #20417 is on its way','\Seen','receipt','',
  'Thanks, Alex! Your order of 14 items is on its way. Total charged: $68.40.',
-'Thanks, Alex! Your order #20417 (14 items) is on its way and should arrive between 18:00 and 19:00.
+'Thanks, Alex! Your order #20417 (14 items) is on its way and should arrive between 6 and 7 PM.
 
 Total charged: $68.40','{"amount":"$ 68.40"}',''),
 ('personal','INBOX', 94, 1500,'City Power & Light','billing@citypower.example','alex.rivera@example.com','Your November bill is ready','','receipt','',
@@ -81,8 +81,8 @@ Pay online at https://citypower.example/pay','{"amount":"$ 84.12"}',''),
  'Jackets, boots and everything for the cold months. This weekend only.',
 'Jackets, boots and everything for the cold months, 25% off this weekend only.','{}','<https://trailhead.example/unsubscribe>'),
 ('personal','INBOX', 92, 2900,'Dr. Hana Sato''s office','frontdesk@smilecare.example','alex.rivera@example.com','Reminder: dental cleaning on Thursday','\Seen','calendar','',
- 'This is a reminder of your appointment on Thursday at 08:00. Reply C to confirm.',
-'This is a reminder of your dental cleaning on Thursday at 08:00 with Dr. Hana Sato. Reply C to confirm or call us to reschedule.','{}',''),
+ 'This is a reminder of your appointment on Thursday at 8:00 AM. Reply C to confirm.',
+'This is a reminder of your dental cleaning on Thursday at 8:00 AM with Dr. Hana Sato. Reply C to confirm or call us to reschedule.','{}',''),
 ('personal','INBOX', 91, 4300,'Library Holds','holds@citylibrary.example','alex.rivera@example.com','"The Overstory" is ready for pickup','\Seen','notification','',
  'Your hold is ready at Central Branch. We''ll keep it for 7 days.',
 'Your hold "The Overstory" is ready at Central Branch. We''ll keep it for 7 days.','{}',''),
@@ -91,7 +91,7 @@ Pay online at https://citypower.example/pay','{"amount":"$ 84.12"}',''),
 
 Alex','{}',''),
 ('personal','Sent',  50, 3000,'Alex Rivera','alex.rivera@example.com','rosa.rivera@example.net','Photos from the weekend','\Seen','personal','',
- 'Here are the photos from the park. The one with the dog is my favourite.', 'Here are the photos from the park. The one with the dog is my favourite.
+ 'Here are the photos from the park. The one with the dog is my favorite.', 'Here are the photos from the park. The one with the dog is my favorite.
 
 Alex','{}',''),
 ('personal','Archive',31, 9000,'Skyway Airlines','trips@skyway.example','alex.rivera@example.com','Your trip to Lisbon: e-ticket','\Seen','receipt','',
@@ -112,10 +112,10 @@ Jordan','{}',''),
 ('work','INBOX',200,  75,'Northwind CI','ci@northwind.example','alex@northwind.example','✓ main passed: web-app #1893','\Seen','notification','',
  'All 412 checks passed in 6m 12s. Deployed to staging.',
 'All 412 checks passed in 6m 12s. Deployed to staging.','{}',''),
-('work','INBOX',199, 180,'Maya Lindqvist','maya.l@northwind.example','alex@northwind.example','Invitation: Quarterly roadmap @ Thu 14:00','\Seen','calendar','',
- 'Quarterly roadmap. Thursday 14:00 – 15:30, Room Atlas and video call.',
+('work','INBOX',199, 180,'Maya Lindqvist','maya.l@northwind.example','alex@northwind.example','Invitation: Quarterly roadmap @ Thu 2:00 PM','\Seen','calendar','',
+ 'Quarterly roadmap. Thursday 2:00 – 3:30 PM, Room Atlas and video call.',
 'You have been invited to: Quarterly roadmap
-When: Thursday 14:00 – 15:30
+When: Thursday 2:00 – 3:30 PM
 Where: Room Atlas and video call','{}',''),
 ('work','INBOX',198, 340,'Theo Marsh','theo.marsh@northwind.example','alex@northwind.example','Figma file for the new settings page','\Seen \Flagged','personal','',
  'Here''s the file. I tried two layouts for the account section, curious which you prefer.',

@@ -2,6 +2,7 @@
 //! stored in kv "settings" as {env:{KEY: value}, ui:{...}}. Unlike the old
 //! agent nothing restarts: every reader asks `app.setting(KEY)` live.
 use crate::{state::App, util::*};
+use agentum_proto::AgentKind;
 use axum::{extract::{Query, State}, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -221,8 +222,34 @@ pub async fn project_color(State(app): State<App>, Json(body): Json<Value>) -> R
     Ok(Json(json!({"ok": true})))
 }
 
-/// The look (Glance or Studio) and System / Light / Dark, for every device: a new browser starts
-/// in it. A device that picks again changes it everywhere.
+/// The agent, model and reasoning picked for a project ({project, agent, model, effort}), for
+/// every device: a new thread in that project starts with it. Model and effort may be null
+/// (the agent's default).
+pub async fn project_model(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {
+    let project = body.get("project").and_then(|p| p.as_str()).map(str::trim).filter(|p| (1..=1024).contains(&p.len()) && !p.chars().any(char::is_control)).ok_or_else(|| bad("project is the project's name"))?;
+    let agent = body.get("agent").and_then(|a| a.as_str()).and_then(AgentKind::parse).ok_or_else(|| bad("unknown agent"))?;
+    let optional = |key: &str| -> Result<Option<String>, _> {
+        match body.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if s.is_empty() => Ok(None),
+            Some(Value::String(s)) if s.len() <= 300 && !s.chars().any(char::is_control) => Ok(Some(s.clone())),
+            _ => Err(bad(format!("{key} must be a short string or null"))),
+        }
+    };
+    let model = optional("model")?;
+    let effort = optional("effort")?;
+    let mut st = app.db.kv_get("settings").await?.unwrap_or(json!({"env": {}, "ui": {}}));
+    if !st["ui"].is_object() { st["ui"] = json!({}); }
+    if !st["ui"]["project_models"].is_object() { st["ui"]["project_models"] = json!({}); }
+    st["ui"]["project_models"][project] = json!({"agent": agent.id(), "model": model, "effort": effort});
+    app.db.kv_set("settings", &st).await?;
+    app.emit(json!({"kind": "settings"}));
+    Ok(Json(json!({"ok": true})))
+}
+
+/// The look (Glance or Studio) and System / Light / Dark, the last picked on any device: a device
+/// that hasn't picked its own follows it (one that has keeps its own), and so does what draws
+/// outside the web app (look.rs).
 pub async fn look(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {
     // Glance, Studio, or a look a plugin adds (the web app only adopts ids it knows).
     let theme = body["theme"].as_str().filter(|t| (1..=32).contains(&t.len()) && t.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')).ok_or_else(|| bad("theme is a look's id, like glance or studio"))?;

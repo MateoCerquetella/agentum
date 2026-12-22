@@ -14,7 +14,7 @@ html, body { overscroll-behavior: none; }
 
 /* Touch screens have no hover: show what hover would reveal. */
 @media (hover: none) {
-  .dk-proj-new { opacity: 1; }
+  .dk-proj-new, .dk-restore, .job-open { opacity: 1; }
 }
 
 @media (max-width: 760px) {
@@ -32,6 +32,14 @@ html, body { overscroll-behavior: none; }
   html[data-theme] .shell > .sidebar { background: var(--sidebar); }
   html[data-theme="studio"] .shell > .sidebar { background: var(--background); }
   html[data-theme="glass"] .shell > .sidebar { background: var(--glass-base, var(--sidebar)); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  /* The drawer scrolls as one, so a swipe anywhere on it moves the Agents list. Before, only the
+     list's own box scrolled (the lower half of the screen) and the half above it held still under a
+     finger; a box scrolling inside a scrolling drawer is also what iOS handles worst. The footer
+     (refresh, usage, Settings) stays at the bottom of the screen over the list. */
+  .shell > .sidebar { overscroll-behavior: contain; }
+  .shell > .sidebar > .dk { flex: none; min-height: auto; }
+  .shell > .sidebar .dk-scroll { flex: none; min-height: 0; overflow: visible; }
+  html[data-theme] .shell > .sidebar > .dock-foot { position: sticky; bottom: calc(-8px - var(--sab)); z-index: 2; margin-top: auto; padding-bottom: calc(8px + var(--sab)); background: inherit; }
   /* What sits at the bottom of a page clears the home bar. */
   .code-composer, .compose-home { padding-bottom: calc(10px + var(--sab)); }
   .pane-body { scroll-padding-bottom: var(--sab); }

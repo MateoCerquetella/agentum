@@ -8,8 +8,8 @@ use super::util::*;
 use super::{drag_todo, has_todo, left_for_good, todo_data, Cx};
 use agentum_ui::prelude::*;
 
-/// "10:00", "Today", "Fri 10:00" (within a week), "17 Nov" (overdue or later).
-fn due_text(d: &Due, today: &str) -> String {
+/// "10:00 AM", "Today", "Fri 10:00 AM" (within a week), "Nov 17" (overdue or later), as the browser writes them.
+pub(crate) fn due_text(d: &Due, today: &str) -> String {
     let day = if d.day == today {
         if d.min.is_none() { "Today".to_string() } else { String::new() }
     } else if d.day.as_str() > today && d.day <= add_days(today, 6) {
@@ -17,7 +17,7 @@ fn due_text(d: &Due, today: &str) -> String {
     } else {
         fmt_day(&d.day, &[("day", "numeric"), ("month", "short")])
     };
-    [day, d.min.map(hm).unwrap_or_default()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")
+    [day, d.min.map(clock_min).unwrap_or_default()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")
 }
 fn order(a: &Todo, b: &Todo) -> std::cmp::Ordering {
     let k = |t: &Todo| format!("{}{}", t.done as u8, t.due().map(|d| format!("{}{}", d.day, d.min.map(hm).unwrap_or_default())).unwrap_or_default());
@@ -119,7 +119,7 @@ pub fn QuickAdd(cx: Cx) -> impl IntoView {
         spawn_local(async move {
             if let (true, Some(day)) = (p.event, when.clone()) {
                 let when_s = match (p.start, p.end) {
-                    (Some(s), Some(e)) => format!("{} {}–{}", day_name(&day), hm(s), hm(e)),
+                    (Some(s), Some(e)) => format!("{} {}–{}", day_name(&day), clock_min(s), clock_min(e)),
                     _ => format!("{} · all day", day_name(&day)),
                 };
                 let rows = vec![("What".into(), title.clone()), ("When".into(), when_s), ("Calendar".into(), cx.default_cal_name())];
@@ -151,7 +151,7 @@ pub fn QuickAdd(cx: Cx) -> impl IntoView {
         let ev = p.event && p.date.is_some();
         let mut h: Vec<String> = vec![if ev { "Event".into() } else { "To-do".into() }, p.date.as_deref().map(day_name).unwrap_or_else(|| "no date".into())];
         if let Some(s) = p.start {
-            h.push(format!("{}{}", hm(s), if ev { format!("–{}", hm(p.end.unwrap_or(s))) } else { String::new() }));
+            h.push(format!("{}{}", clock_min(s), if ev { format!("–{}", clock_min(p.end.unwrap_or(s))) } else { String::new() }));
         }
         if let Some(l) = &p.label {
             h.push(format!("#{l}"));

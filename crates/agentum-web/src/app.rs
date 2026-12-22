@@ -57,6 +57,21 @@ fn side_of(p: &str) -> Option<Side> {
     pages::def(p).and_then(|d| d.side)
 }
 
+/// How the drop zones split the panes' area while something is dragged.
+#[derive(Clone, Copy, PartialEq)]
+enum Zones {
+    /// A narrow window: one zone, the page.
+    One,
+    /// Left and right (one pane: beside it; two: each pane).
+    Halves,
+    /// Two panes, and a band under them for a third.
+    Band,
+    /// Three panes (the third across the bottom), each its zone.
+    Three,
+    /// The 2×2 grid's quarters.
+    Quad,
+}
+
 #[component]
 fn Shell() -> impl IntoView {
     let (l0, r0, m0) = read_url();
@@ -184,10 +199,9 @@ fn Shell() -> impl IntoView {
             mobile_open.set(false);
         }
     });
-    // Swipes on a phone, by touch events: iOS cancels pointer events as soon as it scrolls or a
-    // native control (the haptic switch over every button) takes the drag, so the swipe never
-    // ended. Right from the left edge, or along a page's header, opens the drawer; left across the
-    // open drawer closes it.
+    // Swipes on a phone, by touch events: iOS cancels pointer events as soon as it scrolls, so the
+    // swipe never ended. Right from the left edge, or along a page's header, opens the drawer; left
+    // across the open drawer closes it.
     // A tap anywhere in a message box (not on its buttons) is a tap on its text: the text area is
     // a line or two tall in a box drawn bigger, so a thumb on the box's edge or its button row's
     // empty middle landed on nothing and the box seemed dead.
@@ -213,7 +227,7 @@ fn Shell() -> impl IntoView {
         let target = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
         let inside = |sel: &str| target.as_ref().is_some_and(|t| t.closest(sel).ok().flatten().is_some());
         // A text field's own drag moves the caret or selects text.
-        if inside("textarea,[contenteditable],input:not([data-haptic-overlay]),select") {
+        if inside("textarea,[contenteditable],input,select") {
             return;
         }
         let (x, y) = (t.client_x(), t.client_y());
@@ -265,6 +279,7 @@ fn Shell() -> impl IntoView {
                 theme::adopt_look(&d["ui"]["look"]);
                 crate::dockside::set_project_colors(&d["ui"]["project_colors"]);
                 crate::dockside::set_project_order(&d["ui"]["project_order"]);
+                crate::code::project_model::set_all(&d["ui"]["project_models"]);
                 ui_prefs.set(d["ui"].clone());
             }
         });
@@ -386,13 +401,19 @@ fn Shell() -> impl IntoView {
         }
         write_all(pages, ps, true)
     };
+    // Whether pane `i` already shows what a drop opens. A new thread never is: each drop of + is
+    // another one (four new threads make four panes).
+    let shows = |o: &agentum_ui::dnd::Open, pages: &[String], ps: &[BTreeMap<String, String>], i: usize| {
+        let blank = o.page == "code" && o.params.get("thread").is_none_or(String::is_empty);
+        !blank && pages[i] == o.page && o.params.iter().all(|(k, v)| ps[i].get(k).map(String::as_str).unwrap_or("") == v.as_str())
+    };
     // Open what was dropped on a slot. What another pane already shows trades places with it
     // (one thread in two panes helps nobody).
     let finish = move |o: agentum_ui::dnd::Open, at: Where| {
         let mut pages = pages_now();
         let mut ps = params_now(pages.len());
         let target = at.slot().unwrap_or(0) as usize;
-        let same = |i: usize| pages[i] == o.page && o.params.iter().all(|(k, v)| ps[i].get(k).map(String::as_str).unwrap_or("") == v.as_str());
+        let same = |i: usize| shows(&o, &pages, &ps, i);
         // One pane open, dropped on the left half: it opens beside it, on the left (what was
         // there moves right), not over it. A narrow window has one zone, which replaces.
         let wide = !web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
@@ -428,21 +449,47 @@ fn Shell() -> impl IntoView {
     };
     let narrow = || web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
     let drop_over = RwSignal::new(None::<u8>);
-    // The drop zones: two halves while one pane is open, then the 2×2 grid's four quarters (one
-    // past the panes open adds a pane); one zone in a narrow window.
-    let zones = move || -> Vec<(u8, &'static str)> {
-        let n = count() as u8;
+    // What's dragged is already in a pane: it only trades places, so no new pane is offered for
+    // it (one dropped there had nowhere to go and nothing happened).
+    let dragged_open = move || {
+        agentum_ui::dnd::carried().is_some_and(|o| {
+            let pages = pages_now();
+            let ps = params_now(pages.len());
+            (0..pages.len()).any(|i| shows(&o, &pages, &ps, i))
+        })
+    };
+    // The drop zones: two halves while one pane is open; two panes side by side, and a band under
+    // them for a third (most of each pane is the pane: a drop low on the left one went to a new
+    // pane); then the 2×2 grid's quarters, the free one a new pane. One zone in a narrow window.
+    let layout = move || {
+        let n = count();
         if narrow() {
-            vec![(0, "Open here")]
-        } else if n < 2 {
-            vec![(0, "Open on the left"), (1, "Open on the right")]
+            Zones::One
+        } else if n < 2 || (n == 2 && dragged_open()) {
+            Zones::Halves
         } else if n == 2 {
-            // Two panes side by side: each one, and a third across the bottom (how it opens).
-            vec![(0, "Open here"), (1, "Open here"), (2, "New pane here")]
+            Zones::Band
+        } else if n == 3 && dragged_open() {
+            Zones::Three
         } else {
-            (0..nav::MAX_PANES).map(|i| (i, if i < n { "Open here" } else { "New pane here" })).collect()
+            Zones::Quad
         }
     };
+    let zones = move || -> Vec<(u8, &'static str)> {
+        let n = count() as u8;
+        match layout() {
+            Zones::One => vec![(0, "Open here")],
+            Zones::Halves if n < 2 => vec![(0, "Open on the left"), (1, "Open on the right")],
+            Zones::Halves => vec![(0, "Open here"), (1, "Open here")],
+            Zones::Band => vec![(0, "Open here"), (1, "Open here"), (2, "New pane here")],
+            Zones::Three => vec![(0, "Open here"), (1, "Open here"), (2, "Open here")],
+            Zones::Quad => (0..nav::MAX_PANES).map(|i| (i, if i < n { "Open here" } else { "New pane here" })).collect(),
+        }
+    };
+    // Where the panes' columns meet: the splitter's place once there are two.
+    let split = move || if count() >= 2 && maxed.get_untracked().is_none() { ratio.get_untracked() } else { 0.5 };
+    // How far down the band under two panes starts: it is the bottom quarter.
+    const BAND: f64 = 0.75;
     let stop_drag = move || {
         if agentum_ui::dnd::dragging().get_untracked() {
             agentum_ui::dnd::end();
@@ -456,12 +503,14 @@ fn Shell() -> impl IntoView {
         if !(x > b.left() && x < b.right() && y > b.top() && y < b.bottom()) {
             return None;
         }
-        let (col, row) = ((x >= b.left() + b.width() / 2.0) as u8, (y >= b.top() + b.height() / 2.0) as u8);
-        Some(match zones().len() {
-            1 => 0,
-            2 => col,
-            3 if row == 1 => 2,
-            _ => row * 2 + col,
+        let col = (x >= b.left() + b.width() * split()) as u8;
+        let (low, band) = (y >= b.top() + b.height() / 2.0, y >= b.top() + b.height() * BAND);
+        Some(match layout() {
+            Zones::One => 0,
+            Zones::Halves => col,
+            Zones::Band => if band { 2 } else { col },
+            Zones::Three => if low { 2 } else { col },
+            Zones::Quad => u8::from(low) * 2 + col,
         })
     };
     // A drag that ends over a half without a drop (a real drag on Linux can): open it there.
@@ -476,9 +525,16 @@ fn Shell() -> impl IntoView {
     });
     // The drag's end can get lost (its source redrawn mid-drag, or dropped outside the window):
     // the pointer moving again with no button down, a drop anywhere or Esc also clear the zones.
+    // The zone under the pointer lights up by where the pointer is, not by its entering the zone:
+    // Firefox sends a drag's moves to where the press began (the sidebar), so no zone ever lit.
     agentum_ui::on_window(leptos::ev::pointermove, move |e: web_sys::PointerEvent| {
         if e.buttons() == 0 {
             stop_drag()
+        } else if agentum_ui::dnd::dragging().get_untracked() {
+            let at = slot_at(e.client_x() as f64, e.client_y() as f64);
+            if drop_over.get_untracked() != at {
+                drop_over.set(at)
+            }
         }
     });
     agentum_ui::on_window(leptos::ev::drop, move |_| stop_drag());
@@ -683,11 +739,10 @@ fn Shell() -> impl IntoView {
                     <Show when=move || (i as usize) < count() && maxed.get().is_none_or(|m| m == i)>{pane(i)}</Show>
                 }).collect_view()}
                 <Show when=move || agentum_ui::dnd::dragging().get()>
-                    <div class=move || match zones().len() { 4 => "drop-zones active quad", 3 => "drop-zones active quad three", _ => "drop-zones active" }>
+                    <div class=move || match layout() { Zones::Quad => "drop-zones active quad", Zones::Three => "drop-zones active quad three", Zones::Band => "drop-zones active quad three band", _ => "drop-zones active" }
+                        style=move || { if zones().len() > 1 { format!("grid-template-columns:{}fr {}fr", split(), 1.0 - split()) } else { String::new() } }>
                         {move || zones().into_iter().map(|(i, label)| view! {
                             <div class=move || if drop_over.get() == Some(i) { "over" } else { "" } data-zone=i
-                                on:pointerenter=move |_| drop_over.set(Some(i))
-                                on:pointerleave=move |_| drop_over.set(None)
                                 on:dragover=move |e: web_sys::DragEvent| { e.prevent_default(); if let Some(dt) = e.data_transfer() { dt.set_drop_effect("copy") } drop_over.set(Some(i)) }
                                 on:dragleave=move |_| drop_over.set(None)
                                 on:drop=move |e| { drop_over.set(None); drop_on(e, Where::At(i)) }>{label}</div>

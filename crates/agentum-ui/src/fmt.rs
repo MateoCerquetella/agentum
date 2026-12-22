@@ -31,10 +31,39 @@ pub fn ago_ms(ts_ms: i64) -> String {
     }
 }
 
-/// "14:05" (local time) for milliseconds.
+thread_local! {
+    /// The browser's own way of writing a time of day, made once.
+    static CLOCK: js_sys::Function = {
+        let o = js_sys::Object::new();
+        let _ = js_sys::Reflect::set(&o, &"hour".into(), &"numeric".into());
+        let _ = js_sys::Reflect::set(&o, &"minute".into(), &"2-digit".into());
+        js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), &o).format()
+    };
+}
+
+/// The local time of day for milliseconds, as the browser's language writes it: "2:05 PM" in the
+/// US, "14:05" where the clock runs to 24.
 pub fn clock(ts_ms: i64) -> String {
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ts_ms as f64));
-    format!("{:02}:{:02}", d.get_hours(), d.get_minutes())
+    CLOCK.with(|f| f.call1(&wasm_bindgen::JsValue::NULL, &d).ok().and_then(|v| v.as_string())).unwrap_or_else(|| format!("{:02}:{:02}", d.get_hours(), d.get_minutes()))
+}
+
+/// [`clock`] for minutes after midnight: "9:30 AM" or "09:30"; 1440 is midnight again.
+pub fn clock_min(m: i32) -> String {
+    let m = m.rem_euclid(1440);
+    clock(js_sys::Date::new_with_year_month_day_hr_min_sec(2001, 0, 1, m / 60, m % 60, 0).get_time() as i64)
+}
+
+/// A mark on a time line, in minutes after midnight: on a 12-hour clock the hour alone ("9 AM"),
+/// else as [`clock_min`].
+pub fn clock_mark(m: i32) -> String {
+    let t = clock_min(m);
+    if m % 60 == 0 && twelve_hour() { t.replacen(":00", "", 1) } else { t }
+}
+
+/// Whether the browser's language uses a 12-hour clock.
+pub fn twelve_hour() -> bool {
+    !clock_min(13 * 60).contains("13")
 }
 
 /// "1.2 MB".

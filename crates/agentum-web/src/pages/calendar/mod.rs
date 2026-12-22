@@ -9,7 +9,7 @@ mod dialog;
 mod grid;
 mod lists;
 pub mod parse;
-mod todos;
+pub(crate) mod todos;
 pub mod util;
 
 use super::Pane;
@@ -336,7 +336,7 @@ impl Cx {
     /// date off (back to the Inbox).
     pub fn todo_due(self, t: &Todo, day: &str, min: Option<Option<i32>>) {
         let m = min.unwrap_or_else(|| t.due().and_then(|d| d.min));
-        let said = if day.is_empty() { format!("{} → Inbox", t.title) } else { format!("{} → {}{}", t.title, day_name(day), min.flatten().map(|m| format!(" {}", hm(m))).unwrap_or_default()) };
+        let said = if day.is_empty() { format!("{} → Inbox", t.title) } else { format!("{} → {}{}", t.title, day_name(day), min.flatten().map(|m| format!(" {}", clock_min(m))).unwrap_or_default()) };
         let due = if day.is_empty() { String::new() } else { due_str(day, m) };
         self.todo_put(t.clone(), json!({"due": due}), Some(said));
     }
@@ -348,7 +348,7 @@ impl Cx {
             Ok(x) => {
                 self.todos.update(|ts| ts.push(Todo::from(&x)));
                 toast(match due_of(&due) {
-                    Some(d) => format!("To-do for {}{}", day_name(&d.day), d.min.map(|m| format!(" {}", hm(m))).unwrap_or_default()),
+                    Some(d) => format!("To-do for {}{}", day_name(&d.day), d.min.map(|m| format!(" {}", clock_min(m))).unwrap_or_default()),
                     None => "To-do in your Inbox".into(),
                 });
                 true
