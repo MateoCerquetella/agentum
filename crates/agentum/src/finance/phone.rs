@@ -1,4 +1,4 @@
-//! What your iPhone sends. Two Shortcuts automations post to `POST /hooks/finance` with the token
+//! What your iPhone sends. Shortcuts automations post to `POST /hooks/finance` with the token
 //! made in Settings → Integrations: one on each wallet or bank app's notifications (iOS 27's
 //! "Notification" trigger: Mercado Pago, Wallbit, your bank) and one on Apple Pay taps (Wallet's
 //! "Transaction" trigger). Each post is kept as it came, then read by your own model the way a

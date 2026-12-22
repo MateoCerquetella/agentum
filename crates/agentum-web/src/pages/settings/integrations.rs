@@ -160,16 +160,18 @@ pub fn IphoneCard() -> impl IntoView {
                     }.into_any(),
                     Some(tok) => view! {
                         <div class="col" style="gap:6px;border-top:1px solid var(--border);padding-top:10px">
-                            <b class="small">"Wallet and bank notifications (iOS 27)"</b>
-                            {step("1. In Shortcuts, Automation, +, Notification. Pick the app (Mercado Pago, Wallbit, your bank), then Run Immediately.")}
-                            {step("2. Add Get Contents of URL with this address, Method POST:")}
+                            <b class="small">"Wallet and bank notifications (iOS 27), one shortcut per app"</b>
+                            {step("1. In Shortcuts, make a new shortcut. Tap Automation, then Notification, and pick the app (Mercado Pago). Tap the arrow beside it and leave Confirm Before Run off.")}
+                            {step("2. Add Get Contents of URL with this address. Tap Show More and set Method to POST:")}
                             {cmd(format!("{}/hooks/finance", origin.get_value()))}
                             {step("3. Under Headers, add Authorization with:")}
                             {cmd(format!("Bearer {tok}"))}
-                            {step("4. Request Body JSON: app (the app's name), title (the notification's Title) and body (its Body). Make one for each app.")}
+                            {step("4. Request Body JSON, with three Text fields: app (type Mercado Pago), title (the notification's Title) and body (its Message).")}
+                            {step("5. Tap ⓘ, Privacy, and turn on Allow Running When Locked. Then run it once by hand: \"nothing to read\" means it's connected.")}
+                            {step("6. For Wallbit and your bank, duplicate the shortcut and change the app in both places.")}
                             <b class="small" style="margin-top:6px">"Apple Pay taps"</b>
-                            {step("1. Automation, +, Transaction. Pick the cards whose own app doesn't notify you of each payment, then Run Immediately.")}
-                            {step("2. The same Get Contents of URL, with card (Card or Pass), merchant (Merchant) and amount (Amount).")}
+                            {step("1. A new shortcut: Automation, Transaction. Pick the cards whose own app doesn't notify you of each payment. Confirm Before Run off.")}
+                            {step("2. The same Get Contents of URL, with card (the card), merchant (Merchant) and amount (Amount).")}
                             <div class="small subdue">"Your iPhone has to reach this address (at home, or over your VPN). iOS sometimes skips a notification: the emails fill those gaps."</div>
                             <div class="row"><button class="btn ghost small danger" on:click=move |_| make(true)>"New token"</button></div>
                         </div>
