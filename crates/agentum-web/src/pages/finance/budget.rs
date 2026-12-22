@@ -6,11 +6,11 @@ use agentum_proto::api::WsOut;
 use agentum_ui::nav::Where;
 use agentum_ui::prelude::*;
 
-fn this_month() -> String {
+pub(super) fn this_month() -> String {
     let d = js_sys::Date::new_0();
     format!("{:04}-{:02}", d.get_full_year(), d.get_month() + 1)
 }
-fn month_label(m: &str) -> String {
+pub(super) fn month_label(m: &str) -> String {
     let p: Vec<u32> = m.split('-').filter_map(|x| x.parse().ok()).collect();
     if p.len() < 2 {
         return m.to_string();
@@ -23,7 +23,7 @@ fn month_label(m: &str) -> String {
     d.to_locale_date_string("default", &o).into()
 }
 /// Ten-thousandths → "250" / "12.5" for a field.
-fn plain(e4: i64) -> String {
+pub(super) fn plain(e4: i64) -> String {
     let a = e4.unsigned_abs();
     let cents = (a + 50) / 100;
     if cents % 100 == 0 { (cents / 100).to_string() } else { format!("{}.{:02}", cents / 100, cents % 100) }

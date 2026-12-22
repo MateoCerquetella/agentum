@@ -219,3 +219,23 @@ async fn recurring_payments_in_pesos_are_counted_in_the_base_currency() {
     assert_eq!(find(&r["items"], "name", "Netflix")["amount_e4"], 99_900);
     assert_eq!((r["due_30_e4"].as_i64(), r["monthly_out_e4"].as_i64()), (Some(299_900), Some(299_900)));
 }
+
+#[tokio::test]
+async fn supermarkets_and_payments_into_a_card_arent_recurring() {
+    let k = Kit::new().await;
+    let today = k.today();
+    let chk = k.account("Checking", "Depository", "USD", "1000", "2020-01-01").await;
+    let card = k.account("Card", "CreditCard", "USD", "0", "2020-01-01").await;
+    for m in [4, 3, 2, 1] {
+        let day = today.checked_sub_months(chrono::Months::new(m)).unwrap();
+        k.spend(&chk, &day.to_string(), "Netflix", "9.99").await;
+        for back in [0, 9, 17] {
+            k.spend(&chk, &(day - chrono::Duration::days(back)).to_string(), "Market", "40").await;
+        }
+        k.post("/api/finance/entries", json!({"account_id": card, "date": day.to_string(), "name": "Your payment", "amount": "-300", "kind": "cc_payment"})).await;
+    }
+    let r = k.get("/api/finance/recurring").await;
+    let names: Vec<&str> = r["items"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Netflix"]);
+    assert_eq!(r["monthly_in_e4"], 0);
+}

@@ -18,6 +18,7 @@ mod mail;
 mod manage;
 mod phone;
 mod rates;
+mod services;
 mod statements;
 
 pub(super) struct Kit {

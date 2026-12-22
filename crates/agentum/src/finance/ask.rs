@@ -117,12 +117,7 @@ pub async fn answer(app: &App, action: &str, a: &Value) -> anyhow::Result<String
                     format!("Transactions {f} to {t} (negative is money in, positive money out):\n{}", rows.iter().map(|r| format!("- {} | {} | {} | {} | {}{}", r.0, r.1, amt(r.2, &r.6), r.3, cat(&r.4), if r.5 == "standard" { String::new() } else { format!(" ({})", r.5) })).collect::<Vec<_>>().join("\n"))
                 }
                 "recurring" | "bills" | "subscriptions" => {
-                    let since = (today - chrono::Duration::days(800)).to_string();
-                    let rows: Vec<(String, String, NaiveDate, i64, String, Option<String>)> = c
-                        .prepare("SELECT id, name, date, amount, account_id, category_id FROM fin_entries WHERE kind IN ('standard','loan_payment','cc_payment') AND date >= ?1 AND date <= ?2")?
-                        .query_map(params![since, today.to_string()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, Option<String>>(5)?)))?
-                        .filter_map(Result::ok).filter_map(|(id, n, d, a, acc, cat)| Some((id, n, date(&d)?, a, acc, cat))).collect();
-                    let list = extras::find_recurring(&rows, today);
+                    let list = extras::find_recurring(&extras::history(c, today, extras::RECURRING_KINDS)?, today);
                     if list.is_empty() {
                         return Ok("No recurring payments found.".into());
                     }
