@@ -171,7 +171,7 @@ fn Board() -> impl IntoView {
 
     // A thread opens in the other pane, so the board stays.
     let slot = agentum_ui::nav::slot();
-    let other = if slot % 2 == 1 { Where::Left } else { Where::Right };
+    let other = if agentum_ui::nav::on_right(slot) { Where::Left } else { Where::Right };
     let open = move |id: &str| navigate("code", other, &[("thread", id)]);
     let filter = use_param("project");
     let set_filter = move |v: String| agentum_ui::nav::set_param_at(slot, "project", Some(v.as_str()).filter(|v| !v.is_empty()));

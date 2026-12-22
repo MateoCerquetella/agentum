@@ -1,4 +1,4 @@
-//! Navigation. Up to four panes (slots 0–3, a 2×2 grid from three on), any page in any of them
+//! Navigation. Up to four panes (slots 0–3: left, right, under the right, under the left), any page in any of them
 //! (two threads, mail beside a thread, a thread beside its terminal). The URL is
 //! `/<slot 0's page>?<its params>&side=<slot 1's page>&r_<its params>&side2=<slot 2's>&s2_<…>
 //! &side3=<slot 3's>&s3_<…>`. A page reads and writes its own params through [`use_param`] /
@@ -35,6 +35,12 @@ impl Where {
 
 /// Panes on screen at most.
 pub const MAX_PANES: u8 = 4;
+
+/// Whether a slot is in the right column. The panes go clockwise (left, right, under the right,
+/// under the left), so a third one splits the right column and the left pane keeps its height.
+pub fn on_right(slot: u8) -> bool {
+    matches!(slot, 1 | 2)
+}
 
 /// The prefix of a slot's params in the URL.
 pub fn prefix(slot: u8) -> &'static str {
@@ -80,7 +86,7 @@ impl PaneAction {
 pub struct PaneCtx {
     /// Its slot (0–3).
     pub slot: u8,
-    /// In the right column (slots 1 and 3): "beside" is the left one.
+    /// In the right column ([`on_right`]): "beside" is the left one.
     pub right: bool,
     /// Replaces the page's name in the pane header (a thread's title).
     pub title: RwSignal<Option<String>>,
@@ -107,7 +113,7 @@ pub struct PaneTool {
 }
 impl PaneCtx {
     pub fn new(slot: u8) -> Self {
-        PaneCtx { slot, right: slot % 2 == 1, title: RwSignal::new(None), sub: RwSignal::new(None), actions: RwSignal::new(vec![]), menu: RwSignal::new(vec![]), tools: RwSignal::new(vec![]) }
+        PaneCtx { slot, right: on_right(slot), title: RwSignal::new(None), sub: RwSignal::new(None), actions: RwSignal::new(vec![]), menu: RwSignal::new(vec![]), tools: RwSignal::new(vec![]) }
     }
     /// Safe after the pane is gone (a page's cleanup can run after its pane's).
     pub fn clear(&self) {
