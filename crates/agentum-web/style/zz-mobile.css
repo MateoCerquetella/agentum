@@ -18,25 +18,32 @@ html, body { overscroll-behavior: none; }
 }
 
 @media (max-width: 760px) {
-  /* Headers clear the status bar and notch; the sidebar drawer too, and its footer the home bar.
-     `html[data-theme]` matches the look's own precedence (Studio sets the header and sidebar padding).
-     `pan-y` lets the header's right swipe open the drawer without the browser's back gesture. */
-  html[data-theme] .pane-head { box-sizing: content-box; padding-top: var(--sat); touch-action: pan-y; }
-  /* A fixed box from the page's top to its bottom: no strip of scrim above or below. */
-  html[data-theme] .sidebar { top: 0; bottom: 0; height: auto; padding-top: calc(10px + var(--sat)); padding-bottom: calc(8px + var(--sab)); padding-left: calc(8px + var(--sal)); touch-action: pan-y; }
-  /* A phone is all page: white in light and dark in dark, not the frame's off-white/grey. */
-  html[data-theme="studio"] body,
-  html[data-theme="studio"] .sidebar { background: var(--background); }
-  /* The drawer covers the page, so nothing may show through it. Glass (and any look or plugin
-     that makes the desktop sidebar translucent) would let the thread underneath read through. */
-  html[data-theme] .shell > .sidebar { background: var(--sidebar); }
-  html[data-theme="studio"] .shell > .sidebar { background: var(--background); }
-  html[data-theme="glass"] .shell > .sidebar { background: var(--glass-base, var(--sidebar)); backdrop-filter: none; -webkit-backdrop-filter: none; }
-  /* The drawer scrolls as one, so a swipe anywhere on it moves the Agents list. Before, only the
-     list's own box scrolled (the lower half of the screen) and the half above it held still under a
-     finger; a box scrolling inside a scrolling drawer is also what iOS handles worst. The footer
-     (refresh, usage, Settings) stays at the bottom of the screen over the list. */
-  .shell > .sidebar { overscroll-behavior: contain; }
+  /* Two screens, stacked as a native app does (stack.rs): the list underneath, the page pushed over
+     it from the right. Going back, the page slides off and the list, which waited a little to the
+     left, comes with it. `.pulling`: a finger has them, `--list` of the way to the list.
+     `html[data-theme]` matches the looks' own precedence (Studio sets the sidebar's padding). */
+  .shell { --glide: .38s cubic-bezier(.32, .72, 0, 1); position: relative; }
+  .shell > .scrim { display: none; }
+  html[data-theme] .shell > .sidebar { position: absolute; inset: 0; z-index: 0; display: flex; width: 100%; height: auto; border: 0; background: var(--bg);
+    padding: 0 calc(8px + var(--sar)) calc(8px + var(--sab)) calc(8px + var(--sal)); overscroll-behavior: contain; touch-action: pan-y;
+    transform: translateX(-28%); visibility: hidden; transition: transform var(--glide), visibility 0s .38s; }
+  html[data-theme] .shell > .sidebar.open { transform: none; visibility: visible; transition: transform var(--glide); }
+  html[data-theme] .shell > .main { z-index: 1; background: var(--bg); box-shadow: -12px 0 32px rgb(0 0 0 / .14); transition: transform var(--glide); }
+  html[data-theme] .shell:has(> .sidebar.open) > .main { transform: translateX(100%); visibility: hidden; transition: transform var(--glide), visibility 0s .38s; }
+  html[data-theme] .shell.pulling > .sidebar { transform: translateX(calc((var(--list) - 1) * 28%)); visibility: visible; transition: none; }
+  html[data-theme] .shell.pulling > .main { transform: translateX(calc(var(--list) * 100%)); visibility: visible; transition: none; }
+  /* Glass is see-through: over its wallpaper, not over the other screen. */
+  html[data-theme="glass"] .shell > .sidebar { background: var(--glass-base); backdrop-filter: none; -webkit-backdrop-filter: none; }
+  html[data-theme="glass"] .shell > .main { background: var(--glass-wall), var(--glass-base); }
+  /* Where a swipe back starts on the Agents pages (app.rs); under the header, beside the text. */
+  .main:has(.thread-slots) > .edge { display: block; position: absolute; z-index: 30; left: 0; top: calc(52px + var(--sat)); bottom: 0; width: 20px; touch-action: none; }
+
+  /* Headers clear the status bar and notch. `pan-y` lets a swipe along one pull the page aside. */
+  html[data-theme] .pane-head { box-sizing: content-box; height: 52px; padding: var(--sat) 6px 0 2px; gap: 2px; touch-action: pan-y; }
+  html[data-theme] .pane-head .mobile-bar { width: 44px; height: 44px; color: var(--primary); }
+
+  /* The list scrolls as one screen, so a swipe anywhere on it moves it; its footer (refresh, usage,
+     Settings) stays at the bottom over it. */
   .shell > .sidebar > .dk { flex: none; min-height: auto; }
   .shell > .sidebar .dk-scroll { flex: none; min-height: 0; overflow: visible; }
   html[data-theme] .shell > .sidebar > .dock-foot { position: sticky; bottom: calc(-8px - var(--sab)); z-index: 2; margin-top: auto; padding-bottom: calc(8px + var(--sab)); background: inherit; }
@@ -65,13 +72,14 @@ html, body { overscroll-behavior: none; }
 /* The Agents side's row of pages: a phone's only (the desktop has the Personal side a click away). */
 .phone-pages { display: none; }
 @media (max-width: 760px) {
-  .phone-pages { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; padding: 4px 2px 10px; margin: 0 -2px 6px; border-bottom: 1px solid var(--border); scroll-snap-type: x proximity; }
+  .phone-pages { display: flex; overflow-x: auto; scrollbar-width: none; margin: 0 -8px; padding: 2px 4px 4px; scroll-snap-type: x proximity; }
   .phone-pages::-webkit-scrollbar { display: none; }
-  .phone-page { flex: none; width: 64px; display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 6px 2px; border: 0; background: transparent; color: var(--text); font: inherit; border-radius: 10px; scroll-snap-align: start; }
-  .phone-page:active { background: var(--hl); }
-  .phone-page-ico { position: relative; width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--hl); color: var(--hi); }
-  .phone-page-dot { position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 2px var(--bg); }
-  .phone-page-name { font-size: 11px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .phone-page { flex: none; width: 70px; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 5px 2px; border: 0; background: transparent; box-shadow: none; color: var(--base); font: inherit; border-radius: 10px; scroll-snap-align: start; }
+  .phone-page:active { background: var(--hl); color: var(--hi); }
+  .phone-page-ico { position: relative; width: 34px; height: 28px; display: grid; place-items: center; }
+  .phone-page-ico svg { width: 22px; height: 22px; }
+  .phone-page-dot { position: absolute; top: 1px; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--primary); box-shadow: 0 0 0 2px var(--bg); }
+  .phone-page-name { font-size: 11px; line-height: 14px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* Code's start screen reads like a chat: recent threads up top, then where it works, the
      composer at the bottom under the thumb (its pickers open upwards). */
   .compose-home { padding: 8px 12px calc(10px + var(--sab)); align-items: stretch; overflow: hidden; }
@@ -81,13 +89,12 @@ html, body { overscroll-behavior: none; }
   .compose-col > .cbox { order: 2; flex: none; }
   .compose-col::before { content: ""; order: 0; flex: 1 1 auto; }
   .compose-col:has(> .home-recent)::before { display: none; }
-  .home-recent-row { padding: 11px 10px; font-size: 14px; }
 
   /* Taps: no double-tap-zoom wait, no text selection or iOS callout when a press lingers, and
      header buttons big enough for a thumb. */
   button, a, [role="button"], .nav { touch-action: manipulation; -webkit-touch-callout: none; }
   button, [role="button"], .nav, .sidebar, .pane-head { -webkit-user-select: none; user-select: none; }
-  .pane-head .icon-btn { width: 38px; height: 38px; }
+  .pane-head .icon-btn { width: 40px; height: 44px; }
   /* Keyboard-only controls (shortcut sheets) have nothing to do on a phone. */
   .kbd-only { display: none !important; }
 
@@ -99,8 +106,126 @@ html, body { overscroll-behavior: none; }
   .code-rail { position: absolute; inset: 0; z-index: 20; width: 100%; border-left: 0; }
 }
 
-/* The drawer is the screen on a phone: the scrim takes its colour too, so no grey band peeks
-   above or below it while it is open. */
-@media (max-width: 480px) {
-  .scrim { background: var(--background); }
+/* ---- The Agents section on a phone: a list, a conversation, sheets ---- */
+@media (max-width: 760px) {
+  /* The list's header, in one row and always in reach: Personal | Agents, Go to…, New. */
+  .shell > .sidebar > .brand { display: none; }
+  .side-top { position: sticky; top: 0; z-index: 3; flex: none; display: flex; align-items: center; gap: 4px; margin: 0 -8px; padding: calc(8px + var(--sat)) 10px 8px 12px; background: inherit; }
+  html[data-theme] .side-top .side-switch { order: -1; flex: 1; margin: 0 4px 0 0; }
+  html[data-theme] .side-top .side-switch button { height: 34px; }
+  .side-top .side-find { margin: 0; gap: 4px; }
+  html[data-theme] .side-top .nav-search { flex: none; justify-content: center; width: 40px; height: 40px; padding: 0; background: none; color: var(--hi); }
+  html[data-theme] .side-top .nav-search svg { width: 21px; height: 21px; }
+  .side-top .nav-search > span { display: none; }
+  .side-top .side-new { width: 38px; height: 38px; border-radius: 50%; }
+
+  /* Threads as rows from edge to edge, a hairline between them, lit while pressed. */
+  html[data-theme] .shell .dk-head { margin: 10px 0 0; padding: 0 8px; font-size: 13px; }
+  .dk-subs-btn { height: 32px; padding: 0 6px; }
+  html[data-theme] .shell .dk-scroll { padding: 0 0 16px; }
+  html[data-theme] .shell .dk-proj { margin-top: 6px; }
+  html[data-theme] .shell .dk-proj-h { padding-left: 8px; border-radius: 0; background: none; }
+  html[data-theme] .shell .dk-proj-btn { height: 44px; background: none; }
+  html[data-theme] .shell .dk-proj-name { font-size: 17px; font-weight: 650; letter-spacing: -.01em; }
+  .dk-init { width: 24px; height: 24px; font-size: 12px; }
+  .dk-proj-new { position: static; transform: none; width: 44px; height: 44px; margin-right: -4px; opacity: 1; }
+  .dk-proj-new svg { width: 18px; height: 18px; }
+  .shell .dk-list { gap: 0; margin: 0 -8px; }
+  .dk-li, .dk-slim { position: relative; }
+  .dk-li + .dk-li::before, .dk-slim + .dk-slim::before { content: ""; position: absolute; z-index: 1; top: 0; left: 16px; right: 0; height: 1px; background: color-mix(in srgb, var(--border) 65%, transparent); }
+  /* Quiet is the usual state: only the others get a mark. */
+  .dk-card .dk-mark-inactive { display: none; }
+  html[data-theme] .shell .dk-card { gap: 12px; min-height: 64px; padding: 11px 16px; border-radius: 0; }
+  html[data-theme] .shell :is(.dk-card, .dk-slim, .dk-card.on, .dk-slim.on) { background: none; box-shadow: none; }
+  html[data-theme] .shell :is(.dk-card, .dk-slim, .dk-sub):active { background: var(--hl); }
+  html[data-theme] .shell .dk-card .dk-title { font-size: 16px; line-height: 22px; font-weight: 450; color: var(--hi); }
+  html[data-theme] .shell .dk-card.unread .dk-title { font-weight: 650; }
+  html[data-theme] .shell .dk-l2 { height: 18px; font-size: 13px; opacity: 1; }
+  html[data-theme] .shell .dk-status { font-size: 13px; }
+  .dk-r1 { height: 22px; }
+  .dk-r2 { height: 18px; gap: 8px; }
+  .dk-park { margin: -6px -8px 0 0; }
+  .dk-park .icon-btn { width: 40px; height: 34px; }
+  .dk-park .icon-btn svg { width: 18px; height: 18px; }
+  .dk-right { max-width: 110px; }
+  .dk-kids-btn { height: 28px; padding: 0 6px; font-size: 13px; }
+  .shell .dk-kids { margin: 0 0 0 28px; }
+  html[data-theme] .shell .dk-slim { height: 48px; padding: 0 16px 0 12px; border-radius: 0; }
+  .shell .dk-shelf .dk-slim { padding-left: 16px; }
+  html[data-theme] .shell .dk-slim .dk-title { font-size: 15px; }
+  .dk-restore { width: 40px; height: 44px; margin-right: -12px; }
+  .shell .dk-subs { margin: 0 8px 8px 28px; }
+  .dk-sub { min-height: 46px; }
+  .dk-sub-title { font-size: 14px; }
+  .dk-sub-now { font-size: 12px; }
+  html[data-theme] .shell .dk-shelf-h { height: 44px; padding: 0 8px; }
+
+  /* The thread's header: back, the title over where it runs, its actions. */
+  .pane:has(.thread-slots) > .pane-head { display: grid; grid-template: auto auto / auto minmax(0, 1fr); grid-auto-flow: column; grid-auto-columns: auto; align-content: center; gap: 0; }
+  .pane:has(.thread-slots) > .pane-head > * { grid-row: 1 / -1; align-self: center; }
+  .pane:has(.thread-slots) > .pane-head > :is(.grow, .side-toggle) { display: none; }
+  html[data-theme] .pane:has(.thread-slots) > .pane-head > .title { grid-area: 1 / 2 / -1; max-width: none; font-size: 17px; line-height: 22px; }
+  html[data-theme] .pane:has(.thread-slots) > .pane-head:has(> .pane-sub) > .title { grid-area: 1 / 2; }
+  .pane:has(.thread-slots) > .pane-head > .pane-sub { grid-area: 2 / 2; margin: 0; font-size: 12px; line-height: 16px; }
+
+  /* The conversation: type to read at arm's length, your words in a bubble with a tail. */
+  .code-thread .timeline { overscroll-behavior: contain; }
+  .code-thread .timeline .msg .md { font-size: 16px; line-height: 1.5; }
+  .code-thread .timeline .msg.user .md { padding: 9px 14px; border-radius: 20px 20px 6px 20px; }
+  .code-thread .work-head { min-height: 32px; font-size: 14px; }
+
+  /* The composer is one line until it is written in: then its tools open under the text. A file, a
+     menu or a draft keeps it open. */
+  html[data-theme] .code-composer { padding: 0 10px calc(8px + var(--sab)); }
+  .code-composer .cbox { padding: 9px 8px 7px 16px; border-radius: 24px; box-shadow: none; }
+  .code-composer .cbox-text { min-height: 26px; padding: 0 !important; }
+  .cbox-bar .cbox-icon, .cbox-bar .send-btn { width: 34px; height: 34px; }
+  .code-composer .cbox:not(:focus-within):not(:has(textarea:not(:placeholder-shown), [aria-expanded="true"], .cbox-thumbs, .pick-pop)) {
+    flex-direction: row; align-items: center; padding: 5px 6px 5px 16px;
+    > .cbox-text { flex: 1; min-width: 0; height: 26px; overflow: hidden; }
+    > .cbox-bar > :not(.send-btn, .cbox-icon) { display: none; }
+  }
+
+  /* New thread: recent ones as rows, the title over its project. */
+  .home-recent { gap: 0; }
+  .home-recent-h { padding: 4px 8px 6px; font-size: 13px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+  .home-recent-row { position: relative; flex: none; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 1px 12px; padding: 10px 8px; border-radius: 0; font-size: 16px; line-height: 22px; }
+  .home-recent-row + .home-recent-row { border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }
+  .home-recent-row:active { background: var(--hl); }
+  .home-recent-row > .agent-mark { grid-row: 1 / 3; width: 18px; height: 18px; }
+  .home-recent-row > .grow { grid-area: 1 / 2; }
+  .home-recent-row > .pk-dim { grid-area: 2 / 2; font-size: 13px; line-height: 18px; }
+  .home-recent-row > .pk-dim:last-child { grid-area: 1 / 3; }
+  .compose-home .cbox { border-radius: 24px; padding: 12px 8px 7px 16px; box-shadow: none; }
+  .compose-home .cbox-foot .pk-chip { height: 36px; font-size: 14px; }
+
+  /* Menus and pickers come up from the bottom, over a dimmed page. (Not the / and @ list: it stays
+     on the text it completes.) */
+  .pane:has(.thread-slots) :is(.nudger-back, .sched-back) { background: rgb(0 0 0 / .36); animation: dim-in .25s ease-out; }
+  .pane:has(.thread-slots) .pk:has(> .pk-pop)::before { content: ""; position: fixed; inset: 0; z-index: 79; background: rgb(0 0 0 / .36); animation: dim-in .25s ease-out; }
+  .pane:has(.thread-slots) :is(.pk > .pk-pop, .nudger > .nudger-pop, .sched > .sched-pop) { position: fixed; inset: auto 0 0; z-index: 80; width: auto; max-width: none; max-height: 82dvh; padding: 22px 8px calc(10px + var(--sab)); border: 0; border-radius: 18px 18px 0 0; background: var(--sheet, var(--widget)); overflow-y: auto; overscroll-behavior: contain; animation: sheet-in .34s cubic-bezier(.32, .72, 0, 1); }
+  .pane:has(.thread-slots) :is(.pk > .pk-pop, .nudger > .nudger-pop, .sched > .sched-pop)::before { content: ""; position: absolute; top: 8px; left: 50%; width: 36px; height: 5px; margin-left: -18px; border-radius: 99px; background: color-mix(in srgb, var(--subdue) 45%, transparent); }
+  html[data-theme="glass"] .pane { --sheet: var(--glass-solid); }
+  .pane:has(.thread-slots) :is(.pk-list, .mp-list) { max-height: none; overflow: visible; }
+  .pane:has(.thread-slots) .pk-item { min-height: 48px; gap: 12px; padding: 8px 12px; border-radius: 12px; font-size: 16px; }
+  .pane:has(.thread-slots) .pk-item > svg { flex: none; width: 19px; height: 19px; }
+  .pane:has(.thread-slots) .pk-item:is(.sel, :hover):not(:active) { background: none; }
+  .pane:has(.thread-slots) .pk-item:active { background: var(--hl); }
+  .pane:has(.thread-slots) .pk-sub { font-size: 13px; }
+  .pane:has(.thread-slots) :is(.pk-group, .mp-label) { padding: 12px 12px 4px; font-size: 13px; letter-spacing: 0; text-transform: none; }
+  .pane:has(.thread-slots) .pk-search { flex: none; margin: 0 4px 6px; padding: 10px 14px; border-radius: 12px; }
+  .pane:has(.thread-slots) .mp-tab { width: 48px; height: 44px; }
+  .pane:has(.thread-slots) .mp-seg button { height: 38px; font-size: 14px; }
+  @keyframes dim-in { from { opacity: 0; } }
+  @keyframes sheet-in { from { transform: translateY(100%); } }
+
+  /* The side panel (files, git, terminal…) comes up over the thread the same way. */
+  .code-rail { animation: sheet-in .34s cubic-bezier(.32, .72, 0, 1); }
+  .rail-tab { height: 38px; padding: 0 12px; font-size: 14px; }
+  .rail-tabs .icon-btn { flex: none; width: 40px; height: 40px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .shell { --glide: 0s; }
+    .code-rail, .pane .pk-pop, .pane .pk::before { animation: none !important; }
+  }
 }

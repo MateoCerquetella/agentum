@@ -8,6 +8,8 @@ mod pages;
 mod palette;
 mod plugins;
 mod side;
+mod stack;
+mod swipe;
 
 fn main() {
     console_error_panic_hook::set_once();
