@@ -182,6 +182,31 @@ button.nw-key[aria-pressed="true"] { background: color-mix(in srgb, var(--hi) 6%
 .fc-node b { font-weight: 600; color: var(--hi); font-variant-numeric: tabular-nums; }
 .fc-node.dim { opacity: .4; }
 @media (max-width: 760px) { .fc-node { gap: 4px; max-width: calc(50% - 19px); font-size: 11px; } }
+/* The pie: a ring drawn as dashes round a circle, its parts listed beside it. */
+.rep-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.rep-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.fc-pie { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 14px 28px; padding: 6px 0; }
+.fc-ring { position: relative; flex: none; width: 210px; height: 210px; }
+.fc-ring svg { display: block; width: 100%; height: 100%; }
+.fc-ring circle { fill: none; stroke-width: 7.5; pointer-events: stroke; transition: opacity .15s; }
+.fc-ring circle.link { cursor: pointer; }
+.fc-ring circle.dim, .fc-parts button.dim { opacity: .4; }
+.fc-hole { position: absolute; inset: 24%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; text-align: center; font-size: 12px; color: var(--subdue); pointer-events: none; }
+.fc-hole span { max-width: 100%; }
+.fc-hole b { font-size: 20px; font-weight: 600; color: var(--hi); font-variant-numeric: tabular-nums; }
+.fc-parts { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; }
+.fc-parts button, .fc-rank button { display: flex; align-items: center; gap: 8px; padding: 5px 6px; border: 0; border-radius: 6px; background: transparent; box-shadow: none; font-size: 12.5px; color: var(--text); text-align: left; }
+.fc-parts button:not(:disabled):hover, .fc-rank button:hover { background: var(--hl); }
+.fc-parts button:disabled { cursor: default; color: var(--text); }
+.fc-parts i { flex: none; width: 9px; height: 9px; border-radius: 3px; }
+.fc-parts b, .fc-rank b { font-weight: 600; color: var(--hi); font-variant-numeric: tabular-nums; }
+.fc-parts .subdue { width: 34px; text-align: right; font-variant-numeric: tabular-nums; }
+.fc-rank { display: flex; flex-direction: column; }
+.fc-rank button { flex-wrap: wrap; row-gap: 4px; }
+.fc-rank button > span { flex-basis: 0; }
+.fc-rank i { flex: 0 0 100%; height: 5px; border-radius: 99px; background: color-mix(in srgb, var(--hi) 7%, transparent); }
+.fc-rank u { display: block; height: 100%; border-radius: 99px; }
+@media (max-width: 960px) { .rep-two { grid-template-columns: minmax(0, 1fr); } }
 .rep-table { display: flex; flex-direction: column; }
 .rep-tr { display: grid; grid-template-columns: minmax(0, 1fr) 100px 90px 52px; gap: 8px; align-items: center; padding: 7px 4px; border: 0; background: transparent; box-shadow: none; text-align: right; color: var(--text); font-size: 13px; font-variant-numeric: tabular-nums; border-radius: 6px; width: 100%; }
 .rep-tr > :first-child { text-align: left; }
@@ -268,6 +293,9 @@ a.btn { display: inline-flex; align-items: center; gap: 5px; text-decoration: no
 .fin-side-row:hover { background: var(--hl); }
 .fin-side-row.on { background: var(--widget); box-shadow: var(--raised, 0 0 0 1px var(--border)); color: var(--hi); }
 .fin-side-init { flex: none; width: 26px; height: 26px; border-radius: 99px; display: grid; place-items: center; background: color-mix(in srgb, var(--primary) 14%, transparent); color: var(--primary); font-size: 11.5px; font-weight: 600; }
+.fin-side-init.logo { background: #fff; overflow: hidden; border: 1px solid var(--border); }
+.fin-side-init.logo img { width: 100%; height: 100%; object-fit: contain; }
+.acct-name, .card-name { display: flex; align-items: center; gap: 8px; }
 .fin-side-amt { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 12.5px; }
 .spark { width: 40px; height: 14px; }
 .spark polyline { fill: none; stroke-width: 1.5; stroke: var(--subdue); }
@@ -373,3 +401,30 @@ a.btn { display: inline-flex; align-items: center; gap: 5px; text-decoration: no
   .fin-new-note { flex-basis: 100%; }
   .fin-new-foot .btn { flex: 1; justify-content: center; }
 }
+/* Trips: a card per trip, its photo behind the words. */
+.trips { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; }
+.trip { position: relative; display: flex; align-items: flex-end; min-height: 210px; padding: 0; border: 0; border-radius: 14px; overflow: hidden; background-color: var(--widget); background-size: cover; background-position: center; box-shadow: none; text-align: left; }
+.trip.big { min-height: 280px; }
+button.trip { transition: transform .15s; }
+button.trip:hover { transform: translateY(-2px); }
+.trip-in { width: 100%; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 48px 14px 12px; background: linear-gradient(transparent, rgb(0 0 0 / .72)); color: #fff; font-size: 12px; }
+.trip-in b { font-size: 16px; font-weight: 600; color: #fff; }
+.trip-in small { font-size: 11px; font-weight: 400; opacity: .85; }
+.trip-sum { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.trip-badge { position: absolute; top: 10px; left: 10px; padding: 3px 9px; border-radius: 99px; background: rgb(0 0 0 / .55); color: #fff; font-size: 11px; }
+.trip-pick { position: relative; cursor: pointer; }
+.trip-pick.busy { opacity: .5; pointer-events: none; }
+.trip-pick input { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 0; }
+@media (max-width: 560px) { .trips { grid-template-columns: minmax(0, 1fr); } }
+/* Services: a year of ticks. */
+.svc-year { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; }
+.svc-year table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.svc-year th, .svc-year td { padding: 7px 3px; text-align: center; border-bottom: 1px solid var(--border); font-weight: 400; }
+.svc-year tbody tr:last-child > * { border-bottom: 0; }
+.svc-year th:first-child { position: sticky; left: 0; max-width: 130px; padding-left: 12px; text-align: left; background: var(--bg); color: var(--hi); }
+.svc-year thead button { padding: 2px 4px; border: 0; background: none; box-shadow: none; font-size: 11px; color: var(--subdue); }
+.svc-year thead .on button { color: var(--primary); font-weight: 600; }
+.svc-year .paid { color: var(--positive, #2e9e5b); font-weight: 600; }
+.svc-year .late { color: var(--negative); }
+.svc-year .due { color: var(--subdue); }
+.svc-year .sum { padding-right: 12px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--hi); }

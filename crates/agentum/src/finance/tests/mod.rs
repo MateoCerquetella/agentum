@@ -20,6 +20,7 @@ mod phone;
 mod rates;
 mod services;
 mod statements;
+mod trips;
 
 pub(super) struct Kit {
     pub app: App,
@@ -33,7 +34,7 @@ impl Kit {
         let dir = tempfile::tempdir().unwrap();
         let cfg = crate::state::Config { data_dir: dir.path().display().to_string(), bind: String::new(), searxng: String::new() };
         // No model, UTC, and rates from a port nothing listens on, whatever the environment says.
-        let settings = [("AGENTUM_MAIL_LLM_URL", ""), ("AGENTUM_MAIL_LLM_MODEL", ""), ("AGENTUM_TZ", "UTC"), ("AGENTUM_FINANCE_RATES_URL", "http://127.0.0.1:9")]
+        let settings = [("AGENTUM_MAIL_LLM_URL", ""), ("AGENTUM_MAIL_LLM_MODEL", ""), ("AGENTUM_TZ", "UTC"), ("AGENTUM_FINANCE_RATES_URL", "http://127.0.0.1:9"), ("AGENTUM_FINANCE_HISTORY_URL", "http://127.0.0.1:9"), ("AGENTUM_TRIP_PHOTOS_URL", "http://127.0.0.1:9")]
             .into_iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();

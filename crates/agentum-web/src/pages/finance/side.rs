@@ -92,7 +92,7 @@ pub fn AccountsPanel(data: RwSignal<Option<Value>>, on_new: Callback<bool>) -> i
                                     view! {
                                         <button class=move || if open_acct.get().as_deref() == Some(i1.as_str()) { "fin-side-row on" } else { "fin-side-row" }
                                             on:click=move |_| { open.set(false); set_param("account", Some(&i2)) }>
-                                            <span class="fin-side-init">{a["name"].as_str().unwrap_or("").chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()}</span>
+                                            <super::logo::AccountIcon name=a["name"].as_str().unwrap_or("") kind=a["kind"].as_str().unwrap_or("")/>
                                             <span class="grow truncate">{a["name"].as_str().unwrap_or("").to_string()}</span>
                                             <span class="fin-side-amt">{money(a["balance_e4"].as_i64().unwrap_or(0), a["currency"].as_str().unwrap_or(&c))}<Sparkline values=spark owed=owed/></span>
                                         </button>

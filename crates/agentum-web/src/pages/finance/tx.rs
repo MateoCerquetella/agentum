@@ -71,7 +71,9 @@ pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>, #[
     let fixed = account_id.is_some();
     // Recurring's rows open this with ?q=<payee>.
     let q = RwSignal::new(use_param("q").get_untracked().unwrap_or_default());
-    let (from, to, tag) = (RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()));
+    // Reports opens this with the dates it shows.
+    let day = |k: &'static str| RwSignal::new(if fixed { String::new() } else { use_param(k).get_untracked().unwrap_or_default() });
+    let (from, to, tag) = (day("from"), day("to"), RwSignal::new(String::new()));
     let tags_all = RwSignal::new(Vec::<Value>::new());
     let load_tags = move || spawn_local(async move {
         if let Ok(v) = api_get::<Value>("/finance/tags").await {

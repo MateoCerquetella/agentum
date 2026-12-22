@@ -245,6 +245,15 @@ async fn what_is_behind_touch_id_is_chosen_in_settings() {
     let mut mine = axum::http::HeaderMap::new();
     mine.insert("cookie", c.parse().unwrap());
     assert!(crate::passkey::locked_pages(&k.app, &mine).await.is_empty());
+    // Trips suggests calendar events only to a session that may see the calendar.
+    let day = |n: i64| (chrono::Utc::now().date_naive() - chrono::Duration::days(n)).to_string();
+    k.sql(&format!("INSERT INTO calendar_events (uid, calendar_id, summary, dtstart, dtend, all_day) VALUES ('trip', 'c', 'Lisboa', '{} 00:00:00.000000', '{} 00:00:00.000000', 1)", day(20), day(10))).await;
+    call(&k, Method::POST, "/api/auth/protect", Some(json!({"pages": ["calendar"], "actions": ["send_mail"], "minutes": 60})), Some(&c)).await;
+    let (_, v) = call(&k, Method::GET, "/api/finance/trips", None, Some(&oc)).await;
+    assert_eq!(v["suggestions"], json!([]));
+    let (_, v) = call(&k, Method::GET, "/api/finance/trips", None, Some(&c)).await;
+    assert_eq!(v["suggestions"][0]["name"], "Lisboa");
+    call(&k, Method::POST, "/api/auth/protect", Some(json!({"pages": ["finance"], "actions": ["send_mail"], "minutes": 60})), Some(&c)).await;
     // Moving the model server is no longer chosen: the other session may (it only needs a session).
     assert!(!crate::passkey::action_on(&k.app, "servers").await);
     // An unlock with Touch ID lasts the chosen hour.
