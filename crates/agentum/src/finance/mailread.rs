@@ -7,7 +7,9 @@
 //!   (if you let it), otherwise kept for you to look at;
 //! - a purchase, money in, money sent, a bill to pay: kept as a suggestion with its account and
 //!   category, for you to add or dismiss (or added straight away, if you let it).
-//! ICBC's eResumen keeps its exact parser (mailimport.rs) and isn't read twice.
+//!
+//! ICBC's eResumen keeps its exact parser (mailimport.rs) and isn't read twice. What your iPhone
+//! sends (phone.rs) is read the same way.
 use super::mailimport::{apply_to, pdf_text, Line, Outcome, Statement};
 use super::*;
 
@@ -30,9 +32,9 @@ const ICBC: &str = "eresumen@icbc.com.ar";
 
 /// Settings → Finance.
 pub fn defaults() -> Value {
-    json!({"enabled": true, "auto_statements": true, "auto_transactions": false, "days": 45, "always": ["despegar.com", "icbc.com.ar"], "never": []})
+    json!({"enabled": true, "auto_statements": true, "auto_transactions": false, "auto_phone": true, "days": 45, "always": ["despegar.com", "icbc.com.ar"], "never": []})
 }
-async fn settings(app: &App) -> Value {
+pub(super) async fn settings(app: &App) -> Value {
     let mut v = defaults();
     if let Ok(Some(s)) = app.db.kv_get("finance.mail").await {
         if let (Some(o), Some(d)) = (s.as_object(), v.as_object_mut()) {
@@ -70,6 +72,7 @@ const MONEY_WORDS: &[&str] = &[
     "resumen", "statement", "factura", "invoice", "vencimiento", "vence", "aviso de pago", "débito automático", "debito automatico",
     "transferencia", "transfer", "acreditación", "acreditacion", "depósito", "deposito", "deposit", "sueldo", "haberes", "salary", "payroll",
     "reserva", "booking", "vuelo", "flight", "itinerario", "itinerary", "check-in",
+    "pagaste", "recibiste", "enviaste", "transferiste", "compraste",
 ];
 
 fn looks_like_money(subject: &str, _sender: &str) -> bool {
@@ -78,17 +81,49 @@ fn looks_like_money(subject: &str, _sender: &str) -> bool {
 }
 
 #[derive(Debug, Clone)]
-struct Candidate {
-    account: String,
-    folder: String,
-    uid: u32,
-    from: String,
-    subject: String,
-    ts: i64,
+pub(super) struct Candidate {
+    /// The mail account, or [`PHONE`] for what your phone sent.
+    pub account: String,
+    pub folder: String,
+    pub uid: u32,
+    pub from: String,
+    pub subject: String,
+    pub ts: i64,
 }
 
-/// New mail that may be about money, newest first.
-async fn candidates(app: &App, s: &Value, limit: usize) -> anyhow::Result<Vec<Candidate>> {
+/// A [`Candidate`]'s account when it came from your phone (a notification, a card tap).
+pub(super) const PHONE: &str = "phone";
+
+/// Your accounts (id, name, kind, currency, institution) and categories (id, name), for the model
+/// to pick from.
+pub(super) struct Book {
+    pub today: NaiveDate,
+    pub tz: chrono_tz::Tz,
+    pub accounts: Vec<(String, String, String, String, String)>,
+    pub cats: Vec<(String, String)>,
+}
+
+pub(super) async fn book(app: &App) -> anyhow::Result<Book> {
+    let tz = app.tz();
+    let today = chrono::Utc::now().with_timezone(&tz).date_naive();
+    let (accounts, cats) = app
+        .db
+        .call(|c| {
+            let a: Vec<(String, String, String, String, String)> = c
+                .prepare("SELECT id, name, kind, currency, coalesce(institution,'') FROM fin_accounts WHERE status<>'disabled' ORDER BY position, name")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+                .collect::<Result<_, _>>()?;
+            let k: Vec<(String, String)> = c.prepare("SELECT id, name FROM fin_categories ORDER BY name COLLATE NOCASE")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+            Ok((a, k))
+        })
+        .await?;
+    Ok(Book { today, tz, accounts, cats })
+}
+
+/// New mail that may be about money, newest first: from a sender that's one of your accounts (a
+/// wallet or bank: Mercadopago for info@mercadopago.com) whatever the subject, unless it's
+/// marketing; otherwise when the subject sounds like money.
+async fn candidates(app: &App, s: &Value, accounts: &[(String, String, String, String, String)], limit: usize) -> anyhow::Result<Vec<Candidate>> {
     let days = s["days"].as_i64().unwrap_or(45).clamp(1, 365);
     let list = |k: &str| s[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(|y| y.to_lowercase())).collect::<Vec<_>>()).unwrap_or_default();
     let (always, never) = (list("always"), list("never"));
@@ -115,7 +150,9 @@ async fn candidates(app: &App, s: &Value, limit: usize) -> anyhow::Result<Vec<Ca
             if from == ICBC || hit(from, &never) {
                 return false;
             }
-            hit(from, &always) || (matches!(cat.as_str(), "notification" | "personal" | "") && looks_like_money(subject, from))
+            hit(from, &always)
+                || (account_of_sender(accounts, from).is_some() && !matches!(cat.as_str(), "marketing" | "otp" | "calendar" | "cold_email"))
+                || (matches!(cat.as_str(), "notification" | "personal" | "") && looks_like_money(subject, from))
         })
         .take(limit)
         .map(|(account, folder, uid, from, subject, _, ts)| Candidate { account, folder, uid, from, subject, ts })
@@ -136,9 +173,9 @@ fn account_of_sender(accounts: &[(String, String, String, String, String)], from
 }
 
 /// What the model is asked, with the user's accounts and categories to pick from.
-fn prompt(today: NaiveDate, accounts: &[(String, String, String, String, String)], cats: &[(String, String)], c: &Candidate, body: &str, pdfs: &[(String, String)]) -> (String, String) {
+fn prompt(today: NaiveDate, tz: chrono_tz::Tz, accounts: &[(String, String, String, String, String)], cats: &[(String, String)], c: &Candidate, body: &str, pdfs: &[(String, String)]) -> (String, String) {
     let system = format!(
-        "You read one email for the user's own money records. Reply with one JSON object and nothing else.\n\
+        "You read one email or phone notification for the user's own money records. Reply with one JSON object and nothing else.\n\
          \"kind\" is one of:\n\
          - \"statement\": a card or bank account statement (resumen de cuenta/tarjeta). Add closing_date, due_date, total, minimum, currency, previous_total, previous_closing_date, and \"lines\": every movement as {{\"date\", \"description\", \"amount\"}} (positive for purchases, fees, interest and taxes; negative for payments and refunds: \"SU PAGO\", \"PAGO\", credits, and any amount written with a minus after it like 450.000,00- are negative), at most 200. Leave out the previous balance (SALDO ANTERIOR) and subtotals; include every payment.\n\
          - \"purchase\": something charged to the user: a trip booked and paid (flight, hotel, package, car), a charge their bank or card tells them about, an automatic debit. Add date, merchant, amount, currency. Not a shop's order confirmation.\n\
@@ -148,7 +185,9 @@ fn prompt(today: NaiveDate, accounts: &[(String, String, String, String, String)
          - \"none\": not a movement of the user's own money (ads, promotions, newsletters, codes, points, alerts without an amount, an order still not charged).\n\
          Always add: \"account\" (the number of the ACCOUNT it belongs to: the bank, wallet or card that sent the email or that paid, by its name, card digits or currency; null if unsure), \"category\" (the number of the CATEGORY that fits, or null), \
          \"summary\" (one short line in English, like \"Netflix charged 7.99 USD\"), \"confidence\" (0 to 1).\n\
-         Dates as YYYY-MM-DD; today is {today}. Amounts as plain numbers with a dot for decimals: \"1.234,56\" is 1234.56. Currency as a 3-letter code (ARS for $ in Argentina unless it says U$S or USD)."
+         Dates as YYYY-MM-DD; today is {today}. Amounts as plain numbers with a dot for decimals: \"1.234,56\" is 1234.56 and \"$ 4.500\" is 4500. Currency as a 3-letter code (ARS for $ in Argentina unless it says U$S or USD).\n\
+         A purchase, income or transfer_out always has its date, amount and currency. For example \"Pagaste $ 4.500 a Café Martínez\" from Mercado Pago, with Mercado Pago as ACCOUNT 1 and Food as CATEGORY 2:\n\
+         {{\"kind\": \"purchase\", \"date\": \"{today}\", \"merchant\": \"Café Martínez\", \"amount\": 4500, \"currency\": \"ARS\", \"account\": 1, \"category\": 2, \"summary\": \"Café Martínez charged 4500 ARS\", \"confidence\": 0.9}}"
     );
     let mut user = String::from("ACCOUNTS:\n");
     for (i, (_, name, kind, cur, inst)) in accounts.iter().enumerate() {
@@ -158,8 +197,10 @@ fn prompt(today: NaiveDate, accounts: &[(String, String, String, String, String)
     for (i, (_, name)) in cats.iter().enumerate() {
         user.push_str(&format!("{}. {name}\n", i + 1));
     }
-    let date = chrono::DateTime::from_timestamp(c.ts, 0).map(|d| d.date_naive().to_string()).unwrap_or_default();
-    user.push_str(&format!("\nEMAIL\nFrom: {}\nSubject: {}\nDate: {date}\n\n{}\n", c.from, c.subject, body.chars().take(6000).collect::<String>()));
+    // Your day, not UTC's: a payment at 22:30 in Buenos Aires is that day's.
+    let date = chrono::DateTime::from_timestamp(c.ts, 0).map(|d| d.with_timezone(&tz).date_naive().to_string()).unwrap_or_default();
+    let head = if c.account == PHONE { format!("PHONE NOTIFICATION\nFrom: {}\nTitle: {}", c.from, c.subject) } else { format!("EMAIL\nFrom: {}\nSubject: {}", c.from, c.subject) };
+    user.push_str(&format!("\n{head}\nDate: {date}\n\n{}\n", body.chars().take(6000).collect::<String>()));
     for (name, text) in pdfs {
         user.push_str(&format!("\nATTACHED PDF ({name}):\n{}\n", text.chars().take(24_000).collect::<String>()));
     }
@@ -171,8 +212,10 @@ fn num(v: &Value) -> Option<i64> {
         Value::Number(n) => n.as_f64().map(|f| (f * 10_000.0).round() as i64),
         Value::String(s) => {
             let t = s.trim().replace(['$', ' '], "");
-            // "1.234,56" (comma decimals) or "1,234.56"
-            let t = if t.contains(',') && t.rfind(',') > t.rfind('.') { t.replace('.', "").replace(',', ".") } else { t.replace(',', "") };
+            // "1.234,56" (comma decimals), "1,234.56", or "1.500" (dots grouping thousands, as
+            // Argentine notifications write them: never 1.5 with three decimals)
+            let thousands = !t.contains(',') && t.split('.').count() > 1 && t.split('.').enumerate().all(|(i, g)| g.chars().all(|c| c.is_ascii_digit()) && if i == 0 { (1..=3).contains(&g.len()) && !g.starts_with('0') } else { g.len() == 3 });
+            let t = if thousands { t.replace('.', "") } else if t.contains(',') && t.rfind(',') > t.rfind('.') { t.replace('.', "").replace(',', ".") } else { t.replace(',', "") };
             parse_money(&t)
         }
         _ => None,
@@ -210,20 +253,9 @@ pub async fn scan(app: &App, limit: usize) -> anyhow::Result<Vec<Value>> {
         anyhow::bail!("no model set up (Settings → Your model)");
     }
     let cfg = settings(app).await;
-    let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
-    let (accounts, cats) = app
-        .db
-        .call(|c| {
-            let a: Vec<(String, String, String, String, String)> = c
-                .prepare("SELECT id, name, kind, currency, coalesce(institution,'') FROM fin_accounts WHERE status<>'disabled' ORDER BY position, name")?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
-                .collect::<Result<_, _>>()?;
-            let k: Vec<(String, String)> = c.prepare("SELECT id, name FROM fin_categories ORDER BY name COLLATE NOCASE")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
-            Ok((a, k))
-        })
-        .await?;
+    let book = book(app).await?;
     let mut report = vec![];
-    for cand in candidates(app, &cfg, limit).await? {
+    for cand in candidates(app, &cfg, &book.accounts, limit).await? {
         let key = format!("{}:{}:{}", cand.account, cand.folder, cand.uid);
         let msg = match crate::mail::message::read(app, &cand.account, &cand.folder, cand.uid, false).await {
             Ok(m) => m,
@@ -242,69 +274,95 @@ pub async fn scan(app: &App, limit: usize) -> anyhow::Result<Vec<Value>> {
                 }
             }
         }
-        let (sys, user) = prompt(today, &accounts, &cats, &cand, &body, &pdfs);
-        let msgs = vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": user})];
-        let answer = if pdfs.is_empty() { crate::llm::complete_long(app, msgs, 700, crate::llm::Prio::Bg).await } else { crate::llm::complete_big(app, msgs, 8000, crate::llm::Prio::Bg, 24_576).await };
-        let Some(out) = answer else {
-            // The model is busy or away: try this one again next time.
-            report.push(json!({"msg": key, "error": "the model didn't answer"}));
-            break;
-        };
-        let v = crate::llm::extract_json(&out).or_else(|| crate::llm::repair_json(&out)).unwrap_or(json!({"kind": "none"}));
-        let kind = s(&v, "kind");
-        // By number, as asked; a model that answers with the name (or "3" as text) still counts.
-        let pick = |k: &str, list: &[(String, String)]| match &v[k] {
-            Value::Number(n) => n.as_u64().and_then(|n| list.get((n as usize).wrapping_sub(1)).map(|x| x.0.clone())),
-            Value::String(x) => x.trim().parse::<usize>().ok().and_then(|n| list.get(n.wrapping_sub(1)).map(|x| x.0.clone()))
-                .or_else(|| list.iter().find(|(_, name)| name.eq_ignore_ascii_case(x.trim())).map(|x| x.0.clone())),
-            _ => None,
-        };
-        let account = pick("account", &accounts.iter().map(|a| (a.0.clone(), a.1.clone())).collect::<Vec<_>>()).or_else(|| account_of_sender(&accounts, &cand.from))
-            // A house or a car only moves with its value: money never goes "to" it.
-            .filter(|id| accounts.iter().any(|a| &a.0 == id && !matches!(moves(&a.2), Moves::Valued)));
-        let category = pick("category", &cats);
-        let (kind2, key2) = (kind.clone(), key.clone());
-        app.db.call(move |c| c.execute("INSERT OR REPLACE INTO fin_mail_seen (msg, at, kind) VALUES (?1,?2,?3)", params![key2, now_ts(), kind2])).await?;
-        if !matches!(kind.as_str(), "statement" | "purchase" | "income" | "transfer_out" | "bill") || v["confidence"].as_f64().unwrap_or(1.0) < 0.4 {
-            report.push(json!({"msg": key, "kind": "none", "subject": cand.subject}));
-            continue;
-        }
-        let amount = if kind == "statement" { num(&v["total"]) } else { num(&v["amount"]) };
-        if amount.is_none_or(|a| a == 0) {
-            report.push(json!({"msg": key, "kind": "none", "subject": cand.subject}));
-            continue;
-        }
-        let when = if kind == "bill" { s(&v, "due_date") } else if kind == "statement" { s(&v, "closing_date") } else { s(&v, "date") };
-        let cur = v["currency"].as_str().map(|c| c.to_uppercase()).filter(|c| c.len() == 3);
-        let id = new_id();
-        let row = (id.clone(), key.clone(), kind.clone(), s(&v, "summary"), v.to_string(), account.clone(), category.clone(), amount, cur.clone(), when.clone(), cand.subject.clone(), cand.from.clone());
-        app.db
-            .call(move |c| c.execute(
-                "INSERT INTO fin_mail_finds (id, msg, kind, summary, data, account_id, category_id, amount, currency, date, status, subject, sender, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'new',?11,?12,?13)",
-                params![row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9, row.10, row.11, now_ts()]))
-            .await?;
-        // Straight in when allowed: a statement that adds up, or a movement with its account known.
-        let auto = (kind == "statement" && cfg["auto_statements"] == true) || (matches!(kind.as_str(), "purchase" | "income" | "transfer_out") && cfg["auto_transactions"] == true);
-        let outcome = if auto && account.is_some() { add_find(app, &id, json!({})).await.ok() } else { None };
-        report.push(json!({"msg": key, "kind": kind, "summary": s(&v, "summary"), "added": outcome.map(|o| o["status"].clone())}));
-    }
-    if report.iter().any(|r| r["kind"].as_str().is_some_and(|k| k != "none")) {
-        app.emit(json!({"kind": "finance"}));
-        let n = report.iter().filter(|r| r["kind"].as_str().is_some_and(|k| k != "none")).count();
-        let asks = questions(app, 3).await.unwrap_or_default();
-        if !asks.is_empty() {
-            let _ = crate::push::send_all(app, json!({"title": if n == 1 { "Finance has a question".to_string() } else { format!("Finance has {n} questions") },
-                "body": asks.iter().filter_map(|q| q["question"].as_str()).collect::<Vec<_>>().join("\n"), "tag": "agentum-finance-mail", "url": "/today"})).await;
+        match read_one(app, &book, &cand, &key, &body, &pdfs, cfg["auto_statements"] == true, cfg["auto_transactions"] == true).await? {
+            Some(line) => report.push(line),
+            None => {
+                // The model is busy or away: try this one again next time.
+                report.push(json!({"msg": key, "error": "the model didn't answer"}));
+                break;
+            }
         }
     }
+    tell(app, &report).await;
     app.db.kv_set("finance.mail.checked", &json!(now_ts())).await?;
     Ok(report)
+}
+
+/// One email or phone notification read by the model and kept as a find (`key` marks it read):
+/// its report line, or None when the model didn't answer (nothing is marked; try again later).
+/// `auto_statements` / `auto_moves`: add a statement that adds up, or a purchase, income or
+/// transfer whose account is known, straight away.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn read_one(app: &App, book: &Book, cand: &Candidate, key: &str, body: &str, pdfs: &[(String, String)], auto_statements: bool, auto_moves: bool) -> anyhow::Result<Option<Value>> {
+    let (accounts, cats) = (&book.accounts, &book.cats);
+    let (sys, user) = prompt(book.today, book.tz, accounts, cats, cand, body, pdfs);
+    let msgs = vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": user})];
+    let answer = if pdfs.is_empty() { crate::llm::complete_long(app, msgs, 700, crate::llm::Prio::Bg).await } else { crate::llm::complete_big(app, msgs, 8000, crate::llm::Prio::Bg, 24_576).await };
+    let Some(out) = answer else { return Ok(None) };
+    let v = crate::llm::extract_json(&out).or_else(|| crate::llm::repair_json(&out)).unwrap_or(json!({"kind": "none"}));
+    let kind = s(&v, "kind");
+    // By number, as asked; a model that answers with the name (or "3" as text) still counts.
+    let pick = |k: &str, list: &[(String, String)]| match &v[k] {
+        Value::Number(n) => n.as_u64().and_then(|n| list.get((n as usize).wrapping_sub(1)).map(|x| x.0.clone())),
+        Value::String(x) => x.trim().parse::<usize>().ok().and_then(|n| list.get(n.wrapping_sub(1)).map(|x| x.0.clone()))
+            // A name, maybe as the list showed it: "Mercado Pago (Depository, ARS)".
+            .or_else(|| { let x = x.trim(); let x = x.split(" (").next().unwrap_or(x).trim(); list.iter().find(|(_, name)| name.eq_ignore_ascii_case(x)).map(|x| x.0.clone()) }),
+        _ => None,
+    };
+    let account = pick("account", &accounts.iter().map(|a| (a.0.clone(), a.1.clone())).collect::<Vec<_>>()).or_else(|| account_of_sender(accounts, &cand.from))
+        // A house or a car only moves with its value: money never goes "to" it.
+        .filter(|id| accounts.iter().any(|a| &a.0 == id && !matches!(moves(&a.2), Moves::Valued)));
+    let category = pick("category", cats);
+    let (kind2, key2) = (kind.clone(), key.to_string());
+    app.db.call(move |c| c.execute("INSERT OR REPLACE INTO fin_mail_seen (msg, at, kind) VALUES (?1,?2,?3)", params![key2, now_ts(), kind2])).await?;
+    if !matches!(kind.as_str(), "statement" | "purchase" | "income" | "transfer_out" | "bill") || v["confidence"].as_f64().unwrap_or(1.0) < 0.4 {
+        return Ok(Some(json!({"msg": key, "kind": "none", "subject": cand.subject})));
+    }
+    let amount = if kind == "statement" { num(&v["total"]) } else { num(&v["amount"]) };
+    if amount.is_none_or(|a| a == 0) {
+        return Ok(Some(json!({"msg": key, "kind": "none", "subject": cand.subject})));
+    }
+    // What the phone sends comes as it happens (a tap, a payment's notification): its day is the day
+    // it came, whatever the model makes of it.
+    let sent_on = || chrono::DateTime::from_timestamp(cand.ts, 0).map(|d| d.with_timezone(&book.tz).date_naive().to_string()).unwrap_or_default();
+    let when = if kind == "bill" { s(&v, "due_date") } else if kind == "statement" { s(&v, "closing_date") } else if cand.account == PHONE { sent_on() } else { s(&v, "date") };
+    let cur = v["currency"].as_str().map(|c| c.to_uppercase()).filter(|c| c.len() == 3);
+    let id = new_id();
+    let row = (id.clone(), key.to_string(), kind.clone(), s(&v, "summary"), v.to_string(), account.clone(), category.clone(), amount, cur.clone(), when.clone(), cand.subject.clone(), cand.from.clone());
+    app.db
+        .call(move |c| c.execute(
+            "INSERT INTO fin_mail_finds (id, msg, kind, summary, data, account_id, category_id, amount, currency, date, status, subject, sender, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'new',?11,?12,?13)",
+            params![row.0, row.1, row.2, row.3, row.4, row.5, row.6, row.7, row.8, row.9, row.10, row.11, now_ts()]))
+        .await?;
+    // Straight in when allowed: a statement that adds up, or a movement with its account known.
+    let auto = (kind == "statement" && auto_statements) || (matches!(kind.as_str(), "purchase" | "income" | "transfer_out") && auto_moves);
+    let outcome = if auto && account.is_some() { add_find(app, &id, json!({})).await.ok() } else { None };
+    Ok(Some(json!({"msg": key, "kind": kind, "summary": s(&v, "summary"), "added": outcome.map(|o| o["status"].clone())})))
+}
+
+/// After a read: Finance's pages update, and what still needs a yes or no goes to your phone.
+pub(super) async fn tell(app: &App, report: &[Value]) {
+    let n = report.iter().filter(|r| r["kind"].as_str().is_some_and(|k| k != "none")).count();
+    if n == 0 {
+        return;
+    }
+    app.emit(json!({"kind": "finance"}));
+    let asks = questions(app, 3).await.unwrap_or_default();
+    if !asks.is_empty() {
+        let _ = crate::push::send_all(app, json!({"title": if n == 1 { "Finance has a question".to_string() } else { format!("Finance has {n} questions") },
+            "body": asks.iter().filter_map(|q| q["question"].as_str()).collect::<Vec<_>>().join("\n"), "tag": "agentum-finance-mail", "url": "/today"})).await;
+    }
 }
 
 /// Add a find to Finance ({account_id?, category_id?} override what the model picked). A
 /// statement goes in with its lines when they add up (or, with {"statement_only": true}, just
 /// the statement); a movement becomes a transaction (skipped if it's already there); a bill is
 /// kept to remind you.
+///
+/// "Already there" is a transaction on the same account with the same amount within 3 days. From
+/// your phone, the ones the same sender already sent don't count: two coffees of the same price are
+/// two coffees, while the email about one of them later, or the bank app's notification about an
+/// Apple Pay tap, is the same coffee.
 async fn add_find(app: &App, id: &str, b: Value) -> anyhow::Result<Value> {
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
     let id = id.to_string();
@@ -312,15 +370,17 @@ async fn add_find(app: &App, id: &str, b: Value) -> anyhow::Result<Value> {
         .db
         .call(move |c| -> rusqlite::Result<Result<Value, String>> {
             use rusqlite::OptionalExtension;
-            let Some((kind, data, acct, cat, amount, cur, when, summary)) = c
-                .query_row("SELECT kind, data, account_id, category_id, amount, currency, date, summary FROM fin_mail_finds WHERE id=?1", [&id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, Option<i64>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<String>>(7)?))
+            let Some((kind, data, acct, cat, amount, cur, when, summary, msg, sender)) = c
+                .query_row("SELECT kind, data, account_id, category_id, amount, currency, date, summary, msg, coalesce(sender,'') FROM fin_mail_finds WHERE id=?1", [&id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, Option<i64>>(4)?, r.get::<_, Option<String>>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<String>>(7)?, r.get::<_, String>(8)?, r.get::<_, String>(9)?))
                 })
                 .optional()?
             else {
                 return Ok(Err("not found".into()));
             };
             let v: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+            let phone = msg.starts_with(&format!("{PHONE}:"));
+            let read_from = if phone { "From your iPhone" } else { "Read from your mail" };
             let acct = opt(&b, "account_id").or(acct);
             let cat = opt(&b, "category_id").or(cat);
             let set = |c: &rusqlite::Connection, status: &str, detail: &str| c.execute("UPDATE fin_mail_finds SET status=?2, detail=?3, account_id=?4, category_id=?5 WHERE id=?1", params![id, status, detail, acct, cat]);
@@ -357,21 +417,31 @@ async fn add_find(app: &App, id: &str, b: Value) -> anyhow::Result<Value> {
             }
             let Some(a) = amount else { return Ok(Err("no amount".into())) };
             let (a, note) = match &foreign {
-                Some(f) => (fx.convert(a, f, &acur).unwrap_or(a), format!("Read from your mail: {} {f}", fmt_money(a.abs()))),
-                None => (a, "Read from your mail".to_string()),
+                Some(f) => (fx.convert(a, f, &acur).unwrap_or(a), format!("{read_from}: {} {f}", fmt_money(a.abs()))),
+                None => (a, read_from.to_string()),
             };
             let day = when.as_deref().and_then(date).unwrap_or(today);
             // Money out of the account is positive; money in negative (on a card, a refund lowers the debt).
             let signed = if kind == "income" { -a.abs() } else { a.abs() };
             let near: i64 = c.query_row("SELECT count(*) FROM fin_entries WHERE account_id=?1 AND amount=?2 AND abs(julianday(date) - julianday(?3)) <= 3", params![acct, signed, day.to_string()], |r| r.get(0))?;
-            if near > 0 {
+            let mine: i64 = if phone {
+                c.query_row(
+                    "SELECT count(*) FROM fin_mail_finds WHERE id<>?1 AND msg LIKE ?2 AND sender=?8 AND status IN ('added','already') AND account_id=?3 AND kind=?4 AND amount=?5
+                       AND coalesce(currency,'')=coalesce(?6,'') AND abs(julianday(coalesce(nullif(date,''), date(created_at,'unixepoch'))) - julianday(?7)) <= 3",
+                    params![id, format!("{PHONE}:%"), acct, kind, amount, cur, day.to_string(), sender],
+                    |r| r.get(0),
+                )?
+            } else {
+                0
+            };
+            if near > mine {
                 set(c, "already", "a transaction with this amount is already there")?;
                 return Ok(Ok(json!({"status": "already"})));
             }
             if moves(&akind) == Moves::Valued {
                 return Ok(Err("that account only changes with balance updates".into()));
             }
-            let name: String = [s(&v, "merchant"), s(&v, "payer"), s(&v, "to"), summary.unwrap_or_default()].into_iter().find(|x| !x.is_empty()).unwrap_or_else(|| "From your mail".into()).chars().take(200).collect();
+            let name: String = [s(&v, "merchant"), s(&v, "payer"), s(&v, "to"), summary.unwrap_or_default()].into_iter().find(|x| !x.is_empty()).unwrap_or_else(|| if phone { "From your iPhone" } else { "From your mail" }.into()).chars().take(200).collect();
             c.execute(
                 "INSERT INTO fin_entries (id, account_id, date, amount, currency, name, notes, kind, category_id, excluded, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,'standard',?8,0,?9)",
                 params![new_id(), acct, day.to_string(), signed, acur, name, note, cat, now_ts()],
@@ -456,7 +526,7 @@ async fn get_settings(State(app): State<App>) -> R<Json<Value>> {
 
 async fn put_settings(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     let mut v = settings(&app).await;
-    for k in ["enabled", "auto_statements", "auto_transactions"] {
+    for k in ["enabled", "auto_statements", "auto_transactions", "auto_phone"] {
         if let Some(x) = b[k].as_bool() {
             v[k] = json!(x);
         }
@@ -487,6 +557,11 @@ mod tests {
         assert_eq!(num(&json!(1234.56)), Some(12_345_600));
         assert_eq!(num(&json!("1.234,56")), Some(12_345_600));
         assert_eq!(num(&json!("$ 1,234.56")), Some(12_345_600));
+        assert_eq!(num(&json!("$ 1.500")), Some(15_000_000));
+        assert_eq!(num(&json!("1.234.567")), Some(12_345_670_000));
+        assert_eq!(num(&json!("0.125")), Some(1_250));
+        assert_eq!(num(&json!("12.50")), Some(125_000));
+        assert_eq!(num(&json!("1.5")), Some(15_000));
         assert!(looks_like_money("Tu resumen de cuenta", "x@banco.com"));
         assert!(!looks_like_money("Your receipt from Netflix", "info@netflix.com"));
         assert!(looks_like_money("Tu reserva de vuelo está confirmada", "noreply@despegar.com"));
@@ -497,6 +572,10 @@ mod tests {
         assert_eq!(account_of_sender(&accts, "info@mercadopago.com.ar").as_deref(), Some("mp"));
         assert_eq!(account_of_sender(&accts, "no-reply@wallbit.io").as_deref(), Some("w"));
         assert_eq!(account_of_sender(&accts, "hi@belo.app"), None);
+        // A phone notification says so, dated on your day: 01:30 UTC is still the 10th in Buenos Aires.
+        let late = Candidate { account: PHONE.into(), folder: String::new(), uid: 0, from: "Mercado Pago".into(), subject: "Pagaste $ 1.500".into(), ts: 1_765_416_600 };
+        let (_, user) = prompt(NaiveDate::from_ymd_opt(2025, 12, 10).unwrap(), "America/Argentina/Buenos_Aires".parse().unwrap(), &accts, &[], &late, "body: a Café Roma", &[]);
+        assert!(user.contains("\nPHONE NOTIFICATION\nFrom: Mercado Pago\nTitle: Pagaste $ 1.500\nDate: 2025-12-10\n\nbody: a Café Roma\n"), "{user}");
         let st = statement_of(&json!({"closing_date": "2026-11-26", "due_date": "2026-12-10", "total": "1.500,00", "previous_total": 1000, "previous_closing_date": "2026-10-29",
             "lines": [{"date": "2026-11-02", "description": "Super", "amount": 800}, {"date": "2026-11-10", "description": "Su pago", "amount": -300},
                       {"date": "2026-08-01", "description": "Tienda 03/06", "amount": 0}]})).unwrap();
@@ -520,7 +599,7 @@ mod tests {
             let text = Some(s(m, "body")).filter(|b| !b.trim().is_empty()).unwrap_or_else(|| crate::mail::enrich::strip_html(&s(m, "html")));
             let body = text.split_whitespace().collect::<Vec<_>>().join(" ");
             let pdfs: Vec<(String, String)> = m["pdf"].as_str().map(|p| vec![("statement.pdf".to_string(), p.to_string())]).unwrap_or_default();
-            let (sys, user) = prompt(NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(), &accounts, &cats, &c, &body, &pdfs);
+            let (sys, user) = prompt(NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(), chrono_tz::UTC, &accounts, &cats, &c, &body, &pdfs);
             json!({"messages": [{"role": "system", "content": sys}, {"role": "user", "content": user}]})
         }).collect();
         std::fs::write(std::env::var("AGENTUM_MAILREAD_OUT").unwrap(), serde_json::to_string(&out).unwrap()).unwrap();

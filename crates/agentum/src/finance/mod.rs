@@ -25,6 +25,7 @@ pub mod fx;
 mod mailimport;
 pub mod mailread;
 mod manage;
+mod phone;
 mod reports;
 mod statements;
 #[cfg(test)]
@@ -39,6 +40,7 @@ pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(fx::SCHEMA)?;
     c.execute_batch(mailimport::SCHEMA)?;
     c.execute_batch(mailread::SCHEMA)?;
+    c.execute_batch(phone::SCHEMA)?;
     statements::upgrade(c);
     Ok(())
 }
@@ -64,11 +66,12 @@ pub(crate) fn settle_anchor(c: &rusqlite::Connection, account: &str) -> rusqlite
     Ok(())
 }
 
-/// Background work: the exchange rates.
+/// Background work: the exchange rates, and reading your mail and what your phone sends.
 pub fn start(app: App) {
     fx::start(app.clone());
     mailimport::start(app.clone());
-    mailread::start(app);
+    mailread::start(app.clone());
+    phone::start(app);
 }
 
 /// Splits and tags of entries that are gone.
@@ -104,6 +107,7 @@ pub fn routes() -> Router<App> {
         .merge(fx::routes())
         .merge(mailimport::routes())
         .merge(mailread::routes())
+        .merge(phone::routes())
         .route("/api/finance/accounts", get(accounts))
         .route("/api/finance/summary", get(summary))
         .route("/api/finance/meta", get(meta))
