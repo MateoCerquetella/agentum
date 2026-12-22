@@ -22,11 +22,12 @@ pub fn routes() -> Router<App> {
         .route("/api/finance/phone/token", post(rotate))
 }
 
-/// What waited for a busy model is tried again every 10 minutes.
+/// What waits for the model (off, busy) stays in `fin_phone` as long as it takes and is tried
+/// again every minute, so it goes in soon after the model is back.
 pub fn start(app: App) {
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
             if let Err(e) = read(&app).await {
                 tracing::info!("finance from the phone: {e:#}");
             }
@@ -93,9 +94,6 @@ static READING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// with one that doesn't answer, the rest waits for the next time.
 pub async fn read(app: &App) -> anyhow::Result<Vec<Value>> {
     let _one_at_a_time = READING.lock().await;
-    if !crate::llm::configured(app) {
-        anyhow::bail!("no model set up (Settings → Your model)");
-    }
     let rows: Vec<(String, i64, String, String, String)> = app
         .db
         .call(|c| {
@@ -106,6 +104,9 @@ pub async fn read(app: &App) -> anyhow::Result<Vec<Value>> {
         .await?;
     if rows.is_empty() {
         return Ok(vec![]);
+    }
+    if !crate::llm::configured(app) {
+        anyhow::bail!("no model set up (Settings → Your model)");
     }
     let cfg = mailread::settings(app).await;
     let book = mailread::book(app).await?;
