@@ -44,7 +44,39 @@ pub async fn static_handler(uri: Uri, headers: axum::http::HeaderMap) -> Respons
     }
     if path.starts_with("api/") { return StatusCode::NOT_FOUND.into_response(); }
     match Assets::get("index.html") {
-        Some(f) => ([(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::CACHE_CONTROL, "no-cache".to_string())], f.data).into_response(),
+        Some(f) => {
+            let html = if is_notes_path(path) { notes_html(&f.data) } else { f.data.to_vec() };
+            ([(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()), (header::CACHE_CONTROL, "no-cache".to_string())], html).into_response()
+        }
         None => (StatusCode::NOT_FOUND, "frontend not built").into_response(),
+    }
+}
+
+/// The Notes page: its Home Screen icon opens `/notes`, named Notes.
+fn is_notes_path(path: &str) -> bool {
+    path == "notes" || path.starts_with("notes/")
+}
+
+/// iOS reads the manifest and web-app title from the page HTML, so /notes serves them directly
+/// (the in-page script in index.html keeps client-side navigation to /notes covered too).
+fn notes_html(index: &[u8]) -> Vec<u8> {
+    String::from_utf8_lossy(index)
+        .replace(r#"<link rel="manifest" href="/manifest.json" />"#, r#"<link rel="manifest" href="/notes-manifest.json" />"#)
+        .replace(r#"<meta name="apple-mobile-web-app-title" content="Agentum" />"#, r#"<meta name="apple-mobile-web-app-title" content="Notes" />"#)
+        .into_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_page_has_its_own_manifest() {
+        let index = b"<link rel=\"manifest\" href=\"/manifest.json\" /><meta name=\"apple-mobile-web-app-title\" content=\"Agentum\" />";
+        let notes = String::from_utf8(notes_html(index)).unwrap();
+        assert!(notes.contains("/notes-manifest.json"));
+        assert!(notes.contains("content=\"Notes\""));
+        assert!(!notes.contains("/manifest.json"));
+        assert!(is_notes_path("notes") && is_notes_path("notes/") && !is_notes_path("notes-manifest.json") && !is_notes_path(""));
     }
 }
