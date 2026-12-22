@@ -11,6 +11,7 @@
 //! Everything here is plain serde: it compiles for the hub, agentd and wasm32 alike.
 pub mod api;
 pub mod dotenv;
+pub mod hn;
 pub mod machine;
 pub mod thread;
 

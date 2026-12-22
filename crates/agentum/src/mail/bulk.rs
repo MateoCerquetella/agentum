@@ -45,19 +45,24 @@ pub fn is_global(ip: IpAddr) -> bool {
     }
 }
 
-/// RFC 8058 POST to a public address only, pinned to the address checked (no
-/// second DNS lookup); redirects are not followed. Returns the HTTP status.
+/// A client for one URL on the public internet, pinned to the address checked (no second DNS
+/// lookup); redirects are not followed.
+pub async fn public_client(u: &url::Url) -> anyhow::Result<reqwest::Client> {
+    if !matches!(u.scheme(), "http" | "https") { anyhow::bail!("not a public web address"); }
+    // (A URL writes an IPv6 host in brackets; the lookup wants it bare.)
+    let host = u.host_str().ok_or_else(|| anyhow::anyhow!("no host"))?.trim_matches(['[', ']']).to_string();
+    let mut addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), u.port_or_known_default().unwrap_or(443))).await?.collect();
+    if addrs.is_empty() || !addrs.iter().all(|a| is_global(a.ip())) { anyhow::bail!("the host is not a public address"); }
+    addrs.sort();
+    Ok(reqwest::Client::builder().tls_backend_preconfigured(crate::rustls_config()).redirect(reqwest::redirect::Policy::none())
+        .resolve(&host, addrs[0]).timeout(std::time::Duration::from_secs(20)).build()?)
+}
+
+/// RFC 8058 POST to a public address only. Returns the HTTP status.
 async fn one_click(url: &str) -> anyhow::Result<u16> {
     let u = url::Url::parse(url)?;
     if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() { anyhow::bail!("not a plain https URL"); }
-    let host = u.host_str().ok_or_else(|| anyhow::anyhow!("no host"))?.to_string();
-    let port = u.port().unwrap_or(443);
-    let mut addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port)).await?.collect();
-    if addrs.is_empty() || !addrs.iter().all(|a| is_global(a.ip())) { anyhow::bail!("unsubscribe host is not a public address"); }
-    addrs.sort();
-    let client = reqwest::Client::builder().tls_backend_preconfigured(crate::rustls_config()).redirect(reqwest::redirect::Policy::none())
-        .resolve(&host, addrs[0]).timeout(std::time::Duration::from_secs(20)).build()?;
-    let r = client.post(u).header("Content-Type", "application/x-www-form-urlencoded").header("User-Agent", "Agentum Mail").body("List-Unsubscribe=One-Click").send().await?;
+    let r = public_client(&u).await?.post(u).header("Content-Type", "application/x-www-form-urlencoded").header("User-Agent", "Agentum Mail").body("List-Unsubscribe=One-Click").send().await?;
     Ok(r.status().as_u16())
 }
 

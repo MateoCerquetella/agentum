@@ -232,13 +232,6 @@ A Psalm for the Wild-Built', '[]', 'note', 0, NULL, 2, datetime('now', '-20 days
   ('demo-t2', 'Pay the electricity bill', '', '[]', 'todo', 0, date('now', 'localtime', '+2 days'), 1, datetime('now', '-1 day'), datetime('now', '-1 day')),
   ('demo-t3', 'Send Jamie $103 for the cabin', '', '[]', 'todo', 0, NULL, 2, datetime('now', '-1 hour'), datetime('now', '-1 hour'));
 
--- Dashboard: the brief across the top, then what this demo has data for (and Hacker News).
-INSERT INTO kv VALUES ('dash.layout', json('{"pages":[{"name":"Dashboard","columns":[
-  {"size":"top","widgets":["brief"]},
-  {"size":"small","widgets":["calendar","clock"]},
-  {"size":"full","widgets":["hacker-news"]},
-  {"size":"small","widgets":["todo"]}]}]}'));
-
 -- Coding: one machine (offline here, it has no agentd) and two finished threads.
 INSERT INTO code_machines (id, name, token_hash, main, created_at, last_seen, hello) VALUES ('laptop', 'laptop', 'demo-no-token', 1,
   (unixepoch() - 30 * 86400) * 1000, (unixepoch() - 600) * 1000, json('{"protocol":1,"machine":"laptop","version":"0.4.0","hostname":"laptop","os":"macos","arch":"aarch64",

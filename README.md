@@ -17,7 +17,9 @@ It is all Rust: the server, the agent daemon, and the web app (Leptos compiled t
   rules, bulk cleanup and push notifications.
 - **Calendar** over iCloud, Google and Outlook: month, week, day and list views, recurring events,
   and to-dos beside the grid.
-- **Notes and to-dos**, a **Today** page that plans your day, and a **Dashboard** of widgets.
+- **Notes and to-dos**, a **Today** page that plans your day, and a **Dashboard**: the news you
+  follow (Hacker News with its comments, any feed) beside your day, markets and servers, drawn as
+  pictures, columns or a reader, one click apart.
 - **Meetings from Eardrop** (meeting notes recorded on your computer): each note it sends
   arrives in Meetings, Today and the Secretary; start coding from one with its summary as the brief.
 - **The Secretary**: a private chat on *your own* model (Ollama), with voice, that can look across
@@ -52,7 +54,7 @@ to be installed.
 | ![Today: the day at a glance](docs/screenshots/today.png) | ![Calendar: the week](docs/screenshots/calendar.png) |
 | **Today**: the day at a glance | **Calendar**: the week, with to-dos |
 | ![The dashboard](docs/screenshots/dashboard.png) | |
-| **Dashboard** | |
+| **Dashboard**: the news and everything else | |
 
 Every screenshot uses made-up demo data; [`scripts/demo.sh`](scripts/demo.sh) runs the same demo.
 
