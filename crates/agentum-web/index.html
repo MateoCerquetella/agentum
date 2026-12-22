@@ -42,6 +42,131 @@
         document.documentElement.dataset.theme = t === 'factory' ? 'studio' : t; document.documentElement.dataset.scheme = d; } catch (e) {}
     </script>
     <script>
+      // Taps on a touch screen land, once each. iOS takes a tap for a hover and sends no click when
+      // a button or link appears on screen while the finger is down (an agent's output arriving, the
+      // Agents list redrawn, a :hover rule), so taps went dead at random. A short, still touch on
+      // something tappable clicks it when the finger lifts, and the browser's own click (late, and
+      // maybe on whatever opened under the finger) is cancelled. Text fields, selects, labels and
+      // anything marked data-tap="native" keep the browser's own tap.
+      (function () {
+        if (!('ontouchend' in window)) return;
+        var TAP = 'button,a[href],summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],[role=switch],[role=checkbox],[role=radio],input[type=checkbox],input[type=radio],input[type=button],input[type=submit],input[type=reset]';
+        var FIELD = 'select,textarea,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]),[contenteditable]:not([contenteditable=false])';
+        var NATIVE = 'label,[data-tap=native],' + FIELD;
+        var press = null, lifted = null, ghosts = [], fling = null;
+        function far(e, p) { return Math.abs(e.clientX - p.x) + Math.abs(e.clientY - p.y) > 12; }
+        function tappable(t) {
+          if (!t || !t.closest || t.closest(NATIVE)) return null;
+          var el = t.closest(TAP);
+          if (el) return el;
+          // Anything else drawn as clickable (cursor: pointer).
+          for (var n = t, i = 0; n && n !== document.body && i < 8; n = n.parentElement, i++)
+            if (getComputedStyle(n).cursor === 'pointer') return n;
+          return null;
+        }
+        // A list scrolling under the finger: the touch is a scroll (or stops a fling), not a tap.
+        addEventListener('scroll', function (e) {
+          var box = e.target === document ? document.documentElement : e.target;
+          fling = { box: box, at: e.timeStamp };
+          if (press && box.contains && box.contains(press.el)) press = null;
+        }, { capture: true, passive: true });
+        addEventListener('pointerdown', function (e) {
+          press = null;
+          if (e.pointerType !== 'touch' || !e.isPrimary) return;
+          var el = tappable(e.target);
+          if (!el || (fling && e.timeStamp - fling.at < 150 && fling.box.contains && fling.box.contains(el))) return;
+          press = { el: el, id: e.pointerId, x: e.clientX, y: e.clientY, sx: e.screenX, sy: e.screenY, at: e.timeStamp };
+        }, true);
+        addEventListener('pointermove', function (e) { if (press && e.pointerId === press.id && far(e, press)) press = null; }, true);
+        addEventListener('pointercancel', function () { press = null; }, true);
+        addEventListener('pointerup', function (e) {
+          var p = press;
+          press = null;
+          if (!p || e.pointerId !== p.id || far(e, p) || e.timeStamp - p.at > 650) return;
+          lifted = p;
+          // The touchend right after clicks. This is for one that never reaches the window (the
+          // element touched was taken out of the page under the finger).
+          setTimeout(function () { if (lifted === p) fire(); }, 0);
+        }, true);
+        addEventListener('touchend', function (e) {
+          if (!lifted) return;
+          if (e.cancelable) e.preventDefault();
+          fire();
+        }, true);
+        addEventListener('touchcancel', function () { lifted = null; }, true);
+        // The browser's own click after one of these taps.
+        addEventListener('click', function (e) {
+          if (!e.isTrusted || !ghosts.length) return;
+          var now = performance.now();
+          ghosts = ghosts.filter(function (g) { return g.until > now; });
+          for (var i = 0; i < ghosts.length; i++) {
+            if (Math.abs(e.clientX - ghosts[i].x) + Math.abs(e.clientY - ghosts[i].y) < 30) {
+              ghosts.splice(i, 1);
+              e.preventDefault();
+              e.stopImmediatePropagation();
+              return;
+            }
+          }
+        }, true);
+        function fire() {
+          var p = lifted;
+          lifted = null;
+          // Redrawn under the finger (a list that updated): what is there now.
+          var el = p.el.isConnected ? p.el : tappable(document.elementFromPoint(p.x, p.y));
+          if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return;
+          ghosts.push({ x: p.x, y: p.y, until: performance.now() + 600 });
+          var o = { bubbles: true, cancelable: true, composed: true, view: window, detail: 1, button: 0, buttons: 1, clientX: p.x, clientY: p.y, screenX: p.sx, screenY: p.sy };
+          var down = el.dispatchEvent(new MouseEvent('mousedown', o));
+          o.buttons = 0;
+          // As a real tap: a text field loses focus (and the keyboard goes), unless the page keeps
+          // it by cancelling mousedown, as a composer's own buttons do.
+          var a = document.activeElement;
+          if (down && a && a !== el && !el.contains(a) && a.matches && a.matches(FIELD)) a.blur();
+          el.dispatchEvent(new MouseEvent('mouseup', o));
+          el.dispatchEvent(new MouseEvent('click', o));
+        }
+      })();
+      // The page itself never scrolls (its panes do). iOS scrolls it to show a text field above the
+      // keyboard and can leave it there once the keyboard goes: the screen then sat higher than it
+      // was drawn, and taps and swipes landed beside what they touched. Back to the top as soon as
+      // no text field has the focus.
+      (function () {
+        var FIELD = 'select,textarea,input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]),[contenteditable]:not([contenteditable=false])';
+        function settle() {
+          var a = document.activeElement;
+          if (a && a.matches && a.matches(FIELD)) return;
+          if (window.visualViewport && visualViewport.scale > 1.01) return;
+          if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+        }
+        function soon() { setTimeout(settle, 80); }
+        addEventListener('focusout', soon);
+        addEventListener('scroll', soon, { passive: true });
+        if (window.visualViewport) visualViewport.addEventListener('resize', soon);
+      })();
+      // The installed app takes a new version: coming back to the front with the hub serving another
+      // build, it reloads. Not while something is typed in a field (a reload would lose it).
+      (function () {
+        var last = 0;
+        function check() {
+          var mine = document.querySelector('link[rel=modulepreload]');
+          mine = mine && mine.getAttribute('href');
+          if (!mine || Date.now() - last < 30000) return;
+          last = Date.now();
+          fetch('/', { cache: 'no-store', credentials: 'same-origin' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (html) {
+            var now = /rel="modulepreload" href="(\/assets\/[^"]+)"/.exec(html);
+            if (!now || now[1] === mine) return;
+            var typed = Array.prototype.some.call(document.querySelectorAll('textarea,input:not([type]),input[type=text],input[type=search],[contenteditable=true]'), function (f) {
+              return ((f.value !== undefined ? f.value : f.textContent) || '').trim() !== '';
+            });
+            if (!typed) location.reload();
+          }).catch(function () {});
+        }
+        document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') check(); });
+        addEventListener('pageshow', function (e) { if (e.persisted) check(); });
+        addEventListener('online', check);
+      })();
+    </script>
+    <script>
       // Haptics, as FinanzasArgy's useHaptic. Android vibrates on every tap. iOS has no Vibration
       // API; a scripted click on a hidden switch ticks before iOS 26.5 and is silent after it.
       // No invisible switch over each tappable for iOS 26.5: the switch took the touch itself, so

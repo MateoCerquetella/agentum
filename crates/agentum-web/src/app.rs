@@ -81,20 +81,18 @@ fn Shell() -> impl IntoView {
     let more = RwSignal::new(m0);
     let maxed = RwSignal::new(None::<u8>);
     let ratio = RwSignal::new(store::get("agentum.split").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.5));
-    let collapsed = RwSignal::new(store::get("agentum.sidebar").as_deref() == Some("collapsed"));
+    let collapsed = RwSignal::new(!agentum_ui::narrow() && store::get("agentum.sidebar").as_deref() == Some("collapsed"));
     let hidden = RwSignal::new(store::flag("agentum.sidebar.hidden"));
     let side_w = RwSignal::new(store::get("agentum.sidebar.w").and_then(|v| v.parse::<i32>().ok()).unwrap_or(0));
     let mobile_open = RwSignal::new(false);
-    // The phone's drawer is always the wide sidebar, however it opens (☰ or a swipe).
+    // The phone's list is always the wide sidebar, however it opens (the back button or a swipe).
     Effect::new(move |_| {
         if mobile_open.get() {
             collapsed.set(false);
         }
     });
-    // A phone swipe: where it started and in which zone (1 the drawer, 2 the left edge or a
-    // header), and where the finger was last seen.
-    let drawer_gesture = StoredValue::new_local(None::<(i32, i32, u8)>);
-    let last_touch = StoredValue::new_local(None::<(i32, i32)>);
+    let shell = NodeRef::<leptos::html::Div>::new();
+    crate::stack::install(mobile_open, shell);
     let palette = crate::palette::shown();
     let side = RwSignal::new(side_of(&left.get_untracked()).unwrap_or_else(|| Side::from_key(&store::get("agentum.side").unwrap_or_default())));
     let brand = RwSignal::new("Agentum".to_string());
@@ -189,7 +187,7 @@ fn Shell() -> impl IntoView {
         maxed.set(None);
         nav::refresh();
     });
-    // Turned sideways or widened: the drawer is desktop furniture again; on a phone the panes'
+    // Turned sideways or widened: the list is the desktop's sidebar again; on a phone the panes'
     // maximize has nothing to show.
     agentum_ui::on_window(leptos::ev::resize, move |_| {
         let narrow = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
@@ -199,9 +197,6 @@ fn Shell() -> impl IntoView {
             mobile_open.set(false);
         }
     });
-    // Swipes on a phone, by touch events: iOS cancels pointer events as soon as it scrolls, so the
-    // swipe never ended. Right from the left edge, or along a page's header, opens the drawer; left
-    // across the open drawer closes it.
     // A tap anywhere in a message box (not on its buttons) is a tap on its text: the text area is
     // a line or two tall in a box drawn bigger, so a thumb on the box's edge or its button row's
     // empty middle landed on nothing and the box seemed dead.
@@ -218,49 +213,8 @@ fn Shell() -> impl IntoView {
     };
     agentum_ui::on_window(leptos::ev::click, move |e| into_box(e.target()));
     agentum_ui::on_window(leptos::ev::touchstart, move |e: web_sys::TouchEvent| {
-        drawer_gesture.set_value(None);
         tap_start.set_value(e.touches().get(0).filter(|_| e.touches().length() == 1).map(|t| (t.client_x(), t.client_y())));
-        if e.touches().length() != 1 || !agentum_ui::narrow() {
-            return;
-        }
-        let Some(t) = e.touches().get(0) else { return };
-        let target = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Element>(t).ok());
-        let inside = |sel: &str| target.as_ref().is_some_and(|t| t.closest(sel).ok().flatten().is_some());
-        // A text field's own drag moves the caret or selects text.
-        if inside("textarea,[contenteditable],input,select") {
-            return;
-        }
-        let (x, y) = (t.client_x(), t.client_y());
-        let zone = if inside(".sidebar") { 1 } else if x <= 28 || inside(".pane-head") { 2 } else { 0 };
-        if zone > 0 {
-            drawer_gesture.set_value(Some((x, y, zone)));
-            last_touch.set_value(Some((x, y)));
-        }
     });
-    agentum_ui::on_window(leptos::ev::touchmove, move |e: web_sys::TouchEvent| {
-        if drawer_gesture.get_value().is_some()
-            && let Some(t) = e.touches().get(0)
-        {
-            last_touch.set_value(Some((t.client_x(), t.client_y())));
-        }
-    });
-    // `cancelled`: iOS took the touch over (its own edge-back gesture, a native control): only a
-    // close of the open drawer still counts, never an open on top of Safari's back.
-    let swipe_end = move |e: web_sys::TouchEvent, cancelled: bool| {
-        let Some((x0, y0, zone)) = drawer_gesture.get_value() else { return };
-        drawer_gesture.set_value(None);
-        // Where the finger left the glass (or was last seen, when iOS took the touch over).
-        let (x, y) = e.changed_touches().get(0).map(|t| (t.client_x(), t.client_y())).or(last_touch.get_value()).unwrap_or((x0, y0));
-        let (dx, dy) = (x - x0, y - y0);
-        if dx.abs() < 56 || dx.abs() <= dy.abs() * 2 {
-            return;
-        }
-        let open = mobile_open.get_untracked();
-        if (open && zone == 1 && dx < 0) || (!open && !cancelled && zone == 2 && dx > 0) {
-            agentum_ui::ui::haptic("light");
-            mobile_open.set(!open);
-        }
-    };
     agentum_ui::on_window(leptos::ev::touchend, move |e: web_sys::TouchEvent| {
         // iOS only opens the keyboard for a focus made inside the touch itself.
         if let (Some((x0, y0)), Some(t)) = (tap_start.get_value(), e.changed_touches().get(0))
@@ -269,9 +223,7 @@ fn Shell() -> impl IntoView {
             into_box(e.target());
         }
         tap_start.set_value(None);
-        swipe_end(e, false)
     });
-    agentum_ui::on_window(leptos::ev::touchcancel, move |e| swipe_end(e, true));
     let load_settings = move || {
         spawn_local(async move {
             if let Ok(d) = api_get::<Value>("/settings").await {
@@ -279,6 +231,7 @@ fn Shell() -> impl IntoView {
                 theme::adopt_look(&d["ui"]["look"]);
                 crate::dockside::set_project_colors(&d["ui"]["project_colors"]);
                 crate::dockside::set_project_order(&d["ui"]["project_order"]);
+                crate::code::project_model::set_all(&d["ui"]["project_models"]);
                 ui_prefs.set(d["ui"].clone());
             }
         });
@@ -543,8 +496,7 @@ fn Shell() -> impl IntoView {
         drop_over.set(None);
         slot_at(x, y).map(|i| finish(o, Where::At(i))).is_some()
     });
-    // A narrow window shows one pane and the sidebar as a drawer over it: the drawer gets out of
-    // the way of the drop zone.
+    // A narrow window shows the list or one pane: the list gets out of the way of the drop zone.
     Effect::new(move |_| {
         if agentum_ui::dnd::dragging().get() && mobile_open.get_untracked() {
             mobile_open.set(false);
@@ -590,7 +542,7 @@ fn Shell() -> impl IntoView {
                     else { String::new() }
                 }>
                 <header class="pane-head">
-                    <button class="icon-btn mobile-bar" aria-label="Menu" on:click=move |_| mobile_open.set(true)><Icon name="menu"/></button>
+                    <button class="icon-btn mobile-bar" aria-label="Back to the list" on:click=move |_| mobile_open.set(true)><Icon name="chevron-left" size=24/></button>
                     {(slot == 0).then(|| view! {
                         <Show when=move || hidden.get()>
                             <button class="icon-btn side-toggle" title="Show the sidebar (⌘B)"
@@ -673,7 +625,7 @@ fn Shell() -> impl IntoView {
     };
 
     view! {
-        <div class=move || if hidden.get() { "shell side-hidden" } else { "shell" }>
+        <div node_ref=shell class=move || if hidden.get() { "shell side-hidden" } else { "shell" }>
             <Show when=move || mobile_open.get()><div class="scrim" on:click=move |_| mobile_open.set(false)/></Show>
             <nav class=move || format!("sidebar{}{}", if collapsed.get() { " collapsed" } else { "" }, if mobile_open.get() { " open" } else { "" })
                 style=move || { if side_w.get() > 0 && !collapsed.get() { format!("--side-w:{}px", side_w.get()) } else { String::new() } }>
@@ -691,6 +643,8 @@ fn Shell() -> impl IntoView {
                     }><Icon name=Signal::derive(move || if mobile_open.get() { "x".to_string() } else { "sidebar".to_string() })/></button>
                 </div>
                 // Go to… and New on one row, on both sides (the factory's search and + New ticket).
+                // On a phone they share the switch's row, the list's header (zz-mobile.css).
+                <div class="side-top">
                 <div class="side-find">
                     <button class="nav nav-search" title="Go to… (⌘K)" on:click=move |_| palette.set(true)>
                         <Icon name="search"/>
@@ -707,6 +661,7 @@ fn Shell() -> impl IntoView {
                     side.set(s);
                     store::set("agentum.side", s.key());
                 })/>
+                </div>
                 {move || match side.get() {
                     Side::Life => view! { <crate::side::Personal left=left right=right collapsed=collapsed hidden=hidden counts=counts prefs=ui_prefs/> }.into_any(),
                     Side::Work => view! { <crate::side::PhonePages prefs=ui_prefs counts=counts/><crate::dockside::Dockside collapsed=collapsed mail_open=Signal::derive(move || !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail") || more.with(|m| m.iter().any(|p| p == "mail"))))/> }.into_any(),
@@ -726,6 +681,9 @@ fn Shell() -> impl IntoView {
                     if ours { agentum_ui::dnd::dragging().set(true) }
                 }>
                 <Show when=move || maxed.get().is_none_or(|m| m == 0)>{pane(0)}</Show>
+                // A phone's left edge: a touch there is our swipe back to the list (stack.rs), not
+                // iOS's own back through the history, which only a cancelled touchstart stops.
+                <div class="edge" on:touchstart=move |e: web_sys::TouchEvent| if e.cancelable() { e.prevent_default() }/>
                 <Show when=move || count() == 2 && maxed.get().is_none()>
                     <div class="splitter" on:pointerdown=start_resize on:dblclick=move |_| { ratio.set(0.5); store::remove("agentum.split") }/>
                 </Show>
