@@ -3,6 +3,7 @@
 mod attach;
 mod goal;
 mod mobile_nav;
+pub(crate) mod project_model;
 pub mod rich;
 pub use agentum_ui::marks;
 pub mod store;
@@ -106,7 +107,7 @@ fn provider_of(id: &str) -> Option<&str> {
 /// The model picker: the agents as tabs (their marks), the agent's models (the first few, then
 /// "More models"), searchable, and a Reasoning row. One chip: mark · model · effort.
 #[component]
-fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSignal<Option<String>>, effort: RwSignal<Option<String>>, #[prop(optional)] up: bool) -> impl IntoView {
+fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSignal<Option<String>>, effort: RwSignal<Option<String>>, #[prop(optional)] up: bool, #[prop(optional)] on_pick: Option<Callback<()>>) -> impl IntoView {
     let ov = store::overview();
     let open = RwSignal::new(false);
     // The tab being looked at (committed only when a model is picked).
@@ -163,6 +164,7 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
         }
         // Stays open: the reasoning is picked right under it (Esc or a click outside closes).
         model.set(id.filter(|m| m != "default"));
+        if let Some(cb) = on_pick { cb.run(()); }
     };
     view! {
         <div class="pk mp" node_ref=root>
@@ -248,7 +250,7 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
                                         let label = e.clone().unwrap_or_else(|| "Auto".into());
                                         view! {
                                             <button type="button" class=if sel { "on" } else { "" }
-                                                on:click=move |_| { if tab.get_untracked() != agent.get_untracked() { agent.set(tab.get_untracked()); model.set(None); } effort.set(e.clone()) }>{label}</button>
+                                                on:click=move |_| { if tab.get_untracked() != agent.get_untracked() { agent.set(tab.get_untracked()); model.set(None); } effort.set(e.clone()); if let Some(cb) = on_pick { cb.run(()); } }>{label}</button>
                                         }
                                     }).collect_view()
                                 }}
@@ -293,6 +295,27 @@ fn NewThreadPage() -> impl IntoView {
     if let Some(p) = pane() {
         p.title.set(Some("New thread".into()));
     }
+    let project_key = Signal::derive(move || if bare.get() { String::new() } else { project_model::key_of(&project.get()) });
+    // A project's own pick (agent, model, reasoning) wins over the last pick used anywhere.
+    Effect::new(move |prev: Option<(String, Option<project_model::Pick>)>| {
+        let key = project_key.get();
+        let pick = if key.is_empty() { None } else { project_model::get(&key) };
+        let now = (key, pick.clone());
+        if prev.as_ref() != Some(&now) {
+            if let Some(p) = pick {
+                agent.set(p.agent);
+                model.set(p.model);
+                effort.set(p.effort);
+            }
+        }
+        now
+    });
+    let remember = Callback::new(move |_: ()| {
+        let key = project_key.get_untracked();
+        if !key.is_empty() {
+            project_model::save(&key, agent.get_untracked(), model.get_untracked().as_deref(), effort.get_untracked().as_deref());
+        }
+    });
     let ta_src = Signal::derive(move || {
         let (m, p) = (machine.get(), project.get());
         (!m.is_empty() && !p.is_empty()).then(|| typeahead::Src::New { machine: m, agent: agent.get(), cwd: p })
@@ -573,7 +596,7 @@ fn NewThreadPage() -> impl IntoView {
                     <div class="cbox-bar">
                         <attach::AttachButton images=images/>
                         <span class="grow"/>
-                        <ModelChip machine=machine.into() agent=agent model=model effort=effort up=phone/>
+                        <ModelChip machine=machine.into() agent=agent model=model effort=effort up=phone on_pick=remember/>
                         <button class="send-btn" title="Start (⏎)" disabled=move || busy.get() || (text.get().trim().is_empty() && images.with(|v| v.is_empty())) || (project.get().is_empty() && !bare.get()) on:click=move |_| start()>
                             <Icon name="arrow-up" size=16/>
                         </button>
@@ -1027,13 +1050,22 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
                 let switch = saved.as_ref().is_some_and(|x| x.0 != now.0);
                 let p = PatchThread { agent: switch.then_some(now.0), model: Some(now.1.clone().unwrap_or_default()), effort: Some(now.2.clone().unwrap_or_default()), ..Default::default() };
                 let id = id.clone();
+                let project = summary.with_untracked(|s| s.as_ref().and_then(|s| project_model::for_thread(&s.machine, &s.project)));
+                let (a, m, f) = (now.0, now.1.clone(), now.2.clone());
                 spawn_local(async move {
-                    if let Err(e) = api::<Value>(&format!("/code/threads/{id}"), "PATCH", Some(&serde_json::to_value(p).unwrap())).await {
-                        toast_bad(e.message);
-                        if let Some((a, m, f)) = saved {
-                            agent.set(a);
-                            model.set(m);
-                            effort.set(f);
+                    match api::<Value>(&format!("/code/threads/{id}"), "PATCH", Some(&serde_json::to_value(p).unwrap())).await {
+                        Ok(_) => {
+                            if let Some(project) = project {
+                                project_model::save(&project, a, m.as_deref(), f.as_deref());
+                            }
+                        }
+                        Err(e) => {
+                            toast_bad(e.message);
+                            if let Some((a, m, f)) = saved {
+                                agent.set(a);
+                                model.set(m);
+                                effort.set(f);
+                            }
                         }
                     }
                 });

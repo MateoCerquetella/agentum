@@ -97,6 +97,32 @@ async fn layout_choices_for_every_device() {
 }
 
 #[tokio::test]
+async fn projects_remember_their_agent_model_and_reasoning() {
+    let k = Kit::new().await;
+    assert_eq!(
+        k.put("/api/settings/project-model", json!({"project": "shop", "agent": "claude-code", "model": "opus", "effort": "high"})).await,
+        (StatusCode::OK, json!({"ok": true}))
+    );
+    assert_eq!(k.put("/api/settings/project-model", json!({"project": "blog", "agent": "codex", "model": null, "effort": null})).await.0, StatusCode::OK);
+    for (body, err) in [
+        (json!({"agent": "codex"}), "project is the project's name"),
+        (json!({"project": "shop", "agent": "nope"}), "unknown agent"),
+        (json!({"project": "shop", "agent": "codex", "model": 5}), "model must be a short string or null"),
+    ] {
+        let (st, e) = k.put("/api/settings/project-model", body).await;
+        assert_eq!((st, e["error"].as_str().unwrap()), (StatusCode::BAD_REQUEST, err));
+    }
+    let ui = k.ok("/api/settings").await["ui"].clone();
+    assert_eq!(ui["project_models"], json!({
+        "shop": {"agent": "claude-code", "model": "opus", "effort": "high"},
+        "blog": {"agent": "codex", "model": null, "effort": null}
+    }));
+    // A new pick replaces the project's old one.
+    k.put("/api/settings/project-model", json!({"project": "shop", "agent": "cursor", "model": "fast", "effort": null})).await;
+    assert_eq!(k.ok("/api/settings").await["ui"]["project_models"]["shop"], json!({"agent": "cursor", "model": "fast", "effort": null}));
+}
+
+#[tokio::test]
 async fn the_home_assistant_token_over_http() {
     let k = Kit::new().await;
     assert_eq!(k.ok("/api/settings/ha-token").await, json!({"token": null}));

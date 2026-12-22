@@ -148,6 +148,7 @@ fn router(app: App) -> Router {
         .route("/api/settings/look", axum::routing::put(settings::look))
         .route("/api/settings/project-color", axum::routing::put(settings::project_color))
         .route("/api/settings/project-order", axum::routing::put(settings::project_order))
+        .route("/api/settings/project-model", axum::routing::put(settings::project_model))
         .route("/api/settings/geocode", get(settings::geocode))
         .route("/api/settings/test-model", post(settings::test_model))
         .route("/api/settings/ha-token", get(settings::ha_token).put(settings::set_ha_token))

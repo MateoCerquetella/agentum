@@ -2,6 +2,7 @@
 //! stored in kv "settings" as {env:{KEY: value}, ui:{...}}. Unlike the old
 //! agent nothing restarts: every reader asks `app.setting(KEY)` live.
 use crate::{state::App, util::*};
+use agentum_proto::AgentKind;
 use axum::{extract::{Query, State}, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -216,6 +217,31 @@ pub async fn project_color(State(app): State<App>, Json(body): Json<Value>) -> R
     if !st["ui"]["project_colors"].is_object() { st["ui"]["project_colors"] = json!({}); }
     let m = st["ui"]["project_colors"].as_object_mut().expect("an object");
     if color.is_empty() { m.remove(path); } else { m.insert(path.to_string(), json!(color)); }
+    app.db.kv_set("settings", &st).await?;
+    app.emit(json!({"kind": "settings"}));
+    Ok(Json(json!({"ok": true})))
+}
+
+/// The agent, model and reasoning picked for a project ({project, agent, model, effort}), for
+/// every device: a new thread in that project starts with it. Model and effort may be null
+/// (the agent's default).
+pub async fn project_model(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {
+    let project = body.get("project").and_then(|p| p.as_str()).map(str::trim).filter(|p| (1..=1024).contains(&p.len()) && !p.chars().any(char::is_control)).ok_or_else(|| bad("project is the project's name"))?;
+    let agent = body.get("agent").and_then(|a| a.as_str()).and_then(AgentKind::parse).ok_or_else(|| bad("unknown agent"))?;
+    let optional = |key: &str| -> Result<Option<String>, _> {
+        match body.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) if s.is_empty() => Ok(None),
+            Some(Value::String(s)) if s.len() <= 300 && !s.chars().any(char::is_control) => Ok(Some(s.clone())),
+            _ => Err(bad(format!("{key} must be a short string or null"))),
+        }
+    };
+    let model = optional("model")?;
+    let effort = optional("effort")?;
+    let mut st = app.db.kv_get("settings").await?.unwrap_or(json!({"env": {}, "ui": {}}));
+    if !st["ui"].is_object() { st["ui"] = json!({}); }
+    if !st["ui"]["project_models"].is_object() { st["ui"]["project_models"] = json!({}); }
+    st["ui"]["project_models"][project] = json!({"agent": agent.id(), "model": model, "effort": effort});
     app.db.kv_set("settings", &st).await?;
     app.emit(json!({"kind": "settings"}));
     Ok(Json(json!({"ok": true})))
