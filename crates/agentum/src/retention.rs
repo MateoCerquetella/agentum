@@ -12,6 +12,9 @@ pub const FINDS_DAYS: i64 = 180;
 /// Finance's "already read" marks: past the furthest it looks back (365 days for mail it reads,
 /// 150 for statements), so nothing is read twice.
 pub const SEEN_DAYS: i64 = 400;
+/// A notification or card tap your phone sent, once the model read it (what it found stays in
+/// the finds).
+pub const PHONE_DAYS: i64 = 7;
 
 pub fn start(app: App) {
     tokio::spawn(async move {
@@ -52,6 +55,7 @@ pub fn sweep(c: &rusqlite::Connection, now: i64) -> rusqlite::Result<usize> {
     n += c.execute("DELETE FROM fin_mail_finds WHERE status IN ('added','already','dismissed') AND created_at<?1", [now - FINDS_DAYS * day])?;
     n += c.execute("DELETE FROM fin_mail_seen WHERE at<?1", [now - SEEN_DAYS * day])?;
     n += c.execute("DELETE FROM fin_mail_imports WHERE at<?1", params![now - SEEN_DAYS * day])?;
+    n += c.execute("DELETE FROM fin_phone WHERE status='read' AND at<?1", [now - PHONE_DAYS * day])?;
     Ok(n)
 }
 
