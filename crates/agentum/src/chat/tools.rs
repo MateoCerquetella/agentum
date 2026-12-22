@@ -362,7 +362,7 @@ async fn needs_me(app: &App) -> anyhow::Result<String> {
         .take(10).map(|n| format!("- id={} | {} | due {}", s(n, "id"), s(n, "title"), s(n, "due"))).collect();
     if !due.is_empty() { out.push(format!("To-dos due today or overdue:\n{}", due.join("\n"))); }
     let money: Vec<String> = crate::finance::mailread::questions(app, 8).await.unwrap_or_default().iter().map(|q| format!("- {}", s(q, "question"))).collect();
-    if !money.is_empty() { out.push(format!("Finance questions from the user's mail (they answer yes or no on Today or in Finance → From mail):\n{}", money.join("\n"))); }
+    if !money.is_empty() { out.push(format!("Finance questions from the user's mail (they answer yes or no on Today or in Finance → Transactions → From mail):\n{}", money.join("\n"))); }
     let working = code["working"].as_u64().unwrap_or(0);
     if working > 0 { out.push(format!("({working} coding agents are working; nothing needed from the user there.)")); }
     Ok(if out.is_empty() { "Nothing is waiting on the user.".into() } else { out.join("\n\n") })
