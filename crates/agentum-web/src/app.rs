@@ -279,6 +279,7 @@ fn Shell() -> impl IntoView {
                 theme::adopt_look(&d["ui"]["look"]);
                 crate::dockside::set_project_colors(&d["ui"]["project_colors"]);
                 crate::dockside::set_project_order(&d["ui"]["project_order"]);
+                crate::code::project_model::set_all(&d["ui"]["project_models"]);
                 ui_prefs.set(d["ui"].clone());
             }
         });
