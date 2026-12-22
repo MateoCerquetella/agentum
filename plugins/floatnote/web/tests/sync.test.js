@@ -11,6 +11,7 @@ function fixture({ enabled = true, epoch = "e1" } = {}) {
   const remote = new Map();
   const changes = [];
   const reports = [];
+  const puts = [];
   let rev = 0;
   let clock = 0;
   let journal = { cursor: 0, notes: {} };
@@ -108,6 +109,7 @@ function fixture({ enabled = true, epoch = "e1" } = {}) {
           return { status: 200, body: view(note) };
         }
         if (args.method === "PUT") {
+          puts.push({ id, ...args.body });
           return remotePut(id, args.body.md, args.body.base_rev || 0);
         }
         if (args.method === "DELETE") {
@@ -121,7 +123,7 @@ function fixture({ enabled = true, epoch = "e1" } = {}) {
   };
 
   return {
-    local, remote, changes, reports, call, remotePut, remoteDelete,
+    local, remote, changes, reports, puts, call, remotePut, remoteDelete,
     journal: () => journal,
     setEpoch: (next) => { currentEpoch = next; },
     setOrigin: (next) => { origin = next; },
@@ -144,6 +146,17 @@ test("a local note is pushed on the first pass", async () => {
   const sync = createSync({ call: f.call, emit: () => {} });
   await sync.start({ watch: false });
   expect(f.remote.get("local")?.md).toBe("# Local");
+});
+
+test("a note new to the hub goes with its own date; an edit doesn't", async () => {
+  const f = fixture();
+  f.local.set("imported", { id: "imported", md: "From Apple Notes", mtime: 1_552_000_000 });
+  const sync = createSync({ call: f.call, emit: () => {} });
+  await sync.start({ watch: false });
+  expect(f.puts).toEqual([{ id: "imported", md: "From Apple Notes", base_rev: 0, mtime: 1_552_000_000 }]);
+  f.local.set("imported", { id: "imported", md: "From Apple Notes, edited", mtime: 1_552_000_100 });
+  await sync.syncNow();
+  expect(f.puts.at(-1)).toEqual({ id: "imported", md: "From Apple Notes, edited", base_rev: 1 });
 });
 
 test("a change from another device updates the open note", async () => {

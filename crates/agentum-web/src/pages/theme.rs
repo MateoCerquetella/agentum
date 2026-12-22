@@ -1,4 +1,4 @@
-//! Appearance, per device: a look (Glance or Studio) and a mode (System, Light, Dark).
+//! Appearance, per device: a look (Glance or Studio, plus looks plugins add) and a mode (System, Light, Dark).
 //! html[data-theme] is the look and html[data-scheme] the light or dark it resolves to;
 //! each look's tokens are at the end of index.css. Each device keeps its own (a laptop on Studio,
 //! a desktop on Glance): a pick is also saved on the hub, and a device that hasn't picked yet follows
@@ -55,7 +55,7 @@ pub fn apply_saved() {
     let _ = el.set_attribute("data-theme", &theme());
     let _ = el.set_attribute("data-scheme", scheme());
     // The browser's title bar (installed app, Android) takes the page's background. On a phone the
-    // drawer is what fills the screen, so its colour keeps the chrome from showing as a band.
+    // list fills the screen, so its colour keeps the chrome from showing as a band.
     if let Some(meta) = doc.query_selector("meta[name=theme-color]").ok().flatten() {
         let mobile = web_sys::window().and_then(|w| w.match_media("(max-width: 760px)").ok().flatten()).is_some_and(|m| m.matches());
         let source = if mobile { doc.query_selector(".sidebar").ok().flatten() } else { None }.or_else(|| doc.query_selector("body").ok().flatten());

@@ -71,8 +71,8 @@ list; pins live in the hub's database beside the Markdown files. The floating
 quick note is the same app's other window: **Float** in a note's toolbar opens
 that note there, and **Open Notes** in its Actions palette brings the Notes
 window back. The theme button in the Notes window changes Agentum's look
-(Glance or Studio, System / Light / Dark); every open Agentum page and the
-quick note follow it.
+(Glance, Studio or Notes; System, Light or Dark); every open Agentum page and
+the quick note follow it.
 
 ### Locked notes
 
@@ -93,6 +93,87 @@ with your fingerprint. After an app update it asks for the password once more.
 The quick note shows locked notes as locked; open them in the Notes window.
 Nobody can recover a forgotten password, so locked notes can't be opened
 without it.
+
+## On your iPhone
+
+There is no App Store app: Agentum itself is the iPhone app. In Safari, open
+your Agentum HTTPS address on its **Notes** page (`/notes`), tap **Share → Add
+to Home Screen**, leave **Open as Web App** on, and tap **Add**. The Home Screen
+icon is named **Notes** and opens straight to Notes instead of the dashboard.
+Open it once while online and sign in.
+
+Notes works offline in the installed app. The phone keeps a copy of every note,
+so with no connection (VPN off, no signal, hub down) Agentum still opens, and you
+can read, edit, create, pin and delete notes. The list says **Offline** and how
+many edits are waiting. When the hub answers again (or when you come back to the
+app), the edits are sent in order. A note changed on both sides settles as it
+does between computers: the version that contains the other wins, and otherwise
+both are kept, the older one as a `… conflict …` note.
+
+The copy is made while you're online: open Agentum once after installing it, and
+it fetches every note in the background, and after that only the notes that
+changed. Notes written elsewhere while the phone was offline show up once it's
+back. Recently Deleted and Tidy need the hub. Signing out deletes the copy, but
+edits that haven't been sent yet stay on the phone until they are. Safari keeps
+a Home Screen app's storage, but it can clear a plain browser tab's after about
+a week without visits, so use the Home Screen app.
+
+## Move from Apple Notes
+
+On the Mac that has your Apple Notes, with the desktop app installed and
+connected, paste this in a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum/main/plugins/floatnote/web/apple-notes/apple-notes.sh | sh -s import
+```
+
+`import` copies every note from every account (iCloud, On My Mac and any
+other, but not Recently Deleted) into the desktop app's notes folder as
+Markdown. Each note becomes a file named after its creation time and dated with
+its last change. It also reads Notes' own database for checklist ticks and
+attachments; macOS asks once whether Terminal may control Notes (and may also
+ask for access to Notes' data). The desktop app syncs the notes to Agentum, and
+your iPhone gets them from there. Nothing in Apple Notes changes. You can run
+it again at any time: notes already imported are skipped. A note edited in
+Apple Notes since then is imported again, over its earlier copy if you haven't
+edited that copy in Agentum Notes, or as a new note if you have. The record of
+what was imported is `apple-notes-import.json`, next to `device.json`.
+
+When the notes look right in Agentum Notes, run the same command with `empty`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/MateoCerquetella/agentum/main/plugins/floatnote/web/apple-notes/apple-notes.sh | sh -s empty
+```
+
+`empty` lists the notes it would delete from Apple Notes and waits for you to
+type `yes`. It only deletes notes that came across intact, haven't changed
+since the import, and still have their copy in the notes folder (and any
+attachment files it saved for them). It also only deletes from iCloud and On My
+Mac, where deleted notes stay in Recently Deleted for 30 days. iCloud deletes
+them from your iPhone too. It never deletes locked notes, shared notes, notes
+with attachments that didn't come across, or notes with a checklist whose ticks
+couldn't be read.
+
+Checklists keep their ticks when Notes' own database can be read; if not, they
+arrive unticked and `empty` leaves those notes in Apple Notes. Images are
+embedded in the note when they are PNG, JPEG, GIF or WebP (or HEIC, TIFF or BMP,
+converted to JPEG) and add up to under about 1.4 MB per note. Other
+attachments, such as PDFs, scans, drawings, audio and larger photos, are copied
+to `Apple Notes attachments` next to the notes folder on that Mac and linked
+from the note, with their path shown. Those saved files stay on that Mac; only
+the note text and embedded images sync to Agentum and your iPhone. If an
+attachment can't be read, the note gets an
+`[Attachment not imported: name]` line and `empty` leaves it in Apple Notes.
+
+Some things don't come across:
+
+- **Locked notes.** Remove the lock in Apple Notes, then run `import` again.
+- **Highlights and text colours.**
+
+The desktop app shows each note with its Apple Notes date. The hub and the
+iPhone show it under that date too, as long as the desktop app is up to date
+before you run `import`: press **Check for Updates**, under the list in Agentum
+Notes, first. The version with this change ships once it is merged.
 
 ## Use the same notes on both hosts
 

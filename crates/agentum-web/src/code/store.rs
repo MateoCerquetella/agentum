@@ -1,7 +1,6 @@
 //! The Code section's live state: machines, thread summaries and limits, kept current by the
 //! WebSocket ("threads" and "machines" channels). One copy for the whole page.
 use agentum_proto::api::{Overview, ThreadSummary, WsOut};
-use agentum_proto::Attention;
 use agentum_ui::prelude::*;
 use agentum_ui::ws::connected;
 
@@ -9,22 +8,6 @@ thread_local! {
     static OV: RwSignal<Option<Overview>> = agentum_ui::global(None);
     static STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static VISITED: RwSignal<Vec<String>> = agentum_ui::global(agentum_ui::store::get("agentum.visited").map(|s| s.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect()).unwrap_or_default());
-    /// The bottom strip's direction for the next thread page: 1 next, -1 previous.
-    static SLIDE: RwSignal<Option<i32>> = agentum_ui::global(None);
-}
-
-/// The next thread page enters from the right (1) or left (-1).
-pub fn slide(dir: i32) {
-    SLIDE.with(|s| s.set(Some(dir)));
-}
-
-/// Take the direction once, when the new thread page mounts.
-pub fn take_slide() -> Option<i32> {
-    SLIDE.with(|s| {
-        let v = s.get_untracked();
-        s.set(None);
-        v
-    })
 }
 
 pub fn overview() -> RwSignal<Option<Overview>> {

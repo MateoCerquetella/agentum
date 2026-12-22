@@ -25,36 +25,48 @@ pub fn page(_pane: Pane) -> AnyView {
     // Threads opened in this pane stay mounted (the newest 8). Coming back is instant: no refetch,
     // no rebuilt timeline, and the scroll, draft and side panel are where they were.
     let seen = RwSignal::new(active.get_untracked().into_iter().collect::<Vec<String>>());
+    let mount = Callback::new(move |id: String| {
+        if seen.with_untracked(|v| v.contains(&id)) {
+            return;
+        }
+        seen.update(|v| {
+            // Keep the slots in the order they were opened: moving one would remount it. The one
+            // on screen stays, however long ago it was opened.
+            if v.len() >= 8
+                && let Some(i) = v.iter().position(|x| active.with_untracked(|a| a.as_ref() != Some(x)))
+            {
+                v.remove(i);
+            }
+            v.push(id);
+        });
+    });
     Effect::new(move |_| {
         if let Some(id) = active.get() {
-            seen.update(|v| {
-                // Keep the slots in the order they were opened: moving one would remount it.
-                if !v.contains(&id) {
-                    v.push(id);
-                    if v.len() > 8 {
-                        v.remove(0);
-                    }
-                }
-            });
+            mount.run(id);
         }
     });
-    // A page without a thread (the composer) has no title of its own.
+    let slots = NodeRef::<leptos::html::Div>::new();
+    let pager = mobile_nav::Pager::new(active, mount, slots);
+    // No thread: the last one's header goes, and the composer has its own title.
     if let Some(p) = pane() {
         Effect::new(move |_| {
             if active.get().is_none() {
                 p.clear();
+                p.title.set(Some("New thread".into()));
             }
         });
     }
     view! {
-        <div class="thread-slots">
+        <div class="thread-slots" class:turning=move || pager.turning() node_ref=slots>
             <For each=move || seen.get() key=|id| id.clone() let:id>
                 {
-                    let mine = id.clone();
-                    let on = Signal::derive(move || active.get().as_deref() == Some(mine.as_str()));
+                    let mine = StoredValue::new(id.clone());
+                    let on = Signal::derive(move || active.with(|a| mine.with_value(|m| a.as_ref() == Some(m))));
+                    let enters = move |dir| mine.with_value(|m| pager.enters(m, dir));
                     view! {
-                        <div class="thread-slot" class:off=move || !on.get() prop:inert=move || !on.get() aria-hidden=move || (!on.get()).to_string()>
-                            <ThreadPage id=id.clone() active=on/>
+                        <div class="thread-slot" class:off=move || !mine.with_value(|m| pager.shows(m)) class:from-right=move || enters(1) class:from-left=move || enters(-1)
+                            prop:inert=move || !on.get() aria-hidden=move || (!on.get()).to_string()>
+                            <ThreadPage id=id.clone() active=on pager=pager/>
                         </div>
                     }
                 }
@@ -118,11 +130,7 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
     let current_models = models_of(machine, agent.into());
     let root = NodeRef::<leptos::html::Div>::new();
     on_window(leptos::ev::pointerdown, move |e| {
-        if !open.get_untracked() {
-            return;
-        }
-        let inside = e.target().and_then(|t| wasm_bindgen::JsCast::dyn_into::<web_sys::Node>(t).ok()).is_some_and(|n| root.get_untracked().is_some_and(|r| r.contains(Some(&n))));
-        if !inside {
+        if open.get_untracked() && !agentum_ui::picker::contains(&root, e.target()) {
             open.set(false);
         }
     });
@@ -292,9 +300,6 @@ fn NewThreadPage() -> impl IntoView {
     let images = RwSignal::new(Vec::<String>::new());
     let adding = RwSignal::new(String::new());
     let area = NodeRef::<leptos::html::Textarea>::new();
-    if let Some(p) = pane() {
-        p.title.set(Some("New thread".into()));
-    }
     let project_key = Signal::derive(move || if bare.get() { String::new() } else { project_model::key_of(&project.get()) });
     // A project's own pick (agent, model, reasoning) wins over the last pick used anywhere.
     Effect::new(move |prev: Option<(String, Option<project_model::Pick>)>| {
@@ -673,7 +678,7 @@ fn NewThreadPage() -> impl IntoView {
 }
 
 #[component]
-fn ThreadPage(id: String, active: Signal<bool>) -> impl IntoView {
+fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> impl IntoView {
     {
         let id = id.clone();
         Effect::new(move |_| {
@@ -689,8 +694,10 @@ fn ThreadPage(id: String, active: Signal<bool>) -> impl IntoView {
     let more_before = RwSignal::new(false);
     let loaded = RwSignal::new(false);
     let rail = RwSignal::new(agentum_ui::store::get("agentum.rail").filter(|r| !r.is_empty()));
-    let at_seq = use_param("at");
-    let job_param = use_param("job");
+    // The URL's message and inner agent are the open thread's, not those of the pages beside it.
+    let of_this = |p: Signal<Option<String>>| Signal::derive(move || if active.get() { p.get() } else { None });
+    let at_seq = of_this(use_param("at"));
+    let job_param = of_this(use_param("job"));
 
     let load = {
         let id = id.clone();
@@ -848,18 +855,13 @@ fn ThreadPage(id: String, active: Signal<bool>) -> impl IntoView {
             ]);
         });
     }
-    let enter = match crate::code::store::take_slide() {
-        Some(1) => " thread-in-next",
-        Some(-1) => " thread-in-prev",
-        _ => "",
-    };
     let cx2 = cx.clone();
     view! {
-        <div class=format!("code-thread{enter}")>
+        <div class="code-thread">
             <div class="code-main">
                 <div class="thread-strip">{crate::plugins::thread_header(cx.clone())}</div>
                 <timeline::Timeline events=events partial=partial more_before=more_before loaded=loaded summary=summary at=at_seq job=job_param on_older=Callback::new(move |_| load_older())/>
-                <mobile_nav::MobileThreadNav id=id.clone() summary=summary at=at active=active/>
+                <mobile_nav::ThreadDots pager=pager/>
                 <Composer id=id.clone() summary=summary/>
             </div>
             {move || rail.get().map(|r| {

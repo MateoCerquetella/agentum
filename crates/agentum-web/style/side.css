@@ -202,6 +202,9 @@ html[data-theme="studio"] .side-mail-acct:hover, html[data-theme="studio"] .side
 @media (hover: none) { .side-fold { opacity: 1; } }
 .sidebar.collapsed .brand { justify-content: center; padding-left: 0; padding-right: 0; }
 .sidebar.collapsed .side-fold { margin: 0; }
+/* One row on a phone (zz-mobile.css); on a desktop its parts are the sidebar's own. */
+.side-top { display: contents; }
+.side-top > * { flex-shrink: 0; }
 .side-find { display: flex; align-items: center; gap: 6px; margin: 8px 0 4px; }
 .side-find .nav-search { flex: 1; min-width: 0; margin: 0 !important; }
 .side-new { flex: none; display: grid; place-items: center; width: 34px; height: 32px; padding: 0; border: 0; border-radius: 12px; background: var(--primary); color: var(--on-primary, #fff); box-shadow: none; transition: transform .15s; }

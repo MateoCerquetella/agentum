@@ -1,5 +1,5 @@
 {
-  "_": "Agentum's looks (index.css) as plain colours, for what draws outside the web app: the recorder's live box (crates/agentum/src/look.rs) and Agentum Notes (plugins/floatnote/web/src/look.js). Glance is copied from index.css (a test checks it); Studio's oklch tokens are resolved to sRGB.",
+  "_": "Agentum's looks (index.css) as plain colours, for what draws outside the web app: the recorder's live box (crates/agentum/src/look.rs) and Agentum Notes (plugins/floatnote/web/src/look.js). Glance is copied from index.css (a test checks it); Studio's oklch tokens are resolved to sRGB. Notes is the Themes plugin's macOS Notes look, as style/plugins/agentum-themes.css draws it.",
   "glance": {
     "font": "'JetBrains Mono', 'Fira Code', ui-monospace, monospace",
     "mono": "'JetBrains Mono', 'Fira Code', ui-monospace, monospace",
@@ -28,6 +28,21 @@
       "bg": "#17191a", "sidebar": "#0d0f10", "widget": "#1d2020", "popover": "#1f2122", "hl": "#282b2c", "border": "#2c2f2f", "border-strong": "#383b3c",
       "hi": "#dadfe0", "text": "#dadfe0", "base": "#a1a6a7", "subdue": "#707475",
       "primary": "#007b7b", "primary-hover": "#006569", "on-primary": "#ecf8f8", "positive": "#67aaed", "negative": "#f66c69", "warm": "#e9b452"
+    }
+  },
+  "notes": {
+    "font": "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', 'Helvetica Neue', system-ui, sans-serif",
+    "mono": "ui-monospace, 'SF Mono', Menlo, monospace",
+    "radius": "8px",
+    "light": {
+      "bg": "#ffffff", "sidebar": "#f0efed", "widget": "#ffffff", "popover": "#ffffff", "hl": "#ebe9e6", "border": "#e3e1dd", "border-strong": "#cfccc7",
+      "hi": "#1d1d1f", "text": "#2c2c2e", "base": "#6e6e73", "subdue": "#8e8e93",
+      "primary": "#c99700", "primary-hover": "#b08400", "on-primary": "#1d1d1f", "positive": "#248a3d", "negative": "#d70015", "warm": "#c25e00"
+    },
+    "dark": {
+      "bg": "#1e1e1e", "sidebar": "#282828", "widget": "#262626", "popover": "#262626", "hl": "#353535", "border": "#343434", "border-strong": "#4a4a4a",
+      "hi": "#f5f5f7", "text": "#e3e3e6", "base": "#a1a1a6", "subdue": "#7c7c81",
+      "primary": "#f0be00", "primary-hover": "#ffd60a", "on-primary": "#1d1d1f", "positive": "#30d158", "negative": "#ff6961", "warm": "#ff9f0a"
     }
   }
 }

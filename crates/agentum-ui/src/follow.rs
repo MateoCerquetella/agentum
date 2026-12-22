@@ -12,6 +12,8 @@ const READER: f64 = 1500.0;
 /// A finger that hasn't moved the list for this long is taken as lifted (ms). Its touchend can be
 /// lost: it goes to the node the touch began on, and a streamed answer re-renders that node away.
 const STILL: f64 = 1000.0;
+/// How many frames in a row a jump to the bottom goes on after the list grew under it.
+const FRAMES: u8 = 12;
 
 /// Keeps a scroller at its bottom while new things arrive, as long as the reader is there. A
 /// scroll up (by finger, wheel, trackpad or keys) stops it; back at the bottom, it follows again.
@@ -61,10 +63,22 @@ impl Follow {
         if !self.on() || self.reader_within(HANDS_OFF) {
             return;
         }
+        self.settle(el, 0, FRAMES);
+    }
+
+    /// To the bottom, again on each frame that the list still grows. Messages out of sight only have
+    /// a guessed height (`content-visibility`): each jump draws a few more at their real one, so a
+    /// single jump stopped short and a long thread opened in the middle.
+    fn settle(self, el: web_sys::Element, height: i32, frames: u8) {
         request_animation_frame(move || {
-            if self.on() && !self.reader_within(HANDS_OFF) {
-                el.set_scroll_top(el.scroll_height());
-                let _ = self.ours.try_set_value(el.scroll_top());
+            let now = el.scroll_height();
+            if now == height || !self.on() || self.reader_within(HANDS_OFF) {
+                return;
+            }
+            el.set_scroll_top(now);
+            let _ = self.ours.try_set_value(el.scroll_top());
+            if frames > 0 {
+                self.settle(el, now, frames - 1);
             }
         });
     }
@@ -96,6 +110,12 @@ impl Follow {
             }
             let _ = self.moved_at.try_set_value(js_sys::Date::now());
         };
+        // Its own size changing (a phone's keyboard, a composer that grows) keeps the bottom in view.
+        let resized = Closure::<dyn FnMut()>::new({ let el = el.clone(); move || self.bottom(el.clone()) });
+        if let Ok(o) = web_sys::ResizeObserver::new(resized.as_ref().unchecked_ref()) {
+            o.observe(el);
+        }
+        resized.forget();
         listen("touchstart", Box::new(move |_| hand(Some(true))));
         listen("touchmove", Box::new(move |_| hand(None)));
         listen("touchend", Box::new(move |_| hand(Some(false))));
