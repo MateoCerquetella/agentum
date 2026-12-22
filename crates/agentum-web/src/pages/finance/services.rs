@@ -43,7 +43,27 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
         month.track();
         load();
     });
-    on_finance(load);
+    let year = RwSignal::new(None::<Value>);
+    // The year on screen follows the month you're looking at.
+    let shown = Memo::new(move |_| month.get().get(..4).unwrap_or("").to_string());
+    let load_year = move || {
+        let y = shown.get_untracked();
+        spawn_local(async move {
+            match api_get::<Value>(&format!("/finance/services/year?year={y}")).await {
+                Ok(v) if shown.get_untracked() == y => year.set(Some(v)),
+                Ok(_) => {}
+                Err(e) => toast_bad(e.message),
+            }
+        })
+    };
+    Effect::new(move |_| {
+        shown.track();
+        load_year();
+    });
+    on_finance(move || {
+        load();
+        load_year();
+    });
     let num = move |k: &str| data.with(|d| d.as_ref().and_then(|d| d[k].as_i64()).unwrap_or(0));
     let items = move || data.with(|d| list(d, "items"));
 
@@ -52,6 +72,7 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
     // Which one is asking how much and when.
     let paying = RwSignal::new(None::<String>);
     let (name, amount, cur, day, account, category) = (RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()));
+    let also = RwSignal::new(String::new());
     let (paid, on) = (RwSignal::new(String::new()), RwSignal::new(String::new()));
     let busy = RwSignal::new(false);
     let edit = move |s: Option<Value>| {
@@ -59,6 +80,7 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
         match s {
             Some(s) => {
                 name.set(text(&s, "name"));
+                also.set(text(&s, "also"));
                 amount.set(s["amount_e4"].as_i64().map(plain).unwrap_or_default());
                 cur.set(text(&s, "currency"));
                 day.set(s["due_day"].as_i64().map(|d| d.to_string()).unwrap_or_default());
@@ -67,7 +89,7 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
                 editing.set(Some(text(&s, "id")));
             }
             None => {
-                for f in [name, amount, day, account, category] {
+                for f in [name, also, amount, day, account, category] {
                     f.set(String::new());
                 }
                 // Your bills are usually in one currency: the first one's.
@@ -81,7 +103,7 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
         if name.get_untracked().trim().is_empty() || busy.get_untracked() {
             return;
         }
-        let body = json!({"name": name.get_untracked(), "amount": amount.get_untracked().trim().replace(',', ""), "currency": cur.get_untracked(), "due_day": day.get_untracked(),
+        let body = json!({"name": name.get_untracked(), "also": also.get_untracked(), "amount": amount.get_untracked().trim().replace(',', ""), "currency": cur.get_untracked(), "due_day": day.get_untracked(),
             "account_id": account.get_untracked(), "category_id": category.get_untracked(), "month": month.get_untracked()});
         busy.set(true);
         spawn_local(async move {
@@ -164,6 +186,7 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
                 <div class="fin-form-h"><b>{if new { "New service" } else { "Edit service" }}</b></div>
                 <div class="fin-form-grid">
                     <label class="fin-f"><span>"Name"</span><input placeholder="Electricity" prop:value=name on:input=move |e| name.set(event_target_value(&e))/></label>
+                    <label class="fin-f"><span>"Also shows up as (optional)"</span><input placeholder="powerdigital, www.power" prop:value=also on:input=move |e| also.set(event_target_value(&e))/></label>
                     <label class="fin-f"><span>"Usual amount (optional)"</span><input inputmode="decimal" placeholder="0.00" prop:value=amount on:input=move |e| amount.set(event_target_value(&e))/></label>
                     <label class="fin-f"><span>"Currency"</span><select on:change=move |e| cur.set(event_target_value(&e))>
                         {currencies().into_iter().map(|c| { let (l, me) = (c.clone(), c == cur.get_untracked()); view! { <option value=c selected=me>{l}</option> } }).collect_view()}
@@ -283,6 +306,33 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
                     </For>
                 </div>
             </Show>
+            {move || {
+                let rows = year.with(|y| list(y, "items"));
+                let base = currency.get();
+                (!rows.is_empty()).then(|| view! {
+                    <h3 class="acct-h">{format!("{} at a glance", shown.get())}</h3>
+                    <div class="svc-year"><table>
+                        <thead><tr><th></th>{(1..=12).map(|m| {
+                            let key = format!("{}-{m:02}", shown.get());
+                            let k2 = key.clone();
+                            view! { <th class:on=move || month.get() == k2><button on:click=move |_| if key <= this_month() { month.set(key.clone()) }>{["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1]}</button></th> }
+                        }).collect_view()}<th>"Total"</th></tr></thead>
+                        <tbody>{rows.into_iter().map(|r| view! {
+                            <tr><th class="truncate">{text(&r, "name")}</th>
+                                {r["months"].as_array().cloned().unwrap_or_default().into_iter().map(|m| {
+                                    let (mark, class, say) = match m["status"].as_str() {
+                                        Some("paid") => ("✓", "paid", format!("Paid {}{}", day_label(&text(&m, "on")), m["amount_e4"].as_i64().map(|a| format!(" · {}", money(a, &text(&m, "currency")))).unwrap_or_default())),
+                                        Some("late") => ("✕", "late", "No payment found".to_string()),
+                                        Some(_) => ("○", "due", "Not paid yet".to_string()),
+                                        None => ("", "", String::new()),
+                                    };
+                                    view! { <td class=class title=say.clone() aria-label=say>{mark}</td> }
+                                }).collect_view()}
+                                <td class="sum">{money(r["total_e4"].as_i64().unwrap_or(0), &base)}</td></tr>
+                        }).collect_view()}</tbody>
+                    </table></div>
+                })
+            }}
             {move || {
                 let found = data.with(|d| list(d, "suggestions"));
                 (!found.is_empty() && month.get() == this_month()).then(|| view! {

@@ -190,7 +190,9 @@ fn suggestions(c: &rusqlite::Connection, have: &[Trip], today: NaiveDate) -> rus
     Ok(v)
 }
 
-async fn list(State(app): State<App>) -> R<Json<Value>> {
+async fn list(State(app): State<App>, headers: axum::http::HeaderMap) -> R<Json<Value>> {
+    // With the Calendar page locked, its events stay out of here too.
+    let calendar = !crate::passkey::locked_pages(&app, &headers).await.iter().any(|p| p == "calendar");
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
     let v = app
         .db
@@ -200,7 +202,8 @@ async fn list(State(app): State<App>) -> R<Json<Value>> {
             for t in &all {
                 out.push(trip_json(t, &sort_out(t, around(c, t)?, &p).0, today));
             }
-            let found: Vec<Value> = suggestions(c, &all, today)?.into_iter().map(|f| json!({"uids": f.uids, "name": f.name, "start": f.start.to_string(), "end": f.end.to_string()})).collect();
+            let found = if calendar { suggestions(c, &all, today)? } else { vec![] };
+            let found: Vec<Value> = found.into_iter().map(|f| json!({"uids": f.uids, "name": f.name, "start": f.start.to_string(), "end": f.end.to_string()})).collect();
             Ok(json!({"trips": out, "suggestions": found}))
         })
         .await?;

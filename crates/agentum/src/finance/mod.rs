@@ -46,6 +46,7 @@ pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     c.execute_batch(services::SCHEMA)?;
     c.execute_batch(trips::SCHEMA)?;
     statements::upgrade(c);
+    services::upgrade(c);
     Ok(())
 }
 

@@ -416,3 +416,15 @@ button.trip:hover { transform: translateY(-2px); }
 .trip-pick.busy { opacity: .5; pointer-events: none; }
 .trip-pick input { position: absolute; inset: 0; opacity: 0; cursor: pointer; font-size: 0; }
 @media (max-width: 560px) { .trips { grid-template-columns: minmax(0, 1fr); } }
+/* Services: a year of ticks. */
+.svc-year { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; }
+.svc-year table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.svc-year th, .svc-year td { padding: 7px 3px; text-align: center; border-bottom: 1px solid var(--border); font-weight: 400; }
+.svc-year tbody tr:last-child > * { border-bottom: 0; }
+.svc-year th:first-child { position: sticky; left: 0; max-width: 130px; padding-left: 12px; text-align: left; background: var(--bg); color: var(--hi); }
+.svc-year thead button { padding: 2px 4px; border: 0; background: none; box-shadow: none; font-size: 11px; color: var(--subdue); }
+.svc-year thead .on button { color: var(--primary); font-weight: 600; }
+.svc-year .paid { color: var(--positive, #2e9e5b); font-weight: 600; }
+.svc-year .late { color: var(--negative); }
+.svc-year .due { color: var(--subdue); }
+.svc-year .sum { padding-right: 12px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--hi); }

@@ -102,3 +102,13 @@ async fn the_cards_tab_has_each_cards_latest_statement_and_whats_next() {
     assert_eq!(crate::finance::statements::status(0, None, 0, today, today), "paid");
     assert_eq!(crate::finance::statements::status(10, None, 0, today, today), "due");
 }
+
+#[tokio::test]
+async fn a_cards_dollar_side_isnt_another_card() {
+    let k = Kit::new().await;
+    for (n, cur) in [("Visa", "ARS"), ("Visa (dólares)", "USD"), ("Travel (dólares)", "USD")] {
+        k.account(n, "CreditCard", cur, "0", "2026-01-01").await;
+    }
+    let l = k.get("/api/finance/cards").await;
+    assert_eq!(l.as_array().unwrap().iter().map(|c| s(c, "name")).collect::<Vec<_>>(), ["Visa", "Travel (dólares)"]);
+}
