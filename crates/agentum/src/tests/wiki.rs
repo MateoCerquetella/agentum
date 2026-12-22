@@ -133,9 +133,9 @@ async fn writes_a_cited_page_per_person() {
 async fn the_brief_and_the_chat_read_the_pages() {
     let k = Kit::new().await;
     people(&k).await;
-    let ts = crate::util::now_ts() - 3600;
+    let (ts, due) = (crate::util::now_ts() - 3600, day(-1));
     k.sql(&format!("INSERT INTO wa_items(id,chat,msg_id,kind,title,date,status,created) VALUES
-        ('i1','{ANA}','a2','promise','Send her the quote','2026-12-18','open',{ts}),('i2','{ANA}','a1','event','Lunch','2026-12-20','open',{ts}),
+        ('i1','{ANA}','a2','promise','Send her the quote','{due}','open',{ts}),('i2','{ANA}','a1','event','Lunch','2026-12-20','open',{ts}),
         ('i3','{ANA}','a1','todo','Old ask','','done',{ts})")).await;
     let _m = model(&k, ana_page()).await;
     crate::wiki::build(&k.app, ANA).await.unwrap();
@@ -160,7 +160,7 @@ async fn the_brief_and_the_chat_read_the_pages() {
     assert!(p.get("open").is_none());
     assert_eq!(p["chats"].as_array().unwrap().iter().find(|c| c["name"] == "Ana Gómez").unwrap()["kind"], "person");
     let t = crate::wiki::text(&k.app, "ana").await.unwrap();
-    assert!(t.contains("Open (found in WhatsApp, not marked done):\n- the user promised: Send her the quote (by 2026-12-18)"), "{t}");
+    assert!(t.contains(&format!("Open (found in WhatsApp, not marked done):\n- the user promised: Send her the quote (by {due})")), "{t}");
 }
 
 /// What you tell the Wiki about someone is kept as a memory that names them, shown on their page,
