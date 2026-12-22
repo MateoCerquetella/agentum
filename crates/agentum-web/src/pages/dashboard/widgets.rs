@@ -6,23 +6,23 @@ use agentum_ui::nav::Where;
 use agentum_ui::prelude::*;
 use wasm_bindgen::JsValue;
 
-fn s(v: &Value, k: &str) -> String {
+pub(super) fn s(v: &Value, k: &str) -> String {
     match &v[k] {
         Value::String(x) => x.clone(),
         Value::Number(n) => n.to_string(),
         _ => String::new(),
     }
 }
-fn n(v: &Value, k: &str) -> i64 {
+pub(super) fn n(v: &Value, k: &str) -> i64 {
     v[k].as_i64().or_else(|| v[k].as_f64().map(|f| f as i64)).unwrap_or(0)
 }
-fn arr(v: &Value, k: &str) -> Vec<Value> {
+pub(super) fn arr(v: &Value, k: &str) -> Vec<Value> {
     v[k].as_array().cloned().unwrap_or_default()
 }
 
 /// GET a path into a signal (None while loading, Err on failure). With `every`, again on that
 /// interval while the page is visible (a failed refresh keeps what was there).
-fn fetch(path: String, every: Option<u32>) -> RwSignal<Option<Result<Value, String>>> {
+pub(super) fn fetch(path: String, every: Option<u32>) -> RwSignal<Option<Result<Value, String>>> {
     let out = RwSignal::new(None);
     let get = move |path: String| {
         spawn_local(async move {
@@ -44,15 +44,12 @@ fn fetch(path: String, every: Option<u32>) -> RwSignal<Option<Result<Value, Stri
     }
     out
 }
-fn loading(r: &Option<Result<Value, String>>) -> Option<AnyView> {
+pub(super) fn loading(r: &Option<Result<Value, String>>) -> Option<AnyView> {
     match r {
         None => Some(view! { <div class="dw-empty">"Loading…"</div> }.into_any()),
         Some(Err(e)) => Some(view! { <div class="dw-empty err">{e.clone()}</div> }.into_any()),
         Some(Ok(_)) => None,
     }
-}
-fn link(url: String, text: impl IntoView + 'static) -> impl IntoView {
-    view! { <a href=url target="_blank" rel="noopener noreferrer">{text}</a> }
 }
 
 /// A logo as Glance draws `icon:` — `si:<name>` (simple-icons, served by the hub) as a mask the
@@ -69,20 +66,14 @@ pub fn logo(icon: &str, class: &'static str) -> Option<AnyView> {
     (icon.starts_with("https://") || icon.starts_with("http://") || icon.starts_with('/')).then(|| view! { <img class=class src=icon.to_string() alt="" loading="lazy"/> }.into_any())
 }
 
-/// The widget draws its own frames (a carousel's cards, a watchlist's sections).
-pub fn frameless(w: &Value) -> bool {
-    let o = &w["options"];
+/// The widget needs no heading of its own (it shows only while editing the layout): a watchlist's
+/// sections have theirs, Today and Waiting on you too, and the sky says what it is.
+pub fn headless(w: &Value) -> bool {
     match s(w, "type").as_str() {
-        "watchlist" => !matches!(o["layout"].as_str(), Some("list") | Some("tabs")),
-        "rss" => o["style"].as_str() == Some("horizontal-cards"),
-        "videos" | "day" | "waiting" => true,
+        "day" | "waiting" | "sky" => true,
+        "watchlist" => !matches!(w["options"]["layout"].as_str(), Some("list" | "tabs")),
         _ => false,
     }
-}
-/// The widget's sections carry the headers (a watchlist in sections, as Glance's split column):
-/// its own shows only while editing the layout. Today and Waiting on you draw their own headings.
-pub fn headless(w: &Value) -> bool {
-    matches!(s(w, "type").as_str(), "day" | "waiting") || (s(w, "type") == "watchlist" && frameless(w))
 }
 
 /// The body of a widget.
@@ -98,6 +89,8 @@ pub fn body(w: &Value) -> AnyView {
         "agents" => view! { <super::home::AgentsW/> }.into_any(),
         "todo" => view! { <TodoW/> }.into_any(),
         "clock" => view! { <ClockW o=o/> }.into_any(),
+        "hacker-news" | "rss" | "lobsters" | "reddit" => view! { <super::news::News w=w.clone()/> }.into_any(),
+        "sky" => view! { <super::band::SkyW id=id/> }.into_any(),
         "search" => view! { <SearchW o=o/> }.into_any(),
         "bookmarks" => bookmarks(&o).into_any(),
         "usage" => view! { <crate::side::UsageW/> }.into_any(),
@@ -121,10 +114,8 @@ pub fn body(w: &Value) -> AnyView {
                     "server" => server(&v).into_any(),
                     "watchlist" => watchlist(&v, &o),
                     "repository" => repository(&v).into_any(),
-                    "releases" => view! { <Collapse n=collapse items=arr(&v, "items") row=release/> }.into_any(),
                     "videos" => view! { <Carousel items=arr(&v, "items")/> }.into_any(),
-                    "rss" if o["style"].as_str() == Some("horizontal-cards") => view! { <Carousel items=arr(&v, "items")/> }.into_any(),
-                    _ => view! { <Collapse n=collapse items=arr(&v, "items") row=story/> }.into_any(),
+                    _ => view! { <Releases n=collapse items=arr(&v, "items")/> }.into_any(),
                 }
             })
             .into_any()
@@ -132,9 +123,9 @@ pub fn body(w: &Value) -> AnyView {
     }
 }
 
-/// A list that shows `n` rows and a "Show more" (Glance's collapsible list).
+/// The latest releases: `n` rows and a "Show more" (Glance's collapsible list).
 #[component]
-fn Collapse(n: Option<usize>, items: Vec<Value>, row: fn(Value) -> AnyView) -> impl IntoView {
+fn Releases(n: Option<usize>, items: Vec<Value>) -> impl IntoView {
     let open = RwSignal::new(false);
     let total = items.len();
     let n = n.filter(|n| *n > 0 && *n < total);
@@ -145,7 +136,7 @@ fn Collapse(n: Option<usize>, items: Vec<Value>, row: fn(Value) -> AnyView) -> i
         <ul class="dw-list">
             {items.into_iter().enumerate().map(|(i, it)| {
                 let hidden = move || n.is_some_and(|n| i >= n) && !open.get();
-                view! { <li class:hide=hidden>{row(it)}</li> }
+                view! { <li class:hide=hidden>{release(it)}</li> }
             }).collect_view()}
         </ul>
         {n.map(|_| view! {
@@ -161,55 +152,8 @@ fn Collapse(n: Option<usize>, items: Vec<Value>, row: fn(Value) -> AnyView) -> i
 fn dots(parts: Vec<AnyView>) -> impl IntoView {
     view! { <ul class="dw-dots-list">{parts.into_iter().map(|p| view! { <li>{p}</li> }).collect_view()}</ul> }
 }
-fn story(it: Value) -> AnyView {
-    let mut meta: Vec<AnyView> = vec![];
-    let t = n(&it, "time");
-    if t > 0 {
-        meta.push(ago(t).into_any());
-    }
-    if it["score"].is_number() {
-        meta.push(format!("{} points", n(&it, "score")).into_any());
-    }
-    let comments = s(&it, "comments_url");
-    if !comments.is_empty() {
-        meta.push(link(comments, format!("{} comments", n(&it, "comments"))).into_any());
-    }
-    for k in ["source", "flair"] {
-        let x = s(&it, k);
-        if !x.is_empty() {
-            meta.push(x.into_any());
-        }
-    }
-    let domain = s(&it, "domain");
-    if !domain.is_empty() {
-        meta.push(view! { <a class="dw-domain" href=s(&it, "url") target="_blank" rel="noopener noreferrer">{domain.clone()}</a> }.into_any());
-    }
-    // Link sites (Hacker News, Lobsters, Reddit) get the story's site icon; feeds are one site.
-    let host = if domain.is_empty() { host_of(&s(&it, "url")) } else { domain };
-    if it["score"].is_number() && !host.is_empty() {
-        let letter = host.chars().next().unwrap_or('·').to_ascii_uppercase().to_string();
-        let gone = RwSignal::new(false);
-        return view! {
-            <div class="dw-story">
-                <span class="dw-fav" aria-hidden="true">{letter}
-                    <img src=format!("/api/icons/site/{host}") alt="" loading="lazy" class:gone=move || gone.get() on:error=move |_| gone.set(true)/>
-                </span>
-                <div class="dw-story-tx">
-                    <a class="dw-title" href=s(&it, "url") target="_blank" rel="noopener noreferrer">{s(&it, "title")}</a>
-                    {dots(meta)}
-                </div>
-            </div>
-        }
-        .into_any();
-    }
-    view! {
-        <a class="dw-title" href=s(&it, "url") target="_blank" rel="noopener noreferrer">{s(&it, "title")}</a>
-        {dots(meta)}
-    }
-    .into_any()
-}
 /// "news.ycombinator.com" from "https://www.news.ycombinator.com/item?id=1".
-fn host_of(url: &str) -> String {
+pub(super) fn host_of(url: &str) -> String {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or("");
     let host = rest.split(['/', '?', '#', ':']).next().unwrap_or("");
     host.trim_start_matches("www.").to_ascii_lowercase()
@@ -390,7 +334,7 @@ fn dolar(v: &Value) -> impl IntoView + use<> {
     }
 }
 /// Bytes as GB the way VPS plans count them (10^9 bytes).
-fn gb(b: f64) -> String {
+pub(super) fn gb(b: f64) -> String {
     let g = b / 1e9;
     if g >= 100.0 { format!("{g:.0} GB") } else if g >= 1.0 { format!("{g:.1} GB") } else { format!("{:.0} MB", g * 1000.0) }
 }
@@ -506,7 +450,7 @@ fn watchlist(v: &Value, o: &Value) -> AnyView {
                 {cats.into_iter().map(|c| view! {
                     <div class="dw-wcat">
                         <header class="dw-head"><h2>{s(&c, "title")}</h2></header>
-                        <div class="dw-frame">{markets(&arr(&c, "markets"))}</div>
+                        {markets(&arr(&c, "markets"))}
                     </div>
                 }).collect_view()}
             </div>

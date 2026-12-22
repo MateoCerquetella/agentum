@@ -1,53 +1,48 @@
-/* The native Dashboard (pages/dashboard): Glance's columns and widget cards, in our tokens. */
-.adash { height: 100%; overflow: auto; position: relative; container-type: inline-size; }
-.dash-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 16px 0; }
+/* The native Dashboard (pages/dashboard): its columns and widgets. The news, the views and their
+   switch are in agentum-news.css. Nothing is framed: a heading, its contents, and space. */
+.adash { height: 100%; display: flex; flex-direction: column; overflow: hidden; position: relative; container-type: inline-size; }
+.dash-scroll { flex: 1; min-height: 0; overflow: auto; }
+.dash-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 18px 0; }
 .dash-tabs { display: flex; gap: 2px; }
 .dash-tabs button { background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 6px 10px; color: var(--base); }
 .dash-tabs button.on { color: var(--hi); border-bottom-color: var(--primary); }
-.dash-cols { display: grid; grid-template-columns: var(--cols, minmax(250px, 300px) minmax(0, 1fr) minmax(250px, 300px)); gap: 23px; padding: 16px 16px 24px; align-items: start; }
-.dash-col { display: flex; flex-direction: column; gap: 23px; min-width: 0; min-height: 60px; border-radius: var(--radius); }
+.dash-cols { display: grid; grid-template-columns: var(--cols, minmax(250px, 300px) minmax(0, 1fr) minmax(250px, 300px)); gap: 40px; padding: 26px 28px 48px; align-items: start; }
+.dash-col { display: flex; flex-direction: column; gap: 34px; min-width: 0; min-height: 60px; border-radius: var(--radius); }
 .dash-col.drop-end { box-shadow: inset 0 -3px 0 var(--primary); }
 .dash-empty-col { border: 1px dashed var(--border-strong); border-radius: var(--radius); padding: 24px; text-align: center; color: var(--subdue); font-size: 12px; }
 @container (max-width: 1000px) { .dash-cols { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .dash-col.full { grid-column: 1 / -1; order: -1; } .dash-col.top { order: -2; } }
-@container (max-width: 640px) { .dash-cols { grid-template-columns: minmax(0, 1fr); } }
+@container (max-width: 640px) { .dash-cols { grid-template-columns: minmax(0, 1fr); gap: 34px; padding: 18px 18px 48px; } }
 @container (max-width: 1000px) { .dash-cols.has-rail { grid-template-columns: minmax(0, 1fr); } }
 
-/* A widget as Glance draws one: an uppercase header over a framed card. */
+/* A widget: its name, and what it has to say */
 .dw { min-width: 0; }
-.dw-head { display: flex; align-items: center; gap: 6px; padding: 0 18px 9px; min-height: 24px; }
-.dw-head h2 { margin: 0; font-size: 14px; font-weight: 400; text-transform: uppercase; color: var(--base); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-html[data-theme="studio"] .dw-head { padding: 0 4px 8px; }
-html[data-theme="studio"] .dw-head h2 { font-size: 11px; font-weight: 500; letter-spacing: .025em; color: var(--muted-foreground); }
+.dw-head { display: flex; align-items: center; gap: 6px; padding: 0 0 12px; min-height: 24px; }
+.dw-head h2 { margin: 0; font-size: 16px; font-weight: 500; color: var(--hi); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dw-head .icon-btn { width: 24px; height: 24px; }
 .dw-grip { color: var(--subdue); cursor: grab; display: inline-flex; }
-.dw-body, .dw-frame { background: var(--widget); border: 1px solid var(--border); border-radius: 5px; padding: 15px 17px; font-size: 13px; color: var(--base); overflow: hidden; box-shadow: 0 3px 0 0 color-mix(in srgb, var(--bg) 80%, #000); }
-html[data-theme="glance"][data-scheme="light"] :is(.dw-body, .dw-frame, .dw-card) { box-shadow: 0 3px 0 0 color-mix(in srgb, var(--bg) 92%, #000); }
-html[data-theme="studio"] :is(.dw-body, .dw-frame, .dw-card) { border: 0; border-radius: 15px; box-shadow: var(--elevation-card); }
-.dwt-brief .dw-body { padding: 0; }
-.dw.frameless > .dw-body { background: transparent; border: 0; border-radius: 0; padding: 0; box-shadow: none; overflow: visible; }
+.dw-body { font-size: 13px; color: var(--base); }
+.dwt-brief .dw-body { border-radius: 10px; overflow: hidden; background: var(--widget); }
 .dw.headless:not(.editing) > .dw-head { display: none; }
 .adash.editing .dw { cursor: grab; }
-.adash.editing .dw-body { outline: 1px dashed var(--border-strong); outline-offset: 2px; }
+.adash.editing .dw-body { outline: 1px dashed var(--border-strong); outline-offset: 8px; border-radius: 4px; }
 .dw.dragging { opacity: .45; }
 .dw.drop-before { box-shadow: 0 -3px 0 var(--primary); }
 .dw a { color: var(--hi); text-decoration: none; }
 .dw a:hover { color: var(--primary); }
 .dw-empty { color: var(--subdue); font-size: 12px; padding: 6px 0; }
 .dw-meta { color: var(--subdue); font-size: 11.5px; }
-.dw-sub { color: var(--subdue); font-size: 10.5px; text-transform: uppercase; letter-spacing: .1em; margin: 10px 0 4px; }
+.dw-sub { color: var(--base); font-size: 13px; margin: 16px 0 8px; }
 .dw-sub:first-child { margin-top: 0; }
+.dw :is(.subdue, .dw-dow, .dw-srv-health, .dw-dolar-when) { color: var(--base); }
 .dw .pos { color: var(--positive); }
 .dw .neg { color: var(--negative); }
 .si { display: inline-block; flex: none; background-color: currentColor; -webkit-mask-size: contain; mask-size: contain; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; -webkit-mask-position: center; mask-position: center; }
 
-/* Lists (Hacker News, feeds, releases): primary titles until visited, "a • b • c" under them. */
+/* Lists (releases): titles, "a • b • c" under them. */
 .dw-list { list-style: none; margin: 0; padding: 0; }
 .dw-list > li + li { margin-top: 14px; }
 .dw-list li.hide { display: none; }
 .dw .dw-title { display: block; color: var(--hi); line-height: 1.45; overflow-wrap: anywhere; font-size: 14px; }
-.dash-col.full .dw-list .dw-title { font-size: 15px; }
-.dw a.dw-title:link { color: var(--primary); }
-.dw a.dw-title:hover { color: var(--hi); }
 .dw-dots-list { display: flex; align-items: center; min-width: 0; list-style: none; margin: 0; padding: 0; color: var(--base); word-spacing: -0.18em; white-space: nowrap; }
 .dw-dots-list > li { flex: none; }
 .dw-dots-list > li:last-child { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -55,8 +50,7 @@ html[data-theme="studio"] .dw-dots-list { word-spacing: normal; }
 .dw-dots-list > li:not(:last-child)::after { content: '•'; color: var(--subdue); margin: 0 .4rem; position: relative; top: 1px; word-spacing: 0; }
 .dw .dw-dots-list a { color: inherit; }
 .dw .dw-dots-list a:hover { color: var(--primary); }
-.dw-domain::after { content: '↗'; margin-left: .3em; font-size: .85em; opacity: .7; }
-.dw-more { display: flex; align-items: center; gap: 8px; width: 100%; margin: 4px 0 -4px; padding: 11px 0 0; background: transparent; border: 0; color: var(--base); font-size: 13px; text-transform: uppercase; text-align: left; }
+.dw-more { display: flex; align-items: center; gap: 8px; width: 100%; margin: 4px 0 -4px; padding: 11px 0 0; background: transparent; border: 0; color: var(--base); font-size: 13px; text-align: left; }
 .dw-more:hover { color: var(--hi); }
 .dw-more svg { transition: transform .3s; }
 .dw-more.open svg { transform: rotate(180deg); }
@@ -64,7 +58,7 @@ html[data-theme="studio"] .dw-dots-list { word-spacing: normal; }
 /* Glance's horizontal cards: a row that scrolls sideways, faded where it's cut. */
 .dw-carousel { position: relative; container-type: inline-size; }
 .dw-track { display: flex; gap: 10px; overflow-x: auto; scroll-behavior: smooth; padding-bottom: 10px; scrollbar-width: thin; }
-.dw-card { flex: 0 0 calc((100cqw - 25px) / 3.5); display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--widget); border: 1px solid var(--border); border-radius: 5px; box-shadow: 0 3px 0 0 color-mix(in srgb, var(--bg) 80%, #000); }
+.dw-card { flex: 0 0 calc((100cqw - 25px) / 3.5); display: flex; flex-direction: column; min-width: 0; overflow: hidden; border-radius: 8px; background: var(--hl); }
 @container (max-width: 560px) { .dw-card { flex-basis: calc((100cqw - 13px) / 2.3); } }
 @container (max-width: 330px) { .dw-card { flex-basis: calc((100cqw - 3px) / 1.3); } }
 .dw-card img { display: block; width: 100%; height: 100px; object-fit: cover; background: var(--hl); opacity: .8; filter: grayscale(.2) contrast(.9); transition: opacity .2s, filter .2s; }
@@ -85,21 +79,21 @@ html[data-theme="studio"] .dw-dots-list { word-spacing: normal; }
 /* Markets: symbol and name, the month as a line, the change over the price. A row opens its chart. */
 .dw-markets { list-style: none; margin: 0; padding: 0; }
 .dw-markets li { display: flex; align-items: center; gap: 15px; min-width: 0; cursor: pointer; }
-.dw-markets li + li { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.dw-markets li + li { margin-top: 13px; }
 .dw-markets li:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 4px; }
 .dw-mk-name { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
-.dw-mk-name b { font-weight: 400; font-size: 15px; color: var(--hi); }
+.dw-mk-name b { font-weight: 400; font-size: 13.5px; color: var(--hi); }
 .dw-markets li:hover .dw-mk-name b { color: var(--primary); }
-.dw-mk-name small, .dw-mk-num small { color: var(--base); font-size: 13px; white-space: nowrap; }
-.dw-spark { flex: none; width: 65px; height: 32px; margin-left: auto; color: var(--subdue); }
+.dw-mk-name small, .dw-mk-num small { color: var(--base); font-size: 12px; white-space: nowrap; }
+.dw-spark { flex: none; width: 65px; height: 26px; margin-left: auto; color: var(--subdue); }
 .dw-mk-num { flex: none; min-width: 80px; text-align: right; display: flex; flex-direction: column; }
-.dw-mk-num b { font-weight: 400; font-size: 15px; color: var(--hi); }
+.dw-mk-num b { font-weight: 400; font-size: 13.5px; color: var(--hi); }
 .dw-mk-num b.pos { color: var(--positive); }
 .dw-mk-num b.neg { color: var(--negative); }
-.dw-watch.sections .dw-wcat + .dw-wcat { margin-top: 23px; }
+.dw-watch.sections .dw-wcat + .dw-wcat { margin-top: 30px; }
 .dw-tabs { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-bottom: 12px; }
-.dw-tabs button { background: transparent; border: 0; border-bottom: 1px dotted transparent; padding: 0; color: var(--subdue); text-transform: uppercase; font-size: 12px; }
-.dw-tabs button.on { color: var(--base); border-bottom-color: var(--base); }
+.dw-tabs button { background: transparent; border: 0; border-bottom: 1px dotted transparent; padding: 0; color: var(--base); font-size: 13px; }
+.dw-tabs button.on { color: var(--hi); border-bottom-color: var(--primary); }
 
 /* Site monitors: logo, name, status · time, and a check or a warning; two to a row in the wide column. */
 .dw-monitor { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 15px 17px; }
@@ -150,14 +144,14 @@ html[data-scheme="light"] .dw-day-sky { background: linear-gradient(0deg, transp
 
 /* Bookmarks: each group in its colour, each link with its logo and an arrow. */
 .dw-bm-group { --bm: var(--primary); }
-.dw-bm-group + .dw-bm-group { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
-.dw-bm-title { margin-bottom: 4px; font-size: 15px; color: var(--bm); }
+.dw-bm-group + .dw-bm-group { margin-top: 18px; }
+.dw-bm-title { margin-bottom: 6px; font-size: 13px; color: var(--bm); }
 .dw-bm-links { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
 .dw-bm-links li { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .dw-bm-icon { flex: none; display: grid; padding: 5px; margin: 1px 0; border-radius: 5px; background: var(--hl); opacity: .75; }
 .dw-bm-logo { width: 20px; height: 20px; }
 .si.dw-bm-logo { background-color: var(--hi); opacity: .8; }
-.dw .dw-bm-links a { font-size: 14px; color: var(--hi); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dw .dw-bm-links a { font-size: 13.5px; color: var(--hi); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dw .dw-bm-links a::after { content: '↗'; display: inline-block; position: relative; top: .15em; margin-left: .5em; color: var(--bm); }
 
 .dw-search { display: flex; align-items: center; gap: 8px; color: var(--subdue); }
@@ -165,7 +159,7 @@ html[data-scheme="light"] .dw-day-sky { background: linear-gradient(0deg, transp
 .dw-nums { display: flex; justify-content: space-between; gap: 4px; margin: 5px 0; text-align: center; }
 .dw-num { background: transparent; border: 0; display: flex; flex-direction: column; align-items: center; gap: 0; color: var(--base); padding: 2px 0; min-width: 0; }
 .dw-num b { font-size: 16px; font-weight: 400; color: var(--hi); }
-.dw-num small { font-size: 11px; text-transform: uppercase; white-space: nowrap; }
+.dw-num small { font-size: 12px; white-space: nowrap; }
 .dw-num:hover b { color: var(--primary); }
 .dw-cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); margin-top: 8px; text-align: center; }
 .dw-dow { color: var(--subdue); font-size: 11px; padding: 2px 0; }
@@ -389,8 +383,6 @@ html[data-scheme="light"] .dw-day-sky { background: linear-gradient(0deg, transp
   .hd-row .age { display: none; }
   .hd-lbl { max-width: 80%; }
 }
-html[data-theme] .dw.frameless > .dw-body { box-shadow: none; }
-
 /* A "top" column: across the whole row, above the others (the brief as the page's head) */
 .dash-col.top { grid-column: 1 / -1; }
 .adash:not(.editing) .dash-col.top .dw-head { display: none; }
@@ -419,14 +411,7 @@ html[data-theme] .dw.frameless > .dw-body { box-shadow: none; }
 .dw-dolar li:hover .dw-mk-name b { color: var(--hi); }
 .dw-dolar .dw-mk-num small.pos { color: var(--positive); }
 .dw-dolar .dw-mk-num small.neg { color: var(--negative); }
-.dw-dolar li.dw-dolar-when { display: block; font-size: 11px; color: var(--subdue); text-align: right; border-top: 0; padding-top: 0; }
-
-/* A story with its site's icon (Hacker News, Lobsters): the letter shows until the icon loads, or if there's none */
-.dw-story { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; align-items: start; }
-.dw-fav { position: relative; width: 22px; height: 22px; margin-top: 2px; border-radius: 5px; background: var(--hl); color: var(--subdue); font-size: 11px; display: grid; place-items: center; overflow: hidden; }
-.dw-fav img { position: absolute; inset: 3px; width: 16px; height: 16px; object-fit: contain; background: var(--hl); }
-.dw-fav img.gone { display: none; }
-.dw-story-tx { min-width: 0; }
+.dw-dolar li.dw-dolar-when { display: block; font-size: 11px; color: var(--subdue); text-align: right; }
 
 /* Server (SSH): the month's transfer against the allowance, the last 30 days, the box's health */
 .dw-srv { display: flex; flex-direction: column; gap: 8px; }
