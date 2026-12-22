@@ -198,7 +198,7 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
         let sub = match (done, s["due"].as_str()) {
             (true, _) => format!("Paid {}", day_label(&text(&was, "on"))),
             (_, Some(d)) => format!("Due {}", day_label(d)),
-            _ => "Any day this month".into(),
+            _ => "No due day".into(),
         };
         let days = (!done).then(|| s["days"].as_i64()).flatten();
         // Paid by a transaction that came in by itself: say which, it's changed there.
@@ -207,7 +207,7 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
         let needs_amount = !done && s["account_id"].is_string() && s["account"].is_string() && s["amount_e4"].is_null();
         let (s1, s2, s3) = (s.clone(), s.clone(), s.clone());
         let (id1, id2, id3, id4) = (id.clone(), id.clone(), id.clone(), id.clone());
-        let by2 = by.clone();
+        let (by2, title2) = (by.clone(), title.clone());
         let cur_label = text(&s, "currency");
         view! {
             <div class="rec-row svc" class:late=late>
@@ -218,7 +218,7 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
                     <span class="fin-tx-sub">{sub}
                         {days.map(|d| view! { <span class={if late { "rec-when late" } else { "rec-when" }}>{when(d)}</span> })}
                         {from.map(|f| view! { <span>{f}</span> })}
-                        {by.map(|b| view! { <span class="truncate">{format!("found: {b}")}</span> })}
+                        {by.map(|b| view! { <span class="truncate">{if b == title2 { "found in Transactions".to_string() } else { format!("found: {b}") }}</span> })}
                     </span>
                 </button>
                 <button class="svc-amt" title={if auto { "See the transaction" } else if done { "Change the amount or the day" } else { "Paid another amount or another day" }}

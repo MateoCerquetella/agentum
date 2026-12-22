@@ -232,13 +232,16 @@ button.fin-row:hover { background: var(--hl); }
 .svc { padding-left: 12px; }
 .svc.late .td-ring { border-color: var(--negative); }
 .svc .td-ring { box-shadow: none; min-width: 0; min-height: 0; }
+/* A finger gets more room than the circle. */
+.svc .td-ring::before { content: ''; position: absolute; inset: -14px -12px; }
 .svc-amt { flex: none; border: 0; background: transparent; box-shadow: none; padding: 4px 8px; border-radius: 8px; }
 .svc-amt:hover { background: var(--hl); }
 .svc-pay { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; padding: 4px 12px 12px 40px; }
 .svc-pay .fin-f { width: 150px; }
 .svc-found { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 4px 8px; }
-.fin-group .svc-form { margin: 0 10px 10px; }
-@media (max-width: 760px) { .svc-pay { padding-left: 12px; } .svc-pay .fin-f { flex: 1; width: auto; } }
+.svc-pay input { height: 36px; }
+.fin-group .svc-form { border: 0; background: transparent; padding: 4px 12px 14px 40px; }
+@media (max-width: 760px) { .svc-pay, .fin-group .svc-form { padding-left: 12px; } .svc-pay .fin-f { flex: 1; width: auto; } }
 a.btn { display: inline-flex; align-items: center; gap: 5px; text-decoration: none; }
 /* The dashboard's Finance widget. */
 .finw { display: flex; flex-direction: column; gap: 2px; }

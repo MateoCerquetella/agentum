@@ -74,7 +74,7 @@ const TABS: [(&str, Pages); 5] = [
     ("Overview", &[("Overview", "")]),
     ("Transactions", &[("All", "transactions"), ("From mail", "mail"), ("Categories", "categories"), ("Rules", "rules")]),
     ("Cards", &[("Cards", "cards")]),
-    ("Services", &[("This month", "services"), ("Recurring", "recurring")]),
+    ("Services", &[("Checklist", "services"), ("Recurring", "recurring")]),
     ("Reports", &[("Trends", "reports"), ("Budget", "budget")]),
 ];
 
