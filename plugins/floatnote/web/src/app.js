@@ -51,7 +51,7 @@ const TEMPLATE = `
       <span class="nd-picked" role="status"></span>
       <button type="button" class="btn" data-act="pick-recover" hidden>Recover</button>
       <button type="button" class="btn danger" data-act="pick-delete">Delete</button>
-      <button type="button" class="btn danger" data-act="pick-purge" hidden>Delete for good</button>
+      <button type="button" class="btn danger" data-act="pick-purge" hidden>Delete all</button>
       <button type="button" class="btn ghost" data-act="pick-done">Done</button>
     </footer>
     <footer class="nd-foot" hidden>
@@ -321,11 +321,14 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
       $(".nd-picked").textContent = n ? `${n} selected` : "Select notes";
       const del = $('[data-act="pick-delete"]'), rec = $('[data-act="pick-recover"]'), purge = $('[data-act="pick-purge"]');
       del.hidden = trashView;
-      rec.hidden = purge.hidden = !trashView;
+      purge.hidden = !trashView;
+      // The question takes Recover's room: the list is narrow.
+      rec.hidden = !trashView || sure === "pick-purge";
       // Nothing picked: all of them (the ones the search shows).
       const all = n || list.length;
       purge.disabled = !all;
-      purge.textContent = sure === "pick-purge" ? `Really delete ${all}?` : n ? `Delete ${n} for good` : "Delete all for good";
+      purge.textContent = sure === "pick-purge" ? `Really delete ${all}?` : n ? `Delete ${n}` : "Delete all";
+      purge.title = "Delete for good";
       del.disabled = rec.disabled = !n;
       del.textContent = n > 1 ? `Delete ${n}` : "Delete";
       rec.textContent = n > 1 ? `Recover ${n}` : "Recover";
