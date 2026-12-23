@@ -26,7 +26,7 @@ pub fn StoryPane(id: Option<i64>, it: Memo<Option<Item>>, back: &'static str) ->
     let loaded = move || story.with(|r| r.as_ref().and_then(|r| r.as_ref().ok()).map(article));
     view! {
         <section class="rdr-story">
-            <div class="st" class:solo=id.is_none()>
+            <div class="st-page" class:solo=id.is_none()>
                 <aside class="st-art">
                     <button class="btn ghost rdr-back" on:click=move |_| desk.show(None)><Icon name="chevron-left" size=14/>{back}</button>
                     {move || head.get().map(|i| {
