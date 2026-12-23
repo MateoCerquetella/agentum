@@ -19,6 +19,7 @@ pub fn routes() -> Router<App> {
         .route("/api/floatnotes/sync", get(sync_info))
         .route("/api/floatnotes/{id}", get(read).put(write).delete(remove))
         .route("/api/floatnotes-trash", get(trash))
+        .route("/api/floatnotes-trash/{id}", axum::routing::delete(purge))
         .route("/api/floatnotes-trash/{id}/restore", axum::routing::post(restore))
         .route("/api/floatnotes/{id}/tidy", axum::routing::post(tidy))
         .route("/api/floatnotes/{id}/meta", axum::routing::put(set_meta))
@@ -130,6 +131,17 @@ async fn trash(State(app): State<App>) -> R<Json<Vec<Summary>>> {
     Ok(Json(blocking(move || floatnote_core::list_deleted(&d)).await?))
 }
 
+/// Deletes one in Recently Deleted for good.
+async fn purge(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>> {
+    let d = dir(&app);
+    blocking(move || floatnote_core::purge_in(&d, &id)).await?.map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidInput => bad(e.to_string()),
+        std::io::ErrorKind::NotFound => not_found(),
+        _ => anyhow::Error::from(e).into(),
+    })?;
+    Ok(Json(json!({"ok": true})))
+}
+
 async fn restore(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>> {
     let _guard = floatnote_sync::lock().await;
     let d = dir(&app);
@@ -224,6 +236,13 @@ mod tests {
         let restore = format!("/api/floatnotes-trash/{encoded}/restore");
         assert_eq!(request(&router, Method::POST, &restore, json!({})).await.1, json!({"id": id}));
         assert_eq!(request(&router, Method::GET, &url, Value::Null).await.1["md"], "New");
+
+        // Deleted again, then for good.
+        assert_eq!(request(&router, Method::DELETE, &url, Value::Null).await.0, StatusCode::OK);
+        let purge = format!("/api/floatnotes-trash/{encoded}");
+        assert_eq!(request(&router, Method::DELETE, &purge, Value::Null).await.1, json!({"ok": true}));
+        assert_eq!(request(&router, Method::GET, "/api/floatnotes-trash", Value::Null).await.1, json!([]));
+        assert_eq!(request(&router, Method::DELETE, &purge, Value::Null).await.0, StatusCode::NOT_FOUND);
 
         // Plugins → Agentum Notes reads one stable key for the desktop app, and
         // says no device has connected yet.

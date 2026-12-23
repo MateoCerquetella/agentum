@@ -46,6 +46,7 @@ function host(initial) {
       }
       case "create": { const id = `new ${++made}`; notes.set(id, { md: "", mtime: Date.now() / 1000 }); return id; }
       case "delete": { trash.set(args.id, notes.get(args.id)); notes.delete(args.id); return true; }
+      case "purge": { if (!trash.delete(args.id)) throw new Error("no such deleted note"); return true; }
       case "restore": { notes.set(args.id, trash.get(args.id)); trash.delete(args.id); return args.id; }
       default: return true;
     }
@@ -374,6 +375,46 @@ test("Select Notes deletes several at once into Recently Deleted, and recovers t
   click('[data-act="pick-recover"]');
   await until(() => fake.trash.size === 1, "two recovered");
   expect(fake.notes.has("b") && fake.notes.has("c")).toBe(true);
+});
+
+test("Delete for good asks once more, then empties Recently Deleted: one, some or all", async () => {
+  const fake = host([["a", "Alpha", 10]]);
+  for (const id of ["b", "c", "d", "e"]) fake.trash.set(id, { md: `Old ${id}`, mtime: now });
+  const { root, titles, click } = mount(fake);
+  await until(() => titles().length === 1, "the list");
+  const $ = (s) => root.querySelector(s);
+  const rowClick = (id) => $(`.nd-row[data-id="${id}"]`).dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  expect($('[data-act="purge"]').hidden).toBe(true);
+  click('[data-act="trash"]');
+  await until(() => titles().length === 4, "the deleted notes");
+
+  rowClick("b");
+  click('[data-act="purge"]');
+  expect($('[data-act="purge"]').textContent).toBe("Really delete it?");
+  // Anything else takes the question back.
+  rowClick("c");
+  expect($('[data-act="purge"]').textContent).toBe("Delete for good");
+  expect(fake.trash.size).toBe(4);
+  click('[data-act="purge"]');
+  click('[data-act="purge"]');
+  await until(() => titles().length === 3, "one deleted for good");
+  expect([...fake.trash.keys()]).toEqual(["b", "d", "e"]);
+  expect($(".nd-toast").textContent).toBe("Deleted 1 note for good.");
+
+  click('[data-act="pick"]');
+  expect($('[data-act="pick-purge"]').textContent).toBe("Delete all for good");
+  rowClick("b");
+  expect($('[data-act="pick-purge"]').textContent).toBe("Delete 1 for good");
+  rowClick("b");
+  click('[data-act="pick-purge"]');
+  expect($('[data-act="pick-purge"]').textContent).toBe("Really delete 3?");
+  click('[data-act="pick-purge"]');
+  await until(() => fake.trash.size === 0, "all deleted for good");
+  expect(fake.notes.has("a")).toBe(true);
+  // Among the notes, picking only offers Recently Deleted.
+  click('[data-act="notes"]');
+  click('[data-act="pick"]');
+  expect($('[data-act="pick-purge"]').hidden).toBe(true);
 });
 
 test("Ctrl-click starts picking with the open note, and Escape stops it", async () => {

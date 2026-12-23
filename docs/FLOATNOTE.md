@@ -66,7 +66,9 @@ checklists, lists, tables, links, highlight; Apple Notes shortcuts such as
 Cmd+Shift+T for a title and Cmd+Shift+L for a checklist). On a narrow window
 they show one column at a time. Notes save a moment after you stop typing, not on
 every keystroke, and deleted notes stay in **Recently Deleted** (the bin button
-above the list) for 30 days. In Agentum you can also pin notes to the top of the
+above the list) for 30 days, or until you **Delete for good** there: one note,
+the ones you select, or all of them. Each computer and Agentum itself keep their
+own Recently Deleted. In Agentum you can also pin notes to the top of the
 list; pins live in the hub's database beside the Markdown files. The floating
 quick note is the same app's other window: **Float** in a note's toolbar opens
 that note there, and **Open Notes** in its Actions palette brings the Notes
@@ -93,6 +95,14 @@ with your fingerprint. After an app update it asks for the password once more.
 The quick note shows locked notes as locked; open them in the Notes window.
 Nobody can recover a forgotten password, so locked notes can't be opened
 without it.
+
+### Moving passwords out of your notes
+
+Passwords belong in your password vault. [Agentum Passwords](https://github.com/MateoCerquetella/agentum-apps/tree/main/apps/passwords)
+moves them there: press **Ctrl+I** (**Cmd+I** on a Mac) in it and your notes'
+accounts, locked notes included, show up as a table to check before anything
+moves. The rest of each note stays in Notes. Afterwards, delete the older copies
+in Recently Deleted for good.
 
 ## On your iPhone
 

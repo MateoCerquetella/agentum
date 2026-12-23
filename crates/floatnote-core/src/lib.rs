@@ -324,6 +324,14 @@ pub fn list_deleted(dir: &Path) -> Vec<Summary> {
         .collect()
 }
 
+/// Deletes a note in Recently Deleted for good, before its 30 days are up.
+pub fn purge_in(dir: &Path, deleted_id: &str) -> io::Result<()> {
+    original_id(deleted_id)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad deleted note id"))?;
+    let _lock = lock(dir)?;
+    fs::remove_file(dir.join(TRASH).join(format!("{deleted_id}.md")))
+}
+
 pub fn restore_in(dir: &Path, deleted_id: &str) -> io::Result<String> {
     let stem = original_id(deleted_id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad deleted note id"))?;
@@ -491,6 +499,29 @@ mod tests {
         assert!(restore_in(dir, STAMP).is_err());
         assert!(list_deleted(dir).is_empty());
         assert!(!old.exists());
+    }
+
+    #[test]
+    fn purge_deletes_for_good() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        for _ in 0..2 {
+            assert_eq!(create_in(dir, STAMP, "# Pins\n1234").unwrap(), STAMP);
+            delete_in(dir, STAMP, None).unwrap().unwrap();
+        }
+        // The second one is "… (2)": both names work, and nothing outside the bin does.
+        let kept = create_in(dir, STAMP, "# Kept").unwrap();
+        let twin = format!("{STAMP} (2)");
+        assert_eq!(list_deleted(dir).len(), 2);
+        purge_in(dir, &twin).unwrap();
+        assert_eq!(list_deleted(dir)[0].id, STAMP);
+        purge_in(dir, STAMP).unwrap();
+        assert!(list_deleted(dir).is_empty());
+        assert_eq!(purge_in(dir, STAMP).unwrap_err().kind(), io::ErrorKind::NotFound);
+        for bad in ["../x", ".floatnote.lock", "a/b", ""] {
+            assert_eq!(purge_in(dir, bad).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        }
+        assert_eq!(read_in(dir, &kept).unwrap().md, "# Kept");
     }
 
     #[test]

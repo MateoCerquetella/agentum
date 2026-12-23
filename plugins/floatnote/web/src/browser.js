@@ -53,6 +53,7 @@ function makeBridge(host) {
         case "write": return request(note, "PUT", { md: args.md, mtime: args.mtime });
         case "delete": return request(`${note}?mtime=${encodeURIComponent(args.mtime)}`, "DELETE");
         case "deleted": return request(trashPath);
+        case "purge": return request(`${trashPath}/${encodeURIComponent(args.id)}`, "DELETE");
         case "restore": return (await request(`${trashPath}/${encodeURIComponent(args.id)}/restore`, "POST", {})).id;
         case "state": {
           const { current, history, historyPos } = args.state;
