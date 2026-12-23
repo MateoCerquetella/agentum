@@ -110,14 +110,14 @@ class FloatnotePanel extends HTMLElement {
     const link = document.createElement("a");
     link.className = "btn";
     link.textContent = "Open desktop app";
-    link.href = "agentum-floatnote://open";
+    link.href = "agentum-notes://open";
     const status = document.createElement("p");
     status.setAttribute("role", "status");
     status.hidden = true;
     link.addEventListener("click", () => {
       const random = crypto.getRandomValues(new Uint8Array(16));
       const ticket = Array.from(random, (byte) => byte.toString(16).padStart(2, "0")).join("");
-      const url = new URL("agentum-floatnote://open");
+      const url = new URL("agentum-notes://open");
       url.searchParams.set("origin", location.origin);
       url.searchParams.set("ticket", ticket);
       link.href = url;
@@ -140,7 +140,7 @@ class FloatnotePanel extends HTMLElement {
       try {
         const result = await request(`${launchPath}/${encodeURIComponent(ticket)}`);
         if (result.opened) {
-          if (active()) status.textContent = "Opened Floatnote on this machine.";
+          if (active()) status.textContent = "Opened Agentum Notes on this machine.";
           return;
         }
       } catch {
