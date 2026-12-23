@@ -215,13 +215,22 @@ async fn what_needs_you_can_hold_money_and_a_memory_carries_it_too() {
     let k = Kit::new().await;
     model(&k, |b| {
         let last = b["messages"].as_array().unwrap().last().unwrap().clone();
-        Some(if last["role"] == "tool" { vec![call("memory_add", json!({"text": "Has 5000 in cash"}))] } else { vec![call("needs_me", json!({}))] })
+        Some(if last["role"] != "tool" {
+            vec![call("needs_me", json!({}))]
+        } else if last_user(b).contains("todo") {
+            vec![call("todo_add", json!({"title": "Has 5000 in cash", "due": "2026-12-30"}))]
+        } else {
+            vec![call("memory_add", json!({"text": "Has 5000 in cash"}))]
+        })
     })
     .await;
     let ev = stream(&k, "/api/chat", json!({"message": "what needs me"})).await;
     let a = of(&ev, "approval")[0].clone();
     assert_eq!(a["summary"], "Remember for every chat: “Has 5000 in cash”");
     assert_eq!(k.int("SELECT count(*) FROM memories").await, 0);
+    let ev = stream(&k, "/api/chat", json!({"message": "what needs me, as a todo"})).await;
+    assert_eq!(of(&ev, "approval")[0]["summary"], "Add a to-do: “Has 5000 in cash” · due 2026-12-30");
+    assert!(crate::notes::open_todos(&k.app).await.unwrap().is_empty());
 }
 
 #[tokio::test]

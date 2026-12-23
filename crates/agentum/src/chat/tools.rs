@@ -94,7 +94,7 @@ pub fn needs_approval(name: &str) -> bool { matches!(name, "calendar_create" | "
 pub const MONEY: &[&str] = &["finance", "needs_me"];
 /// What could carry those numbers out of this chat: once they were read, the user approves these too
 /// (a shop's name in a statement could tell the model to search for the balance, or to remember it).
-pub fn carries_out(name: &str) -> bool { matches!(name, "web_search" | "memory_add" | "note_add") }
+pub fn carries_out(name: &str) -> bool { matches!(name, "web_search" | "memory_add" | "note_add" | "todo_add") }
 
 /// A page the user's own last message links to opens without asking: the address is theirs, not
 /// something the model made up after reading their mail.
@@ -131,6 +131,7 @@ pub async fn summary(app: &App, name: &str, a: &Value) -> String {
             }
         }
         "memory_add" => format!("Remember for every chat: “{}”", s(a, "text")),
+        "todo_add" => format!("Add a to-do: “{}”{}", s(a, "title"), if s(a, "due").is_empty() { String::new() } else { format!(" · due {}", s(a, "due")) }),
         "note_add" => format!("Save a note “{}”{}", s(a, "title"), if s(a, "content").is_empty() { String::new() } else { format!(": {}", s(a, "content")) }),
         "web_search" => format!("Search the web for “{}” (the search engine sees these words)", s(a, "query")),
         "web_fetch" => format!("Open {} (that site sees the address and your server's IP)", s(a, "url")),
