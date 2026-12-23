@@ -188,6 +188,24 @@ async fn mention_context(app: &App, from: &str, text: &str) -> R<Option<String>>
     Ok((!out.is_empty()).then(|| format!("The person mentioned other Agentum threads (coding sessions, linked as [@title](/code?thread=<id>)). Their recent conversation, for context:\n{out}")))
 }
 
+/// Render what the sidebar's threads say, as a page would ask for it. The highlighter builds each
+/// language's rules at its first code block (some 50 ms on a fast computer, more on a small one): the
+/// first threads opened after the hub started waited for that.
+async fn render_ahead(app: &App) -> usize {
+    let mut all: Vec<(i64, String)> = app.code.threads.read().unwrap().values().filter(|t| !t.archived).map(|t| (t.updated_at, t.id.clone())).collect();
+    all.sort_by_key(|t| std::cmp::Reverse(t.0));
+    all.truncate(30);
+    let n = all.len();
+    for (_, id) in all {
+        let id2 = id.clone();
+        let Ok((events, _)) = app.db.call(move |c| db::events(c, &id2, None, 150)).await else { continue };
+        let app = app.clone();
+        // Not on the threads that answer the pages.
+        let _ = tokio::task::spawn_blocking(move || events.into_iter().for_each(|e| drop(view_of(&app, &id, e)))).await;
+    }
+    n
+}
+
 /// Load summaries; start the scheduler. Called once at boot.
 pub async fn start(app: &App) -> anyhow::Result<()> {
     app.db.call(|c| { db::migrate(c)?; db::migrate_more(c) }).await?;
@@ -232,6 +250,12 @@ pub async fn start(app: &App) -> anyhow::Result<()> {
         }
     });
     titles::start(app);
+    let a = app.clone();
+    tokio::spawn(async move {
+        let t = Instant::now();
+        let n = render_ahead(&a).await;
+        tracing::info!("the messages of {n} threads are ready to open ({} ms)", t.elapsed().as_millis());
+    });
     Ok(())
 }
 

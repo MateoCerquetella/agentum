@@ -508,6 +508,7 @@ fn growing(all: Growing, it: It) -> RwSignal<It> {
 #[component]
 fn WorkGroup(item: It, lines: Growing, thread: String, partial: RwSignal<BTreeMap<String, Partial>>, opened: RwSignal<BTreeSet<u64>>) -> impl IntoView {
     const TAIL: usize = 5;
+    const KEPT_MS: u32 = 10_000;
     let thread = StoredValue::new(thread);
     let seq = item.seq();
     let me = growing(lines, item);
@@ -550,6 +551,23 @@ fn WorkGroup(item: It, lines: Growing, thread: String, partial: RwSignal<BTreeMa
     let cards = move || tools.with(|t| cards_of(t));
     let by_hand = move || opened.with(|o| o.contains(&seq));
     let open = move || running.get() || by_hand();
+    // Folded between two tools of a run, it opens again in a moment: its steps stay there, unseen, for
+    // a while. (They were all drawn anew for every tool.)
+    let open = Memo::new(move |_| open());
+    let drawn = RwSignal::new(open.get_untracked());
+    let fold = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
+    Effect::new(move |_| {
+        if open.get() {
+            fold.set_value(None);
+            if !drawn.get_untracked() {
+                drawn.set(true);
+            }
+        } else if drawn.get_untracked() {
+            fold.set_value(Some(gloo_timers::callback::Timeout::new(KEPT_MS, move || {
+                let _ = drawn.try_set(false);
+            })));
+        }
+    });
     // Open because it runs, not by you: only the newest steps.
     let hidden = move || if by_hand() { 0 } else { tools.with(|t| t.len().saturating_sub(TAIL)) };
     let toggle = move |_| {
@@ -561,15 +579,15 @@ fn WorkGroup(item: It, lines: Growing, thread: String, partial: RwSignal<BTreeMa
     };
     view! {
         <div class="work" class:open=open>
-            <button class="work-head" on:click=toggle aria-expanded=move || open().to_string()>
+            <button class="work-head" on:click=toggle aria-expanded=move || open.get().to_string()>
                 <Icon name="chevron-right" size=12 class="chev"/>
                 <span>{move || { let (n, _) = summary(); format!("{} · {n} step{}", if running.get() { "Working" } else { "Worked" }, if n == 1 { "" } else { "s" }) }}</span>
                 <span class="work-what truncate">{move || format!("· {}", summary().1)}</span>
                 {move || (failed() > 0).then(|| view! { <span class="neg">{format!("· {} failed", failed())}</span> })}
                 <Show when=move || running.get()><span class="spin-dot" aria-label="Running"><Icon name="loading" size=13/></span></Show>
             </button>
-            <Show when=open>
-                <div class="work-steps">
+            <Show when=move || open.get() || drawn.get()>
+                <div class="work-steps" hidden=move || !open.get()>
                     <Show when=move || hidden() != 0>
                         <button class="work-more" on:click=move |_| opened.update(|o| { o.insert(seq); })>{move || format!("{} earlier", hidden())}</button>
                     </Show>
