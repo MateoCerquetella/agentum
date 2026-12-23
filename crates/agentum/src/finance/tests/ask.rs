@@ -95,7 +95,7 @@ async fn recurring_goals_and_what_it_cant_answer() {
     k.post("/api/finance/goals", json!({"name": "Rainy day", "target": "100"})).await;
     // Checking is 3795 less the three gym months.
     assert_eq!(ask(&k, "goals", json!({})).await, "- Trip: 3705.00 USD of 5000.00 USD by 2027-06-01\n- Rainy day: 0.00 USD of 100.00 USD");
-    assert_eq!(ask(&k, "forecast", json!({})).await, "unknown finance action forecast; use one of: cash, overview, spending, budget, transactions, uncategorized, recurring, goals");
+    assert_eq!(ask(&k, "forecast", json!({})).await, "unknown finance action forecast; use one of: cash, overview, review, spending, places, budget, transactions, uncategorized, recurring, goals, trips, services");
     let empty = Kit::new().await;
     assert_eq!(ask(&empty, "cash", json!({})).await, "No finance data yet: there are no accounts in Finance.");
 }

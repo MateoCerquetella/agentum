@@ -105,7 +105,7 @@ pub async fn read(app: &App) -> anyhow::Result<Vec<Value>> {
     if rows.is_empty() {
         return Ok(vec![]);
     }
-    if !crate::llm::configured(app) {
+    if !model_ready(app) {
         anyhow::bail!("no model set up (Settings → Your model)");
     }
     let cfg = mailread::settings(app).await;

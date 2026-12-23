@@ -135,6 +135,25 @@ fn around(c: &rusqlite::Connection, t: &Trip) -> rusqlite::Result<Vec<Spent>> {
     spent(c, t.start - chrono::Duration::days(BEFORE), t.end + chrono::Duration::days(AFTER))
 }
 
+/// Each trip with its total, in the base currency, and its biggest categories: for the assistant.
+pub fn summary(c: &rusqlite::Connection) -> rusqlite::Result<Vec<String>> {
+    let (all, p, cur) = (trips(c)?, picks(c)?, fx::Fx::load(c)?.base);
+    all.iter()
+        .map(|t| {
+            let inside = sort_out(t, around(c, t)?, &p).0;
+            let total: i64 = inside.iter().map(|x| x.base).sum();
+            let mut cats: BTreeMap<&str, i64> = BTreeMap::new();
+            for x in &inside {
+                *cats.entry(x.category.as_deref().unwrap_or("No category")).or_default() += x.base;
+            }
+            let mut cats: Vec<_> = cats.into_iter().filter(|x| x.1 > 0).collect();
+            cats.sort_by_key(|x| -x.1);
+            let cats: Vec<String> = cats.iter().take(5).map(|(n, v)| format!("{n} {}", ask::cents(*v))).collect();
+            Ok(format!("- {} | {} to {} ({} days) | total {} {cur} | per day {} | {}", t.name, t.start, t.end, t.days(), ask::cents(total), ask::cents(total / t.days().max(1)), cats.join(", ")))
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 struct Found {
     uids: Vec<String>,
@@ -225,7 +244,7 @@ async fn one(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>> {
         .call(move |c| {
             let Some(t) = trips(c)?.into_iter().find(|t| t.id == id) else { return Ok(None) };
             let (inside, maybe) = sort_out(&t, around(c, &t)?, &picks(c)?);
-            let row = |x: &Spent| json!({"id": x.id, "date": x.date.to_string(), "name": x.name, "amount_e4": x.amount, "currency": x.currency, "base_e4": x.base, "ars_e4": x.pesos, "category": x.category, "account": x.account});
+            let row = |x: &Spent| json!({"id": x.id, "date": x.date.to_string(), "name": x.name, "amount_e4": x.amount, "currency": x.currency, "base_e4": x.base, "ars_e4": x.pesos, "category": x.category, "color": x.color, "account": x.account});
             let mut cats: BTreeMap<String, (Option<String>, i64)> = BTreeMap::new();
             for x in &inside {
                 let e = cats.entry(x.category.clone().unwrap_or_else(|| "No category".into())).or_insert((x.color.clone(), 0));

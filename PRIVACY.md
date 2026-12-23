@@ -22,6 +22,8 @@ Mail, calendar, notes, WhatsApp, finance and meetings are only read by **your ow
 model**: the Ollama server in *Settings → Your model* (`AGENTUM_MAIL_LLM_URL`, local by default).
 The hub never calls a cloud model API. That holds as long as the model server is yours: pointing it
 at a remote host, or picking an Ollama `:cloud` model, sends everything the model reads there.
+Finance is stricter: it only uses a model on your own network, and with any other it asks none. Questions
+in Finance → Ask and their answers aren't stored.
 
 The **Agents** side is different by design: Claude Code, Codex, OpenCode and Cursor run on your
 machines but send your prompts and the files they read to their providers (Anthropic, OpenAI,
