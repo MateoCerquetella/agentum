@@ -243,6 +243,8 @@ button.fin-row:hover { background: var(--hl); }
 @media (hover: none) { .fin-pick { opacity: .8; } }
 .fin-bulk { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--widget); box-shadow: 0 6px 18px rgb(0 0 0 / .08); }
 @media (max-width: 760px) { .rep-tr { grid-template-columns: minmax(0, 1fr) 90px 52px; } .rep-tr > :nth-child(3) { display: none; } .rep-sum .fin-mid { font-size: 15px; } }
+.rep-vs .rep-tr { grid-template-columns: minmax(0, .8fr) repeat(2, minmax(0, 1fr)) 64px; }
+.rep-vs .rep-tr > :nth-child(3) { display: block; color: var(--hi); }
 /* Extras: dates, tags, splits, import, recurring. */
 .fin-date { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--subdue); }
 .fin-date input { width: 140px; }
