@@ -1,6 +1,6 @@
 [package]
 name = "agentum-plugin-themes"
-description = "More looks: Monokai, Lavender, Glass."
+description = "More looks: Lavender, Ember, Forest, Notes."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

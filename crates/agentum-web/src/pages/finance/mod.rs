@@ -5,7 +5,6 @@ use agentum_proto::api::WsOut;
 use agentum_ui::prelude::*;
 
 mod accounts;
-mod ask;
 mod budget;
 mod cards;
 mod mailfinds;
@@ -73,14 +72,13 @@ fn label(day: &str) -> String {
 /// The tabs, each with the pages it holds: (name, page) in ?tab=. A tab opens its first page; the
 /// others are a line of links under the tabs.
 type Pages = &'static [(&'static str, &'static str)];
-const TABS: [(&str, Pages); 7] = [
+const TABS: [(&str, Pages); 6] = [
     ("Overview", &[("Overview", "")]),
     ("Transactions", &[("All", "transactions"), ("From mail", "mail"), ("Categories", "categories"), ("Rules", "rules")]),
     ("Cards", &[("Cards", "cards")]),
     ("Services", &[("Checklist", "services"), ("Recurring", "recurring")]),
     ("Trips", &[("Trips", "trips")]),
     ("Reports", &[("Trends", "reports"), ("Budget", "budget")]),
-    ("Ask", &[("Ask", "ask")]),
 ];
 
 const RANGES: [(&str, i32); 5] = [("1M", 1), ("3M", 3), ("6M", 6), ("1Y", 12), ("All", 0)];
@@ -199,7 +197,6 @@ fn Finance() -> impl IntoView {
             </Show>
             {move || account.get().filter(|a| !a.is_empty()).map(|id| view! { <accounts::AccountPage id=id meta=meta/> })}
             <Show when=move || is("reports")><reports::Reports currency=Signal::derive(cur)/></Show>
-            <Show when=move || is("ask")><ask::Ask/></Show>
             <Show when=move || is("trips")><trips::Trips currency=Signal::derive(cur)/></Show>
             <Show when=move || is("services")><services::Services meta=meta currency=Signal::derive(cur)/></Show>
             <Show when=move || is("recurring")><planning::Recurring currency=Signal::derive(cur)/></Show>

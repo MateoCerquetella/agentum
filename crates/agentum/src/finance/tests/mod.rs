@@ -9,8 +9,8 @@ use axum::{
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
-mod advisor;
 mod ask;
+mod records;
 mod autocat;
 mod budget;
 mod extras;

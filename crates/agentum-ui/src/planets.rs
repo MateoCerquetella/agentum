@@ -1,6 +1,53 @@
-//! A planet for each machine. One named after a planet ("jupiter", "mars-box") gets that one; any
-//! other name always gets the same one.
+//! A machine's icon: the one you picked in Settings → Machines, or none, else a planet. One named
+//! after a planet ("jupiter", "mars-box") gets that one; any other name always gets the same one.
+use crate::icons::Icon;
 use leptos::prelude::*;
+use std::collections::HashMap;
+
+/// The planets by the name a pick is saved under.
+pub const PLANETS: [(&str, Kind); 9] = [
+    ("mercury", Kind::Mercury),
+    ("venus", Kind::Venus),
+    ("earth", Kind::Earth),
+    ("mars", Kind::Mars),
+    ("jupiter", Kind::Jupiter),
+    ("saturn", Kind::Saturn),
+    ("uranus", Kind::Uranus),
+    ("neptune", Kind::Neptune),
+    ("pluto", Kind::Pluto),
+];
+
+/// The pick that shows no icon.
+pub const NONE: &str = "none";
+
+thread_local! {
+    /// The icon picked per machine (hub settings ui.machine_icons): a planet's name, an [`Icon`]'s
+    /// or [`NONE`].
+    static PICKED: RwSignal<HashMap<String, String>> = crate::global(HashMap::new());
+}
+
+/// app.rs hands over the hub's settings.
+pub fn set_icons(v: &serde_json::Value) {
+    let new: HashMap<String, String> = serde_json::from_value(v.clone()).unwrap_or_default();
+    PICKED.with(|p| if p.with_untracked(|old| *old != new) { p.set(new) });
+}
+
+/// The icon picked for a machine (live); None: automatic.
+pub fn picked(machine: &str) -> Option<String> {
+    PICKED.with(|p| p.with(|m| m.get(machine).cloned()))
+}
+
+/// Pick a machine's icon ("" for automatic): shown at once, the hub tells every page.
+pub fn pick(machine: String, icon: String) {
+    PICKED.with(|p| p.update(|m| {
+        if icon.is_empty() { m.remove(&machine); } else { m.insert(machine.clone(), icon.clone()); }
+    }));
+    leptos::task::spawn_local(async move {
+        if let Err(e) = crate::api::api_put::<serde_json::Value>("/settings/machine-icon", &serde_json::json!({"machine": machine, "icon": icon})).await {
+            crate::ui::toast_bad(e.message);
+        }
+    });
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -100,14 +147,33 @@ fn shapes(k: Kind) -> &'static [(&'static str, &'static str)] {
     }
 }
 
-/// The machine's planet. `off`: the machine isn't connected (drawn grey).
+/// A planet by its name, else the [`Icon`] of that name.
+pub fn mark(name: &str, size: u32, class: Signal<String>) -> AnyView {
+    match PLANETS.iter().find(|(n, _)| *n == name) {
+        Some((_, k)) => planet(*k, size, class),
+        None => view! { <Icon name=name.to_string() size=size class=class/> }.into_any(),
+    }
+}
+
+fn planet(k: Kind, size: u32, class: Signal<String>) -> AnyView {
+    view! {
+        <svg class=class width=size height=size viewBox="0 0 24 24" aria-hidden="true">
+            {shapes(k).iter().map(|&(d, fill)| view! { <path d=d fill=fill/> }).collect_view()}
+        </svg>
+    }
+    .into_any()
+}
+
+/// The machine's icon: the picked one (or none), else its planet. `off`: the machine isn't
+/// connected (drawn grey).
 #[component]
 pub fn Planet(#[prop(into)] machine: String, #[prop(optional)] size: Option<u32>, #[prop(optional, into)] off: Signal<bool>) -> impl IntoView {
     let s = size.unwrap_or(14);
-    view! {
-        <svg class=move || if off.get() { "planet off" } else { "planet" } width=s height=s viewBox="0 0 24 24" aria-hidden="true">
-            {shapes(planet_of(&machine)).iter().map(|&(d, fill)| view! { <path d=d fill=fill/> }).collect_view()}
-        </svg>
+    let class = Signal::derive(move || if off.get() { "planet off".to_string() } else { "planet".to_string() });
+    move || match picked(&machine).as_deref() {
+        Some(NONE) => None,
+        Some(icon) => Some(mark(icon, s, class)),
+        None => Some(planet(planet_of(&machine), s, class)),
     }
 }
 
@@ -118,6 +184,13 @@ mod tests {
     #[test]
     fn a_machine_named_after_a_planet_is_that_planet() {
         for (name, kind) in [("jupiter", Kind::Jupiter), ("Mars-Box", Kind::Mars), ("mercury.lan", Kind::Mercury), ("marte", Kind::Mars), ("Plutón", Kind::Pluto)] {
+            assert_eq!(planet_of(name), kind, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_planets_pick_is_that_planet() {
+        for (name, kind) in PLANETS {
             assert_eq!(planet_of(name), kind, "{name}");
         }
     }

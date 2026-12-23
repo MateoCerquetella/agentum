@@ -1,6 +1,6 @@
 //! Settings: the AGENTUM_* values, the look, the sidebar, and the checks on each (settings.rs).
 use super::kit::*;
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
 
 fn field<'a>(v: &'a Value, key: &str) -> &'a Value {
@@ -81,6 +81,13 @@ async fn layout_choices_for_every_device() {
     k.put("/api/settings/project-color", json!({"path": "/home/ada/c", "color": "#000000"})).await;
     k.put("/api/settings/project-color", json!({"path": "/home/ada/c", "color": ""})).await;
 
+    for (machine, icon) in [("mars", "saturn"), ("jupiter", "none"), ("pi", "server"), ("pi", "")] {
+        assert_eq!(k.put("/api/settings/machine-icon", json!({"machine": machine, "icon": icon})).await.0, StatusCode::OK);
+    }
+    for body in [json!({"icon": "saturn"}), json!({"machine": "mars"}), json!({"machine": "mars", "icon": "<svg>"})] {
+        assert_eq!(k.put("/api/settings/machine-icon", body).await.0, StatusCode::BAD_REQUEST);
+    }
+
     let (st, e) = k.put("/api/settings/look", json!({"theme": "Bad Theme", "mode": "dark"})).await;
     assert_eq!((st, e["error"].clone()), (StatusCode::BAD_REQUEST, json!("theme is a look's id, like glance or studio")));
     let (st, e) = k.put("/api/settings/look", json!({"theme": "studio", "mode": "dim"})).await;
@@ -93,7 +100,8 @@ async fn layout_choices_for_every_device() {
     assert_eq!(ui["sidebar"], json!(["mail", "calendar"]));
     assert_eq!(ui["project_order"], json!(["/home/ada/b", "/home/ada/a"]));
     assert_eq!(ui["project_colors"], json!({"/home/ada/a": "#12AB9f"}));
-    assert_eq!(ui["look"], json!({"theme": "glance", "mode": "light", "icon": "violet"}));
+    assert_eq!(ui["machine_icons"], json!({"mars": "saturn", "jupiter": "none"}));
+    assert_eq!(ui["look"], json!({"theme": "glance", "mode": "light", "font": "", "icon": "violet"}));
 }
 
 #[tokio::test]
@@ -162,4 +170,90 @@ async fn testing_a_model_server_lists_its_models() {
     let (_, v) = k.post("/api/settings/test-model", json!({})).await;
     assert_eq!(v["ok"], false);
     assert!(!v["error"].as_str().unwrap().is_empty());
+}
+
+/// The Mac and mars each keep their own look: its apps and its browser share it, nothing else follows.
+#[tokio::test]
+async fn each_computer_wears_its_own_look() {
+    let k = Kit::new().await;
+    // The same key floatnote_sync's tests use (the variable is process-wide).
+    unsafe { std::env::set_var("AGENTUM_FLOATNOTE_DEVICE_KEY", "test-device-key-0123456789abcdef") };
+    let (mac, mars) = ("192.168.88.49", "192.168.88.20");
+    let app = |ip: &'static str, q: &'static str, pick: Option<Value>| {
+        let k = &k;
+        async move {
+            let m = if pick.is_some() { Method::PUT } else { Method::GET };
+            let (st, _, b) = k.send(m, &format!("/api/floatnote-device/look?{q}"), pick, &[("authorization", "Bearer test-device-key-0123456789abcdef"), ("x-forwarded-for", ip)]).await;
+            (st, as_json(&b))
+        }
+    };
+    let browser = |m: Method, url: &'static str, ip: &'static str, ua: &'static str, body: Option<Value>| {
+        let (k, c) = (&k, k.cookie());
+        async move { as_json(&k.send(m, url, body, &[("cookie", &c), ("x-forwarded-for", ip), ("user-agent", ua)]).await.2) }
+    };
+    const MAC_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:144.0) Firefox/144.0";
+    const LINUX_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Firefox/161.0";
+    let of = |v: &Value, name: &str| v["computers"].as_array().unwrap().iter().find(|c| c["name"] == name).cloned().unwrap_or_default();
+
+    // Both start with the look last picked anywhere, and stay there when that changes.
+    k.put("/api/settings/look", json!({"theme": "glance", "mode": "dark"})).await;
+    let (on_mac, on_mars) = ("machine=MacBook.local&os=mac", "machine=mars&os=linux");
+    assert_eq!(app(mac, on_mac, None).await, (StatusCode::OK, json!({"theme": "glance", "mode": "dark", "font": ""})));
+    app(mars, on_mars, None).await;
+    k.put("/api/settings/look", json!({"theme": "studio", "mode": "light"})).await;
+    assert_eq!(app(mac, on_mac, None).await.1["theme"], "glance");
+
+    // Picked in Notes on the Mac: the Mac's only.
+    assert_eq!(app(mac, on_mac, Some(json!({"theme": "ember", "mode": "system"}))).await.1, json!({"theme": "ember", "mode": "system", "font": ""}));
+    assert_eq!(app(mars, on_mars, None).await.1, json!({"theme": "glance", "mode": "dark", "font": ""}));
+    assert_eq!(k.ok("/api/settings").await["ui"]["look"]["theme"], "studio");
+    assert_eq!(app(mac, on_mac, Some(json!({"theme": "monokai", "mode": "dark"}))).await.0, StatusCode::BAD_REQUEST);
+
+    // A browser knows the computer it's on by address and system.
+    let v = browser(Method::GET, "/api/settings", mac, MAC_UA, None).await;
+    assert_eq!(of(&v, "macbook"), json!({"name": "macbook", "theme": "ember", "mode": "system", "font": "", "picked": true, "here": true}));
+    assert_eq!(of(&v, "mars"), json!({"name": "mars", "theme": "glance", "mode": "dark", "font": "", "picked": false, "here": false}));
+    // Picked there, mars's apps follow and the Mac's don't.
+    browser(Method::PUT, "/api/settings/look", mars, LINUX_UA, Some(json!({"theme": "forest", "mode": "dark"}))).await;
+    assert_eq!(app(mars, on_mars, None).await.1, json!({"theme": "forest", "mode": "dark", "font": ""}));
+    assert_eq!(app(mac, on_mac, None).await.1["theme"], "ember");
+    // Another Linux computer, a phone at mars's address, no proxy: none of them is mars.
+    for (ip, ua) in [("192.168.88.7", LINUX_UA), (mars, "Mozilla/5.0 (iPhone; CPU iPhone OS 27_0 like Mac OS X)"), (mars, "Mozilla/5.0 (Linux; Android 16)")] {
+        let v = browser(Method::GET, "/api/settings", ip, ua, None).await;
+        assert!(v["computers"].as_array().unwrap().iter().all(|c| c["here"] == false), "{ip} {ua}: {v}");
+    }
+    // Two computers behind one router: it could be either, so neither.
+    app(mars, "machine=jupiter&os=linux", None).await;
+    assert_eq!(of(&browser(Method::GET, "/api/settings", mars, LINUX_UA, None).await, "mars")["here"], false);
+
+    // From the list in Settings, for a computer you're not at: only that one.
+    k.put("/api/settings/look", json!({"computer": "macbook", "theme": "lavender", "mode": "dark"})).await;
+    assert_eq!(app(mac, on_mac, None).await.1, json!({"theme": "lavender", "mode": "dark", "font": ""}));
+    assert_eq!(k.ok("/api/settings").await["ui"]["look"]["theme"], "forest");
+    assert_eq!(k.put("/api/settings/look", json!({"computer": "venus", "theme": "lavender", "mode": "dark"})).await.0, StatusCode::NOT_FOUND);
+
+    // A font is part of it: the Mac's only, and it stays when an app from before fonts picks a look.
+    k.put("/api/settings/look", json!({"computer": "macbook", "theme": "lavender", "mode": "dark", "font": "inter"})).await;
+    assert_eq!(app(mac, on_mac, Some(json!({"theme": "ember", "mode": "dark"}))).await.1, json!({"theme": "ember", "mode": "dark", "font": "inter"}));
+    assert_eq!(app(mars, on_mars, None).await.1["font"], "");
+    assert_eq!(app(mac, on_mac, Some(json!({"theme": "ember", "mode": "dark", "font": "comic"}))).await.0, StatusCode::BAD_REQUEST);
+    // Picked on a device: a new one starts with it, and an old page's pick leaves it; "" is the look's own again.
+    k.put("/api/settings/look", json!({"theme": "forest", "mode": "dark", "font": "geist"})).await;
+    k.put("/api/settings/look", json!({"theme": "studio", "mode": "dark"})).await;
+    assert_eq!(app("192.168.88.30", "machine=venus&os=mac", None).await.1, json!({"theme": "studio", "mode": "dark", "font": "geist"}));
+    k.put("/api/settings/look", json!({"theme": "forest", "mode": "dark", "font": ""})).await;
+    assert_eq!(k.ok("/api/settings").await["ui"]["look"]["font"], "");
+    k.app.db.kv_set("look.computers", &{
+        let mut all = k.app.db.kv_get("look.computers").await.unwrap().unwrap();
+        all.as_object_mut().unwrap().remove("venus");
+        all["macbook"]["theme"] = json!("lavender");
+        all
+    }).await.unwrap();
+
+    // The recorder's live box: its computer's, or the only Mac's when it's called something else there.
+    use crate::look::for_recorder;
+    assert_eq!(for_recorder(&k.app, "mars.lan").await["theme"], "forest");
+    assert_eq!(for_recorder(&k.app, "Someones-Mac").await["theme"], "lavender");
+    app("10.8.0.9", "machine=other-mac&os=mac", None).await;
+    assert_eq!(for_recorder(&k.app, "Someones-Mac").await["theme"], "forest");
 }

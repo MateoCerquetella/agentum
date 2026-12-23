@@ -1,12 +1,37 @@
 //! Machines: the computers your coding agents run on. Add one (its install command shows once,
-//! with the token in it), pick the main one (the default for new threads), remove one.
+//! with the token in it), pick its icon and the main one (the default for new threads), remove one.
 use agentum_proto::api::Machine;
+use agentum_ui::picker::{PickItem, Picker};
+use agentum_ui::planets::{self, Planet};
 use agentum_ui::prelude::*;
 
 fn copy(text: &str) {
     if let Some(w) = web_sys::window() {
         let _ = w.navigator().clipboard().write_text(text);
         toast("Copied.");
+    }
+}
+
+/// The icons to pick besides the planets.
+const DEVICES: [(&str, &str); 6] = [("laptop", "Laptop"), ("monitor", "Desktop"), ("server", "Server"), ("cloud", "Cloud"), ("house", "Home"), ("terminal", "Terminal")];
+
+/// A machine's icon: click it for another, or for none (then a crossed-out eye, only here).
+#[component]
+fn IconPick(id: String, off: bool) -> impl IntoView {
+    let (id1, id2, id3) = (id.clone(), id.clone(), id.clone());
+    let items = Signal::derive(move || {
+        let on = planets::picked(&id1).unwrap_or_default();
+        let item = |id: &'static str, label: &str, icon: &'static str, group: &str| PickItem { id: id.into(), label: label.into(), icon, group: group.into(), on: on == id, ..Default::default() };
+        let mut v = vec![item("", "Automatic", "sparkle", ""), item(planets::NONE, "No icon", "eye-off", "")];
+        v.extend(planets::PLANETS.iter().map(|&(p, _)| item(p, &format!("{}{}", p[..1].to_uppercase(), &p[1..]), p, "Planets")));
+        v.extend(DEVICES.iter().map(|&(i, label)| item(i, label, i, "Devices")));
+        v
+    });
+    view! {
+        <Picker items=items title="Change its icon" class="ag-machine-icon" on_pick=Callback::new(move |icon| planets::pick(id2.clone(), icon))>
+            <Planet machine=id size=18 off=off/>
+            {move || (planets::picked(&id3).as_deref() == Some(planets::NONE)).then(|| view! { <Icon name="eye-off" size=18 class="planet"/> })}
+        </Picker>
     }
 }
 
@@ -95,7 +120,7 @@ pub fn Machines() -> impl IntoView {
                         <div class="set-row ag-machine" style="align-items:center">
                             <span class="ag-dot" style=if m.online { "background:var(--positive)" } else { "background:var(--subdue)" } title=seen.clone()/>
                             <div class="grow col" style="gap:2px;min-width:0">
-                                <div class="row" style="gap:6px"><agentum_ui::planets::Planet machine=m.id.clone() size=18 off=!m.online/><span class="hi">{m.name.clone()}</span>
+                                <div class="row" style="gap:6px"><IconPick id=m.id.clone() off=!m.online/><span class="hi">{m.name.clone()}</span>
                                     {m.main.then(|| view! { <span class="chip on">"main"</span> })}
                                     <span class="small subdue">{seen}</span></div>
                                 <div class="small subdue truncate">{detail}</div>

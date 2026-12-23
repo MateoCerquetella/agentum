@@ -438,14 +438,3 @@ button.trip:hover { transform: translateY(-2px); }
 .svc-year .late { color: var(--negative); }
 .svc-year .due { color: var(--subdue); }
 .svc-year .sum { padding-right: 12px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--hi); }
-
-/* Ask: a question, the answer, what it was read from. */
-.ask { display: flex; flex-direction: column; gap: 12px; max-width: 760px; }
-.ask-q { align-self: flex-end; max-width: 85%; padding: 8px 14px; border-radius: 14px; background: var(--hl); color: var(--hi); overflow-wrap: anywhere; }
-.ask-a { min-width: 0; overflow-wrap: anywhere; }
-.ask-a details { margin-top: 8px; }
-.ask-a summary { cursor: pointer; }
-.ask-a pre { margin: 4px 0 10px; white-space: pre-wrap; font-size: 11.5px; }
-.ask-ideas { display: flex; flex-wrap: wrap; gap: 8px; }
-.ask-box { display: flex; gap: 8px; }
-.ask-box input { flex: 1; min-width: 0; }

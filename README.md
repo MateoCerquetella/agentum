@@ -110,8 +110,9 @@ Every change goes to `main`, and every install comes from it.
 2. **Each machine**: Settings → Machines → Add machine shows a one-time command,
    `agentd install --hub wss://<hub>/agentd --token <token> --name <machine>`. It installs a
    systemd user service. The agents' CLIs must be installed and signed in on that machine.
-   The agents together get up to 65% of its memory and 33% of its swap; past that, only the
-   largest process is stopped. `systemctl --user edit agentd` changes it.
+   The agents together get up to 65% of its memory, plus swap worth up to 33% of its memory (or
+   all the swap, if it has less); past that, only the largest process is stopped.
+   `systemctl --user edit agentd` changes it.
 
 ### Configuration
 

@@ -81,7 +81,7 @@ pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
     ].into_iter().filter(|tool| access.allows(tool["function"]["name"].as_str().unwrap_or_default())).collect();
     defs.retain(|tool| agentum_plugin::tool_app(tool["function"]["name"].as_str().unwrap_or_default()).is_none_or(|a| !off.contains(&a)));
     if finance && access.allows("finance") && !off.contains(&"finance") {
-        defs.push(f("finance", "Read the user's money from their Finance pages in Agentum (accounts entered by hand, transactions, budgets): cash, net worth and every account's balance, spending and income by category over a period, a month's budget, transactions, recurring payments, savings goals. Read-only. Call it instead of guessing or telling the user to check an app. For 'how much cash do I have' use action=cash; for 'what did I spend on X in October' use action=spending with month or action=transactions with category.",
+        defs.push(f("finance", "Read the user's money from their Finance pages in Agentum (accounts entered by hand, transactions, budgets): cash, net worth and every account's balance, spending and income by category over a period, a month's budget, transactions, recurring payments, savings goals. Read-only. Call it instead of guessing or telling the user to check an app. For 'how much cash do I have' use action=cash; for 'what did I spend on X in October' use action=spending with month or action=transactions with category; for a shop or app use action=places with query; for what trips cost use action=trips; for how the year is going, what to improve or where to spend less use action=review.",
             json!({"action": {"type": "string", "description": "cash | overview | review (a whole year at a glance) | spending | places (where the money went) | budget | transactions | uncategorized | recurring | goals | trips | services"},
                    "args": {"type": "object", "description": "optional: start_date and end_date (YYYY-MM-DD), month (YYYY-MM), months (last N months), query (words in the description), category, account, limit"}}), &["action"]));
     }
@@ -89,6 +89,12 @@ pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
 }
 
 pub fn needs_approval(name: &str) -> bool { matches!(name, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer" | "whatsapp_send" | "whatsapp_review_act" | "web_fetch") }
+
+/// Tools whose answer can hold the user's money.
+pub const MONEY: &[&str] = &["finance", "needs_me"];
+/// What could carry those numbers out of this chat: once they were read, the user approves these too
+/// (a shop's name in a statement could tell the model to search for the balance, or to remember it).
+pub fn carries_out(name: &str) -> bool { matches!(name, "web_search" | "memory_add" | "note_add" | "todo_add") }
 
 /// A page the user's own last message links to opens without asking: the address is theirs, not
 /// something the model made up after reading their mail.
@@ -124,6 +130,10 @@ pub async fn summary(app: &App, name: &str, a: &Value) -> String {
                 _ => format!("Dismiss: {what} ({})", s(a, "name")),
             }
         }
+        "memory_add" => format!("Remember for every chat: “{}”", s(a, "text")),
+        "todo_add" => format!("Add a to-do: “{}”{}", s(a, "title"), if s(a, "due").is_empty() { String::new() } else { format!(" · due {}", s(a, "due")) }),
+        "note_add" => format!("Save a note “{}”{}", s(a, "title"), if s(a, "content").is_empty() { String::new() } else { format!(": {}", s(a, "content")) }),
+        "web_search" => format!("Search the web for “{}” (the search engine sees these words)", s(a, "query")),
         "web_fetch" => format!("Open {} (that site sees the address and your server's IP)", s(a, "url")),
         _ => name.to_string(),
     }
@@ -378,7 +388,8 @@ pub fn finance_configured(app: &App) -> bool {
 async fn finance(app: &App, a: &Value) -> anyhow::Result<String> {
     anyhow::ensure!(finance_configured(app), "Finance is only read by a model on the user's own network, and this one isn't.");
     let args = if a["args"].is_object() { a["args"].clone() } else { json!({}) };
-    crate::finance::ask::answer(app, &s(a, "action"), &args).await
+    // Card names have '*' ("PAY*SHOP"): two of them in an answer would turn to italics.
+    Ok(crate::finance::ask::answer(app, &s(a, "action"), &args).await?.replace('*', " "))
 }
 
 async fn web_search(app: &App, q: &str) -> anyhow::Result<String> {

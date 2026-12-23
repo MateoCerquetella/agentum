@@ -236,9 +236,10 @@ fn Shell() -> impl IntoView {
         spawn_local(async move {
             if let Ok(d) = api_get::<Value>("/settings").await {
                 brand.set(d["brand"].as_str().filter(|b| !b.is_empty()).unwrap_or("Agentum").to_string());
-                theme::adopt_look(&d["ui"]["look"]);
+                theme::adopt(&d["ui"]["look"], &d["computers"]);
                 crate::dockside::set_project_colors(&d["ui"]["project_colors"]);
                 crate::dockside::set_project_order(&d["ui"]["project_order"]);
+                agentum_ui::planets::set_icons(&d["ui"]["machine_icons"]);
                 crate::code::project_model::set_all(&d["ui"]["project_models"]);
                 ui_prefs.set(d["ui"].clone());
             }

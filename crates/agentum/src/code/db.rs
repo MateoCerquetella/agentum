@@ -40,7 +40,7 @@ pub const THREAD_COLS: &str = "id, machine, agent, model, effort, permission, pr
 /// Columns added after the first beta.
 pub fn migrate_more(c: &Connection) -> rusqlite::Result<()> {
     let cols: Vec<String> = c.prepare("PRAGMA table_info(code_threads)")?.query_map([], |r| r.get::<_, String>(1))?.filter_map(Result::ok).collect();
-    for (name, ty) in [("snoozed_until", "INTEGER"), ("archived_at", "INTEGER"), ("title_set", "INTEGER NOT NULL DEFAULT 0"), ("goal", "TEXT"), ("jobs", "TEXT")] {
+    for (name, ty) in [("snoozed_until", "INTEGER"), ("archived_at", "INTEGER"), ("title_set", "INTEGER NOT NULL DEFAULT 0"), ("goal", "TEXT"), ("jobs", "TEXT"), ("titled", "INTEGER NOT NULL DEFAULT 0")] {
         if !cols.iter().any(|c| c == name) {
             c.execute_batch(&format!("ALTER TABLE code_threads ADD COLUMN {name} {ty}"))?;
         }
@@ -195,6 +195,26 @@ pub fn asked(c: &Connection, thread: &str) -> rusqlite::Result<(Vec<Event>, Opti
     let last = last.filter(|l| first.as_ref().is_none_or(|f| f.seq != l.seq));
     let turn = c.prepare_cached("SELECT ts FROM code_events WHERE thread=?1 AND kind='turn-started' ORDER BY seq DESC LIMIT 1")?.query_row([thread], |r| r.get(0)).optional()?;
     Ok((first.into_iter().chain(last).collect(), turn))
+}
+
+/// The threads automatic titles name: the ones the sidebar shows (settled ones since
+/// `settled_after`) but for side chats, and any the person asked a name for (`titled` -1).
+/// (id, after how many turns it was last named, its turns), the latest first.
+pub fn turns(c: &Connection, settled_after: i64) -> rusqlite::Result<Vec<(String, i64, i64)>> {
+    let mut st = c.prepare_cached(
+        "SELECT id, titled, (SELECT count(*) FROM code_events e WHERE e.thread=t.id AND e.kind='turn-done') FROM code_threads t
+         WHERE title_set=0 AND (titled<0 OR (parent IS NULL AND (archived=0 OR archived_at>?1))) ORDER BY updated_at DESC",
+    )?;
+    st.query_map([settled_after], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
+}
+
+/// Every message of the person and the agent's last one (what a thread's title is written from).
+pub fn said(c: &Connection, thread: &str) -> rusqlite::Result<Vec<Event>> {
+    let mut st = c.prepare_cached(
+        "SELECT data FROM code_events WHERE thread=?1 AND (kind='user' OR seq=(SELECT max(seq) FROM code_events WHERE thread=?1 AND kind='message')) ORDER BY seq",
+    )?;
+    let v = st.query_map([thread], |r| r.get::<_, String>(0))?.filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok())).collect();
+    Ok(v)
 }
 
 pub fn events_after(c: &Connection, thread: &str, after: u64) -> rusqlite::Result<Vec<Event>> {

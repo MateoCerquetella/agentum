@@ -265,12 +265,13 @@ async fn page(State(app): State<App>, Path(id): Path<String>, Query(q): Query<Ti
     if ticket_ok(&id, &q).is_err() {
         return (StatusCode::UNAUTHORIZED, "This live view has ended.").into_response();
     }
-    // Agentum's look, as Settings → Appearance has it.
-    let look = crate::look::current(&app).await;
+    // The look of the computer that's recording.
+    let machine = get_one(&app, &id).await.ok().flatten().map(|m| s(&m, "machine")).unwrap_or_default();
+    let look = crate::look::for_recorder(&app, &machine).await;
     // Values go into the page's script: as JSON, with `<` escaped so none can end it.
     let js = |v: &str| json!(v).to_string().replace('<', "\\u003c");
     let html = PAGE
-        .replace("{{LOOK}}", &crate::look::css(look["theme"].as_str().unwrap_or_default(), look["mode"].as_str().unwrap_or_default()))
+        .replace("{{LOOK}}", &crate::look::css(&look))
         .replace("{{ME}}", &js(&work::me(&app)))
         .replace("{{DATA}}", &js(&format!("/hooks/eardrop/v2/live/{id}/data?t={}", q.t.clone().unwrap_or_default())))
         .replace("{{STOP}}", &js(&format!("/hooks/eardrop/v2/live/{id}/stop?t={}", q.t.unwrap_or_default())))

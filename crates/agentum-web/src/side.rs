@@ -463,7 +463,8 @@ pub fn SideFoot(collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl In
                     <RefreshUsage size=14/>
                 </span>
             </Show>
-            <button class=move || if settings_on.get() { "icon-btn on" } else { "icon-btn" } title="Settings" aria-label="Settings"
+            <button class=move || if settings_on.get() { "icon-btn on" } else { "icon-btn" } title="Settings · drag to a side of the window" aria-label="Settings"
+                on:pointerdown=move |e| agentum_ui::dnd::press(&e, "Settings", "settings", &[])
                 on:click=move |_| navigate("settings", Where::Replace, &[])><Icon name="settings" size=16/></button>
             {move || shown.get().map(|(agent, key, left, bottom)| view! {
                 <leptos::portal::Portal>

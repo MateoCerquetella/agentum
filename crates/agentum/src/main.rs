@@ -150,6 +150,7 @@ fn router(app: App) -> Router {
         .route("/api/settings/sidebar", axum::routing::put(settings::sidebar))
         .route("/api/settings/look", axum::routing::put(settings::look))
         .route("/api/settings/project-color", axum::routing::put(settings::project_color))
+        .route("/api/settings/machine-icon", axum::routing::put(settings::machine_icon))
         .route("/api/settings/project-order", axum::routing::put(settings::project_order))
         .route("/api/settings/project-model", axum::routing::put(settings::project_model))
         .route("/api/settings/geocode", get(settings::geocode))

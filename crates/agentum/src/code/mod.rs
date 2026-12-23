@@ -41,6 +41,8 @@ pub struct Hub {
     pub limits: RwLock<Vec<AgentLimits>>,
     /// Writing the limits to the usage plugin's storage, one at a time.
     limits_saving: tokio::sync::Mutex<()>,
+    /// Some thread may be due a name (titles.rs).
+    titles: tokio::sync::Notify,
     pub out: tokio::sync::broadcast::Sender<Out>,
     pub(crate) models: Mutex<HashMap<(String, AgentKind), (Instant, Vec<ModelInfo>)>>,
     /// The `/` menu per machine, agent and directory (for 30 s).
@@ -62,6 +64,7 @@ impl Default for Hub {
             partial: Default::default(),
             limits: Default::default(),
             limits_saving: Default::default(),
+            titles: Default::default(),
             out: tokio::sync::broadcast::channel(4096).0,
             models: Default::default(),
             commands: Default::default(),
@@ -228,6 +231,7 @@ pub async fn start(app: &App) -> anyhow::Result<()> {
             tokio::time::sleep(Duration::from_secs(300)).await;
         }
     });
+    titles::start(app);
     Ok(())
 }
 
@@ -436,6 +440,7 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
         return;
     };
     let was = t.clone();
+    let title = t.title.clone();
     let mut keep = vec![];
     let mut max_seq = t.last_seq;
     let mut session: Option<String> = None;
@@ -529,7 +534,8 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
                     t.jobs.push(job.clone());
                 }
             }
-            EventKind::Title { title } => t.title = title.clone(),
+            // The agent's own name for it; not over the one the person gave.
+            EventKind::Title { title } if !t.title_set => t.title = title.clone(),
             EventKind::Error { message, .. } => t.preview = title_of(message),
             EventKind::Permission { permission } => t.permission = *permission,
             _ => {}
@@ -575,9 +581,13 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
     match stored {
         Ok(fresh) => {
             conn.ack(thread, max_seq);
+            // Renamed while this was being stored: that name stays.
+            if let Some(now) = app.code.summary(thread).filter(|_| t.title == title) {
+                (t.title, t.title_set) = (now.title, now.title_set);
+            }
             app.code.set_summary(t.clone());
             if fresh.iter().any(|e| matches!(e.kind, EventKind::TurnDone { .. })) {
-                titles::after_turn(app, &t);
+                titles::wake(app);
             }
             let ch = format!("thread:{thread}");
             for e in fresh {
@@ -888,6 +898,7 @@ pub async fn patch_thread(app: &App, id: &str, p: PatchThread) -> R<ThreadSummar
         // A goal is Codex's, kept in its session: it ends with that session.
         t.goal = None;
     }
+    let unnamed = p.title.as_deref().is_some_and(|v| v.trim().is_empty());
     if let Some(v) = p.title {
         // Yours from now on; clearing it hands it back to the automatic titles (code/titles.rs).
         let v: String = v.trim().chars().take(200).collect();
@@ -935,6 +946,9 @@ pub async fn patch_thread(app: &App, id: &str, p: PatchThread) -> R<ThreadSummar
     let t2 = t.clone();
     app.db.call(move |c| db::save_thread(c, &t2)).await?;
     app.code.set_summary(t.clone());
+    if unnamed {
+        titles::again(app, &id).await?;
+    }
     if switched.is_some() {
         // The last agent's session is done with: its process closes, and the next turn starts the
         // new agent with the conversation so far (start_agent).

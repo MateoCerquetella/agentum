@@ -133,15 +133,15 @@ test("Float saves the note first, then hands it to the floating window", async (
   expect(fake.calls.find(([cmd]) => cmd === "float")[1]).toEqual({ id: "a" });
 });
 
-test("the theme menu changes the look and mode (and so Agentum's theme)", async () => {
+test("the theme menu offers every look and font, and changes them and the mode", async () => {
   const fake = host([["a", "First", 10]]);
   let look = { theme: "glance", mode: "system" };
   const chosen = [];
   const mounted = mount(fake, {
     getTheme: () => look,
-    setTheme: async (theme, mode) => {
-      look = { theme, mode };
-      chosen.push([theme, mode]);
+    setTheme: async (picked) => {
+      look = picked;
+      chosen.push([picked.theme, picked.mode, picked.font]);
       return true;
     },
   });
@@ -156,19 +156,34 @@ test("the theme menu changes the look and mode (and so Agentum's theme)", async 
   expect(menu.querySelector('[data-mode="system"]').getAttribute("aria-checked")).toBe("true");
   menu.querySelector('[data-look="studio"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
   await until(() => chosen.length === 1, "the look change");
-  expect(chosen[0]).toEqual(["studio", "system"]);
+  expect(chosen[0]).toEqual(["studio", "system", ""]);
   expect(menu.hidden).toBe(true);
   button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
   expect(menu.querySelector('[data-look="studio"]').getAttribute("aria-checked")).toBe("true");
   menu.querySelector('[data-mode="dark"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
   await until(() => chosen.length === 2, "the mode change");
-  expect(chosen[1]).toEqual(["studio", "dark"]);
+  expect(chosen[1]).toEqual(["studio", "dark", ""]);
   expect(button.title).toBe("Theme: Studio · Dark");
   button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
-  menu.querySelector('[data-look="notes"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
-  await until(() => chosen.length === 3, "the macOS Notes look");
-  expect(chosen[2]).toEqual(["notes", "dark"]);
-  expect(button.title).toBe("Theme: Notes · Dark");
+  expect([...menu.querySelectorAll("[data-look]")].map((b) => b.textContent)).toEqual(["Glance", "Studio", "Lavender", "Ember", "Forest", "Notes"]);
+  menu.querySelector('[data-look="ember"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => chosen.length === 3, "Ember");
+  expect(chosen[2]).toEqual(["ember", "dark", ""]);
+  button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  const fonts = [...menu.querySelectorAll("[data-font]")];
+  expect(fonts.map((b) => b.textContent)).toEqual(["Look’s own", "Geist", "Inter", "System", "JetBrains Mono", "Geist Mono"]);
+  expect(fonts[0].getAttribute("aria-checked")).toBe("true");
+  expect(fonts[2].style.fontFamily).toContain("Inter");
+  fonts[2].dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => chosen.length === 4, "the font change");
+  expect(chosen[3]).toEqual(["ember", "dark", "inter"]);
+  // And back to the look's own.
+  button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  expect(fonts[2].getAttribute("aria-checked")).toBe("true");
+  fonts[0].dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => chosen.length === 5, "the look's own font");
+  expect(chosen[4]).toEqual(["ember", "dark", ""]);
+  expect(button.title).toBe("Theme: Ember · Dark");
 });
 
 test("the Sync button syncs now, lists what came in, and says why when it can't", async () => {

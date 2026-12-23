@@ -16,7 +16,7 @@ function solid(value, fallback) {
   const rgba = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/i.exec(out);
   if (!rgba) return fallback;
   const [r, g, b, a = "1"] = rgba.slice(1);
-  // Translucent surfaces (Glass) are flattened onto the page so nodes stay legible.
+  // Translucent surfaces are flattened onto the page so nodes stay legible.
   const page = /^#[0-9a-f]{6}$/i.test(fallback) ? fallback : "#ffffff";
   const pr = parseInt(page.slice(1, 3), 16), pg = parseInt(page.slice(3, 5), 16), pb = parseInt(page.slice(5, 7), 16);
   const mix = (c, p) => Math.round(parseInt(c, 10) * Number(a) + p * (1 - Number(a)));

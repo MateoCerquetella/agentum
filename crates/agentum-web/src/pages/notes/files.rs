@@ -513,7 +513,7 @@ pub fn Files() -> impl IntoView {
             items
         });
     };
-    // Theme: the same look and light/dark choice as Settings → Appearance, inside Notes.
+    // Theme: the same look and light/dark choice as Settings → Appearance, inside Notes; the fonts are there.
     let theme_menu = move |e: web_sys::MouseEvent| {
         let (current_theme, current_mode) = (theme::theme(), theme::mode());
         menu(&e, &|| {
@@ -524,6 +524,7 @@ pub fn Files() -> impl IntoView {
             for (key, label, icon) in [("system", "System", "monitor"), ("light", "Light", "sun"), ("dark", "Dark", "moon")] {
                 items.push(PaneAction::new(if current_mode == key { "check" } else { icon }, label, move || theme::set_mode(key)));
             }
+            items.push(PaneAction::new("type", "Font…", || navigate("settings", Where::Right, &[("tab", "look")])));
             items
         });
     };
