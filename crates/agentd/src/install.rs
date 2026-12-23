@@ -21,6 +21,9 @@ pub fn unit_text(exe: &str, path_env: &str, system: bool) -> String {
     let mut u = String::from("[Unit]\nDescription=Agentum agentd (coding agents, terminals and git for the hub)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\n");
     u.push_str(&format!("ExecStart={exe} run\n"));
     u.push_str("Restart=always\nRestartSec=2\n");
+    // Every agent and what it runs lives in this unit. By default systemd stops all of it when one
+    // process runs out of memory: only that process goes, and before it takes the machine with it.
+    u.push_str("OOMPolicy=continue\nMemoryMax=65%\nMemorySwapMax=33%\n");
     u.push_str(&format!("Environment=PATH={path_env}\n"));
     if system {
         u.push_str(&format!("Environment=HOME={}\n", home().display()));
@@ -143,6 +146,7 @@ mod tests {
         assert!(u.contains("ExecStart=/opt/agentd run\n"));
         assert!(u.contains("Environment=PATH=/home/me/.local/bin:/usr/bin\n"));
         assert!(u.contains("WantedBy=default.target"));
+        assert!(u.contains("\nOOMPolicy=continue\nMemoryMax=65%\nMemorySwapMax=33%\n"), "one agent out of memory doesn't stop the others");
         assert!(super::unit_text("/a", "/b", true).contains("WantedBy=multi-user.target"));
     }
 }
