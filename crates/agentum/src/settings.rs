@@ -222,6 +222,21 @@ pub async fn project_color(State(app): State<App>, Json(body): Json<Value>) -> R
     Ok(Json(json!({"ok": true})))
 }
 
+/// A machine's icon ({machine, icon: a planet's or an icon's name, "none" to show none}; empty:
+/// automatic), for every device.
+pub async fn machine_icon(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {
+    let machine = body["machine"].as_str().filter(|m| (1..=100).contains(&m.len())).ok_or_else(|| bad("machine is the machine's id"))?;
+    let icon = body["icon"].as_str().filter(|i| i.len() <= 20 && i.chars().all(|c| c.is_ascii_lowercase() || c == '-')).ok_or_else(|| bad("icon is an icon's name, none, or empty for automatic"))?;
+    let mut st = app.db.kv_get("settings").await?.unwrap_or(json!({"env": {}, "ui": {}}));
+    if !st["ui"].is_object() { st["ui"] = json!({}); }
+    if !st["ui"]["machine_icons"].is_object() { st["ui"]["machine_icons"] = json!({}); }
+    let m = st["ui"]["machine_icons"].as_object_mut().expect("an object");
+    if icon.is_empty() { m.remove(machine); } else { m.insert(machine.to_string(), json!(icon)); }
+    app.db.kv_set("settings", &st).await?;
+    app.emit(json!({"kind": "settings"}));
+    Ok(Json(json!({"ok": true})))
+}
+
 /// The agent, model and reasoning picked for a project ({project, agent, model, effort}), for
 /// every device: a new thread in that project starts with it. Model and effort may be null
 /// (the agent's default).

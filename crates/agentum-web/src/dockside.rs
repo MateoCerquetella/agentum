@@ -4,7 +4,7 @@
 //! it wakes early if it works or asks) and **settle** (archive; shown for a day). Side chats sit
 //! under their thread. Drag a card (or New thread) to a half to open it there; ⌘-click opens it on the right.
 use crate::code::store::{self, overview};
-use crate::code::{machine::MachineTag, patch_thread, rename_thread, tomorrow_9};
+use crate::code::{machine::MachineTag, name_with_ai, patch_thread, rename_thread, tomorrow_9};
 use agentum_ui::marks::AgentMark;
 use agentum_proto::api::{Overview, PatchThread, ThreadSummary};
 use agentum_proto::{Attention, ThreadState};
@@ -381,12 +381,13 @@ fn Badge(path: String, letter: String) -> impl IntoView {
 }
 
 fn menu_for(t: &ThreadSummary) -> Vec<PaneAction> {
-    let (a, b, c, d, e, f, g) = (t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone());
+    let (a, b, c, d, e, f, g, h) = (t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone());
     let (unread, pinned, archived, title) = (t.unread, t.pinned, t.archived, t.title.clone());
     let mut v = vec![
         PaneAction::new("split", "Open beside", move || navigate("code", Where::Right, &[("thread", &a)])),
         PaneAction::new("terminal", "Its terminal beside", move || navigate("panel", Where::Right, &[("tab", "terminal"), ("thread", &f)])),
         PaneAction::new("edit", "Rename", move || start_rename(&g)),
+        PaneAction::new("sparkle", "Rename with AI", move || name_with_ai(&h)),
         PaneAction::new("eye", if unread { "Mark as read" } else { "Mark as unread" }, move || patch_thread(&b, PatchThread { read: Some(unread), ..Default::default() })),
         PaneAction::new("pin", if pinned { "Unpin" } else { "Pin" }, move || patch_thread(&c, PatchThread { pinned: Some(!pinned), ..Default::default() })),
     ];
@@ -397,6 +398,7 @@ fn menu_for(t: &ThreadSummary) -> Vec<PaneAction> {
         v.push(PaneAction::new("alarm", "Snooze until tomorrow", move || patch_thread(&d2, PatchThread { snoozed_until: Some(Some(tomorrow_9())), ..Default::default() })));
         v.push(PaneAction::new("check-circle", "Settle", move || patch_thread(&d, PatchThread { archived: Some(true), ..Default::default() })));
     }
+    v.push(PaneAction::new("palette", format!("Change {}'s icon", t.machine), || navigate("settings", Where::Replace, &[("tab", "machines")])));
     v.push(
         PaneAction::new("trash", "Delete", move || {
             let (id, title) = (e.clone(), title.clone());
