@@ -144,3 +144,29 @@ async fn bench_an_agents_work() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// An agent's messages as the page shows them: the first time (after the hub starts) and again.
+#[test]
+#[ignore]
+fn bench_messages() {
+    let code = [
+        ("rust", "pub async fn detail(State(app): State<App>, Path(id): Path<String>) -> R<Json<Detail>> {\n    let t = app.code.summary(&id).ok_or_else(not_found)?;\n    // The newest first.\n    let v = app.db.call(move |c| db::events(c, &id, None, 150)).await?;\n    Ok(Json(Detail { t, events: v }))\n}\n"),
+        ("bash", "for f in crates/*/Cargo.toml; do\n  grep -q '^edition' \"$f\" || echo \"$f: no edition\" >&2\ndone\ncargo test -p agentum -- --nocapture | tail -5\n"),
+        ("json", "{\"name\": \"agentum\", \"private\": true, \"scripts\": {\"build\": \"bun run build.ts\"}, \"n\": [1, 2, 3]}\n"),
+        ("css", ".work-steps { display: grid; gap: 1px; margin: 2px 0 0 5px; }\n.work-steps[hidden] { display: none; }\n"),
+        ("js", "const wait = (ms) => new Promise((r) => setTimeout(r, ms));\nfor (const x of await list()) { if (!x.ok) throw new Error(`no ${x.name}`); }\n"),
+    ];
+    let text = |i: usize| format!("Step {i} is **done**. Next is `file_{i}.rs`, see [the docs](https://example.com/{i}).\n\n- one thing\n- another, with *weight*\n\n| a | b |\n|---|---|\n| {i} | 2 |\n");
+    for round in ["first time", "again"] {
+        for (lang, body) in code {
+            let t = Instant::now();
+            let n = crate::code::render::markdown(&format!("{}\n```{lang}\n{body}```\n", text(1)), T).len();
+            println!("{round}: a message with {lang}: {:.2} ms ({n} bytes)", t.elapsed().as_secs_f64() * 1e3);
+        }
+    }
+    let t = Instant::now();
+    for i in 0..100 {
+        std::hint::black_box(crate::code::render::markdown(&text(i), T));
+    }
+    println!("a message without code: {:.3} ms", t.elapsed().as_secs_f64() * 10.0);
+}
