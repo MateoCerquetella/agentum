@@ -7,6 +7,11 @@ import { copyId, settle } from "./merge.js";
 
 const API = "/api/floatnote-device";
 const MAX_BACKOFF = 30_000;
+/** Seconds for one note to go or come: a few MB of pictures over a slow line (hosts allow 45). */
+const NOTE_TIMEOUT = 45;
+/** From this many characters on, a note that doesn't get through waits its turn, not the others theirs. */
+const BIG = 500_000;
+const BIG_RETRY = 10 * 60_000;
 export const NOT_CONNECTED = "This computer isn't connected to Agentum: in Agentum, open Plugins → Agentum Notes and run its setup command here.";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -40,6 +45,11 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
   // A full pull from the hub is due (new epoch, reset, or another hub): prune journal entries
   // the hub does not have when it finishes.
   let fullPull = false;
+  // Notes that didn't go, by id: {hash, why, until}. The hub won't take one (too large), or a big
+  // one didn't get through (tried again at `until`). They stay here and don't hold up the others;
+  // each is also tried again once it changes, on Sync, and when the app starts.
+  const refused = new Map();
+  const waits = (id, hash) => refused.get(id)?.hash === hash && Date.now() < refused.get(id).until;
 
   function report(state, ids = [], conflicts = 0) {
     if (last && last.state === state && last.conflicts === conflicts && ids.length === 0) return;
@@ -131,7 +141,7 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
   /** `mtime`: the note's date here, for a note new to the hub (it keeps it: an Apple Notes import
    *  lists under its own date there, not the day it synced). */
   async function put(id, md, baseRev, mtime) {
-    return request("PUT", `/notes/${encodeURIComponent(id)}`, { body: { md, base_rev: baseRev || 0, ...(mtime > 0 ? { mtime } : {}) } });
+    return request("PUT", `/notes/${encodeURIComponent(id)}`, { body: { md, base_rev: baseRev || 0, ...(mtime > 0 ? { mtime } : {}) }, timeout: NOTE_TIMEOUT });
   }
 
   /**
@@ -199,7 +209,7 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
         known.rev = Number(change.rev) || known.rev;
         continue;
       }
-      const response = await request("GET", `/notes/${encodeURIComponent(change.id)}`);
+      const response = await request("GET", `/notes/${encodeURIComponent(change.id)}`, { timeout: NOTE_TIMEOUT });
       if (response.status === 404 || response.status === 410) {
         remember(change.id, change.rev, "", true);
         ids.push(change.id);
@@ -276,13 +286,23 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
     for (const summary of local.values()) {
       const state = journal.notes[summary.id];
       if (state && !state.deleted && summary.hash && state.hash === summary.hash) continue;
+      if (summary.hash && waits(summary.id, summary.hash)) continue;
       const note = await readLocal(summary.id);
       if (!note) continue;
       const hash = note.hash || await hashOf(note.md);
       if (state && !state.deleted && state.hash === hash) continue;
+      if (waits(summary.id, hash)) continue;
+      refused.delete(summary.id);
       // A brand-new empty note (the quick note's blank page) has nothing to share yet.
       if (!state && !note.md.trim()) continue;
-      const response = await put(summary.id, note.md, state?.rev, !state || state.deleted ? Number(note.mtime) : 0);
+      let response;
+      try {
+        response = await put(summary.id, note.md, state?.rev, !state || state.deleted ? Number(note.mtime) : 0);
+      } catch (error) {
+        if (note.md.length < BIG) throw error;
+        refused.set(summary.id, { hash, why: "It's large and didn't get through; it's tried again in a while.", until: Date.now() + BIG_RETRY });
+        continue;
+      }
       if (response.status === 200) {
         const body = response.body || {};
         remember(summary.id, body.rev, body.hash || hash, !!body.deleted);
@@ -298,8 +318,9 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
         await dropLocal(summary.id, note.mtime);
         continue;
       }
-      throw new Error(response.body?.error || "The hub refused a save.");
+      refused.set(summary.id, { hash, why: response.body?.error || (response.status === 413 ? "This note is too large to sync." : "The hub refused a save."), until: Infinity });
     }
+    for (const id of refused.keys()) if (!local.has(id)) refused.delete(id);
     for (const [id, state] of Object.entries(journal.notes)) {
       if (state.deleted || local.has(id)) continue;
       const response = await request("DELETE", `/notes/${encodeURIComponent(id)}`, { query: { base_rev: state.rev } });
@@ -320,12 +341,14 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
     const pulled = await pull();
     const conflicts = await push();
     await save();
-    return { ids: pulled.ids, conflicts: pulled.conflicts + conflicts };
+    return { ids: pulled.ids, conflicts: pulled.conflicts + conflicts, refused: [...refused].map(([id, { why }]) => ({ id, why })) };
   }
+
+  const settled = (conflicts) => conflicts ? "conflict" : refused.size ? "partial" : "synced";
 
   async function runPass() {
     const result = await serialize(pass);
-    report(result.conflicts ? "conflict" : "synced", result.ids, result.conflicts);
+    report(settled(result.conflicts), result.ids, result.conflicts);
     return result;
   }
 
@@ -369,7 +392,7 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
             await save();
             return { ids: changed.ids, conflicts: changed.conflicts + conflicts };
           });
-          report(applied.conflicts ? "conflict" : "synced", applied.ids, applied.conflicts);
+          report(settled(applied.conflicts), applied.ids, applied.conflicts);
         } else if (Number(delta.cursor) > journal.cursor) {
           journal.cursor = Number(delta.cursor);
           await save();
@@ -421,7 +444,8 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
 
   /**
    * The Sync button: a full resync (every hub note re-read, every local note the hub lacks
-   * pushed again). Resolves to `{ids, conflicts}`; rejects with why it couldn't sync.
+   * pushed again). Resolves to `{ids, conflicts, refused}`, `refused` the notes the hub wouldn't take
+   * (`{id, why}`); rejects with why it couldn't sync.
    */
   async function syncNow() {
     if (!enabled) {
@@ -434,9 +458,10 @@ export function createSync({ call, emit = () => {}, waitSeconds = 20, pollMs = 1
     try {
       const result = await serialize(async () => {
         resetRevisions();
+        refused.clear();
         return pass();
       });
-      report(result.conflicts ? "conflict" : "synced", result.ids, result.conflicts);
+      report(settled(result.conflicts), result.ids, result.conflicts);
       return result;
     } catch (error) {
       report("offline");

@@ -433,3 +433,80 @@ test("Sync now passes on why the hub refused", async () => {
   await expect(refusing.syncNow()).rejects.toThrow("The hub refused this device key.");
   expect(f.reports.at(-1).state).toBe("offline");
 });
+
+test("a note the hub won't take stays here and doesn't hold up the others", async () => {
+  const f = fixture();
+  f.local.set("a-huge", { id: "a-huge", md: "x".repeat(60), mtime: 1 });
+  f.local.set("b-small", { id: "b-small", md: "Small", mtime: 1 });
+  await f.remotePut("c-gone", "Gone soon");
+  let limit = 50, tries = 0;
+  const call = (command, args) => {
+    if (command === "hubFetch" && args.method === "PUT" && args.body.md.length > limit) {
+      tries += 1;
+      return Promise.resolve({ status: 413, body: null });
+    }
+    return f.call(command, args);
+  };
+  const sync = createSync({ call, emit: (payload) => f.reports.push(payload) });
+  await sync.start({ watch: false });
+  expect(f.remote.get("b-small").md).toBe("Small");
+  expect(f.remote.has("a-huge")).toBe(false);
+  expect(f.reports.at(-1).state).toBe("partial");
+  expect(f.journal().cursor).toBeGreaterThan(0);
+
+  // Deletes go through too, and the same big note isn't sent again and again.
+  f.local.delete("c-gone");
+  await sync.pass();
+  expect(f.remote.get("c-gone").deleted).toBe(true);
+  expect(tries).toBe(1);
+
+  // Sync tries it again and says why it stays.
+  const result = await sync.syncNow();
+  expect(result.refused).toEqual([{ id: "a-huge", why: "This note is too large to sync." }]);
+  expect(tries).toBe(2);
+  expect(f.local.get("a-huge").md.length).toBe(60);
+
+  // Made smaller, it goes by itself.
+  f.local.set("a-huge", { id: "a-huge", md: "smaller now", mtime: 99 });
+  await sync.pass();
+  expect(f.remote.get("a-huge").md).toBe("smaller now");
+  expect(f.reports.at(-1).state).toBe("synced");
+});
+
+test("a big note that doesn't get through waits; a small one that doesn't means the hub is away", async () => {
+  const f = fixture();
+  f.local.set("a-big", { id: "a-big", md: "x".repeat(600_000), mtime: 1 });
+  f.local.set("b-small", { id: "b-small", md: "Small", mtime: 1 });
+  let lost = (args) => args.body.md.length > 1000;
+  let tries = 0;
+  const timeouts = new Set();
+  const call = (command, args) => {
+    if (command === "hubFetch" && args.method === "PUT") {
+      timeouts.add(args.timeout);
+      if (lost(args)) { tries += 1; return Promise.reject(new Error("The request timed out.")); }
+    }
+    return f.call(command, args);
+  };
+  const sync = createSync({ call, emit: (payload) => f.reports.push(payload) });
+  await sync.start({ watch: false });
+  expect(f.remote.get("b-small").md).toBe("Small");
+  expect(f.reports.at(-1).state).toBe("partial");
+  await sync.pass();
+  expect(tries).toBe(1);
+  expect([...timeouts]).toEqual([45]);
+
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 11 * 60_000;
+    lost = () => false;
+    await sync.pass();
+  } finally {
+    Date.now = now;
+  }
+  expect(f.remote.get("a-big").md.length).toBe(600_000);
+  expect(f.reports.at(-1).state).toBe("synced");
+
+  lost = () => true;
+  f.local.set("c", { id: "c", md: "Offline", mtime: 5 });
+  await expect(sync.pass()).rejects.toThrow("timed out");
+});

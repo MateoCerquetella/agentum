@@ -6,7 +6,7 @@
 //! changed on two computers returns 409 with the current copy instead of overwriting it.
 use crate::{floatnote, floatnote_device::authorize, state::App, util::*};
 use axum::{
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -19,6 +19,15 @@ use std::{
     collections::BTreeMap,
     time::{Duration, Instant},
 };
+
+/// The biggest note taken in: one with pictures (an Apple Notes import keeps them in the Markdown
+/// as `data:` URIs) runs to several MB.
+pub const MAX_NOTE: usize = 20_000_000;
+
+/// The body limit for a note's save: the text again as JSON, escapes and all. (Nginx stops at 30 MB.)
+pub fn body_limit() -> DefaultBodyLimit {
+    DefaultBodyLimit::max(MAX_NOTE + MAX_NOTE / 4)
+}
 
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static EPOCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -283,8 +292,8 @@ async fn write(State(app): State<App>, headers: HeaderMap, Path(id): Path<String
     if !floatnote_core::valid_id(&id) {
         return Err(bad("bad note id"));
     }
-    if b.md.len() > 1_000_000 {
-        return Err(bad("This note is too large to sync."));
+    if b.md.len() > MAX_NOTE {
+        return Err(AppError(StatusCode::PAYLOAD_TOO_LARGE, "This note is too large to sync.".into()));
     }
     let _guard = lock().await;
     let r = row(&app, &id).await?;
@@ -347,7 +356,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/floatnote-device/notes", get(list))
         .route("/api/floatnote-device/notes/wait", get(wait))
-        .route("/api/floatnote-device/notes/{id}", get(read).put(write).delete(remove))
+        .route("/api/floatnote-device/notes/{id}", get(read).put(write).delete(remove).layer(body_limit()))
 }
 
 #[cfg(test)]
@@ -407,6 +416,21 @@ mod tests {
         assert!(v["mtime"].as_f64().unwrap() < ahead - 86_400.0, "a date ahead is ignored: {v}");
         let (_, v) = request(&router, Method::PUT, "/api/floatnote-device/notes/plain", json!({"md": "No date", "base_rev": 0})).await;
         assert!(v["mtime"].as_f64().unwrap() > in_2019 + 1e8);
+    }
+
+    /// A note with pictures in it syncs; one past the limit is refused with a reason.
+    #[tokio::test]
+    async fn a_note_with_pictures_fits() {
+        unsafe { std::env::set_var("AGENTUM_FLOATNOTE_DEVICE_KEY", "test-device-key-0123456789abcdef") };
+        let (app, temp) = app().await;
+        app.db.call(|c| crate::db::migrate(c)).await.unwrap();
+        let router = routes().with_state(app.clone());
+        let md = format!("Trip\n\n![](data:image/png;base64,{})\n", "A".repeat(5_000_000));
+        let (s, v) = request(&router, Method::PUT, "/api/floatnote-device/notes/pics", json!({"md": md, "base_rev": 0})).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(floatnote_core::read_in(&temp.path().join("notes"), "pics").unwrap().md, md);
+        let (s, v) = request(&router, Method::PUT, "/api/floatnote-device/notes/huge", json!({"md": "x".repeat(MAX_NOTE + 1), "base_rev": 0})).await;
+        assert_eq!((s, v["error"].as_str().unwrap()), (StatusCode::PAYLOAD_TOO_LARGE, "This note is too large to sync."));
     }
 
     #[tokio::test]
