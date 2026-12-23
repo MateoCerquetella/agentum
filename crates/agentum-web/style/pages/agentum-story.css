@@ -2,13 +2,13 @@
    while its discussion scrolls on the right; one column where both don't fit. */
 .rdr-story { container: story / size; }
 html[data-theme="glass"] .rdr-over { --bg: var(--glass-base); } /* over the Dashboard, not through it */
-.st { --link: color-mix(in oklab, var(--primary) 68%, var(--hi)); /* readable on Studio dark too */
+.st-page { --link: color-mix(in oklab, var(--primary) 68%, var(--hi)); /* readable on Studio dark too */
   --line: color-mix(in oklab, var(--hi) 17%, var(--bg));
   display: grid; grid-template-columns: clamp(280px, 27cqi, 360px) minmax(0, 720px); justify-content: center; column-gap: clamp(40px, 5cqi, 72px); row-gap: 44px; padding: 36px 44px 90px; font-size: 14px; color: var(--text); }
 .st-art { position: sticky; top: 32px; align-self: start; max-height: calc(100cqh - 44px); margin: -4px; padding: 4px; overflow-y: auto; scrollbar-width: none; }
 .st-head .news-pic { margin-bottom: 20px; border-radius: 12px; }
-.st h2 { margin: 0; font-size: 26px; font-weight: 500; line-height: 1.22; letter-spacing: -.02em; color: var(--hi); overflow-wrap: anywhere; text-wrap: balance; }
-.st h3 { margin: 0; font-size: 16px; font-weight: 500; color: var(--hi); }
+.st-page h2 { margin: 0; font-size: 26px; font-weight: 500; line-height: 1.22; letter-spacing: -.02em; color: var(--hi); overflow-wrap: anywhere; text-wrap: balance; }
+.st-page h3 { margin: 0; font-size: 16px; font-weight: 500; color: var(--hi); }
 .st-gist { margin: 10px 0 0; font-size: 16.5px; line-height: 1.5; text-wrap: pretty; }
 .st-from { display: flex; align-items: center; gap: 9px; margin: 14px 0 0; font-size: 13px; color: var(--base); }
 .st-go { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
@@ -25,8 +25,8 @@ html[data-theme="glass"] .rdr-over { --bg: var(--glass-base); } /* over the Dash
 .st-tx > * { margin: 0; }
 .st-tx > * + * { margin-top: 9px; }
 .st-tx blockquote { padding-left: 12px; border-left: 3px solid var(--line); color: var(--base); }
-.st :is(.st-tx, .st-from) a { color: var(--link); text-decoration: none; }
-.st :is(.st-tx, .st-from) a:hover { text-decoration: underline; }
+.st-page :is(.st-tx, .st-from) a { color: var(--link); text-decoration: none; }
+.st-page :is(.st-tx, .st-from) a:hover { text-decoration: underline; }
 .st-tx pre { padding: 10px 12px; border-radius: 8px; background: var(--hl); font-size: 12.5px; white-space: pre-wrap; }
 
 /* What the readers say: a line, and who says it */
@@ -90,22 +90,22 @@ h3 + .cm-top { margin-top: 22px; }
 @media (min-width: 761px) { @container dash (max-width: 760px) { .rdr .rdr-back { display: inline-flex; } } }
 
 /* A paper's story has no discussion: its article in the middle. */
-.st.solo { grid-template-columns: minmax(0, 720px); }
-.st.solo .st-art { position: static; max-height: none; }
-.st.solo h2 { font-size: 30px; }
-.st.solo .st-own { font-size: 15.5px; }
+.st-page.solo { grid-template-columns: minmax(0, 720px); }
+.st-page.solo .st-art { position: static; max-height: none; }
+.st-page.solo h2 { font-size: 30px; }
+.st-page.solo .st-own { font-size: 15.5px; }
 @container story (max-width: 979px) {
-  .st { grid-template-columns: minmax(0, 720px); }
+  .st-page { grid-template-columns: minmax(0, 720px); }
   .st-art { position: static; max-height: none; overflow: visible; }
 }
 @container story (min-width: 621px) and (max-width: 979px) {
-  .st:not(.solo) .st-head:not(.bare) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 38%); gap: 32px; }
-  .st:not(.solo) .st-head .news-pic { order: 1; margin: 0; }
+  .st-page:not(.solo) .st-head:not(.bare) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 38%); gap: 32px; }
+  .st-page:not(.solo) .st-head .news-pic { order: 1; margin: 0; }
 }
 @container story (max-width: 620px) {
-  .st { row-gap: 36px; padding: 18px 18px calc(70px + var(--sab, 0px)); }
+  .st-page { row-gap: 36px; padding: 18px 18px calc(70px + var(--sab, 0px)); }
   .st-head .news-pic { width: calc(100% + 36px); max-width: none; margin: -18px -18px 16px; border-radius: 0; }
-  .st h2, .st.solo h2 { font-size: 24px; }
+  .st-page h2, .st-page.solo h2 { font-size: 24px; }
   .st-say button { gap: 12px; font-size: 16px; }
   .cm-top { --av: 30px; --gap: 10px; }
   .cm-open { width: calc(100% - 32px); margin-left: 32px; min-height: 36px; }
