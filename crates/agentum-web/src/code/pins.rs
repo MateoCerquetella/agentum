@@ -6,15 +6,14 @@ use agentum_proto::EventKind;
 use agentum_ui::prelude::*;
 use std::collections::BTreeSet;
 
-/// The messages to pin: the first the person sent and their latest (None when that is the first).
-/// `asked`: the hub's answer, for those further back than the loaded `events`.
-fn pins(asked: &[EventView], events: &[EventView]) -> (Option<EventView>, Option<EventView>) {
+/// The messages to pin, by seq: the first the person sent and their latest (None when that is the
+/// first). `asked`: the hub's answer, for those further back than the loaded `events`.
+fn pins(asked: &[EventView], events: &[EventView]) -> (Option<u64>, Option<u64>) {
     // A queued message that a stop dropped was never sent.
     let dropped: BTreeSet<u64> = events.iter().filter_map(|e| if let EventKind::Dequeued { seq_of_user, dropped: true } = e.event.kind { Some(seq_of_user) } else { None }).collect();
-    let sent = || asked.iter().chain(events).filter(|e| matches!(e.event.kind, EventKind::User { .. }) && !dropped.contains(&e.event.seq));
-    let first = sent().min_by_key(|e| e.event.seq);
-    let last = sent().max_by_key(|e| e.event.seq).filter(|l| first.is_some_and(|f| f.event.seq != l.event.seq));
-    (first.cloned(), last.cloned())
+    let sent = || asked.iter().chain(events).filter(|e| matches!(e.event.kind, EventKind::User { .. })).map(|e| e.event.seq).filter(|s| !dropped.contains(s));
+    let first = sent().min();
+    (first, sent().max().filter(|l| first != Some(*l)))
 }
 
 /// A message's words on one line, from its HTML.
@@ -71,19 +70,18 @@ pub fn Pins(asked: RwSignal<Vec<EventView>>, events: RwSignal<Vec<EventView>>, s
     let look = move || {
         let Some(Some(root)) = scroller.try_get_untracked() else { return };
         let top = root.get_bounding_client_rect().top();
-        let gone = |e: &Option<EventView>, covered: f64| {
-            let Some(seq) = e.as_ref().map(|e| e.event.seq) else { return false };
+        let gone = |seq: Option<u64>, covered: f64| {
+            let Some(seq) = seq else { return false };
             match root.query_selector(&format!("#ev-{seq}")).ok().flatten() {
                 Some(el) => el.get_bounding_client_rect().bottom() <= top + covered,
                 // Not loaded: further back than the first event here.
                 None => events.with_untracked(|v| v.first().is_some_and(|f| f.event.seq > seq)),
             }
         };
-        let now = both.with_untracked(|(first, last)| {
-            let first = gone(first, 0.0);
-            // The first's row lies over the top by then: behind it is out of sight too.
-            (first, gone(last, if first { ROW } else { 0.0 }))
-        });
+        let (first, last) = both.get_untracked();
+        let first = gone(first, 0.0);
+        // The first's row lies over the top by then: behind it is out of sight too.
+        let now = (first, gone(last, if first { ROW } else { 0.0 }));
         if past.get_untracked() != now {
             past.set(now);
         }
@@ -95,9 +93,11 @@ pub fn Pins(asked: RwSignal<Vec<EventView>>, events: RwSignal<Vec<EventView>>, s
         // As long as the element: it goes with the page.
         c.forget();
     });
+    // What comes in at the end moves neither (or scrolls the list, which looks again).
+    let from = Memo::new(move |_| events.with(|v| v.first().map(|e| e.event.seq)));
     Effect::new(move |_| {
         both.track();
-        events.track();
+        from.track();
         request_animation_frame(look);
     });
     let open = RwSignal::new(None::<u64>);
@@ -105,11 +105,13 @@ pub fn Pins(asked: RwSignal<Vec<EventView>>, events: RwSignal<Vec<EventView>>, s
         open.set(None);
         on_go.run(seq)
     });
-    let pin = move |label, e: Memo<Option<EventView>>| e.get().map(|ev| view! { <Pin label=label ev=ev open=open on_go=go/> });
-    let first = Memo::new(move |_| both.with(|b| b.0.clone()).filter(|_| past.get().0));
-    let last = Memo::new(move |_| both.with(|b| b.1.clone()).filter(|_| past.get().1));
+    // The message is only looked up (it can hold pictures: megabytes) when another one is pinned.
+    let find = move |seq: u64| asked.with_untracked(|a| a.iter().find(|e| e.event.seq == seq).cloned()).or_else(|| events.with_untracked(|v| v.iter().find(|e| e.event.seq == seq).cloned()));
+    let pin = move |label, seq: Memo<Option<u64>>| seq.get().and_then(find).map(|ev| view! { <Pin label=label ev=ev open=open on_go=go/> });
+    let first = Memo::new(move |_| both.get().0.filter(|_| past.get().0));
+    let last = Memo::new(move |_| both.get().1.filter(|_| past.get().1));
     view! {
-        <Show when=move || first.with(Option::is_some) || last.with(Option::is_some)>
+        <Show when=move || first.get().is_some() || last.get().is_some()>
             <div class="pins"><div class="pins-in">
                 {move || pin("Initial prompt", first)}
                 {move || pin("Last message", last)}
@@ -129,27 +131,23 @@ mod tests {
     fn user(seq: u64) -> EventView {
         ev(seq, EventKind::User { text: format!("ask {seq}"), images: vec![], queued: false })
     }
-    fn seqs(asked: &[EventView], events: &[EventView]) -> (Option<u64>, Option<u64>) {
-        let (a, b) = pins(asked, events);
-        (a.map(|e| e.event.seq), b.map(|e| e.event.seq))
-    }
 
     #[test]
     fn pins_the_first_and_the_latest_message_loaded_or_not() {
         let said = |seq| ev(seq, EventKind::Message { item: "m".into(), text: "ok".into() });
         // Both further back than what is loaded.
-        assert_eq!(seqs(&[user(1), user(40)], &[said(900)]), (Some(1), Some(40)));
+        assert_eq!(pins(&[user(1), user(40)], &[said(900)]), (Some(1), Some(40)));
         // One sent since the page asked the hub.
-        assert_eq!(seqs(&[user(1), user(40)], &[said(900), user(901)]), (Some(1), Some(901)));
+        assert_eq!(pins(&[user(1), user(40)], &[said(900), user(901)]), (Some(1), Some(901)));
         // Only one message: it is the first, not both.
-        assert_eq!(seqs(&[user(1)], &[user(1), said(2)]), (Some(1), None));
-        assert_eq!(seqs(&[], &[said(2)]), (None, None));
+        assert_eq!(pins(&[user(1)], &[user(1), said(2)]), (Some(1), None));
+        assert_eq!(pins(&[], &[said(2)]), (None, None));
     }
 
     #[test]
     fn a_dropped_message_is_not_the_latest() {
         let drop = ev(6, EventKind::Dequeued { seq_of_user: 5, dropped: true });
-        assert_eq!(seqs(&[], &[user(1), user(3), user(5), drop]), (Some(1), Some(3)));
+        assert_eq!(pins(&[], &[user(1), user(3), user(5), drop]), (Some(1), Some(3)));
     }
 
     #[test]

@@ -84,13 +84,14 @@ pub fn start() {
     load();
 }
 
-/// One thread's summary, live.
+/// One thread's summary, live. What another thread does redraws nothing of this one.
 pub fn thread(id: impl Fn() -> String + Send + Sync + 'static) -> Signal<Option<ThreadSummary>> {
     let ov = overview();
-    Signal::derive(move || {
+    Memo::new(move |_| {
         let id = id();
         ov.with(|o| o.as_ref().and_then(|o| o.threads.iter().find(|t| t.id == id).cloned()))
     })
+    .into()
 }
 
 

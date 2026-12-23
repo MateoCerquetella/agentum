@@ -380,7 +380,7 @@ pub fn SideFoot(collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl In
     // The agent's accounts, in the footer's order.
     let accounts_of = move |agent: AgentKind| ov.with(|o| o.as_ref().map(|o| agents_use(o).into_iter().filter(|u| u.agent == agent).collect::<Vec<_>>()).unwrap_or_default());
     // Option C of the user's pick: one meter per agent (mark and its 5-hour %), the chosen account's.
-    let meters = move || {
+    let meters = Memo::new(move |_| {
         let all = ov.with(|o| o.as_ref().map(agents_use).unwrap_or_default());
         let mut agents: Vec<AgentKind> = vec![];
         for u in &all {
@@ -399,7 +399,7 @@ pub fn SideFoot(collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl In
                 Some((a, u.key.clone(), mine.len(), who, window_name(&w.window), used(w)))
             })
             .collect::<Vec<_>>()
-    };
+    });
     // The badge: the agent's next account.
     let cycle = move |agent: AgentKind, cur: String| {
         let keys: Vec<String> = accounts_of(agent).into_iter().map(|u| u.key).collect();
@@ -443,7 +443,7 @@ pub fn SideFoot(collapsed: RwSignal<bool>, settings_on: Signal<bool>) -> impl In
         <div class=move || if collapsed.get() { "dock-foot collapsed" } else { "dock-foot" }>
             <Show when=move || !collapsed.get()>
                 <span class="dock-meters">
-                    {move || meters().into_iter().map(|(agent, key, n, who, win, pct)| {
+                    {move || meters.get().into_iter().map(|(agent, key, n, who, win, pct)| {
                         let (k1, k2, k3, k4) = (key.clone(), key.clone(), key.clone(), key);
                         let more = if n > 1 { format!(" · {n} accounts: the badge switches") } else { String::new() };
                         view! {

@@ -21,26 +21,59 @@ use agentum_ui::nav::Where;
 use agentum_ui::prelude::*;
 use std::collections::BTreeMap;
 
+thread_local! {
+    /// The thread about to be opened, as far as one can tell: the pointer rests on its row.
+    static NEXT: RwSignal<Option<String>> = agentum_ui::global(None);
+}
+
+/// Get this thread's page ready, unseen: opening it then only shows it.
+pub fn prepare(id: &str) {
+    NEXT.with(|n| if n.with_untracked(|n| n.as_deref() != Some(id)) { n.set(Some(id.to_string())) });
+}
+
+/// The threads kept mounted in a pane after opening `id`, or getting it ready (`ahead`: the one made
+/// ready and not opened, at most one, beside the 8 that were).
+fn keep(seen: &mut Vec<String>, ahead: &mut Option<String>, active: Option<&str>, id: &str, open: bool) {
+    const KEPT: usize = 8;
+    if ahead.as_deref() == Some(id) {
+        if open {
+            *ahead = None;
+        }
+    } else if !seen.iter().any(|x| x == id) {
+        if !open && let Some(old) = ahead.replace(id.to_string()).filter(|old| active != Some(old.as_str())) {
+            seen.retain(|x| *x != old);
+        }
+        // Keep the slots in the order they were opened: moving one would remount it.
+        seen.push(id.to_string());
+    }
+    // The one on screen stays, however long ago it was opened.
+    while seen.iter().filter(|x| ahead.as_ref() != Some(x)).count() > KEPT {
+        let Some(i) = seen.iter().position(|x| active != Some(x.as_str()) && x != id && ahead.as_ref() != Some(x)) else { break };
+        seen.remove(i);
+    }
+}
+
 pub fn page(_pane: Pane) -> AnyView {
     let thread = use_param("thread");
     let active = Signal::derive(move || thread.get().filter(|t| !t.is_empty()));
     // Threads opened in this pane stay mounted (the newest 8). Coming back is instant: no refetch,
     // no rebuilt timeline, and the scroll, draft and side panel are where they were.
     let seen = RwSignal::new(active.get_untracked().into_iter().collect::<Vec<String>>());
-    let mount = Callback::new(move |id: String| {
-        if seen.with_untracked(|v| v.contains(&id)) {
-            return;
+    let ahead = StoredValue::new(None::<String>);
+    let put = move |id: String, open: bool| {
+        let mut v = seen.get_untracked();
+        ahead.update_value(|ahead| active.with_untracked(|a| keep(&mut v, ahead, a.as_deref(), &id, open)));
+        if seen.with_untracked(|was| *was != v) {
+            seen.set(v);
         }
-        seen.update(|v| {
-            // Keep the slots in the order they were opened: moving one would remount it. The one
-            // on screen stays, however long ago it was opened.
-            if v.len() >= 8
-                && let Some(i) = v.iter().position(|x| active.with_untracked(|a| a.as_ref() != Some(x)))
-            {
-                v.remove(i);
-            }
-            v.push(id);
-        });
+    };
+    let mount = Callback::new(move |id: String| put(id, true));
+    // The pointer rests on a thread in the sidebar: a click opens it in the pane last touched.
+    let slot = agentum_ui::nav::slot();
+    Effect::new(move |_| {
+        if let Some(id) = NEXT.with(|n| n.get()).filter(|_| agentum_ui::nav::active_pane() == slot) {
+            put(id, false);
+        }
     });
     Effect::new(move |_| {
         if let Some(id) = active.get() {
@@ -100,10 +133,15 @@ fn perm_id(p: Permission) -> String {
 }
 const PERMS: [Permission; 4] = [Permission::Ask, Permission::Edits, Permission::Plan, Permission::Full];
 
-/// The models of an agent on a machine.
+/// The models of an agent on a machine: asked for once, and again when the machine is back.
 fn models_of(machine: Signal<String>, agent: Signal<AgentKind>) -> LocalResource<Vec<agentum_proto::machine::ModelInfo>> {
+    let of = Memo::new(move |_| {
+        let m = machine.get();
+        let online = store::overview().with(|o| o.as_ref().and_then(|o| o.machines.iter().find(|x| x.id == m)).is_none_or(|x| x.online));
+        (m, agent.get(), online)
+    });
     LocalResource::new(move || {
-        let (m, a) = (machine.get(), agent.get());
+        let (m, a, _) = of.get();
         async move {
             if m.is_empty() {
                 return vec![];
@@ -141,6 +179,14 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
             tab.set(agent.get_untracked());
             q.set(String::new());
             more.set(false);
+            // The list may be from hours ago. The hub answers at once with what it knows, and
+            // asks the machine if that is old: a moment later it has the new one.
+            let ask = move || {
+                models.refetch();
+                current_models.refetch();
+            };
+            ask();
+            gloo_timers::callback::Timeout::new(3000, move || if open.try_get_untracked() == Some(true) { ask() }).forget();
         }
     });
     let installed = move |a: AgentKind| ov.with(|o| o.as_ref().and_then(|o| o.machines.iter().find(|m| m.id == machine.get())).is_none_or(|m| m.agents.iter().any(|x| x.agent == a && x.installed)));
@@ -813,14 +859,20 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
 
     // The pane's header: the thread's title, where it runs, and its few actions.
     if let Some(p) = pane() {
+        let head = Memo::new(move |_| {
+            let s = summary.get();
+            let title = s.as_ref().map(|s| if s.title.is_empty() { "New thread".to_string() } else { s.title.clone() }).unwrap_or_default();
+            let machine = s.as_ref().map(|s| s.machine.clone());
+            (title, machine, s.map(|s| format!("{} · {}{}", s.machine, s.cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(""), s.branch.map(|b| format!(" · {b}")).unwrap_or_default())))
+        });
         Effect::new(move |_| {
             if !active.get() {
                 return;
             }
-            let s = summary.get();
-            let _ = p.title.try_set(Some(s.as_ref().map(|s| if s.title.is_empty() { "New thread".to_string() } else { s.title.clone() }).unwrap_or_default()));
-            let _ = p.machine.try_set(s.as_ref().map(|s| s.machine.clone()));
-            let _ = p.sub.try_set(s.map(|s| format!("{} · {}{}", s.machine, s.cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(""), s.branch.map(|b| format!(" · {b}")).unwrap_or_default())));
+            let (title, machine, sub) = head.get();
+            let _ = p.title.try_set(Some(title));
+            let _ = p.machine.try_set(machine);
+            let _ = p.sub.try_set(sub);
         });
         {
             let id = id.clone();
@@ -890,6 +942,8 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
         });
     }
     let cx2 = cx.clone();
+    // Its side panel (a terminal, git) starts once the thread is on screen: one only made ready does nothing.
+    let shown = { let id = id.clone(); Memo::new(move |was: Option<&bool>| was == Some(&true) || pager.shows(&id)) };
     view! {
         <div class="code-thread">
             <div class="code-main">
@@ -898,7 +952,7 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
                 <mobile_nav::ThreadDots pager=pager/>
                 <Composer id=id.clone() summary=summary/>
             </div>
-            {move || rail.get().map(|r| {
+            {move || rail.get().filter(|_| shown.get()).map(|r| {
                 let t = tabs.iter().find(|t| t.id == r).copied().or_else(|| tabs.first().copied());
                 let cx = cx2.clone();
                 let thread = cx.id.clone();
@@ -1049,7 +1103,8 @@ fn apply(events: RwSignal<Vec<EventView>>, partial: RwSignal<BTreeMap<String, Pa
 fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView {
     let key = format!("agentum.draft.{id}");
     let text = RwSignal::new(agentum_ui::store::get(&key).unwrap_or_default());
-    let busy = move || summary.with(|s| s.as_ref().is_some_and(|s| s.state.busy()));
+    let busy = Memo::new(move |_| summary.with(|s| s.as_ref().is_some_and(|s| s.state.busy())));
+    let busy = move || busy.get();
     let images = RwSignal::new(Vec::<String>::new());
     let send = {
         let id = id.clone();
@@ -1080,10 +1135,13 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
     let agent = RwSignal::new(summary.get_untracked().map(|s| s.agent).unwrap_or(AgentKind::ClaudeCode));
     let model = RwSignal::new(summary.get_untracked().and_then(|s| s.model));
     let effort = RwSignal::new(summary.get_untracked().and_then(|s| s.effort));
-    let machine = Signal::derive(move || summary.with(|s| s.as_ref().map(|s| s.machine.clone()).unwrap_or_default()));
+    let machine = Signal::from(Memo::new(move |_| summary.with(|s| s.as_ref().map(|s| s.machine.clone()).unwrap_or_default())));
     Effect::new(move |_| {
         if let Some(s) = summary.get() {
-            agent.set(s.agent);
+            // (Only a change is told on: the agent's models are asked for again after one.)
+            if agent.get_untracked() != s.agent {
+                agent.set(s.agent);
+            }
             if model.get_untracked() != s.model {
                 model.set(s.model.clone());
             }
@@ -1193,4 +1251,32 @@ pub(crate) fn answer(thread: String, ask: String, option: String, text: Option<S
             toast_bad(e.message);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::keep;
+
+    #[test]
+    fn a_thread_made_ready_never_pushes_out_an_opened_one() {
+        let (mut seen, mut ahead) = (vec![], None);
+        for id in ["1", "2", "3", "4", "5", "6", "7", "8"] {
+            keep(&mut seen, &mut ahead, Some(id), id, true);
+        }
+        let opened = seen.clone();
+        // The pointer goes down the list: one extra at a time, those opened stay where they are.
+        for id in ["a", "b", "3", "c"] {
+            keep(&mut seen, &mut ahead, Some("8"), id, false);
+            assert_eq!(seen[..8], opened[..]);
+            assert!(seen.len() == 9 && seen.contains(&id.to_string()));
+        }
+        assert_eq!((seen[8].as_str(), ahead.as_deref()), ("c", Some("c")));
+        // Opened, it is one of the eight, in its place (it isn't mounted again); the oldest goes.
+        keep(&mut seen, &mut ahead, Some("c"), "c", true);
+        assert_eq!((seen.join(""), ahead.as_deref()), ("2345678c".into(), None));
+        // Another one opened with one ready: the eighth from the end goes, never the one on screen.
+        keep(&mut seen, &mut ahead, Some("2"), "d", false);
+        keep(&mut seen, &mut ahead, Some("2"), "e", true);
+        assert_eq!(seen.join(""), "245678cde");
+    }
 }

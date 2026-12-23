@@ -24,13 +24,16 @@ pub fn not_found() -> AppError { AppError(StatusCode::NOT_FOUND, "not found".int
 
 /// One SQLite connection behind a mutex; calls run on the blocking pool.
 #[derive(Clone)]
-pub struct Db(Arc<Mutex<rusqlite::Connection>>);
+pub struct Db(Arc<Mutex<rusqlite::Connection>>, #[cfg(test)] Arc<std::sync::atomic::AtomicUsize>);
 impl Db {
     pub fn open(path: &str) -> anyhow::Result<Db> {
         let c = rusqlite::Connection::open(path)?;
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
-        Ok(Db(Arc::new(Mutex::new(c))))
+        Ok(Db(Arc::new(Mutex::new(c)), #[cfg(test)] Arc::default()))
     }
+    /// How many calls this database has had: what a hot path must not grow.
+    #[cfg(test)]
+    pub fn calls(&self) -> usize { self.1.load(std::sync::atomic::Ordering::Relaxed) }
     pub async fn call<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut rusqlite::Connection) -> rusqlite::Result<T> + Send + 'static,
@@ -42,6 +45,8 @@ impl Db {
     /// The blocking part of `call`, not generic: one copy of tokio's task code for the ~250 call
     /// sites instead of one each (that was ~a fifth of the hub's generated code).
     async fn run(&self, job: Box<dyn FnOnce(&mut rusqlite::Connection) + Send>) -> anyhow::Result<()> {
+        #[cfg(test)]
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let db = self.0.clone();
         tokio::task::spawn_blocking(move || job(&mut db.lock().unwrap_or_else(|p| p.into_inner()))).await?;
         Ok(())

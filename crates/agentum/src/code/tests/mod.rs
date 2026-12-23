@@ -2,6 +2,7 @@
 //! fake agentd machines connected to it over the real `/agentd` WebSocket. Only made-up data.
 mod kit;
 
+mod bench;
 mod bridge;
 mod handlers;
 mod ingest;
