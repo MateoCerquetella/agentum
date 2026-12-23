@@ -361,20 +361,22 @@ async fn needs_me(app: &App) -> anyhow::Result<String> {
         .filter(|n| n["due"].as_str().is_some_and(|d| !d.is_empty() && d.get(..10).unwrap_or(d) <= today.as_str()))
         .take(10).map(|n| format!("- id={} | {} | due {}", s(n, "id"), s(n, "title"), s(n, "due"))).collect();
     if !due.is_empty() { out.push(format!("To-dos due today or overdue:\n{}", due.join("\n"))); }
-    let money: Vec<String> = crate::finance::mailread::questions(app, 8).await.unwrap_or_default().iter().map(|q| format!("- {}", s(q, "question"))).collect();
+    let asked = if finance_configured(app) { crate::finance::mailread::questions(app, 8).await.unwrap_or_default() } else { vec![] };
+    let money: Vec<String> = asked.iter().map(|q| format!("- {}", s(q, "question"))).collect();
     if !money.is_empty() { out.push(format!("Finance questions from the user's mail (they answer yes or no on Today or in Finance → Transactions → From mail):\n{}", money.join("\n"))); }
     let working = code["working"].as_u64().unwrap_or(0);
     if working > 0 { out.push(format!("({working} coding agents are working; nothing needed from the user there.)")); }
     Ok(if out.is_empty() { "Nothing is waiting on the user.".into() } else { out.join("\n\n") })
 }
 
-/// Finance is part of Agentum now: the tool is always there (it says so when there's no data).
-pub fn finance_configured() -> bool {
-    true
+/// The finance tool is there when your model runs on your own network (it says so when there's no data).
+pub fn finance_configured(app: &App) -> bool {
+    crate::finance::model_ready(app)
 }
 
 /// Read-only answers from the Finance pages.
 async fn finance(app: &App, a: &Value) -> anyhow::Result<String> {
+    anyhow::ensure!(finance_configured(app), "Finance is only read by a model on the user's own network, and this one isn't.");
     let args = if a["args"].is_object() { a["args"].clone() } else { json!({}) };
     crate::finance::ask::answer(app, &s(a, "action"), &args).await
 }

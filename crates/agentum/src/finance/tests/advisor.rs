@@ -61,6 +61,8 @@ async fn a_model_outside_your_network_is_never_asked() {
     assert_eq!(k.fails(Method::POST, URL, Some(json!({"question": "Hi"}))).await.1, s(&v, "why"));
     // The same for what Finance reads or sorts on its own.
     assert_eq!(k.post("/api/finance/categorize", json!({})).await["model_set_up"], false);
+    // Nor through the chat's finance tool.
+    assert!(!crate::chat::tools::finance_configured(&k.app));
     // One of Ollama's cloud models, though the server is local.
     let m = model(&k, |_| Some("hello".into())).await;
     k.set("AGENTUM_MAIL_LLM_MODEL", "gpt-oss:120b-cloud");

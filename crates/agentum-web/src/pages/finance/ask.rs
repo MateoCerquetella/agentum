@@ -67,7 +67,7 @@ pub fn Ask() -> impl IntoView {
                         Some(Err(e)) => view! { <div class="ask-a bad">{e}</div> }.into_any(),
                         Some(Ok(a)) => view! {
                             <div class="ask-a">
-                                {crate::pages::chat::md::markdown(&a, false, None)}
+                                <div class="md" inner_html=crate::pages::chat::md::plain(&a)/>
                                 <details class="small subdue">
                                     <summary>"What it read"</summary>
                                     {t.records.iter().cloned().map(|(name, text)| view! { <b>{name}</b><pre>{text}</pre> }).collect_view()}

@@ -138,7 +138,7 @@ async fn system_prompt(app: &App, access: Access) -> String {
     let web = if access == Access::Web {
         " Use web_search for current public facts or when the user asks to look something up online. Send only public search terms, leaving out private details and workspace data. Include links to sources you use."
     } else { " Web search and page fetching are off for this reply." };
-    let money = if tools::finance_configured() {
+    let money = if tools::finance_configured(app) {
         " The user's money is in Agentum's Finance pages: use the finance tool (read-only) for cash and account balances, net worth, spending and income by category, budgets, transactions, recurring payments and goals; never guess amounts."
     } else { "" };
     // The same inline UI as the coding agents (the Generative UI plugin); with it off, the older JSON nodes.
@@ -327,7 +327,7 @@ async fn save(app: &App, sid: &str, role: &str, content: &str, meta: Value) -> O
 async fn run_turn(app: &App, session: Option<String>, mut msgs: Vec<Value>, mut pending_calls: Option<Vec<Value>>, options: TurnOptions, tx: Tx) {
     let off = crate::plugins::apps_off(app).await;
     let off: Vec<&str> = off.iter().copied().chain(options.locked.iter().map(String::as_str)).collect();
-    let defs = tools::defs(options.access, tools::finance_configured(), &off);
+    let defs = tools::defs(options.access, tools::finance_configured(app), &off);
     let mut events = vec![];
     let mut text = String::new();
     let mut failed: Option<String> = None;
