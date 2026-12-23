@@ -124,6 +124,7 @@ pub async fn summary(app: &App, name: &str, a: &Value) -> String {
                 _ => format!("Dismiss: {what} ({})", s(a, "name")),
             }
         }
+        "web_search" => format!("Search the web for “{}” (the search engine sees these words)", s(a, "query")),
         "web_fetch" => format!("Open {} (that site sees the address and your server's IP)", s(a, "url")),
         _ => name.to_string(),
     }
