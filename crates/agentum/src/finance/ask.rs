@@ -61,7 +61,12 @@ fn review(c: &rusqlite::Connection, a: &Value, today: NaiveDate) -> rusqlite::Re
 fn places(c: &rusqlite::Connection, a: &Value, today: NaiveDate) -> rusqlite::Result<String> {
     let (f, t) = period(a, today);
     let fx = super::fx::Fx::load(c)?;
-    let (q, cat, acct) = (s(a, "query").to_lowercase(), s(a, "category").to_lowercase(), s(a, "account").to_lowercase());
+    let squash = |x: &str| x.to_lowercase().replace(' ', "");
+    let (mut q, mut cat, acct) = (squash(&s(a, "query")), s(a, "category").to_lowercase(), s(a, "account").to_lowercase());
+    // A small model often gives a shop as the category: when there's no such category, it's a name.
+    if q.is_empty() && !cat.is_empty() && !c.prepare("SELECT name FROM fin_categories")?.query_map([], |r| r.get::<_, String>(0))?.flatten().any(|n| n.to_lowercase().contains(&cat)) {
+        q = squash(&std::mem::take(&mut cat));
+    }
     let rows: Vec<(String, i64, String, String, String, String)> = c
         .prepare(&format!("SELECT x.date, x.amount, x.currency, x.name, coalesce(k.name, 'No category'), x.account FROM {} x LEFT JOIN fin_categories k ON k.id=x.category_id
             WHERE x.date >= ?1 AND x.date <= ?2 AND coalesce(k.kind, 'expense') <> 'income'", extras::counted_sql()))?
@@ -70,7 +75,7 @@ fn places(c: &rusqlite::Connection, a: &Value, today: NaiveDate) -> rusqlite::Re
     let mut by: BTreeMap<String, (i64, usize)> = BTreeMap::new();
     let (mut total, mut count) = (0, 0);
     for (day, amount, cur, name, k, account) in rows {
-        if !name.to_lowercase().contains(&q) || !k.to_lowercase().contains(&cat) || !account.to_lowercase().contains(&acct) {
+        if !squash(&name).contains(&q) || !k.to_lowercase().contains(&cat) || !account.to_lowercase().contains(&acct) {
             continue;
         }
         let v = fx.on(amount, &cur, &day);
@@ -122,6 +127,8 @@ pub async fn answer(app: &App, action: &str, a: &Value) -> anyhow::Result<String
                         live.iter().filter(|x| is_liability(&x.2)).map(line).collect::<Vec<_>>().join("\n"),
                     )
                 }
+                // Asked about one shop, category or account: only that, never the whole month as its answer.
+                "spending" if ["query", "category", "account"].iter().any(|k| !s(&a, k).trim().is_empty()) => places(c, &a, today)?,
                 "spending" | "income_statement" | "income" => {
                     let (f, t) = period(&a, today);
                     let rows = net_by_category(c, f, t)?;

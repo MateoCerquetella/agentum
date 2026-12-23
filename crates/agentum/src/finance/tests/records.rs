@@ -24,6 +24,12 @@ async fn the_records_come_added_up() {
     assert!(!r.contains("- Loan Payments"), "{r}");
     let p = look(&k, "places", json!({"start_date": "2026-03-01", "end_date": "2026-05-31", "category": "food"})).await;
     assert_eq!(p, "Places 2026-03-01 to 2026-05-31, in USD: 100.00 in 3 transactions\n- market: 60.00 (1 times)\n- bakery: 40.00 (2 times)");
+    // Spending on a shop is that shop's, also when the model calls it a category.
+    let month = |k: &str, v: &str| json!({"month": "2026-03", k: v});
+    for a in [month("category", "Bakery"), month("query", "bake ry"), month("category", "food")] {
+        assert_eq!(look(&k, "spending", a).await, "Places 2026-03-01 to 2026-03-31, in USD: 40.00 in 2 transactions\n- bakery: 40.00 (2 times)");
+    }
+    assert!(look(&k, "spending", json!({"month": "2026-03"})).await.contains("Spending 40.00 USD"));
     assert_eq!(look(&k, "trips", json!({})).await, "No trips in Finance → Trips.");
     k.post("/api/finance/trips", json!({"name": "Lisboa", "start": "2026-05-01", "end": "2026-05-04"})).await;
     assert_eq!(look(&k, "trips", json!({})).await, "Trips:\n- Lisboa | 2026-05-01 to 2026-05-04 (4 days) | total 100.00 USD | per day 25.00 | Travel 100.00");

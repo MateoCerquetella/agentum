@@ -211,6 +211,20 @@ async fn once_it_read_your_money_a_web_search_waits_for_you() {
 }
 
 #[tokio::test]
+async fn what_needs_you_can_hold_money_and_a_memory_carries_it_too() {
+    let k = Kit::new().await;
+    model(&k, |b| {
+        let last = b["messages"].as_array().unwrap().last().unwrap().clone();
+        Some(if last["role"] == "tool" { vec![call("memory_add", json!({"text": "Has 5000 in cash"}))] } else { vec![call("needs_me", json!({}))] })
+    })
+    .await;
+    let ev = stream(&k, "/api/chat", json!({"message": "what needs me"})).await;
+    let a = of(&ev, "approval")[0].clone();
+    assert_eq!(a["summary"], "Remember for every chat: “Has 5000 in cash”");
+    assert_eq!(k.int("SELECT count(*) FROM memories").await, 0);
+}
+
+#[tokio::test]
 async fn without_web_access_web_tools_are_left_out() {
     let k = Kit::new().await;
     let m = model(&k, |_| Some(vec![call("web_search", json!({"query": "news"}))])).await;

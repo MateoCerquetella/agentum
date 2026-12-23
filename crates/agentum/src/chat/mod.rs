@@ -330,7 +330,11 @@ async fn run_turn(app: &App, session: Option<String>, mut msgs: Vec<Value>, mut 
     let defs = tools::defs(options.access, tools::finance_configured(app), &off);
     // The user's money was read earlier in this chat (its answers are in the conversation).
     let money_before = match session.clone() {
-        Some(id) => app.db.call(move |c| c.query_row("SELECT EXISTS(SELECT 1 FROM chat_messages WHERE session_id=?1 AND meta LIKE '%\"name\":\"finance\"%')", [id], |r| r.get::<_, bool>(0))).await.unwrap_or(true),
+        Some(id) => app.db.call(move |c| {
+            let mut st = c.prepare("SELECT EXISTS(SELECT 1 FROM chat_messages WHERE session_id=?1 AND meta LIKE '%\"name\":\"' || ?2 || '\"%')")?;
+            for t in tools::MONEY { if st.query_row([id.as_str(), t], |r| r.get::<_, bool>(0))? { return Ok(true); } }
+            Ok(false)
+        }).await.unwrap_or(true),
         None => false,
     };
     let mut events = vec![];
@@ -425,10 +429,8 @@ async fn run_turn(app: &App, session: Option<String>, mut msgs: Vec<Value>, mut 
                 i += 1;
                 continue;
             }
-            // A search leaves this network: once the user's money was read, they see its words first
-            // (a shop's name in a statement could tell the model to search for the balance).
-            let search_with_money = name == "web_search" && (money_before || msgs.iter().any(|m| m["tool_name"] == "finance"));
-            if search_with_money || tools::needs_approval(&name) && !(name == "web_fetch" && tools::user_gave(&msgs, &s(&args, "url"))) {
+            let with_money = tools::carries_out(&name) && (money_before || msgs.iter().any(|m| m["tool_name"].as_str().is_some_and(|t| tools::MONEY.contains(&t))));
+            if with_money || tools::needs_approval(&name) && !(name == "web_fetch" && tools::user_gave(&msgs, &s(&args, "url"))) {
                 let args = tools::preview(app, &name, &args).await;
                 // Nothing to approve when it can't be done as asked (an unknown or ambiguous person):
                 // the model hears why and can ask the user.

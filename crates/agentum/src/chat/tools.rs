@@ -90,6 +90,12 @@ pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
 
 pub fn needs_approval(name: &str) -> bool { matches!(name, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer" | "whatsapp_send" | "whatsapp_review_act" | "web_fetch") }
 
+/// Tools whose answer can hold the user's money.
+pub const MONEY: &[&str] = &["finance", "needs_me"];
+/// What could carry those numbers out of this chat: once they were read, the user approves these too
+/// (a shop's name in a statement could tell the model to search for the balance, or to remember it).
+pub fn carries_out(name: &str) -> bool { matches!(name, "web_search" | "memory_add" | "note_add") }
+
 /// A page the user's own last message links to opens without asking: the address is theirs, not
 /// something the model made up after reading their mail.
 pub fn user_gave(msgs: &[Value], url: &str) -> bool {
@@ -124,6 +130,8 @@ pub async fn summary(app: &App, name: &str, a: &Value) -> String {
                 _ => format!("Dismiss: {what} ({})", s(a, "name")),
             }
         }
+        "memory_add" => format!("Remember for every chat: “{}”", s(a, "text")),
+        "note_add" => format!("Save a note “{}”{}", s(a, "title"), if s(a, "content").is_empty() { String::new() } else { format!(": {}", s(a, "content")) }),
         "web_search" => format!("Search the web for “{}” (the search engine sees these words)", s(a, "query")),
         "web_fetch" => format!("Open {} (that site sees the address and your server's IP)", s(a, "url")),
         _ => name.to_string(),
