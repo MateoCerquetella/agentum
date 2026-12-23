@@ -91,7 +91,7 @@ async fn lines_say_only_what_the_articles_do() {
     // The first line only said the title again; a page without text has nothing to write one from.
     assert_eq!(gists(&k.ok(hn).await), ["More than half was translated from 204 open-source projects.", "The old one died after ten years and the next should run their own software.", "-"]);
     // Not what the article says: none. The other is the paper's own.
-    assert_eq!(gists(&k.ok(ar).await), ["-", "Tuvo 132 votos a favor, entre ellos los de tres gobernadores."]);
+    assert_eq!(gists(&k.ok(ar).await), ["La Corte Suprema declaró este martes por la tarde inconstitucional la cláusula que le permitía a Gildo…", "Tuvo 132 votos a favor, entre ellos los de tres gobernadores."]);
     let asks = asked.lock().unwrap().clone();
     assert!(asks[0].1.starts_with(&format!("TITLE: Rattle, a new language\n\n[1] {}\n[2] ", PARAS[0])), "{}", asks[0].1);
     assert!(asks[1].1.starts_with(&format!("TITLE: Rattle, a new language\n\n[1] {}\n[2] ", PARAS[1])), "{}", asks[1].1);

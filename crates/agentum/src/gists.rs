@@ -1,8 +1,8 @@
 //! The short line under each title of the Dashboard's news. A paper's own first sentence when that's
-//! short; else your model writes it before you look and, for a Hacker News story, also what its
-//! article says and what its readers do (story.rs shows them). Each is written from numbered
-//! sentences of the article (or comments) and checked against the ones it names; what says more
-//! than they do isn't kept.
+//! short; else your model writes it before you look (until then it's how the site's own words begin)
+//! and, for a Hacker News story, also what its article says and what its readers do (story.rs shows
+//! them). Each is written from numbered sentences of the article (or comments) and checked against
+//! the ones it names; what says more than they do isn't kept.
 use crate::{hn, llm, state::App, util::now_ts, widgets::{self, strip_tags}, wiki::fold};
 use agentum_proto::hn::{Said, Story};
 use anyhow::Context;
@@ -47,8 +47,26 @@ fn own(title: &str, said: &str, any: bool) -> Option<String> {
         if out.chars().count() + s.chars().count() > 120 || s.ends_with(':') || s.contains('…') || s.contains("...") { break; }
         out = format!("{out} {s}").trim().to_string();
     }
-    let about = !any || !words(&out).is_disjoint(&words(title));
-    (out.chars().count() > 24 && about && !repeats(&out, title) && !first_person(&out)).then_some(out)
+    fits(&out, title, any).then_some(out)
+}
+/// Until your model has written one: how what the site says begins, cut to a line.
+fn begins(title: &str, said: &str, any: bool) -> Option<String> {
+    let first = pieces(said).into_iter().next()?;
+    let mut out = first.trim_start_matches(['>', ' ']).to_string();
+    if out.starts_with("Contribute to ") || out.contains("://") { return None; }
+    if let Some((end, _)) = out.char_indices().nth(110) {
+        let cut = out[..end].rsplit_once(' ').map_or(&out[..end], |x| x.0);
+        out = format!("{}…", cut.trim_end_matches([',', '.', ';', ':', ' ']));
+    }
+    fits(&out, title, any).then_some(out)
+}
+/// Whether a site's words can go under its title: enough of them, about this story, and new.
+fn fits(line: &str, title: &str, any: bool) -> bool {
+    let about = !any || !words(line).is_disjoint(&words(title));
+    line.chars().count() > 24 && about && !repeats(line, title) && !first_person(line)
+}
+fn site(title: &str, said: &str, any: bool) -> Option<String> {
+    own(title, said, any).or_else(|| begins(title, said, any))
 }
 fn first_person(line: &str) -> bool {
     static I: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(I|[Mm]y|[Ww]e|[Oo]ur|[Uu]s)\b").unwrap());
@@ -64,7 +82,7 @@ pub async fn add(app: &App, news: &mut Value) -> anyhow::Result<()> {
     let all = saved(app).await?;
     for i in news["items"].as_array_mut().into_iter().flatten() {
         let written = all.get(text(i, "url")).map(|g| g.line.clone()).filter(|l| !l.is_empty());
-        i["gist"] = json!(written.or_else(|| own(text(i, "title"), text(i, "description"), i["id"].is_number())));
+        i["gist"] = json!(written.or_else(|| site(text(i, "title"), text(i, "description"), i["id"].is_number())));
     }
     Ok(())
 }
@@ -72,7 +90,7 @@ pub async fn add(app: &App, news: &mut Value) -> anyhow::Result<()> {
 /// The same for a Hacker News story that was opened, with the points and what readers say.
 pub async fn add_to(app: &App, s: &mut Story) -> anyhow::Result<()> {
     let g = saved(app).await?.remove(&s.url.clone().unwrap_or_else(|| hn::discussion_url(s.id))).unwrap_or_default();
-    s.gist = Some(g.line).filter(|l| !l.is_empty()).or_else(|| own(&s.title, s.about.as_deref().unwrap_or(""), true));
+    s.gist = Some(g.line).filter(|l| !l.is_empty()).or_else(|| site(&s.title, s.about.as_deref().unwrap_or(""), true));
     (s.points, s.talk) = (g.points.unwrap_or_default(), g.talk);
     Ok(())
 }
@@ -307,6 +325,12 @@ mod tests {
         assert_eq!(own("El proceso llevó más de 8 meses. Todos los acusados fueron condenados. Las penas mayores son para el médico y la psiquiatra."), "El proceso llevó más de 8 meses. Todos los acusados fueron condenados.");
         for said in ["", "Leer más.", "Condenan a Leopoldo Luque en el juicio por Maradona.", "La Justicia consideró culpables al neurocirujano, la psiquiatra…", "Contribute to a/b development by creating an account on GitHub.", "I built this over the last three weekends."] {
             assert_eq!(own(said), "", "{said}");
+        }
+        // Too long to be a line: how it begins, until your model writes one.
+        assert_eq!(begins("Dólares del colchón: los argentinos atesoraron u$s11.435 millones", "Los datos del INDEC reflejan que la dolarización de los ahorros persiste, pese a las iniciativas del Gobierno para incentivar el ingreso de esos fondos. Otra.", false).as_deref(),
+            Some("Los datos del INDEC reflejan que la dolarización de los ahorros persiste, pese a las iniciativas del Gobierno…"));
+        for said in ["See also https://blog.example/2026/12/21/internet-archive-welcome", "Contribute to a/crypto-notes development by creating an account on GitHub.", "Build. Share. Mod.", "We are so happy to share our notes on crypto with everyone"] {
+            assert_eq!(begins("Crypto notes", said, true), None, "{said}");
         }
         assert_eq!(super::own("Simulated Violin", "Writing, software, photography, and resume.", true), None);
         assert_eq!(super::own("Simulated Violin", "A violin without machine learning or recorded samples", true).as_deref(), Some("A violin without machine learning or recorded samples"));
