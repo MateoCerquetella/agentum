@@ -31,7 +31,7 @@ enum Item {
     Job { seq: u64, id: String, kind: String, title: String, agent: Option<String>, state: String, steps: Vec<Item>, call: Option<String> },
     Ask { seq: u64, id: String, kind: AskKind, title: String, detail: Option<String>, options: Vec<AskOption>, answer: Option<(String, Option<String>)> },
     /// `steps`: the tool calls in the turn, `failed` of them failing.
-    Turn { seq: u64, stop: StopReason, ms: u64, cost: Option<f64>, tokens: u64, steps: usize, failed: usize },
+    Turn { seq: u64, stop: StopReason, ms: i64, cost: Option<f64>, tokens: u64, steps: usize, failed: usize },
     /// `full`: a limit window used up (its name and when it resets), when the error is a refused turn.
     Error { seq: u64, text: String, full: Option<(String, Option<i64>)> },
     Notice { seq: u64, text: String },
@@ -50,7 +50,7 @@ impl Item {
     }
 }
 
-fn esc(s: &str) -> String {
+pub(super) fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
@@ -69,6 +69,7 @@ fn fold(events: &[EventView], known: &[agentum_proto::RateLimit]) -> Vec<Item> {
     // A card already shown (the same test run or file list) isn't repeated further down.
     let mut shown: BTreeSet<String> = BTreeSet::new();
     let mut turn_start = 0;
+    let mut turn_at = None;
     for e in events {
         let seq = e.event.seq;
         match &e.event.kind {
@@ -162,11 +163,15 @@ fn fold(events: &[EventView], known: &[agentum_proto::RateLimit]) -> Vec<Item> {
                     *answer = Some((option.clone(), text.clone()));
                 }
             }
+            EventKind::TurnStarted { .. } => turn_at = Some(e.event.ts),
             EventKind::TurnDone { stop, usage, cost_usd, duration_ms, .. } => {
+                // By the clock, as the running line counts it; the agent's own number (0 for some)
+                // when the turn's start isn't loaded.
+                let ms = turn_at.take().map(|at| e.event.ts - at).unwrap_or(*duration_ms as i64);
                 let tokens = usage.as_ref().map(|u| u.input + u.output + u.cache_read + u.cache_write).unwrap_or(0);
                 let ran = || out.get(turn_start..).unwrap_or_default().iter().filter_map(|x| if let Item::Tool { done, .. } = x { Some(done) } else { None });
                 let (steps, failed) = (ran().count(), ran().filter(|d| matches!(d, Some((false, ..)))).count());
-                out.push(Item::Turn { seq, stop: *stop, ms: *duration_ms, cost: *cost_usd, tokens, steps, failed });
+                out.push(Item::Turn { seq, stop: *stop, ms, cost: *cost_usd, tokens, steps, failed });
                 turn_start = out.len();
             }
             EventKind::RateLimits { limits: l, .. } => limits = l.clone(),
@@ -296,7 +301,7 @@ fn message_body(html: &str) -> AnyView {
     parts.into_iter().collect_view().into_any()
 }
 
-fn html_unescape(s: &str) -> String {
+pub(super) fn html_unescape(s: &str) -> String {
     s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
 }
 
@@ -758,10 +763,14 @@ pub fn Timeline(
     more_before: RwSignal<bool>,
     loaded: RwSignal<bool>,
     summary: Signal<Option<ThreadSummary>>,
+    /// The first and latest message sent, and the latest turn's start, wherever they are.
+    asked: RwSignal<Vec<EventView>>,
+    turn_at: RwSignal<Option<i64>>,
     at: Signal<Option<String>>,
     /// `?job=<id>`: show that inner agent alone.
     job: Signal<Option<String>>,
-    on_older: Callback<()>,
+    /// Load what is before: a page, or up to this message.
+    on_older: Callback<Option<u64>>,
 ) -> impl IntoView {
     let job = Memo::new(move |_| job.get().filter(|j| !j.is_empty()));
     // The account of the thread's machine: its limits say which window a refused turn hit.
@@ -785,29 +794,50 @@ pub fn Timeline(
             follow.bottom(el.into());
         }
     });
-    // ?at=<seq>: scroll to that event (from search).
-    Effect::new(move |_| {
-        let Some(seq) = at.get() else { return };
-        items.track();
+    // The message to go to: a pinned one, or ?at=<seq> (from search). It scrolls there once it is
+    // loaded, with what is before the loaded part fetched first if it is in there.
+    let going = RwSignal::new(None::<u64>);
+    let go = Callback::new(move |seq: u64| {
         follow.set(false);
+        going.set(Some(seq.max(1)));
+    });
+    let at = Memo::new(move |_| at.get().and_then(|s| s.parse::<u64>().ok()));
+    Effect::new(move |_| {
+        if let Some(seq) = at.get() {
+            go.run(seq)
+        }
+    });
+    Effect::new(move |_| {
+        let Some(seq) = going.get() else { return };
+        let Some(first) = events.with(|e| e.first().map(|e| e.event.seq)) else { return };
+        if first > seq {
+            return on_older.run(Some(seq));
+        }
+        going.set(None);
         // Several thread views stay mounted: look for the event in this timeline, not the page.
         let root = scroller.get_untracked();
         request_animation_frame(move || {
             if let Some(el) = root.as_ref().and_then(|r| r.query_selector(&format!("#ev-{seq}")).ok().flatten()) {
                 agentum_ui::ui::reveal(&el, false);
+                // Lit up, again if it already was.
+                let _ = el.class_list().remove_1("flash");
+                let _ = el.get_bounding_client_rect();
                 let _ = el.class_list().add_1("flash");
             }
         });
     });
+    let since = Memo::new(move |_| events.with(|e| turn_since(e, turn_at.get())));
     view! {
         {move || job.get().map(|j| view! {
             <div class="timeline" style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
                 <JobFocus job=j items=items summary=summary partial=partial/>
             </div>
         })}
-        <div class="timeline" node_ref=scroller style:display=move || if job.get().is_some() { "none" } else { "" } style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
+        <div class="tl" style:display=move || if job.get().is_some() { "none" } else { "" }>
+        <super::pins::Pins asked=asked events=events scroller=scroller on_go=go/>
+        <div class="timeline" node_ref=scroller style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
             <Show when=move || more_before.get()>
-                <button class="btn small" style="margin:0 auto 8px;display:block" on:click=move |_| on_older.run(())>"Earlier"</button>
+                <button class="btn small" style="margin:0 auto 8px;display:block" on:click=move |_| on_older.run(None)>"Earlier"</button>
             </Show>
             <Show when=move || loaded.get() && items.with(|i| i.is_empty()) && partial.with(|p| p.is_empty())>
                 <div class="empty">"Nothing here yet."</div>
@@ -905,10 +935,9 @@ pub fn Timeline(
                         it @ Item::Ask { .. } => view! { <AskCard item=it thread=th/> }.into_any(),
                         Item::Turn { stop, ms, cost, tokens, steps, failed, .. } => view! {
                             <div class="turn-foot small subdue">
-                                {match stop { StopReason::End => "Done", StopReason::Interrupted => "Stopped", StopReason::Error => "Failed", StopReason::MaxTurns => "Hit the turn limit" }}
+                                <span class="turn-took">{turn_words(stop, ms)}</span>
                                 {(steps > 0).then(|| format!(" · {steps} step{}", if steps == 1 { "" } else { "s" }))}
                                 {(failed > 0).then(|| view! { " · " <span class="neg">{format!("{failed} failed")}</span> })}
-                                {(ms > 0).then(|| format!(" · {:.1}s", ms as f64 / 1000.0))}
                                 {(tokens > 0).then(|| format!(" · {} tokens", agentum_ui::fmt::tokens(tokens)))}
                                 {cost.filter(|c| *c > 0.0).map(|c| format!(" · ${c:.3}"))}
                             </div>
@@ -936,9 +965,47 @@ pub fn Timeline(
                     view! { <div class="msg agent streaming"><div class="md streaming-text">{p.text}</div></div> }.into_any()
                 }
             }).collect_view()}
-            <Show when=move || summary.with(|s| s.as_ref().is_some_and(|s| s.state.busy() || !s.jobs.is_empty())) && partial.with(|p| p.is_empty())>
-                <div class="small subdue working-line"><span class="spin-dot" aria-label="Running"><Icon name="loading" size=13/></span>" Working…"</div>
+            <Show when=move || summary.with(|s| s.as_ref().is_some_and(|s| s.state.busy() || !s.jobs.is_empty()))>
+                <WorkingLine since=since/>
             </Show>
+        </div>
+        </div>
+    }
+}
+
+/// When the turn running now started (None: none is). `at`: the hub's answer, for a turn that
+/// started before the loaded events.
+fn turn_since(events: &[EventView], at: Option<i64>) -> Option<i64> {
+    events.iter().rev().find_map(|e| match e.event.kind {
+        EventKind::TurnStarted { .. } => Some(Some(e.event.ts)),
+        EventKind::TurnDone { .. } => Some(None),
+        _ => None,
+    }).unwrap_or(at)
+}
+
+/// How a turn ended and how long it took: "Worked for 3m 05s", "Stopped after 12s".
+fn turn_words(stop: StopReason, ms: i64) -> String {
+    let (word, short) = match stop {
+        StopReason::End => ("Worked for", "Done"),
+        StopReason::Interrupted => ("Stopped after", "Stopped"),
+        StopReason::Error => ("Failed after", "Failed"),
+        StopReason::MaxTurns => ("Hit the turn limit after", "Hit the turn limit"),
+    };
+    if ms > 0 { format!("{word} {}", agentum_ui::fmt::took(ms)) } else { short.into() }
+}
+
+/// "Working for 1m 12s", counting. A background job left after the turn has no time of its own.
+#[component]
+fn WorkingLine(since: Memo<Option<i64>>) -> impl IntoView {
+    let now = RwSignal::new(now_ms());
+    let tick = StoredValue::new_local(Some(gloo_timers::callback::Interval::new(1000, move || {
+        let _ = now.try_set(now_ms());
+    })));
+    on_cleanup(move || tick.set_value(None));
+    view! {
+        <div class="small subdue working-line">
+            <span class="spin-dot" aria-label="Running"><Icon name="loading" size=13/></span>
+            {move || match since.get() { Some(at) => format!(" Working for {}", agentum_ui::fmt::took(now.get() - at)), None => " Working…".to_string() }}
         </div>
     }
 }
@@ -956,6 +1023,31 @@ mod tests {
 
     fn ev(seq: u64, kind: EventKind) -> EventView {
         EventView { event: Event { seq, ts: seq as i64, kind }, html: None }
+    }
+
+    fn done(seq: u64, ms: u64) -> EventView {
+        ev(seq, EventKind::TurnDone { turn: 1, stop: StopReason::End, usage: None, cost_usd: None, duration_ms: ms })
+    }
+
+    #[test]
+    fn a_turn_says_how_long_it_took_by_the_clock() {
+        let at = |mut e: EventView, ts: i64| { e.event.ts = ts; e };
+        let took = |events: &[EventView]| fold(events, &[]).into_iter().find_map(|i| if let Item::Turn { stop, ms, .. } = i { Some(turn_words(stop, ms)) } else { None });
+        let started = at(ev(1, EventKind::TurnStarted { turn: 1 }), 10_000);
+        assert_eq!(took(&[started, at(done(2, 0), 195_000)]).as_deref(), Some("Worked for 3m 05s"));
+        // Its start isn't loaded: the agent's own number, or just that it's done.
+        assert_eq!(took(&[done(2, 12_000)]).as_deref(), Some("Worked for 12s"));
+        assert_eq!(took(&[done(2, 0)]).as_deref(), Some("Done"));
+    }
+
+    #[test]
+    fn the_running_turn_counts_from_its_start() {
+        let start = |seq| ev(seq, EventKind::TurnStarted { turn: 1 });
+        assert_eq!(turn_since(&[start(1), done(2, 0), start(3), ev(4, EventKind::Notice { text: "n".into() })], Some(1)), Some(3));
+        // Ended: nothing is running, whatever the hub said when the page loaded.
+        assert_eq!(turn_since(&[start(1), done(2, 0)], Some(1)), None);
+        // It started before the loaded events.
+        assert_eq!(turn_since(&[ev(900, EventKind::Notice { text: "n".into() })], Some(7)), Some(7));
     }
 
     #[test]

@@ -604,7 +604,7 @@ async fn fetch_site_icon(app: &App, domain: &str) -> Option<Vec<u8>> {
     None
 }
 /// The image type of a bitmap by its first bytes, or None for anything else.
-fn bitmap_type(b: &[u8]) -> Option<&'static str> {
+pub(crate) fn bitmap_type(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(b"\x89PNG") { Some("image/png") }
     else if b.starts_with(&[0, 0, 1, 0]) { Some("image/x-icon") }
     else if b.starts_with(b"GIF8") { Some("image/gif") }

@@ -2,7 +2,9 @@
 //! its composer, questions and side panel (plugins' tabs: files, git, history, terminal…).
 mod attach;
 mod goal;
+pub(crate) mod machine;
 mod mobile_nav;
+mod pins;
 pub(crate) mod project_model;
 pub mod rich;
 pub use agentum_ui::marks;
@@ -615,7 +617,7 @@ fn NewThreadPage() -> impl IntoView {
                         })>
                         <Icon name=Signal::derive(move || if bare.get() { "server".to_string() } else { "folder".to_string() }) size=13/><span>{move || { let n = project_label(); if n.is_empty() { "Pick a project".to_string() } else { n } }}</span>
                     </Picker>
-                    <Picker up=phone items=env_items class="pk-quiet" title="Where it works: the machine, and the project's checkout or a worktree"
+                    <Picker up=phone items=env_items planets=true class="pk-quiet" title="Where it works: the machine, and the project's checkout or a worktree"
                         on_pick=Callback::new(move |id: String| if let Some((kind, m)) = id.split_once(':') {
                             if kind == "none" { return; }
                             if !bare.get_untracked() {
@@ -625,7 +627,13 @@ fn NewThreadPage() -> impl IntoView {
                             machine.set(m.to_string());
                             worktree.set(kind == "wt");
                         })>
-                        {move || { let (icon, label) = env_label(); view! { <Icon name=icon size=13/><span>{label}</span> } }}
+                        {move || {
+                            let (icon, label) = env_label();
+                            // The machine's planet; an alert while it's offline, a server when there is none.
+                            let planet = machine.get();
+                            let mark = if planet.is_empty() || icon == "alert" { view! { <Icon name=icon size=13/> }.into_any() } else { view! { <agentum_ui::planets::Planet machine=planet/> }.into_any() };
+                            view! { {mark}<span>{label}</span> }
+                        }}
                     </Picker>
                     {move || if bare.get() {
                         ().into_any()
@@ -665,7 +673,7 @@ fn NewThreadPage() -> impl IntoView {
                                     on:click=move |e| navigate("code", if e.meta_key() || e.ctrl_key() { Where::Right } else { at }, &[("thread", &id)])>
                                     <crate::code::marks::AgentMark agent=t.agent size=13/>
                                     <span class="grow truncate">{if t.title.is_empty() { "New thread".to_string() } else { t.title.clone() }}</span>
-                                    <span class="pk-dim">{format!("{} · {}", t.project.rsplit('/').next().unwrap_or(""), t.machine)}</span>
+                                    <span class="pk-dim home-recent-at">{t.project.rsplit('/').next().unwrap_or("").to_string()}<machine::MachineTag id=t.machine.clone()/></span>
                                     <span class="pk-dim">{ago_ms(t.updated_at)}</span>
                                 </button>
                             }
@@ -693,6 +701,10 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
     let partial = RwSignal::new(BTreeMap::<String, Partial>::new());
     let more_before = RwSignal::new(false);
     let loaded = RwSignal::new(false);
+    // What the hub said with the last load: the first and latest message sent, and when the
+    // latest turn started (they can be further back than the loaded events).
+    let asked = RwSignal::new(Vec::<EventView>::new());
+    let turn_at = RwSignal::new(None::<i64>);
     let rail = RwSignal::new(agentum_ui::store::get("agentum.rail").filter(|r| !r.is_empty()));
     // The URL's message and inner agent are the open thread's, not those of the pages beside it.
     let of_this = |p: Signal<Option<String>>| Signal::derive(move || if active.get() { p.get() } else { None });
@@ -711,6 +723,8 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
                     Ok(d) => {
                         more_before.set(d.more_before);
                         partial.set(d.partial.into_iter().map(|p| (p.item.clone(), p)).collect());
+                        asked.set(d.asked);
+                        turn_at.set(d.turn_at);
                         events.set(d.events);
                         loaded.set(true);
                     }
@@ -761,22 +775,36 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
             }
         });
     }
+    // The events before the ones here: one page, or with a message to reach, up to it.
     let load_older = {
         let id = id.clone();
-        move || {
-            let first = events.with_untracked(|e| e.first().map(|e| e.event.seq).unwrap_or(0));
+        Callback::new(move |to: Option<u64>| {
             let id = id.clone();
             spawn_local(async move {
-                if let Ok(d) = api_get::<ThreadDetail>(&format!("/code/threads/{id}?before={first}&limit=150")).await {
+                let first = || events.try_with_untracked(|e| e.first().map(|e| e.event.seq).unwrap_or(0)).unwrap_or(0);
+                loop {
+                    let from = first();
+                    let limit = if to.is_some() { 2000 } else { 150 };
+                    let d = match api_get::<ThreadDetail>(&format!("/code/threads/{id}?before={from}&limit={limit}")).await {
+                        Ok(d) => d,
+                        Err(e) => return toast_bad(e.message),
+                    };
+                    // Another press brought these meanwhile (or the thread was closed).
+                    if first() != from || d.events.is_empty() {
+                        return;
+                    }
                     more_before.set(d.more_before);
                     events.update(|e| {
                         let mut old = d.events;
                         old.append(e);
                         *e = old;
                     });
+                    if to.is_none_or(|to| first() <= to) {
+                        return;
+                    }
                 }
             });
-        }
+        })
     };
 
     let cx = ThreadCx { id: id.clone(), summary, rail };
@@ -791,9 +819,20 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
             }
             let s = summary.get();
             let _ = p.title.try_set(Some(s.as_ref().map(|s| if s.title.is_empty() { "New thread".to_string() } else { s.title.clone() }).unwrap_or_default()));
+            let _ = p.machine.try_set(s.as_ref().map(|s| s.machine.clone()));
             let _ = p.sub.try_set(s.map(|s| format!("{} · {}{}", s.machine, s.cwd.trim_end_matches('/').rsplit('/').next().unwrap_or(""), s.branch.map(|b| format!(" · {b}")).unwrap_or_default())));
         });
-        let (id_p, id_a, id_t, id_r) = (id.clone(), id.clone(), id.clone(), id.clone());
+        {
+            let id = id.clone();
+            Effect::new(move |_| {
+                if active.get() {
+                    let id = id.clone();
+                    let _ = p.renaming.try_set(false);
+                    let _ = p.rename.try_set(Some(Callback::new(move |name: String| rename_thread(&id, name))));
+                }
+            });
+        }
+        let (id_p, id_a, id_t) = (id.clone(), id.clone(), id.clone());
         let panel_on = Signal::derive(move || rail.get().is_some());
         let first_tab = tabs.first().map(|t| t.id);
         Effect::new(move |_| {
@@ -840,15 +879,10 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
                 return;
             }
             let pin = pinned.get();
-            let (i1, i2, i3, i4, i5) = (id_p.clone(), id_a.clone(), id_t.clone(), id_r.clone(), id_p.clone());
+            let (i1, i2, i3, i5) = (id_p.clone(), id_a.clone(), id_t.clone(), id_p.clone());
             let _ = p.menu.try_set(vec![
                 PaneAction::new("terminal", "Terminal beside", move || navigate("panel", if p.right { Where::Left } else { Where::Right }, &[("tab", "terminal"), ("thread", &i1)])),
-                PaneAction::new("edit", "Rename", move || {
-                    let cur = summary.get_untracked().map(|s| s.title).unwrap_or_default();
-                    if let Some(t) = web_sys::window().and_then(|w| w.prompt_with_message_and_default("Rename the thread", &cur).ok().flatten()) {
-                        patch_thread(&i4, PatchThread { title: Some(t), ..Default::default() });
-                    }
-                }),
+                PaneAction::new("edit", "Rename", move || p.renaming.set(true)),
                 PaneAction::new("pin", if pin { "Unpin" } else { "Pin" }, move || patch_thread(&i2, PatchThread { pinned: Some(!pin), ..Default::default() })),
                 PaneAction::new("alarm", "Snooze until tomorrow", move || patch_thread(&i5, PatchThread { snoozed_until: Some(Some(tomorrow_9())), ..Default::default() })),
                 PaneAction::new("check-circle", "Settle (archive)", move || { patch_thread(&i3, PatchThread { archived: Some(true), ..Default::default() }); navigate("code", at, &[("thread", "")]) }),
@@ -860,7 +894,7 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
         <div class="code-thread">
             <div class="code-main">
                 <div class="thread-strip">{crate::plugins::thread_header(cx.clone())}</div>
-                <timeline::Timeline events=events partial=partial more_before=more_before loaded=loaded summary=summary at=at_seq job=job_param on_older=Callback::new(move |_| load_older())/>
+                <timeline::Timeline events=events partial=partial more_before=more_before loaded=loaded summary=summary asked=asked turn_at=turn_at at=at_seq job=job_param on_older=load_older/>
                 <mobile_nav::ThreadDots pager=pager/>
                 <Composer id=id.clone() summary=summary/>
             </div>
@@ -945,6 +979,23 @@ pub(crate) fn patch_thread(id: &str, p: PatchThread) {
             toast_bad(e.message);
         }
     });
+}
+
+/// Give a thread this name (shown at once). Empty: it goes back to being named by itself.
+pub(crate) fn rename_thread(id: &str, name: String) {
+    let name = name.trim().to_string();
+    let same = store::overview().with_untracked(|o| o.as_ref().is_some_and(|o| o.threads.iter().any(|t| t.id == id && t.title == name)));
+    if same {
+        return;
+    }
+    if !name.is_empty() {
+        store::overview().update(|o| {
+            if let Some(t) = o.as_mut().and_then(|o| o.threads.iter_mut().find(|t| t.id == id)) {
+                t.title = name.clone();
+            }
+        });
+    }
+    patch_thread(id, PatchThread { title: Some(name), ..Default::default() });
 }
 
 fn stop_thread(id: &str) {

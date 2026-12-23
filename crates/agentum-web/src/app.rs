@@ -48,7 +48,7 @@ fn read_url() -> (String, Option<String>, Vec<String>) {
     let left = legacy.unwrap_or_else(|| if pages::def(&seg).is_some() { seg } else { "dashboard".into() });
     // Any page on either side, the same page on both too (two threads).
     let right = q.get("side").cloned().filter(|s| pages::def(s).is_some());
-    // Slots 2 and 3 (a 2×2 grid), only with a right pane.
+    // Slots 2 and 3, only with a right pane.
     let more = if right.is_some() { (2..nav::MAX_PANES).map_while(|i| q.get(nav::page_key(i)).cloned().filter(|s| pages::def(s).is_some())).collect() } else { vec![] };
     (left, right, more)
 }
@@ -64,11 +64,9 @@ enum Zones {
     One,
     /// Left and right (one pane: beside it; two: each pane).
     Halves,
-    /// Two panes, and a band under them for a third.
-    Band,
-    /// Three panes (the third across the bottom), each its zone.
+    /// The left pane, and the right column's two halves (a third pane goes in the lower one).
     Three,
-    /// The 2×2 grid's quarters.
+    /// The four quarters.
     Quad,
 }
 
@@ -339,13 +337,13 @@ fn Shell() -> impl IntoView {
         }
     });
 
-    // The panes after it move up a slot, with their params.
+    // The last pane takes its slot, with its params: the others stay where they are.
     let close = move |slot: u8| {
         let mut pages = pages_now();
         let mut ps = params_now(pages.len());
         if (slot as usize) < pages.len() {
-            pages.remove(slot as usize);
-            ps.remove(slot as usize);
+            pages.swap_remove(slot as usize);
+            ps.swap_remove(slot as usize);
         }
         if pages.is_empty() {
             pages.push("dashboard".into());
@@ -413,18 +411,16 @@ fn Shell() -> impl IntoView {
             (0..pages.len()).any(|i| shows(&o, &pages, &ps, i))
         })
     };
-    // The drop zones: two halves while one pane is open; two panes side by side, and a band under
-    // them for a third (most of each pane is the pane: a drop low on the left one went to a new
-    // pane); then the 2×2 grid's quarters, the free one a new pane. One zone in a narrow window.
+    // The drop zones are the panes as they'd be after the drop: two halves while one is open; then
+    // the right column split for a third; then quarters, the free one (under the left pane) for a
+    // fourth. One zone in a narrow window.
     let layout = move || {
         let n = count();
         if narrow() {
             Zones::One
         } else if n < 2 || (n == 2 && dragged_open()) {
             Zones::Halves
-        } else if n == 2 {
-            Zones::Band
-        } else if n == 3 && dragged_open() {
+        } else if n == 2 || (n == 3 && dragged_open()) {
             Zones::Three
         } else {
             Zones::Quad
@@ -436,15 +432,11 @@ fn Shell() -> impl IntoView {
             Zones::One => vec![(0, "Open here")],
             Zones::Halves if n < 2 => vec![(0, "Open on the left"), (1, "Open on the right")],
             Zones::Halves => vec![(0, "Open here"), (1, "Open here")],
-            Zones::Band => vec![(0, "Open here"), (1, "Open here"), (2, "New pane here")],
-            Zones::Three => vec![(0, "Open here"), (1, "Open here"), (2, "Open here")],
-            Zones::Quad => (0..nav::MAX_PANES).map(|i| (i, if i < n { "Open here" } else { "New pane here" })).collect(),
+            z => (0..if z == Zones::Three { 3 } else { nav::MAX_PANES }).map(|i| (i, if i < n { "Open here" } else { "New pane here" })).collect(),
         }
     };
     // Where the panes' columns meet: the splitter's place once there are two.
     let split = move || if count() >= 2 && maxed.get_untracked().is_none() { ratio.get_untracked() } else { 0.5 };
-    // How far down the band under two panes starts: it is the bottom quarter.
-    const BAND: f64 = 0.75;
     let stop_drag = move || {
         if agentum_ui::dnd::dragging().get_untracked() {
             agentum_ui::dnd::end();
@@ -458,14 +450,13 @@ fn Shell() -> impl IntoView {
         if !(x > b.left() && x < b.right() && y > b.top() && y < b.bottom()) {
             return None;
         }
-        let col = (x >= b.left() + b.width() * split()) as u8;
-        let (low, band) = (y >= b.top() + b.height() / 2.0, y >= b.top() + b.height() * BAND);
-        Some(match layout() {
-            Zones::One => 0,
-            Zones::Halves => col,
-            Zones::Band => if band { 2 } else { col },
-            Zones::Three => if low { 2 } else { col },
-            Zones::Quad => u8::from(low) * 2 + col,
+        let (right, low) = (x >= b.left() + b.width() * split(), y >= b.top() + b.height() / 2.0);
+        Some(match (layout(), right, low) {
+            (Zones::One, ..) => 0,
+            (Zones::Halves, right, _) => right as u8,
+            (_, true, low) => 1 + low as u8,
+            (Zones::Quad, false, true) => 3,
+            (_, false, _) => 0,
         })
     };
     // A drag that ends over a half without a drop (a real drag on Linux can): open it there.
@@ -514,8 +505,8 @@ fn Shell() -> impl IntoView {
     agentum_ui::on_window(leptos::ev::focusin, move |e| touch(&e));
 
     let pane = move |slot: u8| {
-        // Pages know their column: what "beside" means (slots 1 and 3 are the right one).
-        let p = if slot % 2 == 1 { Pane::Right } else { Pane::Left };
+        // Pages know their column: what "beside" means.
+        let p = if nav::on_right(slot) { Pane::Right } else { Pane::Left };
         let id = Memo::new(move |_| match slot {
             0 => left.get(),
             1 => right.get().unwrap_or_default(),
@@ -537,11 +528,8 @@ fn Shell() -> impl IntoView {
         view! {
             <section class="pane" data-side=if p == Pane::Left { "left" } else { "right" } data-slot=slot.to_string()
                 style=move || {
-                    // Two panes: side by side at the splitter's ratio. Three: the third spans the
-                    // bottom row.
-                    if maxed.get().is_some() { String::new() }
-                    else if count() == 2 { format!("flex:{}", if slot == 0 { ratio.get() } else { 1.0 - ratio.get() }) }
-                    else if count() == 3 && slot == 2 { "grid-column:1 / -1".into() }
+                    // Two panes: side by side at the splitter's ratio (more: the grid, index.css).
+                    if count() == 2 && maxed.get().is_none() { format!("flex:{}", if slot == 0 { ratio.get() } else { 1.0 - ratio.get() }) }
                     else { String::new() }
                 }>
                 <header class="pane-head">
@@ -553,8 +541,26 @@ fn Shell() -> impl IntoView {
                                 <Icon name="sidebar"/></button>
                         </Show>
                     })}
-                    <span class="title truncate">{move || ctx.title.get().filter(|t| !t.is_empty()).unwrap_or_else(|| def().map(|d| d.title).unwrap_or("").to_string())}</span>
-                    {move || ctx.sub.get().map(|s| view! { <span class="pane-sub truncate">{s}</span> })}
+                    <Show when=move || ctx.renaming.get() && ctx.rename.with(Option::is_some) fallback=move || view! {
+                        <span class="title truncate" class:can-rename=move || ctx.rename.with(Option::is_some) title=move || ctx.rename.with(|r| r.as_ref().map(|_| "Double-click to rename"))
+                            on:dblclick=move |_| if ctx.rename.with_untracked(Option::is_some) { ctx.renaming.set(true) }>
+                            {move || ctx.title.get().filter(|t| !t.is_empty()).unwrap_or_else(|| def().map(|d| d.title).unwrap_or("").to_string())}
+                        </span>
+                    }>
+                        {
+                            // Whose name it is when the edit starts: another thread can come on screen meanwhile.
+                            let save = ctx.rename.get_untracked();
+                            view! {
+                                <agentum_ui::ui::NameEdit value=ctx.title.get_untracked().unwrap_or_default() class="title" on_done=Callback::new(move |name: Option<String>| {
+                                    ctx.renaming.set(false);
+                                    if let (Some(save), Some(name)) = (save, name) { save.try_run(name); }
+                                })/>
+                            }
+                        }
+                    </Show>
+                    {move || ctx.sub.get().map(|s| view! {
+                        <span class="pane-sub truncate">{ctx.machine.get().map(|m| { let off = crate::code::machine::offline(m.clone()); view! { <agentum_ui::planets::Planet machine=m off=off/> } })}{s}</span>
+                    })}
                     <span class="grow"/>
                     <div id=nav::tools_id(slot) class="row"/>
                     // New pane and Close are the desktop's panes; a phone has one page (zz-mobile.css).
@@ -563,7 +569,7 @@ fn Shell() -> impl IntoView {
                         let run = a.run;
                         let on = a.on;
                         view! {
-                            <button class=move || format!("icon-btn{}{}", if on.is_some_and(|s| s.get()) { " on" } else { "" }, if a.danger { " danger" } else { "" }) title=a.label.clone() on:click=move |_| run.run(())>
+                            <button class=move || format!("icon-btn{}{}", if on.is_some_and(|s| s.get()) { " on" } else { "" }, if a.danger { " danger" } else { "" }) title=a.label.clone() on:click=move |_| run()>
                                 <Icon name=a.icon/>
                             </button>
                         }
@@ -677,7 +683,7 @@ fn Shell() -> impl IntoView {
                 <crate::palette::Palette on_close=Callback::new(move |_| palette.set(false))/>
             </Show>
             <main node_ref=main_ref
-                class=move || if quad() { "main quad" } else { "main" }
+                class=move || if !quad() { "main" } else if count() == 3 { "main quad three" } else { "main quad" }
                 style=move || if quad() { format!("grid-template-columns:{}fr {}fr", ratio.get(), 1.0 - ratio.get()) } else { String::new() }
                 on:dragenter=move |e| {
                     let ours = e.data_transfer().map(|dt| { let t = dt.types(); (0..t.length()).any(|i| t.get(i).as_string().as_deref() == Some(agentum_ui::dnd::MIME)) }).unwrap_or(false);
@@ -699,7 +705,7 @@ fn Shell() -> impl IntoView {
                     <Show when=move || (i as usize) < count() && maxed.get().is_none_or(|m| m == i)>{pane(i)}</Show>
                 }).collect_view()}
                 <Show when=move || agentum_ui::dnd::dragging().get()>
-                    <div class=move || match layout() { Zones::Quad => "drop-zones active quad", Zones::Three => "drop-zones active quad three", Zones::Band => "drop-zones active quad three band", _ => "drop-zones active" }
+                    <div class=move || match layout() { Zones::Quad => "drop-zones active quad", Zones::Three => "drop-zones active quad three", _ => "drop-zones active" }
                         style=move || { if zones().len() > 1 { format!("grid-template-columns:{}fr {}fr", split(), 1.0 - split()) } else { String::new() } }>
                         {move || zones().into_iter().map(|(i, label)| view! {
                             <div class=move || if drop_over.get() == Some(i) { "over" } else { "" } data-zone=i

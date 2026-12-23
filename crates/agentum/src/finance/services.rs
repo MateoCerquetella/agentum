@@ -12,9 +12,15 @@ CREATE TABLE IF NOT EXISTS fin_services (id TEXT PRIMARY KEY, name TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS fin_service_paid (service_id TEXT NOT NULL, month TEXT NOT NULL, amount INTEGER, currency TEXT NOT NULL, paid_on TEXT NOT NULL, entry_id TEXT, PRIMARY KEY (service_id, month));
 CREATE TABLE IF NOT EXISTS fin_service_not (service_id TEXT NOT NULL, entry_id TEXT NOT NULL, PRIMARY KEY (service_id, entry_id));";
 
+/// Columns added later.
+pub fn upgrade(c: &rusqlite::Connection) {
+    let _ = c.execute("ALTER TABLE fin_services ADD COLUMN also TEXT", []);
+}
+
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/finance/services", get(list).post(create))
+        .route("/api/finance/services/year", get(year))
         .route("/api/finance/services/{id}", put(update).delete(remove))
         .route("/api/finance/services/{id}/pay", post(pay))
 }
@@ -28,6 +34,8 @@ struct Service {
     account: Option<String>,
     category: Option<String>,
     since: String,
+    /// Other names its payments come under, with commas: "powerdigital, www.power".
+    also: Option<String>,
 }
 
 impl Service {
@@ -56,8 +64,8 @@ struct Paying {
 }
 
 fn services(c: &rusqlite::Connection) -> rusqlite::Result<Vec<Service>> {
-    c.prepare("SELECT id, name, amount, currency, due_day, account_id, category_id, since FROM fin_services ORDER BY due_day IS NULL, due_day, name COLLATE NOCASE")?
-        .query_map([], |r| Ok(Service { id: r.get(0)?, name: r.get(1)?, amount: r.get(2)?, currency: r.get(3)?, due_day: r.get(4)?, account: r.get(5)?, category: r.get(6)?, since: r.get(7)? }))?
+    c.prepare("SELECT id, name, amount, currency, due_day, account_id, category_id, since, also FROM fin_services ORDER BY due_day IS NULL, due_day, name COLLATE NOCASE")?
+        .query_map([], |r| Ok(Service { id: r.get(0)?, name: r.get(1)?, amount: r.get(2)?, currency: r.get(3)?, due_day: r.get(4)?, account: r.get(5)?, category: r.get(6)?, since: r.get(7)?, also: r.get(8)? }))?
         .collect()
 }
 
@@ -82,6 +90,12 @@ fn fits(service: &str, payee: &str) -> Option<usize> {
     (!a.is_empty() && b.starts_with(&a)).then_some(a.len())
 }
 
+/// One of the service's other names, anywhere in the payee.
+fn also_fits(also: &str, payee: &str) -> Option<usize> {
+    let payee = format!(" {payee} ");
+    also.split(',').map(extras::payee_key).filter(|k| !k.is_empty() && payee.contains(&format!(" {k} "))).map(|k| k.split(' ').count()).max()
+}
+
 /// The month's transactions that pay a service by their name, oldest first. Each pays one
 /// service; the ones a tick added, or that you said aren't it, don't count.
 fn matches(c: &rusqlite::Connection, all: &[Service], first: NaiveDate, last: NaiveDate) -> rusqlite::Result<HashMap<String, Vec<Paying>>> {
@@ -95,7 +109,7 @@ fn matches(c: &rusqlite::Connection, all: &[Service], first: NaiveDate, last: Na
     let mut out: HashMap<String, Vec<Paying>> = HashMap::new();
     for e in rows {
         let payee = extras::payee_key(&e.name);
-        let best = keys.iter().filter(|(s, _)| !not.contains(&(s.id.clone(), e.id.clone()))).filter_map(|(s, k)| fits(k, &payee).map(|n| (n, s))).max_by_key(|x| x.0);
+        let best = keys.iter().filter(|(s, _)| !not.contains(&(s.id.clone(), e.id.clone()))).filter_map(|(s, k)| fits(k, &payee).max(s.also.as_deref().and_then(|a| also_fits(a, &payee))).map(|n| (n, s))).max_by_key(|x| x.0);
         if let Some((_, s)) = best {
             out.entry(s.id.clone()).or_default().push(e);
         }
@@ -123,11 +137,11 @@ struct Month {
 async fn list(State(app): State<App>, Query(q): Query<Month>) -> R<Json<Value>> {
     let today = today(&app);
     let (month, first, last) = month_of(&q.month, today)?;
-    let v = app.db.call(move |c| month_list(c, &month, first, last, today)).await?;
+    let v = app.db.call(move |c| month_list(c, &month, first, last, today, true)).await?;
     Ok(Json(v))
 }
 
-fn month_list(c: &rusqlite::Connection, month: &str, first: NaiveDate, last: NaiveDate, today: NaiveDate) -> rusqlite::Result<Value> {
+fn month_list(c: &rusqlite::Connection, month: &str, first: NaiveDate, last: NaiveDate, today: NaiveDate, hints: bool) -> rusqlite::Result<Value> {
     let fx = fx::Fx::load(c)?;
     let all = services(c)?;
     let ticks = ticks(c, month)?;
@@ -155,17 +169,55 @@ fn month_list(c: &rusqlite::Connection, month: &str, first: NaiveDate, last: Nai
         let status = if paid.is_some() { "paid" } else if days.is_some_and(|d| d < 0) { "late" } else { "due" };
         done += paid.is_some() as i64;
         match &paid {
-            Some((_, Some(a), cur)) => paid_sum += fx.to_base(*a, cur),
+            Some((on, Some(a), cur)) => paid_sum += fx.on(*a, cur, on),
             None if s.amount.is_some() => left_sum += fx.to_base(s.amount.unwrap_or(0), &s.currency),
             _ => unknown += 1,
         }
         items.push(json!({
             "id": s.id, "name": s.name, "amount_e4": s.amount, "currency": s.currency, "due_day": s.due_day, "due": due.map(|d| d.to_string()), "days": days,
-            "account_id": s.account, "account": s.account.as_ref().and_then(|a| accounts.get(a)), "category_id": s.category, "status": status,
+            "also": s.also, "account_id": s.account, "account": s.account.as_ref().and_then(|a| accounts.get(a)), "category_id": s.category, "status": status,
             "paid": paid.map(|(on, a, cur)| json!({"on": on, "amount_e4": a, "currency": cur, "entry_id": by.map(|e| &e.id), "entry": by.map(|e| &e.name), "auto": tick.is_none()})),
         }));
     }
-    Ok(json!({"month": month, "currency": fx.base, "items": items, "paid_e4": paid_sum, "left_e4": left_sum, "done": done, "without_amount": unknown, "suggestions": suggestions(c, &all, today)?}))
+    Ok(json!({"month": month, "currency": fx.base, "items": items, "paid_e4": paid_sum, "left_e4": left_sum, "done": done, "without_amount": unknown, "suggestions": if hints { suggestions(c, &all, today)? } else { vec![] }}))
+}
+
+#[derive(Deserialize)]
+struct Year {
+    year: Option<i32>,
+}
+
+/// Every service across a year: per month paid (how much, when), due, late, or nothing where it
+/// wasn't on the list yet. Months to come are left out.
+async fn year(State(app): State<App>, Query(q): Query<Year>) -> R<Json<Value>> {
+    let today = today(&app);
+    let year = q.year.unwrap_or(today.year());
+    let v = app
+        .db
+        .call(move |c| {
+            let fx = fx::Fx::load(c)?;
+            let mut rows: Vec<Value> = services(c)?.iter().map(|s| json!({"id": s.id, "name": s.name, "months": vec![Value::Null; 12], "total_e4": 0})).collect();
+            let mut paid = vec![0i64; 12];
+            for m in 1..=12u32 {
+                let month = format!("{year:04}-{m:02}");
+                let Some((first, last)) = month_bounds(&month).filter(|b| b.0 <= today) else { break };
+                let l = month_list(c, &month, first, last, today, false)?;
+                let i = m as usize - 1;
+                paid[i] = l["paid_e4"].as_i64().unwrap_or(0);
+                for it in l["items"].as_array().into_iter().flatten() {
+                    let Some(row) = rows.iter_mut().find(|r| r["id"] == it["id"]) else { continue };
+                    let p = &it["paid"];
+                    let base = p["amount_e4"].as_i64().map(|a| fx.on(a, p["currency"].as_str().unwrap_or(""), p["on"].as_str().unwrap_or("")));
+                    // A month that's over without a payment was missed, whatever its due day.
+                    let status = if p.is_null() && last < today { "late" } else { it["status"].as_str().unwrap_or("due") };
+                    row["months"][i] = json!({"status": status, "on": p["on"], "amount_e4": p["amount_e4"], "currency": p["currency"], "base_e4": base});
+                    row["total_e4"] = json!(row["total_e4"].as_i64().unwrap_or(0) + base.unwrap_or(0));
+                }
+            }
+            Ok(json!({"year": year, "currency": fx.base, "items": rows, "paid_e4": paid}))
+        })
+        .await?;
+    Ok(Json(v))
 }
 
 /// Monthly payments in your history that aren't services yet.
@@ -178,7 +230,7 @@ fn suggestions(c: &rusqlite::Connection, all: &[Service], today: NaiveDate) -> r
     for r in extras::find_recurring(&extras::history(c, today, &["standard", "loan_payment"])?, today) {
         let (key, name) = (s(&r, "key"), s(&r, "name"));
         let payee = extras::payee_key(&name);
-        if r["every"] != "month" || r["income"] == true || gone.contains(&key) || keys.iter().any(|k| fits(k, &payee).is_some()) || !seen.insert(payee) {
+        if r["every"] != "month" || r["income"] == true || gone.contains(&key) || keys.iter().any(|k| fits(k, &payee).is_some()) || all.iter().any(|s| s.also.as_deref().and_then(|a| also_fits(a, &payee)).is_some()) || !seen.insert(payee) {
             continue;
         }
         // "NETFLIX 11/2026" → "NETFLIX": the numbers change every month.
@@ -208,7 +260,7 @@ fn from_form(b: &Value) -> Result<Service, AppError> {
     if !currency.is_empty() && (currency.len() != 3 || !currency.chars().all(|c| c.is_ascii_uppercase())) {
         return Err(bad("a currency like USD or ARS"));
     }
-    Ok(Service { id: String::new(), name: clean_name(b)?, amount: some_amount(b)?, currency, due_day, account: opt(b, "account_id"), category: opt(b, "category_id"), since: String::new() })
+    Ok(Service { id: String::new(), name: clean_name(b)?, amount: some_amount(b)?, currency, due_day, account: opt(b, "account_id"), category: opt(b, "category_id"), since: String::new(), also: opt(b, "also").map(|a| a.trim().chars().take(200).collect::<String>()).filter(|a| !a.is_empty()) })
 }
 
 /// The account it's paid from has to be one a transaction can be added to. No currency given:
@@ -243,8 +295,8 @@ async fn create(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> 
                 return Ok(Err(e));
             }
             c.execute(
-                "INSERT INTO fin_services (id, name, amount, currency, due_day, account_id, category_id, since, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                params![new.id, new.name, new.amount, new.currency, new.due_day, new.account, new.category, new.since, now_ts()],
+                "INSERT INTO fin_services (id, name, amount, currency, due_day, account_id, category_id, since, created_at, also) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                params![new.id, new.name, new.amount, new.currency, new.due_day, new.account, new.category, new.since, now_ts(), new.also],
             )?;
             Ok(Ok(()))
         })
@@ -263,8 +315,8 @@ async fn update(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Va
                 return Ok(Err(e));
             }
             Ok(Ok(c.execute(
-                "UPDATE fin_services SET name=?2, amount=?3, currency=?4, due_day=?5, account_id=?6, category_id=?7 WHERE id=?1",
-                params![id, new.name, new.amount, new.currency, new.due_day, new.account, new.category],
+                "UPDATE fin_services SET name=?2, amount=?3, currency=?4, due_day=?5, account_id=?6, category_id=?7, also=?8 WHERE id=?1",
+                params![id, new.name, new.amount, new.currency, new.due_day, new.account, new.category, new.also],
             )?))
         })
         .await?

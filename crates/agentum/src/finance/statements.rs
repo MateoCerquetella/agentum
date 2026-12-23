@@ -110,9 +110,13 @@ async fn cards(State(app): State<App>) -> R<Json<Value>> {
                 .prepare("SELECT id, name, currency, coalesce(institution, '') FROM fin_accounts WHERE kind='CreditCard' AND status<>'disabled' ORDER BY position, name")?
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                 .collect::<Result<_, _>>()?;
+            // A card's dollar side kept as an account of its own ("Visa (dólares)" beside "Visa")
+            // isn't another card.
+            let names: std::collections::BTreeSet<String> = cards.iter().map(|x| x.1.to_lowercase()).collect();
+            let side = |name: &str| [" (dólares)", " (dolares)"].iter().any(|x| name.to_lowercase().strip_suffix(x).is_some_and(|n| names.contains(n)));
             let flows = load_flows(c)?;
             let mut out = vec![];
-            for (id, name, cur, inst) in cards {
+            for (id, name, cur, inst) in cards.iter().filter(|x| !side(&x.1)).cloned() {
                 let bal = flows.iter().find(|x| x.0 == id).map(|x| daily_balances(&x.2, &x.4, today).last().map(|b| b.1).unwrap_or(0)).unwrap_or(0);
                 let st = statements_of(c, &id, today)?;
                 // Next closing and due: a month after the last ones, when there's a last one.

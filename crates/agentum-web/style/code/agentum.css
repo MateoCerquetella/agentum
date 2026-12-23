@@ -5,6 +5,24 @@
 .chip:hover { background: var(--hl); color: var(--hi); }
 .chip.on { background: var(--primary); border-color: var(--primary); color: var(--on-primary, #fff); }
 .code-thread .timeline { display: flex; flex-direction: column; gap: 10px; }
+/* What you asked first and last (code/pins.rs): lines over the timeline's top once they have scrolled
+   out of it. They lie over it, so they push nothing; a jump to a message leaves their room free. */
+.tl { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.timeline > * { scroll-margin-top: 76px; }
+.pins { position: absolute; z-index: 5; inset: 0 0 auto; padding: 2px 16px; border-bottom: 1px solid var(--border); background: var(--bg); }
+.pins-in { max-width: 868px; margin: 0 auto; }
+.pin-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pin-go { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; padding: 5px 0; border: 0; background: none; box-shadow: none; color: var(--text); font: inherit; font-size: 13px; line-height: 20px; text-align: left; cursor: pointer; }
+.pin-label { flex: none; width: 88px; color: var(--subdue); font-size: 12px; }
+.pin-label i { font-style: normal; white-space: pre; }
+.pin-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pin-go:hover .pin-text { color: var(--hi); text-decoration: underline; text-decoration-color: var(--border-strong); text-underline-offset: 3px; }
+.pin-time { flex: none; color: var(--subdue); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.pin-more { flex: none; width: 26px; height: 26px; color: var(--subdue); }
+.pin-more svg { transition: transform .15s; }
+.pin.open .pin-more svg { transform: rotate(180deg); }
+.pin.open .pin-text { visibility: hidden; }
+.pin-full { max-height: min(46vh, 420px); overflow-y: auto; margin: -26px 34px 8px 98px; padding-right: 60px; color: var(--hi); overflow-wrap: anywhere; }
 /* Nothing in a long thread shrinks: cards that clip (tools) would be squeezed to their border. */
 .code-thread .timeline > * { flex-shrink: 0; }
 /* Off-screen rows skip layout and paint (a long thread drew all of them on open). */
@@ -76,6 +94,8 @@ pre.diff .diff-file { color: var(--hi); font-weight: 600; }
 .ask-card { border: 1px solid var(--warm, #f5c88a); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: color-mix(in srgb, var(--warm, #f5c88a) 8%, var(--widget)); }
 .ask-card.done { border-color: var(--border); background: var(--widget); opacity: .8; }
 .ask-detail { margin: 0; white-space: pre-wrap; font-size: 12px; max-height: 240px; overflow: auto; background: var(--sidebar); padding: 6px 8px; border-radius: var(--radius); }
+.turn-took { color: var(--text); font-variant-numeric: tabular-nums; }
+.working-line { font-variant-numeric: tabular-nums; }
 .turn-foot { text-align: center; padding: 2px 0 6px; border-bottom: 1px dashed var(--border); }
 /* Running: the sidebar's working mark (gold rays, turning), not a ring. */
 .spin-dot { display: inline-grid; place-items: center; flex: none; width: 14px; height: 14px; vertical-align: -2px; color: #d99b00; animation: agentum-spin 1s linear infinite; }

@@ -95,7 +95,7 @@ pub fn Machines() -> impl IntoView {
                         <div class="set-row ag-machine" style="align-items:center">
                             <span class="ag-dot" style=if m.online { "background:var(--positive)" } else { "background:var(--subdue)" } title=seen.clone()/>
                             <div class="grow col" style="gap:2px;min-width:0">
-                                <div class="row" style="gap:6px"><span class="hi">{m.name.clone()}</span>
+                                <div class="row" style="gap:6px"><agentum_ui::planets::Planet machine=m.id.clone() size=18 off=!m.online/><span class="hi">{m.name.clone()}</span>
                                     {m.main.then(|| view! { <span class="chip on">"main"</span> })}
                                     <span class="small subdue">{seen}</span></div>
                                 <div class="small subdue truncate">{detail}</div>

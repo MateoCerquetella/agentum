@@ -3,10 +3,12 @@
 //! another. A rate is "units of the currency per one of the base" (1635 ARS per USD). Pesos get
 //! theirs from dolarapi.com (the official, MEP, blue or card dollar, your pick; nothing about you
 //! is sent), refreshed every 6 hours while you have something in pesos; any other currency takes
-//! a rate you type. History is converted at today's rate.
+//! a rate you type. What you spent or earned is converted at its own month's average (that history
+//! comes from argentinadatos.com, for the same dollar); balances, and a rate you typed, use today's.
 use super::*;
 
-pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS fin_rates (currency TEXT PRIMARY KEY, rate REAL NOT NULL, source TEXT NOT NULL, updated_at INTEGER NOT NULL);";
+pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS fin_rates (currency TEXT PRIMARY KEY, rate REAL NOT NULL, source TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS fin_rate_months (currency TEXT NOT NULL, source TEXT NOT NULL, month TEXT NOT NULL, rate REAL NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (currency, source, month));";
 
 /// dolarapi.com's dollars for pesos: (id, label).
 pub const ARS_SOURCES: &[(&str, &str)] = &[("oficial", "Official"), ("bolsa", "MEP"), ("blue", "Blue"), ("tarjeta", "Card (tarjeta)"), ("contadoconliqui", "CCL"), ("cripto", "Crypto")];
@@ -21,6 +23,8 @@ pub fn routes() -> Router<App> {
 pub struct Fx {
     pub base: String,
     rates: BTreeMap<String, f64>,
+    /// (currency, YYYY-MM) → that month's average, for the dollar in use.
+    months: BTreeMap<(String, String), f64>,
 }
 
 impl Fx {
@@ -33,7 +37,15 @@ impl Fx {
             None => c.query_row("SELECT currency FROM fin_accounts GROUP BY currency ORDER BY count(*) DESC, min(position) LIMIT 1", [], |r| r.get(0)).optional()?.unwrap_or_else(|| "USD".into()),
         };
         let rates = c.prepare("SELECT currency, rate FROM fin_rates WHERE rate > 0")?.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?.collect::<Result<_, _>>()?;
-        Ok(Fx { base, rates })
+        // Months are pesos per dollar: no use with another base.
+        let months = if base == "USD" {
+            c.prepare("SELECT m.currency, m.month, m.rate FROM fin_rate_months m JOIN fin_rates r ON r.currency=m.currency AND r.source=m.source WHERE m.rate > 0")?
+                .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
+                .collect::<Result<_, _>>()?
+        } else {
+            BTreeMap::new()
+        };
+        Ok(Fx { base, rates, months })
     }
     /// An amount in `cur` in the base currency (ten-thousandths). Without a rate it stays as it is.
     pub fn to_base(&self, e4: i64, cur: &str) -> i64 {
@@ -44,6 +56,23 @@ impl Fx {
             Some(r) => (e4 as f64 / r).round() as i64,
             None => e4,
         }
+    }
+    /// Whether past months have rates of their own.
+    pub fn monthly(&self) -> bool {
+        !self.months.is_empty()
+    }
+    /// Money spent or earned on a day (or in a month, YYYY-MM), at that month's average rate; at
+    /// today's when the month has none.
+    pub fn on(&self, e4: i64, cur: &str, day: &str) -> i64 {
+        match day.get(..7).and_then(|m| self.months.get(&(cur.to_string(), m.to_string()))) {
+            Some(r) if cur != self.base => (e4 as f64 / r).round() as i64,
+            _ => self.to_base(e4, cur),
+        }
+    }
+    /// An amount of the base currency in `cur`, at the rate of that day's month (`on`, backwards).
+    pub fn back(&self, e4: i64, cur: &str, day: &str) -> Option<i64> {
+        let month = day.get(..7).and_then(|m| self.months.get(&(cur.to_string(), m.to_string())));
+        month.or_else(|| self.rates.get(cur)).filter(|_| cur != self.base).map(|r| (e4 as f64 * r).round() as i64)
     }
     /// An amount from one currency to another through the base; None without the rates.
     pub fn convert(&self, e4: i64, from: &str, to: &str) -> Option<i64> {
@@ -81,6 +110,50 @@ async fn fetch_ars(app: &App, source: &str) -> anyhow::Result<f64> {
     v["venta"].as_f64().filter(|x| *x > 0.0).ok_or_else(|| anyhow::anyhow!("no rate in dolarapi's answer"))
 }
 
+/// Every day's rate → each month's average "venta".
+fn averages(v: &Value) -> BTreeMap<String, f64> {
+    let mut sums: BTreeMap<String, (f64, u32)> = BTreeMap::new();
+    for x in v.as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        if let (Some(m), Some(r)) = (x["fecha"].as_str().and_then(|d| d.get(..7)), x["venta"].as_f64().filter(|r| *r > 0.0)) {
+            let e = sums.entry(m.to_string()).or_default();
+            e.0 += r;
+            e.1 += 1;
+        }
+    }
+    sums.into_iter().map(|(m, (t, n))| (m, t / n as f64)).collect()
+}
+
+/// The dollar's history from argentinadatos.com, once a day. Without it the months keep what they
+/// have, or today's rate. AGENTUM_FINANCE_HISTORY_URL points it at another server (the tests' fake one).
+async fn fetch_history(app: &App, source: &str) -> anyhow::Result<()> {
+    let src = source.to_string();
+    let last: i64 = app.db.call(move |c| c.query_row("SELECT coalesce(max(at), 0) FROM fin_rate_months WHERE currency='ARS' AND source=?1", [src], |r| r.get(0))).await?;
+    if now_ts() - last < 20 * 3600 {
+        return Ok(());
+    }
+    let api = Some(app.setting("AGENTUM_FINANCE_HISTORY_URL")).filter(|u| !u.is_empty()).unwrap_or_else(|| "https://api.argentinadatos.com".into());
+    let v: Value = app.http.get(format!("{}/v1/cotizaciones/dolares/{source}", api.trim_end_matches('/'))).header("User-Agent", "agentum-finance").timeout(std::time::Duration::from_secs(20)).send().await?.error_for_status()?.json().await?;
+    let (months, src) = (averages(&v), source.to_string());
+    anyhow::ensure!(!months.is_empty(), "no history in the answer");
+    app.db
+        .call(move |c| {
+            let tx = c.transaction()?;
+            for (m, r) in months {
+                tx.execute("INSERT INTO fin_rate_months (currency, source, month, rate, at) VALUES ('ARS',?1,?2,?3,?4) ON CONFLICT(currency, source, month) DO UPDATE SET rate=excluded.rate, at=excluded.at", params![src, m, r, now_ts()])?;
+            }
+            tx.commit()
+        })
+        .await?;
+    Ok(())
+}
+
+/// The same, when today's rate matters more than the past ones.
+async fn try_history(app: &App, source: &str) {
+    if let Err(e) = fetch_history(app, source).await {
+        tracing::info!("finance rates, past months: {e}");
+    }
+}
+
 /// Refresh the automatic rates: pesos, when the base is the dollar and something is in pesos.
 pub async fn refresh(app: &App) -> anyhow::Result<()> {
     let (base, foreign, source) = app
@@ -101,6 +174,7 @@ pub async fn refresh(app: &App) -> anyhow::Result<()> {
         return Ok(());
     }
     let rate = fetch_ars(app, &source).await?;
+    try_history(app, &source).await;
     app.db
         .call(move |c| c.execute("INSERT INTO fin_rates (currency, rate, source, updated_at) VALUES ('ARS',?1,?2,?3) ON CONFLICT(currency) DO UPDATE SET rate=excluded.rate, source=excluded.source, updated_at=excluded.updated_at", params![rate, source, now_ts()]))
         .await?;
@@ -149,7 +223,9 @@ async fn set_rate(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>
         let rate = if source == "manual" {
             b["rate"].as_f64().or_else(|| s(&b, "rate").replace(',', ".").parse().ok()).filter(|x: &f64| *x > 0.0).ok_or_else(|| bad("a rate: how many of it make one of the base"))?
         } else if cur == "ARS" && ARS_SOURCES.iter().any(|x| x.0 == source) {
-            fetch_ars(&app, &source).await.map_err(|e| bad(format!("couldn't get the rate: {e}")))?
+            let rate = fetch_ars(&app, &source).await.map_err(|e| bad(format!("couldn't get the rate: {e}")))?;
+            try_history(&app, &source).await;
+            rate
         } else {
             return Err(bad("source: manual, or for pesos one of oficial, bolsa, blue, tarjeta, contadoconliqui, cripto"));
         };

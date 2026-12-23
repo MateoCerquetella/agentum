@@ -41,7 +41,8 @@ Cursor, or the provider you set for OpenCode).
 | `nominatim.openstreetmap.org`, `router.project-osrm.org`, `routing.openstreetmap.de` | **The place of a calendar event and your home coordinates**, for "when to leave" | Today, automatically when a home place is set (cached 30 days) |
 | `html.duckduckgo.com`, `bing.com`, or your SearXNG (`AGENTUM_SEARXNG`) | The search query the chat model writes | Chat with web on (the default) |
 | Any public web page | A request to the URL the chat model picks (private and LAN addresses are refused) | Chat with web on, **after you approve each page** (a link you wrote yourself opens without asking) |
-| `dolarapi.com` | Nothing personal (downloads ARS rates) | Finance with ARS accounts |
+| `dolarapi.com`, `api.argentinadatos.com` | Nothing personal (downloads today's ARS rates and past ones) | Finance with ARS accounts |
+| `en.wikipedia.org`, `upload.wikimedia.org`, `thumb.wikimedia.org` | The name of a trip's place | Finance's Trips, when you press "Photo of the place" |
 | Dashboard sources (Yahoo Finance, Hacker News, Lobsters, Reddit, YouTube, RSS, GitHub, jsDelivr, sites you monitor) | The tickers, feeds, repos and URLs you configure; `GITHUB_TOKEN` to GitHub if set | Dashboard widgets you show |
 | The sites of the stories on the Dashboard, and `icons.duckduckgo.com` for their icons | The hub reads the articles for a Hacker News story's picture and for the short line under each title (written by your model, on your model server); your browser loads the stories' pictures, so their hosts see your IP address | When the Dashboard shows news |
 | An email's unsubscribe link or address | One-click unsubscribe, or an email from you | When you press Unsubscribe |
@@ -120,7 +121,9 @@ files listed after the tables. "Until you delete it" means nothing removes it on
 | `fin_services`, `fin_service_paid` | The bills you pay every month (name, usual amount, due day) and which months you ticked as paid | Until you remove the service |
 | `fin_service_not` | Transactions you said don't pay a service | With their transactions or the service |
 | `fin_recurring_dismissed` | Recurring charges you dismissed | No cleanup |
-| `fin_rates` | Exchange rates (not personal) | Replaced |
+| `fin_rates`, `fin_rate_months` | Exchange rates, today's and each month's average (not personal) | Replaced |
+| `fin_trips`, `fin_trip_entries` | Your trips: name, place, dates, which transactions are part of them (photos in `finance/trips/`) | Until you delete the trip |
+| `fin_trip_dismissed` | Calendar events you said aren't a trip | No cleanup |
 
 ### WhatsApp
 

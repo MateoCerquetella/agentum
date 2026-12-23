@@ -41,7 +41,7 @@ impl WebPlugin for Plugin {
         }
 
         let title = if t.title.is_empty() { "New thread".to_string() } else { t.title.clone() };
-        let mut place = vec![t.machine.clone(), project_name(&t.project)];
+        let mut place = vec![project_name(&t.project)];
         place.extend(t.branch.clone());
         let mut who = vec![t.agent.label().to_string()];
         who.extend(t.model.clone());
@@ -72,6 +72,7 @@ impl WebPlugin for Plugin {
                     {move || said().map(|s| view! { <p class="hover-said">{s}</p> })}
                     {t.asking.clone().map(|a| view! { <div class="hc-ask"><Icon name="alert" size=12/><span>{a}</span></div> })}
                     <div class="hover-facts">
+                        <span><agentum_ui::planets::Planet machine=t.machine.clone() size=12/>{t.machine.clone()}</span>
                         <span><Icon name="folder" size=12/>{place.join(" · ")}</span>
                         <span><agentum_ui::marks::AgentMark agent=t.agent size=12/>{who.join(" · ")}</span>
                         {(cost.is_some() || ctx.is_some()).then(|| view! {
