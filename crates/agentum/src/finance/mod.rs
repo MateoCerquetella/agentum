@@ -18,7 +18,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-mod advisor;
 pub mod ask;
 mod autocat;
 mod extras;
@@ -108,7 +107,6 @@ pub fn routes() -> Router<App> {
     manage::routes()
         .merge(reports::routes())
         .merge(autocat::routes())
-        .merge(advisor::routes())
         .merge(extras::routes())
         .merge(statements::routes())
         .merge(fx::routes())

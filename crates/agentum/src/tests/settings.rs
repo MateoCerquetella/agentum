@@ -81,6 +81,13 @@ async fn layout_choices_for_every_device() {
     k.put("/api/settings/project-color", json!({"path": "/home/ada/c", "color": "#000000"})).await;
     k.put("/api/settings/project-color", json!({"path": "/home/ada/c", "color": ""})).await;
 
+    for (machine, icon) in [("mars", "saturn"), ("jupiter", "none"), ("pi", "server"), ("pi", "")] {
+        assert_eq!(k.put("/api/settings/machine-icon", json!({"machine": machine, "icon": icon})).await.0, StatusCode::OK);
+    }
+    for body in [json!({"icon": "saturn"}), json!({"machine": "mars"}), json!({"machine": "mars", "icon": "<svg>"})] {
+        assert_eq!(k.put("/api/settings/machine-icon", body).await.0, StatusCode::BAD_REQUEST);
+    }
+
     let (st, e) = k.put("/api/settings/look", json!({"theme": "Bad Theme", "mode": "dark"})).await;
     assert_eq!((st, e["error"].clone()), (StatusCode::BAD_REQUEST, json!("theme is a look's id, like glance or studio")));
     let (st, e) = k.put("/api/settings/look", json!({"theme": "studio", "mode": "dim"})).await;
@@ -93,6 +100,7 @@ async fn layout_choices_for_every_device() {
     assert_eq!(ui["sidebar"], json!(["mail", "calendar"]));
     assert_eq!(ui["project_order"], json!(["/home/ada/b", "/home/ada/a"]));
     assert_eq!(ui["project_colors"], json!({"/home/ada/a": "#12AB9f"}));
+    assert_eq!(ui["machine_icons"], json!({"mars": "saturn", "jupiter": "none"}));
     assert_eq!(ui["look"], json!({"theme": "glance", "mode": "light", "font": "", "icon": "violet"}));
 }
 

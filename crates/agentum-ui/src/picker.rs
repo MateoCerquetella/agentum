@@ -11,6 +11,7 @@ pub struct PickItem {
     pub label: String,
     /// A muted second part (a path, "offline", a version).
     pub sub: String,
+    /// An [`Icon`]'s name or a planet's.
     pub icon: &'static str,
     /// Items with the same group are listed under its name.
     pub group: String,
@@ -130,7 +131,7 @@ pub fn Picker(
                                     })}
                                     <button type="button" class=move || format!("pk-item{}{}", if sel.get() == i { " sel" } else { "" }, if it.disabled { " off" } else { "" })
                                         disabled=it.disabled on:mouseenter=move |_| sel.set(i) on:click=move |_| pick(i)>
-                                        {(!it.icon.is_empty()).then(|| view! { <Icon name=it.icon size=14/> })}
+                                        {(!it.icon.is_empty()).then(|| crate::planets::mark(it.icon, 14, Signal::stored(String::new())))}
                                         <span class="pk-label">{it.label.clone()}</span>
                                         {(!it.sub.is_empty()).then(|| view! { <span class="pk-sub">{it.sub.clone()}</span> })}
                                         {it.on.then(|| view! { <Icon name="check" size=13 class="pk-check"/> })}

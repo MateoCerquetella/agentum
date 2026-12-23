@@ -16,6 +16,8 @@
 .ag-switch input:checked + span::after { transform: translateX(14px); }
 .ag-switch input:focus-visible + span { outline: 2px solid var(--primary); outline-offset: 2px; }
 .ag-machine { gap: 12px; }
+/* Its icon, a chip: in line with the text under it. */
+:root .ag-machine .ag-machine-icon { padding: 0 6px; margin-left: -6px; }
 .ag-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
 .ag-cmd { align-items: stretch; }
 .ag-cmd code { display: block; padding: 8px 10px; border-radius: var(--radius); background: var(--sidebar); border: 1px solid var(--border); font-size: 12px; overflow-x: auto; white-space: nowrap; user-select: all; }
