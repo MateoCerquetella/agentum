@@ -65,6 +65,10 @@ async fn an_expired_or_old_style_session_is_handled() {
     // Used after an hour or more: the expiry slides 30 days ahead.
     let expiry = k.int(&format!("SELECT expiry FROM auth_sessions WHERE token='{}'", hashed(&old))).await;
     assert!(expiry > crate::util::now_ts() + 29 * 86400, "{expiry}");
+    // What the database keeps of a session doesn't sign anyone in.
+    let cookie = format!("odysseus_session={}", hashed(&old));
+    let (st, _, _) = k.send(Method::GET, "/api/auth/me", None, &[("cookie", &cookie)]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
     let cookie = format!("odysseus_session={expired}");
     let (st, _, _) = k.send(Method::GET, "/api/auth/me", None, &[("cookie", &cookie)]).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
