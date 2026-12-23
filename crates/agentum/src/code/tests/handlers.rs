@@ -414,6 +414,25 @@ async fn stop_answer_and_queued_reach_agentd() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_idle_thread_s_agent_gets_ready_while_the_message_is_written() {
+    let k = kit().await;
+    let (new, old) = (k.machine("jupiter", &["ready"]).await, k.machine("mars", &[]).await);
+    let mut busy = thread("t_ready00002", "jupiter");
+    busy.state = ThreadState::Running;
+    for t in [thread("t_ready00001", "jupiter"), busy, thread("t_ready00003", "mars")] {
+        k.put(&t, true).await;
+    }
+    let was = k.summary("t_ready00001");
+    for (id, ok) in [("t_ready00001", true), ("t_ready00002", false), ("t_ready00003", false)] {
+        assert_eq!(k.post(&format!("/api/code/threads/{id}/ready"), json!({})).await, (StatusCode::OK, json!({"ok": ok})), "{id}");
+    }
+    assert_eq!(k.summary("t_ready00001"), was, "nothing of it shows");
+    let asked: Vec<_> = new.reqs().into_iter().chain(old.reqs()).filter_map(|r| if let Req::Ready { thread } = r { Some(thread) } else { None }).collect();
+    assert_eq!(asked, ["t_ready00001"]);
+    assert_eq!(k.post("/api/code/threads/t_nothere000/ready", json!({})).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn models_and_commands_are_asked_once_then_kept() {
     let k = kit().await;
     let m = k.machine("jupiter", &["commands"]).await;

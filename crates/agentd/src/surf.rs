@@ -41,6 +41,8 @@ pub struct Surfs {
     out: mpsc::Sender<FromAgentd>,
     idle_hours: Mutex<f64>,
     used: Mutex<HashMap<String, Instant>>,
+    /// When [`Surfs::idle_pass`] last looked and found no browser running (None: one ran).
+    none_at: Mutex<Option<Instant>>,
     socks: Mutex<HashMap<String, mpsc::UnboundedSender<Message>>>,
     /// One create/start/stop at a time.
     lock: tokio::sync::Mutex<()>,
@@ -118,6 +120,7 @@ impl Surfs {
             out,
             idle_hours: Mutex::new(idle),
             used: Mutex::new(HashMap::new()),
+            none_at: Mutex::new(None),
             socks: Mutex::new(HashMap::new()),
             lock: tokio::sync::Mutex::new(()),
             proxies: Mutex::new(HashMap::new()),
@@ -517,8 +520,14 @@ impl Surfs {
     /// agents run now.
     async fn idle_pass(&self, live_cwds: Vec<String>) {
         let hours = *self.idle_hours.lock().unwrap();
-        let Ok(list) = self.list().await else { return };
-        let running: Vec<SurfInfo> = list.into_iter().filter(|s| s.state == "running").collect();
+        // None ran at the last look and none was used since: there is still none. (Every machine
+        // started a `docker ps` each minute, all day, most of them without a browser.)
+        let now = Instant::now();
+        if self.none_at.lock().unwrap().is_some_and(|none| now - none < Duration::from_secs(3600) && !self.used.lock().unwrap().values().any(|t| *t >= none)) {
+            return;
+        }
+        let running: Vec<SurfInfo> = self.list().await.unwrap_or_default().into_iter().filter(|s| s.state == "running").collect();
+        *self.none_at.lock().unwrap() = running.is_empty().then_some(now);
         if running.is_empty() {
             return;
         }
@@ -917,6 +926,15 @@ mod fake_docker {
         assert_eq!(f.containers()[&name]["state"], "exited");
         f.surfs.idle_pass(vec![]).await;
         assert_eq!(f.called(&["stop", "-t", "10", &name]), 1, "only running ones");
+
+        // None runs: Docker isn't asked again until one is used.
+        let looks = |f: &Fake| f.calls().iter().filter(|c| c[0] == "ps").count();
+        let before = looks(&f);
+        f.surfs.idle_pass(vec![]).await;
+        assert_eq!(looks(&f), before);
+        f.surfs.touch(&id);
+        f.surfs.idle_pass(vec![]).await;
+        assert_eq!(looks(&f), before + 1);
         f.surfs.db.flush().await;
         let (tx, _rx) = mpsc::channel(1);
         assert_eq!(*Surfs::new(f.surfs.db.clone(), tx, None).await.idle_hours.lock().unwrap(), 0.001, "kept");
