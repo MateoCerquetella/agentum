@@ -1,6 +1,6 @@
 /* The native Dashboard (pages/dashboard): its columns and widgets. The news, the views and their
    switch are in agentum-news.css. Nothing is framed: a heading, its contents, and space. */
-.adash { height: 100%; display: flex; flex-direction: column; overflow: hidden; position: relative; container-type: inline-size; }
+.adash { height: 100%; display: flex; flex-direction: column; overflow: hidden; position: relative; container: dash / inline-size; }
 .dash-scroll { flex: 1; min-height: 0; overflow: auto; }
 .dash-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 18px 0; }
 .dash-tabs { display: flex; gap: 2px; }

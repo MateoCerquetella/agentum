@@ -11,6 +11,7 @@ mod editor;
 mod home;
 mod news;
 mod story;
+mod thread;
 mod widgets;
 
 use super::Pane;
@@ -93,6 +94,8 @@ fn Dashboard(pane: Pane) -> impl IntoView {
         by_id.with(|m| ids.iter().filter_map(|i| m.get(i).cloned()).partition(news::is_news))
     });
     let desk = news::Desk::provide();
+    // A story covers the page: the header's title is then the way back.
+    let reading = Memo::new(move |_| desk.open.get().is_some() && (view.get() != "reader" || agentum_ui::narrow()));
 
     // A change to this page of the layout, saved on the hub.
     let save_page = move |key: &'static str, value: Value| {
@@ -243,17 +246,22 @@ fn Dashboard(pane: Pane) -> impl IntoView {
         <div class=move || if editing.get() { "dash adash editing" } else { "dash adash" }>
             {move || tools.get().map(|el| view! {
                 <leptos::portal::Portal mount=el>
-                    <Show when=move || !editing.get()>
+                    <Show when=move || reading.get()>
+                        <button class="st-back" on:click=move |_| desk.back()><Icon name="chevron-left" size=18/>"Dashboard"</button>
+                    </Show>
+                    <Show when=move || !editing.get() && !reading.get()>
                         <div class="dash-views" role="group" aria-label="View">
                             {VIEWS.into_iter().map(|(v, icon, label)| view! {
                                 <button aria-pressed=move || (view.get() == v).to_string() title=label on:click=move |_| if view.get_untracked() != v { save_page("view", json!(v)) }><Icon name=icon size=15/><span>{label}</span></button>
                             }).collect_view()}
                         </div>
                     </Show>
-                    <button class=move || if editing.get() { "icon-btn on" } else { "icon-btn" } title=move || if editing.get() { "Done editing" } else { "Edit layout" }
-                        on:click=move |_| { editing.update(|e| *e = !*e); if !editing.get_untracked() { drawer.set(false) } }>
-                        <Icon name=Signal::derive(move || if editing.get() { "check".to_string() } else { "edit".to_string() })/>
-                    </button>
+                    <Show when=move || !reading.get()>
+                        <button class=move || if editing.get() { "icon-btn on" } else { "icon-btn" } title=move || if editing.get() { "Done editing" } else { "Edit layout" }
+                            on:click=move |_| { editing.update(|e| *e = !*e); if !editing.get_untracked() { drawer.set(false) } }>
+                            <Icon name=Signal::derive(move || if editing.get() { "check".to_string() } else { "edit".to_string() })/>
+                        </button>
+                    </Show>
                 </leptos::portal::Portal>
             })}
             <Show when=move || { pages.with(|p| p.len()) > 1 || editing.get() }>

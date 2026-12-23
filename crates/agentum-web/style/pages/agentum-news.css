@@ -19,6 +19,8 @@
 .news-tx b { display: block; font-weight: 500; font-size: 13.5px; line-height: 1.42; color: var(--hi); overflow-wrap: anywhere; }
 .news-a:hover b { color: var(--primary); }
 .news-a.read b, .rdr-row.read:not([aria-current]) b { color: var(--base); font-weight: 400; }
+.news-gist { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin-top: 4px; font-size: 13px; line-height: 1.45; color: color-mix(in oklab, var(--text) 60%, var(--base)); text-wrap: pretty; }
+.news-a.read .news-gist, .rdr-row.read:not([aria-current]) .news-gist { color: var(--base); }
 .news-m { display: flex; align-items: center; gap: 12px; margin-top: 3px; font-size: 12px; color: var(--base); }
 .news-talk { display: inline-flex; align-items: center; gap: 5px; }
 .news-pic { display: block; width: 100%; aspect-ratio: 1200 / 630; object-fit: cover; border-radius: 8px; background: var(--hl); }
@@ -34,6 +36,7 @@
 .news-tile:is(.lead, .bare) .news-about { display: -webkit-box; }
 .news-tile.lead b { font-size: 25px; line-height: 1.22; letter-spacing: -.015em; text-wrap: balance; }
 .news-tile.lead .news-about { font-size: 14px; -webkit-line-clamp: 3; }
+.news-tile.lead .news-gist { margin-top: 8px; font-size: 15px; line-height: 1.5; }
 .news-tile.lead .news-by { margin-top: 12px; }
 .news-tile.wait { aspect-ratio: 1200 / 860; border-radius: 8px; background: var(--hl); opacity: .5; }
 .news-top.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; }
@@ -92,7 +95,7 @@
 .skyw .td-head { text-shadow: 0 0 6px var(--bg), 0 0 6px var(--bg), 0 0 2px var(--bg); }
 .skyw .td-kicker { font-size: 12.5px; letter-spacing: 0; text-transform: none; color: var(--hi); }
 .skyw .td-temp { margin-top: 2px; font-size: 22px; }
-.skyw .td-temp small { font-size: 12px; color: var(--hi); }
+.skyw .td-temp small { display: block; max-width: 150px; margin: 2px 0 0; font-size: 12px; line-height: 1.35; color: var(--hi); } /* clear of the sun */
 .skyw .td-tools { right: 10px; top: 10px; opacity: 0; transition: opacity .15s; }
 .skyw .td-tools button { width: 26px; height: 26px; border-radius: 7px; }
 .skyw .td-hero:hover .td-tools, .skyw .td-tools:focus-within { opacity: 1; }
@@ -105,6 +108,7 @@
 .band-row .skyw .td-tools { display: none; }
 .band-row .skyw .td-hero { height: 100%; min-height: 88px; }
 .band-row .skyw .td-fade { height: 14px; }
+.band-row .skyw .td-temp small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .band-item { flex: none; min-width: 0; display: flex; flex-direction: column; justify-content: flex-start; padding: 14px 16px 15px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; }
 .band-calendar { flex: 0 1 auto; min-width: 150px; }
 .band-item:hover, .band-item[aria-expanded="true"] { background: var(--hl); }
@@ -136,28 +140,6 @@
 .rdr-row { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-radius: 8px; background: transparent; text-align: left; font: inherit; }
 .rdr-row:hover, .rdr-row[aria-current] { background: var(--hl); }
 .rdr-row:is(:hover, [aria-current]) .dw-fav, .rdr-row:is(:hover, [aria-current]) .dw-fav img { background: var(--bg); }
-.rdr-in { max-width: 820px; margin: 0 auto; padding: 34px 40px 80px; font-size: 14px; color: var(--text); }
-.rdr-back { margin: 0 0 14px -10px; }
-.rdr .rdr-back { display: none; }
-.rdr-in h2 { margin: 0; font-size: 28px; font-weight: 500; line-height: 1.22; letter-spacing: -.02em; color: var(--hi); overflow-wrap: anywhere; text-wrap: balance; }
-.rdr-in h3 { margin: 38px 0 20px; font-size: 18px; font-weight: 500; color: var(--hi); }
-.rdr-meta { margin: 0; font-size: 12.5px; color: var(--base); }
-.rdr-meta b { font-weight: 500; color: var(--hi); }
-.rdr-from { display: flex; align-items: center; gap: 10px; margin-top: 12px; font-size: 13px; }
-.rdr-go { display: flex; flex-wrap: wrap; gap: 8px; margin: 20px 0 26px; }
-.rdr-go .btn { padding: 8px 14px; }
-.rdr-in .news-pic { max-height: 360px; border-radius: 10px; }
-.rdr-about { margin: 22px 0 0; font-size: 15.5px; line-height: 1.6; }
-.rdr-in .news-pic + .rdr-meta, .rdr-about + .rdr-meta { margin-top: 26px; }
-.rdr-c + :is(.rdr-c, .rdr-meta) { margin-top: 26px; }
-.rdr-tx { margin-top: 5px; line-height: 1.62; overflow-wrap: anywhere; }
-.rdr-tx p { margin: 10px 0 0; }
-.rdr-in :is(.rdr-tx, .rdr-meta) a { color: color-mix(in oklab, var(--primary) 68%, var(--hi)); text-decoration: none; } /* readable on Studio dark too */
-.rdr-in :is(.rdr-tx, .rdr-meta) a:hover { text-decoration: underline; }
-.rdr-tx pre { margin: 10px 0 0; padding: 10px 12px; border-radius: 6px; background: var(--hl); font-size: 12.5px; white-space: pre-wrap; }
-.rdr-c summary { width: fit-content; margin-top: 8px; padding: 4px 0; font-size: 12.5px; color: var(--base); cursor: pointer; }
-.rdr-c summary:hover { color: var(--hi); }
-.rdr-c .rdr-c { margin-top: 18px; padding-left: 18px; border-left: 2px solid var(--border); }
 /* A Hacker News story opened from the pictures or the columns, over them */
 .rdr-over { position: absolute; inset: 0; z-index: 20; display: flex; background: var(--bg); }
 .rdr-over > .rdr-story { flex: 1; min-width: 0; }
@@ -166,8 +148,5 @@
   .rdr-list { border-right: 0; }
   .rdr-row[aria-current]:not(:hover) { background: transparent; }
   .rdr.open .rdr-list, .rdr:not(.open) .rdr-story { display: none; }
-  .rdr .rdr-back { display: inline-flex; }
   .band:has(~ .rdr.open) { display: none; }
-  .rdr-in { padding: 14px 18px 60px; }
-  .rdr-in h2 { font-size: 23px; }
 }

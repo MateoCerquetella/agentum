@@ -11,6 +11,7 @@ mod notes;
 mod passkey;
 mod plugins;
 mod settings;
+mod gists;
 mod widgets;
 mod wiki;
 mod recall;

@@ -12,6 +12,7 @@ mod look;
 mod mail;
 mod notes;
 mod finance;
+mod gists;
 mod hn;
 mod floatnote;
 mod floatnote_device;
@@ -116,6 +117,7 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
             eardrop_sync::start(a.clone());
             meetings::work::resume(a.clone());
             wiki::start(a.clone());
+            gists::start(a.clone());
             wait(30).await; chat::start_prune(a.clone());
             recall::start(a.clone());
             wait(30).await; retention::start(a);

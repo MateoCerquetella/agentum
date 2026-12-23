@@ -44,7 +44,7 @@ Cursor, or the provider you set for OpenCode).
 | `dolarapi.com`, `api.argentinadatos.com` | Nothing personal (downloads today's ARS rates and past ones) | Finance with ARS accounts |
 | `en.wikipedia.org`, `upload.wikimedia.org`, `thumb.wikimedia.org` | The name of a trip's place | Finance's Trips, when you press "Photo of the place" |
 | Dashboard sources (Yahoo Finance, Hacker News, Lobsters, Reddit, YouTube, RSS, GitHub, jsDelivr, sites you monitor) | The tickers, feeds, repos and URLs you configure; `GITHUB_TOKEN` to GitHub if set | Dashboard widgets you show |
-| The sites of the stories on the Dashboard, and `icons.duckduckgo.com` for their icons | The hub reads each Hacker News article's page for its picture and summary; your browser loads the stories' pictures, so their hosts see your IP address | When the Dashboard shows news |
+| The sites of the stories on the Dashboard, and `icons.duckduckgo.com` for their icons | The hub reads the articles for a Hacker News story's picture and for the short line under each title (written by your model, on your model server); your browser loads the stories' pictures, so their hosts see your IP address | When the Dashboard shows news |
 | An email's unsubscribe link or address | One-click unsubscribe, or an email from you | When you press Unsubscribe |
 | Coding agents (Anthropic, OpenAI, Cursor, your OpenCode provider) | Your prompts, the repository files and command output the agent sees, the thread's history | Every coding thread; from chat only after you approve |
 | `api.anthropic.com`, `api2.cursor.sh` | The agent's own token, to read usage limits | Usage meter |
@@ -154,7 +154,7 @@ notes on people and days.
 | `recall_fts` | The full-text index of those pieces | Same as `recall_chunks` |
 | `users` | Your user name and password hash (bcrypt) | Until you delete it |
 | `auth_sessions` | Signed-in devices: a hash of the session, device (user agent), IP, last use | Ends 30 days after last use, and then goes; or when you sign that device out |
-| `kv` | Settings and small state: your settings (name, places, servers), mail rules and state, passkeys (public keys), push subscriptions, the morning brief, WhatsApp settings and the model's notes on people and days (`whatsapp.person.*`, `whatsapp.recap.*`), dashboard layout. Journal entries written by older versions are deleted on the next start | WhatsApp recaps as messages; the rest replaced as it changes |
+| `kv` | Settings and small state: your settings (name, places, servers), mail rules and state, passkeys (public keys), push subscriptions, the morning brief, WhatsApp settings and the model's notes on people and days (`whatsapp.person.*`, `whatsapp.recap.*`), dashboard layout, your model's lines on public news stories (`news.gists`, four days). Journal entries written by older versions are deleted on the next start | WhatsApp recaps as messages; the rest replaced as it changes |
 
 ### Files in the data folder
 
