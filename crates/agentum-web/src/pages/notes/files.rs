@@ -599,7 +599,7 @@ pub fn Files() -> impl IntoView {
                 </Show>
                 <div class="an-list-title">
                     <h2>{move || if q.get().trim().is_empty() { view_title(&view_key.get()) } else { "Search" }}</h2>
-                    <span>{move || { let n = rows.with(Vec::len); format!("{n} {}", if n == 1 { "note" } else { "notes" }) }}</span>
+                    <span>{move || notes.with(Option::is_some).then(|| { let n = rows.with(Vec::len); format!("{n} {}", if n == 1 { "note" } else { "notes" }) })}</span>
                     {move || {
                         let (off, waiting) = offline.get();
                         let edits = if waiting == 1 { "1 edit".to_string() } else { format!("{waiting} edits") };
@@ -639,7 +639,7 @@ pub fn Files() -> impl IntoView {
             <div class="an-rows" role="listbox" aria-label="Notes">
                 {move || {
                     if notes.with(Option::is_none) {
-                        return err.get().is_empty().then(|| view! { <div class="an-state" role="status">"Loading notes…"</div> }).into_any();
+                        return err.get().is_empty().then(|| skel::items(8)).into_any();
                     }
                     let list = rows.get();
                     if list.is_empty() {
@@ -766,7 +766,7 @@ pub fn Files() -> impl IntoView {
                 }.into_any(),
                 None => view! { <div class="an-blank">"Pick a note to see it, or recover it."</div> }.into_any(),
             })}
-            <Show when=move || view_key.get() != TRASH && selected.get().is_none()>
+            <Show when=move || view_key.get() != TRASH && selected.get().is_none() && notes.with(Option::is_some)>
                 <div class="an-blank">
                     <p>{move || if notes.with(|n| n.as_ref().is_some_and(|v| v.iter().any(has_text))) { "No note selected" } else { "No notes yet" }}</p>
                     <button type="button" class="btn primary" on:click=move |_| new_note()><Icon name="edit" size=14/>"New Note"</button>

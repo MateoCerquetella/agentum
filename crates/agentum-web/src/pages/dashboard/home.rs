@@ -173,8 +173,10 @@ pub fn DayW() -> impl IntoView {
                 <h2 class="hd-h">{if tm { "Tomorrow" } else { "Today" }}<span class="m">{meta}</span>
                     <button class="hd-link" on:click=move |_| open_cal(date1.clone())>"Calendar →"</button></h2>
                 <div class="hd-strip" on:click=move |_| open_cal(date2.clone())>
-                    {if evs.is_empty() {
-                        view! { <div class="hd-free">{if tm && tomorrow.with(|t| t.is_none()) { "Loading…" } else { "Nothing on the calendar." }}</div> }.into_any()
+                    {if evs.is_empty() && tm && tomorrow.with(Option::is_none) {
+                        skel::rows(1)
+                    } else if evs.is_empty() {
+                        view! { <div class="hd-free">"Nothing on the calendar."</div> }.into_any()
                     } else {
                         view! {
                             <div class="hd-track" style=format!("height:{}px", evs.len().min(LANES) * 24 + 26)>
@@ -249,7 +251,7 @@ pub fn WaitingW() -> impl IntoView {
     move || {
         let brief = b.with(|r| r.as_ref().and_then(|r| r.as_ref().ok()).cloned());
         if wa.with(|w| w.is_none()) && brief.is_none() {
-            return view! { <div class="dw-empty">"Loading…"</div> }.into_any();
+            return skel::people(3);
         }
         let mail = brief.as_ref().map(|b| b["mail"].clone()).unwrap_or_default();
         // (source, who, what, days, hours, action)
@@ -315,7 +317,7 @@ pub fn WaitingW() -> impl IntoView {
 pub fn AgentsW() -> impl IntoView {
     let ov = overview();
     move || {
-        let Some(o) = ov.get() else { return view! { <div class="dw-empty">"Loading…"</div> }.into_any() };
+        let Some(o) = ov.get() else { return skel::people(3) };
         let mut ts: Vec<_> = o.threads.iter().filter(|t| !t.archived && t.parent.is_none() && t.attention != Attention::Settled).cloned().collect();
         let rank = |a: Attention| match a {
             Attention::NeedsYou => 0,

@@ -118,6 +118,7 @@ pub fn Categories() -> impl IntoView {
                 })}
             </div>
             <Show when=move || adding.get()>{move || form(None)}</Show>
+            {move || data.with(Option::is_none).then(|| skel::rows(9))}
             <div class="fin-group">
                 {move || cats().into_iter().map(|c| {
                     let id = c["id"].as_str().unwrap_or("").to_string();
@@ -165,10 +166,10 @@ fn conds_of(r: &Value) -> Vec<Cond> {
 
 #[component]
 pub fn Rules(meta: RwSignal<Option<Value>>) -> impl IntoView {
-    let rules = RwSignal::new(Vec::<Value>::new());
+    let rules = RwSignal::new(None::<Vec<Value>>);
     let load = move || spawn_local(async move {
         if let Ok(v) = api_get::<Value>("/finance/rules").await {
-            rules.set(v.as_array().cloned().unwrap_or_default());
+            rules.set(Some(v.as_array().cloned().unwrap_or_default()));
         }
     });
     load();
@@ -313,7 +314,7 @@ pub fn Rules(meta: RwSignal<Option<Value>>) -> impl IntoView {
             {editor}
             <div class="fin-group">
                 {move || {
-                    let rs = rules.get();
+                    let Some(rs) = rules.get() else { return skel::items(6) };
                     if rs.is_empty() {
                         return view! { <div class="fin-empty small subdue">"No rules yet."</div> }.into_any();
                     }

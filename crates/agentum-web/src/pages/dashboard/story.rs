@@ -29,6 +29,7 @@ pub fn StoryPane(id: Option<i64>, it: Memo<Option<Item>>, back: &'static str) ->
             <div class="st" class:solo=id.is_none()>
                 <aside class="st-art">
                     <button class="btn ghost rdr-back" on:click=move |_| desk.show(None)><Icon name="chevron-left" size=14/>{back}</button>
+                    {move || (head.with(Option::is_none) && story.with(Option::is_none)).then(article_coming)}
                     {move || head.get().map(|i| {
                         let talk = i.comments_url.clone().filter(|c| *c != i.url);
                         let on = if i.id.is_some() { "Hacker News" } else { "Comments" };
@@ -56,7 +57,7 @@ pub fn StoryPane(id: Option<i64>, it: Memo<Option<Item>>, back: &'static str) ->
                 </aside>
                 {id.map(|_| view! {
                     <main class="st-talk">{move || story.with(|r| match r {
-                        None => view! { <p class="st-from">"Loading the comments…"</p> }.into_any(),
+                        None => skel::comments(6),
                         Some(Err(e)) => view! { <p class="err">"Couldn't load this story: "{e.clone()}</p> }.into_any(),
                         Some(Ok(p)) => discussed(p),
                     })}</main>
@@ -64,6 +65,10 @@ pub fn StoryPane(id: Option<i64>, it: Memo<Option<Item>>, back: &'static str) ->
             </div>
         </section>
     }
+}
+/// The article's side before we know which one it is.
+pub fn article_coming() -> impl IntoView {
+    view! { {skel::tiles(1)}{skel::text()} }
 }
 fn discussion(id: i64) -> String {
     format!("https://news.ycombinator.com/item?id={id}")

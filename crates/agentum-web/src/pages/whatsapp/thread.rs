@@ -1054,7 +1054,7 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
     let empty = Memo::new(move |_| msgs.with(Vec::is_empty));
     let thread = move || {
         if !loaded.get() {
-            return view! { <div class="wa-thread-note">"Loading…"</div> }.into_any();
+            return skel::talk();
         }
         if empty.get() {
             return view! { <div class="wa-thread-note">"No messages kept from this chat yet. Write the first one below."</div> }.into_any();
@@ -1381,7 +1381,7 @@ fn Info(id: String, head: RwSignal<Option<Value>>, tick: RwSignal<u32>, review: 
     };
     let id3 = id.clone();
     let body = move || {
-        let Some(v) = head.get() else { return view! { <div class="muted small">"Loading…"</div> }.into_any() };
+        let Some(v) = head.get() else { return skel::rows(5) };
         let rc = v["recap"].clone();
         let business = v["business"] == true;
         let id4 = id3.clone();

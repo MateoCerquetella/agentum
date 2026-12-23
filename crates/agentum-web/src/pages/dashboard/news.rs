@@ -3,7 +3,7 @@
 //! `Pictures` (the pictured stories large, the headlines under them) and `Reader` (the list, and
 //! the story beside it). A Hacker News story opens here with its comments (story.rs); the rest
 //! open on their own site.
-use super::story::StoryPane;
+use super::story::{self, StoryPane};
 use super::widgets::{fetch, host_of, loading, s};
 use agentum_ui::prelude::*;
 use agentum_ui::{nav, store};
@@ -268,11 +268,11 @@ pub fn Pictures(feeds: Vec<Feed>) -> impl IntoView {
         <div class="news news-mosaic">
             <ul class="news-top">{move || match lead.get() {
                 Some(i) => tile(d, &i, true),
-                None => view! { <li class="news-tile lead wait"/> }.into_any(),
+                None => tiles_coming(1).into_any(),
             }}</ul>
             <ul class="news-four">{move || match four.get() {
                 Some(t) => t.iter().map(|i| tile(d, i, false)).collect_view().into_any(),
-                None => (0..4).map(|_| view! { <li class="news-tile wait"/> }).collect_view().into_any(),
+                None => tiles_coming(4).into_any(),
             }}</ul>
         </div>
         {feeds.into_iter().map(|f| {
@@ -280,12 +280,41 @@ pub fn Pictures(feeds: Vec<Feed>) -> impl IntoView {
             view! {
                 <section class="news news-list">
                     <h2>{f.title.clone()}</h2>
-                    {move || data.with(loading)}
+                    {move || data.with(headlines_coming)}
                     <Headlines items=Signal::derive(move || items.with(|l| l.iter().filter(|i| !top(i)).cloned().collect::<Vec<_>>())) n=f.first/>
                 </section>
             }
         }).collect_view()}
     }
+}
+
+/// Stories on their way: as many tiles, and a source's headlines (or why they aren't coming).
+fn tiles_coming(n: usize) -> impl IntoView {
+    let class = if n == 1 { "news-tile lead" } else { "news-tile" };
+    (0..n).map(|_| view! {
+        <li class=class><div class="news-a sk"><i class="news-pic"/><span class="news-tx"><i style="width:92%"/><i style="width:64%"/>{[96, 88, 73, 38].map(|w| view! { <i class="sk-low" style=format!("width:{w}%")/> })}</span></div></li>
+    }).collect_view()
+}
+fn headlines_coming(r: &Option<Result<Value, String>>) -> Option<AnyView> {
+    if r.is_none() { Some(skel::people(9)) } else { loading(r) }
+}
+/// The whole page, before its layout is known: the story you came for, or the pictures.
+pub fn coming() -> AnyView {
+    if expect_context::<Desk>().open.get().is_some() {
+        return view! { <div class="rdr-over"><section class="rdr-story"><div class="st"><aside class="st-art">{story::article_coming()}</aside><main class="st-talk">{skel::comments(6)}</main></div></section></div> }.into_any();
+    }
+    view! {
+        <div class="dash-scroll">
+            <div class="dash-pics">
+                <main>
+                    <div class="news news-mosaic"><ul class="news-top">{tiles_coming(1)}</ul><ul class="news-four">{tiles_coming(4)}</ul></div>
+                    <section class="news news-list"><div class="sk"><i class="sk-title"/></div>{skel::people(9)}</section>
+                </main>
+                <aside><div class="sk dwt-sky"><i class="sk-sky"/></div>{skel::rows(5)}{skel::rows(4)}{skel::rows(3)}</aside>
+            </div>
+        </div>
+    }
+    .into_any()
 }
 
 /// The reader: a tab per source, its stories, and the one you pick beside them. Where both don't

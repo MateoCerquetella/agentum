@@ -136,7 +136,7 @@ pub fn Plugins() -> impl IntoView {
                     </div>
                 })
             }}
-            <Show when=move || data.with(|d| d.is_none())><div class="muted small">"Loading…"</div></Show>
+            <Show when=move || data.with(|d| d.is_none())>{skel::tiles(6)}</Show>
             {move || {
                 let mut any = false;
                 let sections = GROUPS.iter().filter_map(|(g, label)| {

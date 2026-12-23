@@ -364,7 +364,7 @@ fn Chart(item: Item) -> impl IntoView {
                 </div>
                 <div class="cc-chart">
                     {move || match answer.get() {
-                        None => Some(view! { <div class="cc-status">"Loading…"</div> }.into_any()),
+                        None => Some(view! { <div class="cc-status">{skel::block()}</div> }.into_any()),
                         Some(Err(e)) => Some(view! { <div class="cc-status">{format!("Couldn’t load the chart: {e}")}</div> }.into_any()),
                         Some(Ok(_)) if pts.with(|p| p.is_empty()) => Some(view! { <div class="cc-status">"No data available"</div> }.into_any()),
                         Some(Ok(_)) => None,

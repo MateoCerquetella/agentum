@@ -838,7 +838,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
     let list = move || {
         let (q, searching) = (String::new(), false);
         ov.with(|o| {
-            let Some(o) = o else { return view! { <p class="dk-empty">"Connecting to your machines…"</p> }.into_any() };
+            let Some(o) = o else { return skel::items(7) };
             if !dock_on() {
                 // The plain list: pinned, then everything open by latest activity.
                 let ql = q.to_lowercase();
@@ -879,7 +879,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                     </div>
                 </Show>
                 <div class="dk-head"><span>{move || if dock_on() { "Projects" } else { "Threads" }}</span>
-                    <span class="dk-count">{move || ov.with(|o| o.as_ref().map(|o| group(o, now.get(), "").projects.len()).unwrap_or(0))}</span>
+                    <span class="dk-count">{move || ov.with(|o| o.as_ref().map(|o| group(o, now.get(), "").projects.len()))}</span>
                     <span class="grow"/>
                     <button class=move || format!("dk-subs-btn{}", if subs.get() { " on" } else { " off" })
                         aria-pressed=move || subs.get().to_string()

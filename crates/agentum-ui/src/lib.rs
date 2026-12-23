@@ -8,6 +8,7 @@
 //! - [`icons`]: the icon set.
 //! - [`planets`]: each machine's planet.
 //! - [`fmt`]: times and sizes for people.
+//! - [`skel`]: a page's shape while its data is on the way.
 //! - [`store`]: localStorage.
 pub mod api;
 pub mod dnd;
@@ -19,6 +20,7 @@ pub mod marks;
 pub mod nav;
 pub mod picker;
 pub mod planets;
+pub mod skel;
 pub mod store;
 pub mod ui;
 pub mod ws;
@@ -59,6 +61,7 @@ pub mod prelude {
     pub use crate::icons::Icon;
     pub use crate::nav::{here, navigate, pane, set_param, use_param, use_params, PaneAction, PaneTool, Where};
     pub use crate::picker::{context_menu, Menu, PickItem, Picker};
+    pub use crate::skel;
     pub use crate::ui::{confirm, toast, toast_bad, Modal};
     pub use crate::ws::{on_ws, subscribe};
     pub use crate::{global, narrow, on_window};

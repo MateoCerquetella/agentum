@@ -81,7 +81,7 @@ pub fn Accounts() -> impl IntoView {
         .into_any()
     };
     move || {
-        let Some(d) = d.get() else { return view! { <div class="subdue">"Loading…"</div> }.into_any() };
+        let Some(d) = d.get() else { return skel::rows(4) };
         let ready = d["google_ready"] == true;
         let accounts = d["accounts"].as_array().cloned().unwrap_or_default();
         view! {

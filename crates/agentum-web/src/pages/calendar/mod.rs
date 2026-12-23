@@ -79,6 +79,8 @@ pub struct Cx {
     pub err: RwSignal<String>,
     pub sel_id: RwSignal<Option<String>>,
     pub todos: RwSignal<Vec<Todo>>,
+    /// Whether they have loaded.
+    pub todos_in: RwSignal<bool>,
     pub sel_todo: RwSignal<Option<String>>,
     pub dlg: RwSignal<Option<Dlg>>,
     pub menu: RwSignal<Option<(i32, i32, Occ)>>,
@@ -130,6 +132,7 @@ impl Cx {
         spawn_local(async move {
             if let Ok(ns) = api_get::<Vec<Value>>("/notes").await {
                 self.todos.set(ns.iter().filter(|n| is_todo(n) && keep(n)).map(Todo::from).collect());
+                self.todos_in.set(true);
             }
         });
     }
@@ -441,6 +444,7 @@ fn CalendarPage(pane: Pane) -> impl IntoView {
         err: RwSignal::new(String::new()),
         sel_id: RwSignal::new(None),
         todos: RwSignal::new(vec![]),
+        todos_in: RwSignal::new(false),
         sel_todo: RwSignal::new(None),
         dlg: RwSignal::new(None),
         menu: RwSignal::new(None),
@@ -714,10 +718,14 @@ fn CalendarPage(pane: Pane) -> impl IntoView {
             <div class="cal-main">
                 <div class="cal-view">
                     {move || {
-                        // Only the first load swaps "Loading…" for the view: a reload (after a
+                        // Only the first load swaps the skeleton for the view: a reload (after a
                         // drag, a sync) updates the view in place, it doesn't rebuild it.
                         if !loaded.get() {
-                            return view! { <div class="empty">"Loading…"</div> }.into_any();
+                            return match view.get() {
+                                CalView::Month => skel::month(),
+                                CalView::Agenda => skel::rows(9),
+                                _ => skel::days(range.get().days.len()),
+                            };
                         }
                         let r = range.get();
                         match view.get() {

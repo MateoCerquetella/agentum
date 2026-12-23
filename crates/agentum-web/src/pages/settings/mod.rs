@@ -170,7 +170,7 @@ fn Body() -> impl IntoView {
                 <div class="muted small" style="margin-bottom:14px">{move || info().2}</div>
                 {move || {
                     if cx.d.with(|d| d.is_none()) && !matches!(tab.get().as_str(), "machines" | "security" | "memory" | "accounts" | "integrations" | "finance") {
-                        return view! { <div class="muted small">"Loading…"</div> }.into_any();
+                        return skel::rows(5);
                     }
                     match tab.get().as_str() {
                         "accounts" => view! { <accounts::Accounts/> }.into_any(),

@@ -280,6 +280,7 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
                 <span class="grow"/>
                 <button class="btn small primary" on:click=move |_| edit(None)><Icon name="plus" size=12/>"Service"</button>
             </div>
+            {move || data.with(Option::is_none).then(|| skel::rows(7))}
             <Show when=move || !items().is_empty()>
                 <div class="rep-sum">
                     <div><div class="fin-label">"Left to pay"</div><div class="fin-mid">{move || money(num("left_e4"), &currency.get())}</div></div>

@@ -32,6 +32,8 @@ fn Wiki() -> impl IntoView {
     let search = use_param("q");
     let list = RwSignal::new(None::<Value>);
     let page = RwSignal::new(None::<Value>);
+    // Until the hub has said whether there is a page.
+    let asking = RwSignal::new(true);
     let q = RwSignal::new(String::new());
     let load_list = move || {
         spawn_local(async move {
@@ -48,7 +50,7 @@ fn Wiki() -> impl IntoView {
         spawn_local(async move {
             let v = api_get::<Value>(&format!("/wiki/{}", enc(&chat))).await.ok();
             // Still the one picked (another may have been clicked meanwhile).
-            if picked() == chat { let _ = page.try_set(v); }
+            if picked() == chat { let _ = page.try_set(v); let _ = asking.try_set(false); }
         })
     };
     load_list();
@@ -97,6 +99,9 @@ fn Wiki() -> impl IntoView {
                         }/>
                 </div>
                 {move || {
+                    if list.with(Option::is_none) {
+                        return skel::people(8);
+                    }
                     let b = building();
                     let all = people();
                     CIRCLES.iter().map(|(circle, title)| {
@@ -123,7 +128,7 @@ fn Wiki() -> impl IntoView {
                         }).collect_view()}
                             </nav>
                         })
-                    }).collect_view()
+                    }).collect_view().into_any()
                 }}
                 <div class="grow"/>
                 <button class="md-nav" on:click=refresh title="Write the pages that are missing or have newer messages">
@@ -135,6 +140,7 @@ fn Wiki() -> impl IntoView {
             </aside>
             <main class="wiki-main">
                 {move || match (page.get(), p.get()) {
+                    (None, _) if asking.get() => skel::text(),
                     (_, None) if search.get().is_some() => view! { <Results q=search.get().unwrap_or_default()/> }.into_any(),
                     (Some(v), _) => view! { <Article v=v/> }.into_any(),
                     (None, Some(chat)) => {

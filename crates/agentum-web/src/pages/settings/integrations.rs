@@ -85,7 +85,7 @@ pub fn EardropCard() -> impl IntoView {
                     }.into_any()
                 })}
                 {move || match info.get() {
-                    None => view! { <div class="muted small">"Loading…"</div> }.into_any(),
+                    None => skel::rows(4),
                     Some(v) => match v["token"].as_str().map(str::to_string) {
                         None => view! {
                             <div class="row"><button class="btn primary" on:click=move |_| make(false)><Icon name="link" size=13/>"Set up a recorder"</button></div>
@@ -153,7 +153,7 @@ pub fn IphoneCard() -> impl IntoView {
             </div>
             <div class="small muted">"Every payment your wallets and banks tell your iPhone about, and every Apple Pay tap, comes to Finance as it happens. Your own model reads it and adds it to the account it came from (or asks you on Today, as you choose in Finance). While your model is off they wait here, and go in on their own day when it's back. The emails and statements about the same payments later find them already there."</div>
             {move || match info.get() {
-                None => view! { <div class="muted small">"Loading…"</div> }.into_any(),
+                None => skel::rows(4),
                 Some(v) => match v["token"].as_str().map(str::to_string) {
                     None => view! {
                         <div class="row"><button class="btn primary" on:click=move |_| make(false)><Icon name="link" size=13/>"Set up the iPhone"</button></div>
