@@ -154,6 +154,11 @@ pub fn set_active_pane(slot: u8) {
     ACTIVE.with(|a| a.set(slot));
 }
 
+/// The pane last touched: where `Where::Replace` opens a page from outside the panes (the sidebar).
+pub fn active_pane() -> u8 {
+    ACTIVE.with(|a| a.get())
+}
+
 /// Where "this pane" is, for [`navigate`] (call while building a view).
 pub fn here() -> Where {
     match slot() {

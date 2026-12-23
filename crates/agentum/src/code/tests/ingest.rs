@@ -166,3 +166,79 @@ async fn a_threads_rate_limits_join_its_account() {
     // Not news for the sidebar's order.
     assert_eq!(k.summary("t_limits0001").updated_at, 1_000);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn streamed_text_only_streams() {
+    let k = kit().await;
+    let m = k.machine("jupiter", &[]).await;
+    let mut t = thread("t_stream0001", "jupiter");
+    t.state = ThreadState::Running;
+    t.attention = Attention::Working;
+    k.put(&t, true).await;
+    let mut rx = k.app.code.out.subscribe();
+    let calls = k.app.db.calls();
+    for seq in 1..=20 {
+        m.ingest("t_stream0001", vec![ev(seq, EventKind::Delta { item: "m".into(), text: "word ".into() })]).await;
+    }
+    // Nothing written, no summary sent: only the words themselves, each acked.
+    assert_eq!(k.app.db.calls(), calls);
+    assert_eq!(published(&mut rx, "threads"), Vec::<Value>::new());
+    assert_eq!(m.acks("t_stream0001").len(), 20);
+    assert_eq!(k.summary("t_stream0001").last_seq, 20);
+    assert_eq!(k.app.code.partial.lock().unwrap()["t_stream0001"]["m"].text, "word ".repeat(20));
+    // Sent again after a reconnect: not twice in the text.
+    m.ingest("t_stream0001", vec![ev(20, EventKind::Delta { item: "m".into(), text: "word ".into() })]).await;
+    assert_eq!(k.app.code.partial.lock().unwrap()["t_stream0001"]["m"].text, "word ".repeat(20));
+    // What comes next is stored with its number, past the text's.
+    m.ingest("t_stream0001", vec![msg(21, "words")]).await;
+    assert_eq!(k.stored("t_stream0001").await.unwrap().last_seq, 21);
+    // Text of a session that woke by itself does change the thread: it is working.
+    let mut idle = thread("t_stream0002", "jupiter");
+    idle.unread = true;
+    k.put(&idle, true).await;
+    let mut rx = k.app.code.out.subscribe();
+    m.ingest("t_stream0002", vec![ev(1, EventKind::Delta { item: "m".into(), text: "hi".into() })]).await;
+    assert_eq!(k.stored("t_stream0002").await.unwrap().state, ThreadState::Running);
+    assert_eq!(published(&mut rx, "threads").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_event_asks_the_database_no_plugins_switch() {
+    let k = kit().await;
+    let m = k.machine("jupiter", &[]).await;
+    k.put(&thread("t_switch0001", "jupiter"), true).await;
+    m.ingest("t_switch0001", vec![user(1, "go")]).await;
+    let calls = k.app.db.calls();
+    m.ingest("t_switch0001", vec![msg(2, "one"), msg(3, "two")]).await;
+    assert_eq!(k.app.db.calls() - calls, 1, "the events themselves");
+    // Turned on or off, it is so from the next event on, and in the database.
+    for on in [true, false, true] {
+        crate::plugins::kv_set(&k.app, "nudger", "_enabled", &json!(on)).await;
+        assert_eq!(crate::plugins::plugin_on(&k.app, "nudger").await, on);
+        let saved: String = k.app.db.call(|c| c.query_row("SELECT v FROM plugin_kv WHERE plugin='nudger' AND k='_enabled'", [], |r| r.get(0))).await.unwrap();
+        assert_eq!(saved, on.to_string());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_limits_again_are_told_once_a_minute() {
+    let k = kit().await;
+    let m = k.machine("jupiter", &[]).await;
+    k.put(&thread("t_limits0002", "jupiter"), true).await;
+    let report = |seq: u64, ts: i64, p: f64| {
+        let mut e = ev(seq, EventKind::RateLimits { limits: vec![RateLimit { window: "5h".into(), used_percent: p, resets_at: None }], plan: None });
+        e.ts = ts;
+        e
+    };
+    let mut rx = k.app.code.out.subscribe();
+    let told = |rx: &mut _| published(rx, "threads").iter().filter(|m| m["t"] == "limits").count();
+    m.ingest("t_limits0002", vec![report(1, 1_000, 12.0), report(2, 2_000, 12.0), report(3, 50_000, 12.0)]).await;
+    assert_eq!(told(&mut rx), 1);
+    // A changed number is told at once; the same one after a minute (its time is newer).
+    m.ingest("t_limits0002", vec![report(4, 51_000, 13.0), report(5, 52_000, 13.0)]).await;
+    assert_eq!(told(&mut rx), 1);
+    m.ingest("t_limits0002", vec![report(6, 112_000, 13.0)]).await;
+    assert_eq!(told(&mut rx), 1);
+    let l = k.app.code.limits.read().unwrap()[0].clone();
+    assert_eq!((l.at, l.limits[0].used_percent), (112_000, 13.0));
+}

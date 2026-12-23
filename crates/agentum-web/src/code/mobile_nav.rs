@@ -227,20 +227,22 @@ pub fn ThreadDots(pager: Pager) -> impl IntoView {
             </button>
         }
     };
+    // (Drawn again when a dot changes, not for every step of a thread at work.)
+    let dots = Memo::new(move |_| {
+        let at = pager.at().unwrap_or(0);
+        let shown = window(at, total(), DOTS);
+        pager.threads.with(|v| {
+            // The row goes on past a small dot at its end.
+            let more = |i: usize| (i == shown.start && i > 0) || (i + 1 == shown.end && i + 1 < v.len());
+            shown.clone().map(|i| format!("tg-dot{}{}{}", tone(&v[i]), if i == at { " on" } else { "" }, if more(i) { " more" } else { "" })).collect::<Vec<_>>()
+        })
+    });
     view! {
         <Show when=move || { total() > 1 }>
             <nav class="tg-nav" aria-label="Threads">
                 {arrow(-1, "Previous thread", "chevron-left")}
                 <span class="tg-dots" role="img" aria-label=move || format!("Thread {} of {}", pager.at().unwrap_or(0) + 1, total())>
-                    {move || {
-                        let at = pager.at().unwrap_or(0);
-                        let shown = window(at, total(), DOTS);
-                        pager.threads.with(|v| shown.clone().map(|i| {
-                            // The row goes on past a small dot at its end.
-                            let more = (i == shown.start && i > 0) || (i + 1 == shown.end && i + 1 < v.len());
-                            view! { <i class=format!("tg-dot{}{}{}", tone(&v[i]), if i == at { " on" } else { "" }, if more { " more" } else { "" })/> }
-                        }).collect_view())
-                    }}
+                    {move || dots.get().into_iter().map(|c| view! { <i class=c/> }).collect_view()}
                 </span>
                 {arrow(1, "Next thread", "chevron-right")}
             </nav>

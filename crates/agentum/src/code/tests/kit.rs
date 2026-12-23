@@ -29,10 +29,15 @@ pub struct Kit {
 
 /// A hub with an empty in-memory database, every plugin off and no model, serving the Code routes.
 pub async fn kit() -> Kit {
+    kit_at(":memory:").await
+}
+
+/// [`kit`] with its database at `path`.
+pub async fn kit_at(path: &str) -> Kit {
     let _ = rustls::crypto::ring::default_provider().install_default();
     let app = App {
         cfg: Arc::new(Config { data_dir: std::env::temp_dir().display().to_string(), bind: String::new(), searxng: String::new() }),
-        db: Db::open(":memory:").unwrap(),
+        db: Db::open(path).unwrap(),
         http: reqwest::Client::new(),
         cache: Default::default(),
         events: tokio::sync::broadcast::channel(64).0,

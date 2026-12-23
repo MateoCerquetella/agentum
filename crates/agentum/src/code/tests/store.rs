@@ -333,6 +333,26 @@ async fn a_rambling_answer_or_an_empty_talk_is_no_title() {
     assert_eq!(asked.lock().unwrap().len(), 1);
 }
 
+#[tokio::test]
+async fn the_sidebar_s_threads_are_rendered_before_one_is_opened() {
+    let k = kit().await;
+    let m = k.machine("jupiter", &[]).await;
+    for (id, archived) in [("t_ahead00001", false), ("t_ahead00002", true)] {
+        let mut t = thread(id, "jupiter");
+        t.archived = archived;
+        k.put(&t, true).await;
+        m.ingest(id, vec![user(1, "look"), msg(2, "Here:\n\n```rust\nfn a() {}\n```"), turn_done(3)]).await;
+    }
+    // As after a restart.
+    let shown = k.get("/api/code/threads/t_ahead00001").await;
+    k.app.code.html.lock().unwrap().clear();
+    assert_eq!(crate::code::render_ahead(&k.app).await, 1);
+    let mut ready: Vec<_> = k.app.code.html.lock().unwrap().keys().cloned().collect();
+    ready.sort();
+    assert_eq!(ready, [("t_ahead00001".to_string(), 1), ("t_ahead00001".to_string(), 2)]);
+    assert_eq!(k.get("/api/code/threads/t_ahead00001").await, shown);
+}
+
 #[test]
 fn markdown_keeps_code_links_and_images_safe() {
     let h = render::markdown("    let a = <b>;\n\n```zzz\nx < y\n```\n\n[web](https://x.dev) [here](/code?thread=t) [top](#a) [mail](mailto:a@x.dev) [file](file:///etc/passwd)\n\n<div onclick=x>hi</div>", "t1");

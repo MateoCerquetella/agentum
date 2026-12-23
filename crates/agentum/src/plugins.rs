@@ -15,6 +15,7 @@ use axum::extract::{Path, State};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Every plugin's hub part (their web parts are listed in crates/agentum-web/src/plugins.rs).
@@ -72,9 +73,11 @@ const ON_BEFORE: &[&str] = &["dashboard", "today", "mail", "calendar", "notes", 
 /// The Journal's daily entries (`kv` `journal.<day>`) and its plugin switch are dead data now:
 /// delete them at start (after `code::start`, which creates `plugin_kv`). Idempotent.
 pub async fn forget_journal(app: &App) {
-    match app.db.call(|c| {
+    let kept = app.code.plugin_kept.clone();
+    match app.db.call(move |c| {
         let entries = c.execute("DELETE FROM kv WHERE k LIKE 'journal.%'", [])?;
         let switch = c.execute("DELETE FROM plugin_kv WHERE plugin='journal'", [])?;
+        kept.write().unwrap().remove("journal");
         Ok(entries + switch)
     }).await {
         Ok(n) if n > 0 => tracing::info!("journal: deleted {n} old rows"),
@@ -146,12 +149,10 @@ impl HubCtx for PluginCtx {
         kv_get(&self.app, self.m.id, key).await
     }
     async fn kv_set(&self, key: &str, value: Value) {
-        let (p, k, v) = (self.m.id.to_string(), key.to_string(), value.to_string());
-        let _ = self.app.db.call(move |c| c.execute("INSERT INTO plugin_kv(plugin,k,v) VALUES(?1,?2,?3) ON CONFLICT(plugin,k) DO UPDATE SET v=excluded.v", [p, k, v])).await;
+        kv_set(&self.app, self.m.id, key, &value).await
     }
     async fn kv_delete(&self, key: &str) {
-        let (p, k) = (self.m.id.to_string(), key.to_string());
-        let _ = self.app.db.call(move |c| c.execute("DELETE FROM plugin_kv WHERE plugin=?1 AND k=?2", [p, k])).await;
+        kv_delete(&self.app, self.m.id, key).await
     }
     async fn setting(&self, key: &str) -> Value {
         setting(&self.app, self.m, key).await
@@ -178,21 +179,64 @@ impl HubCtx for PluginCtx {
     }
 }
 
+/// The switches and settings (`_enabled`, `_set.*`) in memory: plugin → key → value (None: not
+/// saved). Every agent event asks every plugin's switch, which was a query each. Read and written on
+/// the database's connection, so what is here is always what was last written there.
+pub type Kept = Arc<std::sync::RwLock<HashMap<String, HashMap<String, Option<Value>>>>>;
+
+fn is_kept(key: &str) -> bool {
+    key.starts_with('_')
+}
+fn keep(kept: &Kept, plugin: String, key: String, value: Option<Value>) {
+    kept.write().unwrap().entry(plugin).or_default().insert(key, value);
+}
+
 pub(crate) async fn kv_set(app: &App, plugin: &str, key: &str, value: &Value) {
-    let (p, k, v) = (plugin.to_string(), key.to_string(), value.to_string());
-    let _ = app.db.call(move |c| c.execute("INSERT INTO plugin_kv(plugin,k,v) VALUES(?1,?2,?3) ON CONFLICT(plugin,k) DO UPDATE SET v=excluded.v", [p, k, v])).await;
+    let (p, k, v, kept) = (plugin.to_string(), key.to_string(), value.clone(), app.code.plugin_kept.clone());
+    let _ = app
+        .db
+        .call(move |c| {
+            c.prepare_cached("INSERT INTO plugin_kv(plugin,k,v) VALUES(?1,?2,?3) ON CONFLICT(plugin,k) DO UPDATE SET v=excluded.v")?.execute([&p, &k, &v.to_string()])?;
+            if is_kept(&k) {
+                keep(&kept, p, k, Some(v));
+            }
+            Ok(())
+        })
+        .await;
+}
+async fn kv_delete(app: &App, plugin: &str, key: &str) {
+    let (p, k, kept) = (plugin.to_string(), key.to_string(), app.code.plugin_kept.clone());
+    let _ = app
+        .db
+        .call(move |c| {
+            c.execute("DELETE FROM plugin_kv WHERE plugin=?1 AND k=?2", [&p, &k])?;
+            if is_kept(&k) {
+                keep(&kept, p, k, None);
+            }
+            Ok(())
+        })
+        .await;
 }
 pub(crate) async fn kv_get(app: &App, plugin: &str, key: &str) -> Option<Value> {
-    let (p, k) = (plugin.to_string(), key.to_string());
+    if is_kept(key)
+        && let Some(v) = app.code.plugin_kept.read().unwrap().get(plugin).and_then(|m| m.get(key))
+    {
+        return v.clone();
+    }
+    let (p, k, kept) = (plugin.to_string(), key.to_string(), app.code.plugin_kept.clone());
     app.db
         .call(move |c| {
             use rusqlite::OptionalExtension;
-            c.query_row("SELECT v FROM plugin_kv WHERE plugin=?1 AND k=?2", [p, k], |r| r.get::<_, String>(0)).optional()
+            let v: Option<String> = c.prepare_cached("SELECT v FROM plugin_kv WHERE plugin=?1 AND k=?2")?.query_row([&p, &k], |r| r.get(0)).optional()?;
+            let v: Option<Value> = v.and_then(|s| serde_json::from_str(&s).ok());
+            if is_kept(&k) {
+                keep(&kept, p, k, v.clone());
+            }
+            Ok(v)
         })
         .await
         .ok()
         .flatten()
-        .and_then(|s| serde_json::from_str(&s).ok())
 }
 
 /// Is this plugin on?

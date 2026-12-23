@@ -1,26 +1,68 @@
-//! Appearance, per device: a look (Glance or Studio, plus looks plugins add) and a mode (System, Light, Dark).
-//! html[data-theme] is the look and html[data-scheme] the light or dark it resolves to;
+//! Appearance, per device: a look (Glance or Studio, plus looks plugins add), a mode (System, Light, Dark)
+//! and a font, the look's own unless one is picked. html[data-theme] is the look, html[data-scheme] the
+//! light or dark it resolves to and html[data-font] a picked font (style/fonts.css);
 //! each look's tokens are at the end of index.css. Each device keeps its own (a laptop on Studio,
-//! a desktop on Glance): a pick is also saved on the hub, and a device that hasn't picked yet follows
-//! it (adopt_look); the app icon's colour is one for every device.
+//! a desktop on Glance): a pick is also saved on the hub, and a new device starts with it; the app
+//! icon's colour is one for every device. On a computer with Agentum's apps (Notes, Passwords) the
+//! browser and the apps share that computer's look (adopt).
 use agentum_ui::prelude::*;
 use agentum_ui::store;
 
 pub const THEMES: [(&str, &str, &str); 2] = [("glance", "Glance", "JetBrains Mono, deep blue"), ("studio", "Studio", "Geist, soft surfaces, teal")];
 pub const MODES: [(&str, &str, &str); 3] = [("system", "System", "monitor"), ("light", "Light", "sun"), ("dark", "Dark", "moon")];
+/// The fonts to pick from (id, name): style/fonts.json's. "" is the look's own.
+pub const FONTS: [(&str, &str); 6] = [("", "Look’s own"), ("geist", "Geist"), ("inter", "Inter"), ("system", "System"), ("jetbrains", "JetBrains Mono"), ("geist-mono", "Geist Mono")];
 const KEY: &str = "agentum.theme";
 const MODE_KEY: &str = "agentum.mode";
+const FONT_KEY: &str = "agentum.font";
 const ICON_KEY: &str = "agentum.icon";
-/// Set once this device picks its look or mode: from then on it keeps them.
-const OWN_KEY: &str = "agentum.look.own";
 /// The app icon's colours (id, name), as scripts/icons.sh draws them into /icons/<id>/ and the
 /// hub's web.rs serves them.
 pub const ICONS: [(&str, &str); 9] = [("teal", "Teal"), ("violet", "Violet"), ("blue", "Blue"), ("pink", "Pink"), ("orange", "Orange"), ("amber", "Amber"), ("lime", "Lime"), ("red", "Red"), ("mono", "Graphite")];
 
 thread_local! {
     static LOOK: RwSignal<u32> = agentum_ui::global(0);
+    static COMPUTERS: RwSignal<Vec<Computer>> = agentum_ui::global(vec![]);
+    /// Picks still on their way to the hub: what it says meanwhile is older than what's shown.
+    static SAVING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
-/// Bumps on every change of look or mode.
+
+/// A computer with Agentum's apps, and the look it wears (the hub's look.rs).
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct Computer {
+    pub name: String,
+    pub theme: String,
+    pub mode: String,
+    pub font: String,
+    /// Somebody chose it (it isn't just what it started with).
+    pub picked: bool,
+    /// The one this browser runs on.
+    pub here: bool,
+}
+pub fn computers() -> RwSignal<Vec<Computer>> {
+    COMPUTERS.with(|c| *c)
+}
+/// Changes another computer's look (this one's: [`set_theme`], [`set_mode`], [`set_font`]). The list has it at
+/// once, so a second pick right after builds on the first.
+pub fn set_computer(name: &str, change: impl FnOnce(&mut Computer)) {
+    let list = computers();
+    let Some(was) = list.with_untracked(|l| l.iter().find(|c| c.name == name).cloned()) else { return };
+    let mut c = was.clone();
+    change(&mut c);
+    let put = move |c: Computer| list.update(|l| l.iter_mut().filter(|o| o.name == c.name).for_each(|o| *o = c.clone()));
+    let body = json!({"computer": c.name, "theme": c.theme, "mode": c.mode, "font": c.font});
+    put(c);
+    SAVING.with(|s| s.set(s.get() + 1));
+    spawn_local(async move {
+        if let Err(e) = api_put::<Value>("/settings/look", &body).await {
+            put(was);
+            toast_bad(e.message);
+        }
+        SAVING.with(|s| s.set(s.get() - 1));
+    });
+}
+/// Bumps on every change of look, mode or font.
 pub fn look_signal() -> RwSignal<u32> {
     LOOK.with(|l| *l)
 }
@@ -34,6 +76,9 @@ pub fn theme() -> String {
 }
 pub fn mode() -> String {
     store::get(MODE_KEY).filter(|v| MODES.iter().any(|(k, ..)| k == v)).unwrap_or_else(|| "system".into())
+}
+pub fn font() -> String {
+    store::get(FONT_KEY).filter(|v| FONTS.iter().any(|(k, _)| k == v)).unwrap_or_default()
 }
 pub fn icon() -> String {
     store::get(ICON_KEY).filter(|v| ICONS.iter().any(|(k, ..)| k == v)).unwrap_or_else(|| "teal".into())
@@ -54,6 +99,10 @@ pub fn apply_saved() {
     let Some(el) = doc.document_element() else { return };
     let _ = el.set_attribute("data-theme", &theme());
     let _ = el.set_attribute("data-scheme", scheme());
+    let _ = match font() {
+        f if f.is_empty() => el.remove_attribute("data-font"),
+        f => el.set_attribute("data-font", &f),
+    };
     // The browser's title bar (installed app, Android) takes the page's background. On a phone the
     // list fills the screen, so its colour keeps the chrome from showing as a band.
     if let Some(meta) = doc.query_selector("meta[name=theme-color]").ok().flatten() {
@@ -98,48 +147,69 @@ pub fn follow_system() {
 fn save(key: &str, v: &str) {
     store::set(key, v);
     apply_saved();
-    let body = json!({"theme": theme(), "mode": mode(), "icon": icon()});
+    let body = json!({"theme": theme(), "mode": mode(), "font": font(), "icon": icon()});
+    SAVING.with(|s| s.set(s.get() + 1));
     spawn_local(async move {
         let _ = api_put::<Value>("/settings/look", &body).await;
+        SAVING.with(|s| s.set(s.get() - 1));
     });
 }
 pub fn set_theme(t: &str) {
-    store::set(OWN_KEY, "1");
     save(KEY, t)
 }
 pub fn set_mode(m: &str) {
-    store::set(OWN_KEY, "1");
     save(MODE_KEY, m)
+}
+pub fn set_font(f: &str) {
+    save(FONT_KEY, f)
 }
 pub fn set_icon(c: &str) {
     save(ICON_KEY, c)
 }
 
-/// The look saved on the hub (the last pick on any device): a device that hasn't picked its own
-/// takes it; the icon's colour, every device.
-pub fn adopt_look(look: &Value) {
+/// What the hub's settings say about looks. On a computer with Agentum's apps, that computer's look:
+/// this browser and the apps there wear the same, whichever of them picked it last (if none has yet,
+/// what this browser already wears wins). Anywhere else a device takes the last look picked on any
+/// device once, when it's new, and then keeps its own. The icon's colour is every device's.
+pub fn adopt(look: &Value, list: &Value) {
+    let list: Vec<Computer> = serde_json::from_value(list.clone()).unwrap_or_default();
+    let is_new = |key: &str| store::get(key).is_none();
     let mut changed = false;
-    let own = store::get(OWN_KEY).is_some();
-    if let Some(t) = look["theme"].as_str().filter(|t| !own && all_themes().iter().any(|(k, ..)| k == t)) {
-        if store::get(KEY).as_deref() != Some(t) {
-            store::set(KEY, t);
+    let mut take = |key: &str, v: Option<&str>, known: &dyn Fn(&str) -> bool| {
+        if let Some(v) = v.filter(|v| known(v) && store::get(key).as_deref() != Some(*v)) {
+            store::set(key, v);
             changed = true;
         }
-    }
-    if let Some(m) = look["mode"].as_str().filter(|m| !own && MODES.iter().any(|(k, ..)| k == m)) {
-        if store::get(MODE_KEY).as_deref() != Some(m) {
-            store::set(MODE_KEY, m);
-            changed = true;
+    };
+    let a_theme = |t: &str| all_themes().iter().any(|(k, ..)| *k == t);
+    let a_mode = |m: &str| MODES.iter().any(|(k, ..)| *k == m);
+    let a_font = |f: &str| FONTS.iter().any(|(k, _)| *k == f);
+    let saving = SAVING.with(|s| s.get()) > 0;
+    match list.iter().find(|c| c.here) {
+        Some(_) if saving => {}
+        Some(c) if !c.picked && !is_new(KEY) => {
+            if theme() != c.theme || mode() != c.mode || font() != c.font {
+                save(KEY, &theme());
+            }
+        }
+        Some(c) => {
+            take(KEY, Some(&c.theme), &a_theme);
+            take(MODE_KEY, Some(&c.mode), &a_mode);
+            take(FONT_KEY, Some(&c.font), &a_font);
+        }
+        None => {
+            // First: a device that has a look already never takes a font it didn't pick.
+            take(FONT_KEY, look["font"].as_str().filter(|_| is_new(KEY) && is_new(FONT_KEY)), &a_font);
+            take(KEY, look["theme"].as_str().filter(|_| is_new(KEY)), &a_theme);
+            take(MODE_KEY, look["mode"].as_str().filter(|_| is_new(MODE_KEY)), &a_mode);
         }
     }
-    if let Some(c) = look["icon"].as_str().filter(|c| ICONS.iter().any(|(k, ..)| k == c)) {
-        if store::get(ICON_KEY).as_deref() != Some(c) {
-            store::set(ICON_KEY, c);
-            changed = true;
-        }
-    }
+    take(ICON_KEY, look["icon"].as_str(), &|c| ICONS.iter().any(|(k, ..)| *k == c));
     if changed {
         apply_saved();
+    }
+    if !saving || computers().with_untracked(Vec::is_empty) {
+        computers().set(list);
     }
 }
 
@@ -158,5 +228,39 @@ pub fn ModeSwitch() -> impl IntoView {
                 }
             }).collect_view()}
         </div>
+    }
+}
+
+/// The font's tiles, each in its own face (Settings → Appearance).
+#[component]
+pub fn FontPicker() -> impl IntoView {
+    let look = look_signal();
+    view! {
+        <div class="set-fonts" role="radiogroup" aria-label="Font">
+            {FONTS.iter().map(|&(k, name)| {
+                let on = move || { look.track(); font() == k };
+                view! {
+                    <button type="button" role="radio" data-font=k aria-checked=move || on().to_string() class=move || if on() { "set-font on" } else { "set-font" } on:click=move |_| set_font(k)>
+                        {if k.is_empty() { view! { <Icon name="palette" size=18/> }.into_any() } else { view! { <b>"Aa"</b> }.into_any() }}
+                        <span>{name}</span>
+                    </button>
+                }
+            }).collect_view()}
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fonts_are_the_shared_tables() {
+        let table: Value = serde_json::from_str(include_str!("../../style/fonts.json")).unwrap();
+        let picks = table.as_object().unwrap().iter().filter(|(_, f)| f.is_object());
+        assert_eq!(picks.clone().count(), FONTS.len() - 1);
+        for (id, f) in picks {
+            assert!(FONTS.contains(&(id.as_str(), f["name"].as_str().unwrap())), "{id}");
+        }
     }
 }

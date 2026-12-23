@@ -3,13 +3,13 @@
 //! went. Up to two months is shown day by day, longer month by month. Counted like the budget.
 use super::charts::{Bars, Flow, Lines, Part, Pie, Ranked, Series};
 use super::budget::{month_label, this_month};
-use super::services::shift;
+use super::services::{shift, this_year, turn};
 use super::money;
 use agentum_proto::api::WsOut;
 use agentum_ui::nav::Where;
 use agentum_ui::prelude::*;
 
-const RANGES: [(&str, &str); 6] = [("Month", "month"), ("6M", "6"), ("12M", "12"), ("This year", "ytd"), ("All", "all"), ("Dates", "dates")];
+const RANGES: [(&str, &str); 6] = [("Month", "month"), ("6M", "6"), ("12M", "12"), ("Year", "year"), ("All", "all"), ("Dates", "dates")];
 const OTHER: &str = "var(--subdue)";
 const PALETTE: [&str; 8] = ["#4f7cff", "#e5734a", "#2e9e8f", "#c25bd6", "#d9a400", "#5aa0d6", "#d95b7a", "#7a8f3a"];
 
@@ -28,11 +28,24 @@ fn month_end(m: &str) -> String {
 /// The first and last day of a range that ends this month.
 fn bounds(r: &str, now: &str) -> (String, String) {
     let from = match r {
-        "ytd" => format!("{}-01", now.get(..4).unwrap_or("2026")),
         "all" => "2000-01".into(),
         n => shift(now, 1 - n.parse::<i32>().unwrap_or(12)),
     };
     (format!("{from}-01"), month_end(now))
+}
+/// A year's first and last day; this year goes to the end of this month.
+fn year_span(y: &str, today: &str) -> (String, String) {
+    (format!("{y}-01-01"), if today.starts_with(y) { month_end(today.get(..7).unwrap_or(today)) } else { format!("{y}-12-31") })
+}
+/// The same stretch of the year before: this year's stops at today's date, so both are as long.
+fn year_before(y: &str, today: &str) -> (String, String) {
+    let p = turn(y, -1, y);
+    let end = if today.starts_with(y) { today.get(5..).unwrap_or("12-31").replace("02-29", "02-28") } else { "12-31".into() };
+    (format!("{p}-01-01"), format!("{p}-{end}"))
+}
+/// "+12%"; nothing to compare with is a dash.
+fn change(now: i64, before: i64) -> String {
+    if before > 0 { format!("{:+.0}%", (now - before) as f64 / before as f64 * 100.0) } else { "–".into() }
 }
 /// Up to about two months reads better day by day.
 fn by_day(from: &str, to: &str) -> bool {
@@ -48,13 +61,18 @@ pub fn Reports(currency: Signal<String>) -> impl IntoView {
     let range = RwSignal::new(agentum_ui::store::get("agentum.finance.report").filter(|r| RANGES.iter().any(|x| x.1 == r)).unwrap_or_else(|| "12".into()));
     let data = RwSignal::new(None::<Value>);
     let month = RwSignal::new(this_month());
+    let year = RwSignal::new(this_year());
+    // The year before the one shown, to compare with.
+    let before = RwSignal::new(None::<Value>);
     // Typed dates: this month so far until you pick others.
     let today: String = js_sys::Date::new_0().to_locale_date_string("en-CA", &js_sys::Object::new()).into();
-    let (d_from, d_to) = (RwSignal::new(format!("{}-01", this_month())), RwSignal::new(today));
+    let (d_from, d_to) = (RwSignal::new(format!("{}-01", this_month())), RwSignal::new(today.clone()));
+    let today = StoredValue::new(today);
     // The first and last day shown; none while a date is missing or they're the wrong way round.
     let period = Memo::new(move |_| {
         let (a, b) = match range.get().as_str() {
             "month" => (format!("{}-01", month.get()), month_end(&month.get())),
+            "year" => year_span(&year.get(), &today.get_value()),
             "dates" => (d_from.get(), d_to.get()),
             r => bounds(r, &this_month()),
         };
@@ -64,45 +82,47 @@ pub fn Reports(currency: Signal<String>) -> impl IntoView {
     let load = move || {
         let Some((from, to)) = period.get_untracked() else { return };
         let by = if by_day(&from, &to) { "day" } else { "month" };
+        // The hub knows where "All" starts.
+        let start = if range.get_untracked() == "all" { "all".to_string() } else { from.clone() };
         spawn_local(async move {
-            match api_get::<Value>(&format!("/finance/reports?from={from}&to={to}&by={by}")).await {
+            match api_get::<Value>(&format!("/finance/reports?from={start}&to={to}&by={by}")).await {
                 // You've moved on to other dates meanwhile: theirs are on the way.
                 _ if period.get_untracked() != Some((from, to)) => {}
-                Ok(mut v) => {
-                    // "All": start at the first month with anything in it.
-                    if range.get_untracked() == "all" {
-                        let first = (0..v["months"].as_array().map(|a| a.len()).unwrap_or(0))
-                            .find(|i| v["income_e4"][*i].as_i64().unwrap_or(0) != 0 || v["spending_e4"][*i].as_i64().unwrap_or(0) != 0 || v["balance_sheet"][*i]["assets_e4"].as_i64().unwrap_or(0) != 0)
-                            .unwrap_or(0);
-                        for k in ["months", "income_e4", "spending_e4", "saved_e4", "balance_sheet"] {
-                            if let Some(a) = v[k].as_array_mut() {
-                                a.drain(..first.min(a.len()));
-                            }
-                        }
-                        if let Some(cs) = v["categories"].as_array_mut() {
-                            for c in cs {
-                                if let Some(a) = c["months"].as_array_mut() {
-                                    a.drain(..first.min(a.len()));
-                                }
-                            }
-                        }
-                    }
-                    data.set(Some(v))
-                }
+                Ok(v) => data.set(Some(v)),
                 Err(e) => toast_bad(e.message),
+            }
+        })
+    };
+    let load_before = move || {
+        if range.get_untracked() != "year" {
+            return;
+        }
+        let y = year.get_untracked();
+        // Day by day when the year shown is, as it is in January and February.
+        let by = if period.get_untracked().is_some_and(|(a, b)| by_day(&a, &b)) { "day" } else { "month" };
+        let (from, to) = year_before(&y, &today.get_value());
+        spawn_local(async move {
+            // Without it there's just nothing to compare with.
+            if let Ok(v) = api_get::<Value>(&format!("/finance/reports?from={from}&to={to}&by={by}")).await {
+                if range.get_untracked() == "year" && year.get_untracked() == y {
+                    before.set(Some(v));
+                }
             }
         })
     };
     Effect::new(move |_| {
         agentum_ui::store::set("agentum.finance.report", &range.get());
         period.track();
+        before.set(None);
         load();
+        load_before();
     });
     subscribe(&["app"]);
     on_ws(move |m| {
         if let WsOut::App { payload } = m {
             if payload["kind"] == "finance" {
                 load();
+                load_before();
             }
         }
     });
@@ -113,6 +133,16 @@ pub fn Reports(currency: Signal<String>) -> impl IntoView {
         Series { name: "Income".into(), color: "var(--positive, #2e9e5b)".into(), values: vals(&get("income_e4")) },
         Series { name: "Spending".into(), color: "#e5734a".into(), values: vals(&get("spending_e4")) },
     ]);
+    let prev = move |k: &str| before.with(|d| d.as_ref().and_then(|d| d["totals"][k].as_i64()).unwrap_or(0));
+    let compared = Memo::new(move |_| range.get() == "year" && (prev("income_e4") != 0 || prev("spending_e4") != 0));
+    let years = move || (turn(&year.get(), -1, &year.get()), year.get());
+    let two_years = Signal::derive(move || {
+        let (old, new) = years();
+        vec![
+            Series { name: old, color: OTHER.into(), values: before.with(|d| d.as_ref().map(|d| vals(&d["spending_e4"])).unwrap_or_default()) },
+            Series { name: new, color: "#e5734a".into(), values: vals(&get("spending_e4")) },
+        ]
+    });
     // The six biggest categories, the rest as one.
     let by_cat = Signal::derive(move || {
         let cats = get("categories").as_array().cloned().unwrap_or_default();
@@ -201,6 +231,16 @@ pub fn Reports(currency: Signal<String>) -> impl IntoView {
                     </Show>
                 </div>
             </Show>
+            <Show when=move || range.get() == "year">
+                <div class="bud-head">
+                    <button class="icon-btn" aria-label="Previous year" on:click=move |_| year.update(|y| *y = turn(y, -1, &this_year()))><Icon name="chevron-left" size=16/></button>
+                    <b class="bud-month">{move || year.get()}</b>
+                    <button class="icon-btn" aria-label="Next year" disabled=move || { year.get() >= this_year() } on:click=move |_| year.update(|y| *y = turn(y, 1, &this_year()))><Icon name="chevron-right" size=16/></button>
+                    <Show when=move || year.get() != this_year()>
+                        <button class="btn small" on:click=move |_| year.set(this_year())>"This year"</button>
+                    </Show>
+                </div>
+            </Show>
             <Show when=move || range.get() == "dates">
                 <div class="rep-dates">
                     <label class="fin-date"><span>"From"</span><input type="date" prop:value=d_from on:input=move |e| d_from.set(event_target_value(&e))/></label>
@@ -216,6 +256,25 @@ pub fn Reports(currency: Signal<String>) -> impl IntoView {
             </div>
             <Show when=move || data.with(|d| d.as_ref().is_some_and(|d| d["monthly_rates"] == true))>
                 <div class="small subdue">"Pesos are converted at each month's average dollar."</div>
+            </Show>
+            <Show when=move || compared.get()>
+                <section class="rep-card">
+                    <h3>{move || { let (old, new) = years(); format!("{new} against {old}") }}</h3>
+                    <Show when=move || year.get() == this_year()><div class="small subdue">"Both years up to today's date."</div></Show>
+                    <div class="rep-table rep-vs">
+                        <div class="rep-tr rep-th"><span></span><span>{move || years().0}</span><span>{move || years().1}</span><span>"Change"</span></div>
+                        {[("Income", "income_e4"), ("Spending", "spending_e4"), ("Saved", "saved_e4")].into_iter().map(|(name, k)| view! {
+                            <div class="rep-tr">
+                                <span>{name}</span>
+                                <span>{move || money(prev(k), &currency.get())}</span>
+                                <span>{move || money(total(k), &currency.get())}</span>
+                                <span>{move || change(total(k), prev(k))}</span>
+                            </div>
+                        }).collect_view()}
+                    </div>
+                    <div class="fin-label">{move || if daily() { "Spending each day" } else { "Spending each month" }}</div>
+                    <Bars labels=labels series=two_years currency=currency/>
+                </section>
             </Show>
             <section class="rep-card"><h3>"Spending by category"</h3><Pie parts=pie currency=currency on_open=Callback::new(move |id: String| open_tx("category", &id))/></section>
             <div class="rep-two">
@@ -264,10 +323,20 @@ mod tests {
 
     #[test]
     fn a_range_is_whole_months_and_a_short_one_goes_by_day() {
-        assert_eq!(bounds("ytd", "2026-12"), ("2026-01-01".into(), "2026-12-31".into()));
         assert_eq!(bounds("6", "2026-02"), ("2025-09-01".into(), "2026-02-28".into()));
         assert_eq!((month_end("2028-02"), month_end("2026-11")), ("2028-02-29".to_string(), "2026-11-30".to_string()));
         assert!(by_day("2026-12-01", "2026-12-31") && by_day("2026-12-20", "2027-01-25"));
         assert!(!by_day("2026-07-01", "2026-12-31"));
+    }
+
+    #[test]
+    fn a_year_is_compared_with_as_much_of_the_one_before() {
+        let days = |x: (String, String)| format!("{} {}", x.0, x.1);
+        assert_eq!(days(year_span("2027", "2027-01-15")), "2027-01-01 2027-01-31");
+        assert_eq!(days(year_before("2027", "2027-01-15")), "2026-01-01 2026-01-15");
+        assert_eq!(days(year_span("2026", "2027-01-15")), "2026-01-01 2026-12-31");
+        assert_eq!(days(year_before("2026", "2027-01-15")), "2025-01-01 2025-12-31");
+        assert_eq!(days(year_before("2028", "2028-02-29")), "2027-01-01 2027-02-28");
+        assert_eq!((change(150, 100), change(50, 100), change(5, 0)), ("+50%".to_string(), "-50%".to_string(), "–".to_string()));
     }
 }

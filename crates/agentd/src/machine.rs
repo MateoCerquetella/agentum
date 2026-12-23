@@ -5,7 +5,8 @@ use agentum_proto::AgentKind;
 use agentum_proto::machine::{AgentInfo, Project, Stats};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use tokio::process::Command;
 
 pub const MAX_PROJECTS: usize = 400;
@@ -36,21 +37,51 @@ pub fn agent_bin(cfg: &Config, a: AgentKind) -> Option<PathBuf> {
     }
 }
 
+/// Which file a CLI is now: its real path, inode, change time and size. An update changes it.
+type Stamp = (PathBuf, u64, i64, i64, u64);
+
+fn stamp(bin: &Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let real = bin.canonicalize().ok()?;
+    let m = real.metadata().ok()?;
+    Some((real, m.ino(), m.ctime(), m.ctime_nsec(), m.size()))
+}
+
+/// The versions known, by CLI. They are looked at every minute and after every git action, and
+/// starting the four CLIs takes most of a second of CPU (Cursor's most of it).
+static VERSIONS: Mutex<Vec<(PathBuf, Stamp, Instant, String)>> = Mutex::new(Vec::new());
+/// A launcher (a version manager's shim) can start another version without changing itself.
+const VERSION_KEPT: Duration = Duration::from_secs(3600);
+
+async fn version_of(bin: &Path) -> Option<String> {
+    let now = stamp(bin);
+    let known = VERSIONS.lock().unwrap().iter().find(|(b, was, at, _)| b == bin && Some(was) == now.as_ref() && at.elapsed() < VERSION_KEPT).map(|k| k.3.clone());
+    if known.is_some() {
+        return known;
+    }
+    let mut cmd = Command::new(bin);
+    cmd.arg("--version");
+    let version = match run(&mut cmd, Duration::from_secs(15)).await {
+        Ok(o) => parse_version(&o.stdout).or_else(|| parse_version(&o.stderr)),
+        Err(e) => {
+            tracing::info!("{} --version: {e}", bin.display());
+            None
+        }
+    };
+    if let (Some(s), Some(v)) = (now, &version) {
+        let mut known = VERSIONS.lock().unwrap();
+        known.retain(|(b, ..)| b != bin);
+        known.push((bin.to_path_buf(), s, Instant::now(), v.clone()));
+    }
+    version
+}
+
 pub async fn agents(cfg: &Config) -> Vec<AgentInfo> {
     let futs = AgentKind::ALL.into_iter().map(|a| {
         let bin = agent_bin(cfg, a);
         async move {
             let Some(bin) = bin else { return AgentInfo { agent: a, installed: false, version: None, path: None } };
-            let mut cmd = Command::new(&bin);
-            cmd.arg("--version");
-            let version = match run(&mut cmd, Duration::from_secs(15)).await {
-                Ok(o) => parse_version(&o.stdout).or_else(|| parse_version(&o.stderr)),
-                Err(e) => {
-                    tracing::info!("{} --version: {e}", bin.display());
-                    None
-                }
-            };
-            AgentInfo { agent: a, installed: true, version, path: Some(bin.to_string_lossy().into_owned()) }
+            AgentInfo { agent: a, installed: true, version: version_of(&bin).await, path: Some(bin.to_string_lossy().into_owned()) }
         }
     });
     futures::future::join_all(futs).await
@@ -208,6 +239,32 @@ mod tests {
         let found = scan_projects(&[root.clone()], &[], &[root.join("org")]);
         assert_eq!(found.len(), 0);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_cli_is_asked_its_version_again_only_once_updated() {
+        let dir = std::env::temp_dir().join(format!("agentd-version-{}", crate::util::random_hex(4)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (bin, runs) = (dir.join("cli"), dir.join("runs"));
+        // By a shell: a file this process wrote can be "busy" while another test starts a program.
+        let install = |says: &str| {
+            let sh = "printf '#!/bin/sh\\necho run >> %s\\necho %s\\n' \"$1\" \"$2\" > new && chmod 755 new && mv new cli";
+            assert!(std::process::Command::new("sh").args(["-c", sh, "sh"]).arg(&runs).arg(says).current_dir(&dir).status().unwrap().success());
+        };
+        let asked = || std::fs::read_to_string(&runs).unwrap_or_default().lines().count();
+        install("1.2.3");
+        for _ in 0..3 {
+            assert_eq!(version_of(&bin).await.as_deref(), Some("1.2.3"));
+        }
+        assert_eq!(asked(), 1);
+        install("1.2.4");
+        assert_eq!(version_of(&bin).await.as_deref(), Some("1.2.4"));
+        assert_eq!(asked(), 2);
+        // One that didn't say is asked again.
+        install("oops");
+        assert_eq!((version_of(&bin).await, version_of(&bin).await), (None, None));
+        assert_eq!(asked(), 4);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

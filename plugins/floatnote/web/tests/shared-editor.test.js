@@ -27,7 +27,7 @@ async function until(predicate) {
   throw new Error("Timed out waiting for Floatnote");
 }
 
-async function fixture(stylesheet) {
+async function fixture(stylesheet, native) {
   window = new Window({ settings: {
     enableJavaScriptEvaluation: true,
     suppressInsecureJavaScriptEnvironmentWarning: true,
@@ -39,7 +39,9 @@ async function fixture(stylesheet) {
   const host = window.document.createElement("agentum-floatnote");
   host.stylesheet = stylesheet;
   host.bridge = {
+    ...(native ? { native: true } : {}),
     call: async (command, args) => {
+      native?.push([command, args]);
       switch (command) {
         case "ready": return { appearance: "light", state: {} };
         case "list": return [{ ...note, title: "Before", body: note.md }];
@@ -109,4 +111,42 @@ test("the native webview can load the editor stylesheet from a bundled URL", asy
   const stylesheet = host.shadowRoot.querySelector('link[rel="stylesheet"]');
   expect(stylesheet?.getAttribute("href")).toBe(url);
   expect(host.shadowRoot.querySelector("style")).toBeNull();
+});
+
+test("the floating note wears any of the looks, picked from its own actions", async () => {
+  const calls = [];
+  const { host } = await fixture(undefined, calls);
+  const root = host.shadowRoot;
+  const rows = () => [...root.querySelectorAll("#palette-list li[data-i]")];
+  const pick = (label) => {
+    const row = rows().find((li) => li.querySelector(".label").textContent === label);
+    row.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  };
+  root.getElementById("btn-actions").click();
+  await until(() => rows().length);
+  pick("Change Theme");
+  await until(() => rows().some((li) => li.textContent.includes("Forest")));
+  expect(rows().map((li) => li.querySelector(".label").textContent)).toEqual(["Glance", "Studio", "Lavender", "Ember", "Forest", "Notes", "System", "Light", "Dark", "Look’s own", "Geist", "Inter", "System", "JetBrains Mono", "Geist Mono"]);
+  // The list has the keys, and keeps them (the note's editor takes focus a frame later).
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(root.activeElement?.id).toBe("palette-input");
+  pick("Forest");
+  await until(() => host.style.getPropertyValue("--ground") === "#f5f9f4");
+  // The list stays, to try the next one.
+  pick("Dark");
+  await until(() => host.style.getPropertyValue("--ground") === "#111916");
+  expect(host.style.getPropertyValue("--font")).toContain("JetBrains Mono");
+  // A font over the look's own; code in the note stays monospaced.
+  pick("Inter");
+  await until(() => host.style.getPropertyValue("--font").includes("Inter"));
+  expect(host.style.getPropertyValue("--font-mono")).toContain("JetBrains Mono");
+  expect(calls.filter(([c]) => c === "broadcast").map(([, a]) => [a.name, a.data])).toEqual([
+    ["look", { theme: "forest", mode: "system", font: "" }], ["look", { theme: "forest", mode: "dark", font: "" }], ["look", { theme: "forest", mode: "dark", font: "inter" }],
+  ]);
+  // Change Font opens the same list, on the font it wears.
+  root.getElementById("btn-actions").click();
+  await until(() => rows().some((li) => li.textContent.includes("Change Font")));
+  pick("Change Font");
+  await until(() => rows().some((li) => li.textContent.includes("Forest")));
+  expect(root.querySelector("#palette-list li.sel .label").textContent).toBe("Inter");
 });

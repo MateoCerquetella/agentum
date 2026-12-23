@@ -17,6 +17,14 @@ pub(super) fn shift(month: &str, by: i32) -> String {
     let n = p.first().unwrap_or(&2026) * 12 + p.get(1).unwrap_or(&1) - 1 + by;
     format!("{:04}-{:02}", n.div_euclid(12), n.rem_euclid(12) + 1)
 }
+/// "2026" and -1 → "2025"; never past `last`, the year we're in.
+pub(super) fn turn(year: &str, by: i32, last: &str) -> String {
+    let n = |y: &str| y.parse::<i32>().unwrap_or(2026);
+    format!("{:04}", (n(year) + by).min(n(last)))
+}
+pub(super) fn this_year() -> String {
+    this_month()[..4].to_string()
+}
 fn text(v: &Value, k: &str) -> String {
     v[k].as_str().unwrap_or("").to_string()
 }
@@ -44,8 +52,14 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
         load();
     });
     let year = RwSignal::new(None::<Value>);
-    // The year on screen follows the month you're looking at.
-    let shown = Memo::new(move |_| month.get().get(..4).unwrap_or("").to_string());
+    // The year on screen follows the month you're looking at, and has arrows of its own.
+    let shown = RwSignal::new(this_year());
+    Effect::new(move |_| {
+        let y = month.get().get(..4).unwrap_or("").to_string();
+        if shown.get_untracked() != y {
+            shown.set(y);
+        }
+    });
     let load_year = move || {
         let y = shown.get_untracked();
         spawn_local(async move {
@@ -307,14 +321,31 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
                     </For>
                 </div>
             </Show>
+            <Show when=move || year.with(|y| !list(y, "items").is_empty())>
+                <div class="bud-head">
+                    <button class="icon-btn" aria-label="Previous year" on:click=move |_| shown.update(|y| *y = turn(y, -1, &this_year()))><Icon name="chevron-left" size=16/></button>
+                    <h3 class="acct-h">{move || format!("{} at a glance", shown.get())}</h3>
+                    <button class="icon-btn" aria-label="Next year" disabled=move || { shown.get() >= this_year() } on:click=move |_| shown.update(|y| *y = turn(y, 1, &this_year()))><Icon name="chevron-right" size=16/></button>
+                    <Show when=move || shown.get() != this_year()>
+                        <button class="btn small" on:click=move |_| shown.set(this_year())>"This year"</button>
+                    </Show>
+                </div>
+            </Show>
             {move || {
-                let rows = year.with(|y| list(y, "items"));
+                // The year that arrived, which for a moment isn't the one asked for.
+                let of = year.with(|y| y.as_ref().and_then(|y| y["year"].as_i64())).unwrap_or(0);
+                let all = year.with(|y| list(y, "items"));
+                let any = !all.is_empty();
+                // Only the services that were on the list that year.
+                let rows: Vec<Value> = all.into_iter().filter(|r| r["months"].as_array().is_some_and(|m| m.iter().any(|x| !x.is_null()))).collect();
                 let base = currency.get();
-                (!rows.is_empty()).then(|| view! {
-                    <h3 class="acct-h">{format!("{} at a glance", shown.get())}</h3>
+                if rows.is_empty() {
+                    return any.then(|| view! { <div class="small subdue">{format!("No services in {of}.")}</div> }.into_any());
+                }
+                Some(view! {
                     <div class="svc-year"><table>
                         <thead><tr><th></th>{(1..=12).map(|m| {
-                            let key = format!("{}-{m:02}", shown.get());
+                            let key = format!("{of:04}-{m:02}");
                             let k2 = key.clone();
                             view! { <th class:on=move || month.get() == k2><button on:click=move |_| if key <= this_month() { month.set(key.clone()) }>{["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1]}</button></th> }
                         }).collect_view()}<th>"Total"</th></tr></thead>
@@ -332,7 +363,7 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
                                 <td class="sum">{money(r["total_e4"].as_i64().unwrap_or(0), &base)}</td></tr>
                         }).collect_view()}</tbody>
                     </table></div>
-                })
+                }.into_any())
             }}
             {move || {
                 let found = data.with(|d| list(d, "suggestions"));
@@ -358,10 +389,15 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
 
 #[cfg(test)]
 mod tests {
-    use super::shift;
+    use super::{shift, turn};
 
     #[test]
     fn months_go_over_the_year() {
         assert_eq!((shift("2026-12", 1).as_str(), shift("2027-01", -1).as_str(), shift("2026-05", 1).as_str()), ("2027-01", "2026-12", "2026-06"));
+    }
+
+    #[test]
+    fn years_stop_at_this_one() {
+        assert_eq!((turn("2026", -1, "2026"), turn("2025", 1, "2026"), turn("2026", 1, "2026")), ("2025".to_string(), "2026".to_string(), "2026".to_string()));
     }
 }

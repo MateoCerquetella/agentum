@@ -34,6 +34,12 @@ pub fn Appearance() -> impl IntoView {
                 }).collect_view()}
             </div>
             <ModeSwitch/>
+            <div class="col" style="gap:8px;margin-top:8px">
+                <span class="hi">"Font"</span>
+                <theme::FontPicker/>
+                <div class="small subdue">"Code keeps a monospaced font."</div>
+            </div>
+            <Computers/>
             <div class="set-row">
                 <div class="set-label">"Haptics"<div class="small subdue">"A tick on taps, the thread strip and swipes. Saved on this device."</div></div>
                 <div class="set-ctl row">
@@ -43,7 +49,7 @@ pub fn Appearance() -> impl IntoView {
                     </label>
                 </div>
             </div>
-            <div class="small subdue">"Saved on this device, and a new device starts with it. Every page follows. System follows your device’s light or dark mode."</div>
+            <div class="small subdue">"Saved on this device, and a new device starts with it. System follows your device’s light or dark mode."</div>
             <div class="col" style="gap:8px;margin-top:8px">
                 <span class="hi">"App icon"</span>
                 <div class="set-icons" role="radiogroup" aria-label="App icon colour">
@@ -59,6 +65,49 @@ pub fn Appearance() -> impl IntoView {
                 <div class="small subdue">"The tab’s icon and the installed app’s. A phone takes the new one the next time the app updates; on iPhone, add it to the Home Screen again."</div>
             </div>
         </div>
+    }
+}
+
+/// The computers with Agentum's apps, each in its own look: change one from anywhere.
+#[component]
+fn Computers() -> impl IntoView {
+    let look = theme::look_signal();
+    let row = move |c: theme::Computer| {
+        // On this computer the page itself changes with it.
+        let here = c.here;
+        let (name_t, name_m, name_f) = (c.name.clone(), c.name.clone(), c.name.clone());
+        let pick_theme = move |v: String| if here { theme::set_theme(&v) } else { theme::set_computer(&name_t, |c| c.theme = v) };
+        let pick_mode = move |v: String| if here { theme::set_mode(&v) } else { theme::set_computer(&name_m, |c| c.mode = v) };
+        let pick_font = move |v: String| if here { theme::set_font(&v) } else { theme::set_computer(&name_f, |c| c.font = v) };
+        let shown = move |own: &str, page: fn() -> String| { look.track(); if here { page() } else { own.to_string() } };
+        let (own_theme, own_mode, own_font) = (c.theme.clone(), c.mode.clone(), c.font.clone());
+        let (now_theme, now_mode) = (Signal::derive(move || shown(&own_theme, theme::theme)), Signal::derive(move || shown(&own_mode, theme::mode)));
+        let now_font = Signal::derive(move || shown(&own_font, theme::font));
+        view! {
+            <div class="set-row">
+                <div class="set-label">{c.name.clone()}{here.then(|| view! { <div class="small subdue">"This computer"</div> })}</div>
+                <div class="set-ctl row">
+                    <select aria-label=format!("Look on {}", c.name) on:change=move |e| pick_theme(event_target_value(&e))>
+                        {theme::all_themes().into_iter().map(|(k, name, _)| view! { <option value=k prop:selected=move || now_theme.get() == k>{name}</option> }).collect_view()}
+                    </select>
+                    <select aria-label=format!("Light or dark on {}", c.name) on:change=move |e| pick_mode(event_target_value(&e))>
+                        {theme::MODES.iter().map(|&(k, name, _)| view! { <option value=k prop:selected=move || now_mode.get() == k>{name}</option> }).collect_view()}
+                    </select>
+                    <select aria-label=format!("Font on {}", c.name) on:change=move |e| pick_font(event_target_value(&e))>
+                        {theme::FONTS.iter().map(|&(k, name)| view! { <option value=k prop:selected=move || now_font.get() == k>{if k.is_empty() { "Look’s own font" } else { name }}</option> }).collect_view()}
+                    </select>
+                </div>
+            </div>
+        }
+    };
+    view! {
+        <Show when=move || !theme::computers().with(Vec::is_empty)>
+            <div class="col" style="gap:0;margin-top:8px">
+                <span class="hi">"Your computers"</span>
+                <div class="small subdue">"Agentum Notes, Passwords and the meeting recorder wear the look of the computer they’re on."</div>
+                {move || theme::computers().get().into_iter().map(row).collect_view()}
+            </div>
+        </Show>
     }
 }
 

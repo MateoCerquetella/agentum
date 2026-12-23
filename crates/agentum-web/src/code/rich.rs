@@ -38,7 +38,36 @@ fn num(s: Option<regex_lite::Match>) -> u32 {
     s.and_then(|m| m.as_str().parse().ok()).unwrap_or(0)
 }
 
-/// The cards in a command's output, at most one of each kind.
+/// What `\s` matches.
+fn space(b: &u8) -> bool {
+    b.is_ascii_whitespace() || *b == 0x0b
+}
+
+/// "| 29", as in `git diff --stat`.
+fn bar_then_number(text: &str) -> bool {
+    text.split('|').skip(1).any(|s| {
+        let spaces = s.bytes().take_while(space).count();
+        spaces > 0 && s.as_bytes().get(spaces).is_some_and(u8::is_ascii_digit)
+    })
+}
+
+/// "M src/a.rs", as in `git status --short`: maybe a space, one or two letters, one or two spaces.
+fn status_line(line: &str) -> bool {
+    let b = line.as_bytes();
+    let b = b.strip_prefix(b" ").unwrap_or(b);
+    let letters = b.iter().take_while(|b| b"MADRU?".contains(b)).count();
+    let spaces = b[letters..].iter().take_while(|b| **b == b' ').count();
+    (1..=2).contains(&letters) && (1..=2).contains(&spaces) && b.get(letters + spaces).is_some_and(|b| !space(b))
+}
+
+/// "68c969c6 Merge", as in `git log --oneline`.
+fn commit_line(line: &str) -> bool {
+    let hash = line.bytes().take_while(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')).count();
+    (7..=12).contains(&hash) && line.as_bytes().get(hash) == Some(&b' ')
+}
+
+/// The cards in a command's output, at most one of each kind. Most output has none, and a thread
+/// reads thousands of them: a pattern (slow, in wasm) only runs on text that has its fixed words.
 pub fn rich_of(output: &str) -> Vec<Rich> {
     let mut out = vec![];
     // The end is where the summaries are.
@@ -53,18 +82,20 @@ pub fn rich_of(output: &str) -> Vec<Rich> {
     }
 
     // rustc: "error[E0308]: mismatched types" then "  --> src/a.rs:12:5"; tsc: "a.ts(3,1): error TS2322: …".
-    let mut errors: Vec<String> = re!(r"(?m)^error(?:\[E\d+\])?: (.+)\n\s+--> (\S+?):(\d+):\d+")
-        .captures_iter(text)
-        .map(|c| format!("{}:{} {}", &c[2], &c[3], &c[1]))
-        .collect();
-    errors.extend(re!(r"(?m)^(\S+\.tsx?)\((\d+),\d+\): error TS\d+: (.+)$").captures_iter(text).map(|c| format!("{}:{} {}", &c[1], &c[2], &c[3])));
+    let mut errors: Vec<String> = vec![];
+    if text.contains("--> ") && text.contains("error") {
+        errors.extend(re!(r"(?m)^error(?:\[E\d+\])?: (.+)\n\s+--> (\S+?):(\d+):\d+").captures_iter(text).map(|c| format!("{}:{} {}", &c[2], &c[3], &c[1])));
+    }
+    if text.contains("): error TS") {
+        errors.extend(re!(r"(?m)^(\S+\.tsx?)\((\d+),\d+\): error TS\d+: (.+)$").captures_iter(text).map(|c| format!("{}:{} {}", &c[1], &c[2], &c[3])));
+    }
     if !errors.is_empty() {
         errors.truncate(8);
         out.push(Rich::Errors(errors));
     }
 
     // git diff --stat: " src/a.rs | 29 ++++---" and "3 files changed, 53 insertions(+), 11 deletions(-)".
-    let stat: Vec<_> = re!(r"(?m)^\s*([\w./@-]+\.\w+|[\w./@-]+/)\s+\|\s+(\d+) ([+-]*)$").captures_iter(text).collect();
+    let stat = if bar_then_number(text) { re!(r"(?m)^\s*([\w./@-]+\.\w+|[\w./@-]+/)\s+\|\s+(\d+) ([+-]*)$").captures_iter(text).collect() } else { vec![] };
     if !stat.is_empty() {
         let total = re!(r"(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?").captures(text);
         let files = stat
@@ -79,8 +110,8 @@ pub fn rich_of(output: &str) -> Vec<Rich> {
         out.push(Rich::Changes { files, plus: total.as_ref().map(|c| num(c.get(2))), minus: total.as_ref().map(|c| num(c.get(3))) });
     } else {
         // git status --short: " M src/a.rs", "?? new.rs", "A  b.rs"; only when every such line reads as one.
-        let short: Vec<_> = re!(r"(?m)^ ?([MADRU?]{1,2}) {1,2}([\w./@-]+\.\w+)$").captures_iter(text).collect();
-        let loose = text.lines().filter(|l| re!(r"^ ?[MADRU?]{1,2} {1,2}\S").is_match(l)).count();
+        let loose = text.lines().filter(|l| status_line(l)).count();
+        let short = if loose > 0 { re!(r"(?m)^ ?([MADRU?]{1,2}) {1,2}([\w./@-]+\.\w+)$").captures_iter(text).collect() } else { vec![] };
         if !short.is_empty() && short.len() == loose {
             let files = short
                 .iter()
@@ -94,7 +125,7 @@ pub fn rich_of(output: &str) -> Vec<Rich> {
     }
 
     // git log --oneline. A hash has a letter in it: a run of digits is a pid or a count.
-    if !out.iter().any(|r| matches!(r, Rich::Tests { .. })) {
+    if !out.iter().any(|r| matches!(r, Rich::Tests { .. })) && text.lines().any(commit_line) {
         let commits: Vec<(String, String)> = re!(r"(?m)^([0-9a-f]{7,12}) (.{3,})$")
             .captures_iter(text)
             .filter(|c| c[1].chars().any(|ch| ch.is_ascii_alphabetic()) && !c[2].starts_with('|'))
@@ -109,10 +140,11 @@ pub fn rich_of(output: &str) -> Vec<Rich> {
 
 /// bun test / vitest, cargo test, pytest.
 fn tests(text: &str) -> Option<Rich> {
+    let has = |word: &str| text.contains(word);
     let failed_names = |pat: &Regex| pat.captures_iter(text).map(|c| c[1].to_string()).take(6).collect::<Vec<_>>();
 
     // cargo: one "test result:" line per test binary.
-    let cargo: Vec<_> = re!(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;.*?finished in ([\d.]+)s").captures_iter(text).collect();
+    let cargo = if has("test result: ") { re!(r"test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored;.*?finished in ([\d.]+)s").captures_iter(text).collect() } else { vec![] };
     if !cargo.is_empty() {
         let sum = |i| cargo.iter().map(|c| num(c.get(i))).sum::<u32>();
         let secs = cargo.iter().filter_map(|c| c[4].parse::<f64>().ok()).sum();
@@ -120,24 +152,25 @@ fn tests(text: &str) -> Option<Rich> {
     }
 
     // pytest: "==== 2 failed, 10 passed, 1 skipped in 0.52s ====".
-    if let Some(c) = re!(r"(?m)^=+ (.*\b(?:passed|failed)\b.*) in ([\d.]+)s").captures(text) {
+    let pytest = (has("passed") || has("failed")) && text.lines().any(|l| l.starts_with('='));
+    if let Some(c) = pytest.then(|| re!(r"(?m)^=+ (.*\b(?:passed|failed)\b.*) in ([\d.]+)s").captures(text)).flatten() {
         let count = |word: &str| re!(r"(\d+) (\w+)").captures_iter(&c[1]).find(|x| &x[2] == word).map(|x| num(x.get(1))).unwrap_or(0);
         return Some(Rich::Tests { pass: count("passed"), fail: count("failed") + count("error") + count("errors"), skip: count("skipped"), files: None, secs: c[2].parse().ok(), failures: failed_names(re!(r"(?m)^FAILED (\S+)")) });
     }
 
     // XCTest (swift test): "Executed 5 tests, with 1 test skipped and 0 failures (0 unexpected) in 0.03 (0.04) seconds",
     // once per suite; the last is the whole run.
-    if let Some(c) = re!(r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures? .*?in ([\d.]+)").captures_iter(text).last() {
+    if let Some(c) = has("Executed ").then(|| re!(r"Executed (\d+) tests?, with (?:(\d+) tests? skipped and )?(\d+) failures? .*?in ([\d.]+)").captures_iter(text).last()).flatten() {
         let (n, skip, fail) = (num(c.get(1)), num(c.get(2)), num(c.get(3)));
         return Some(Rich::Tests { pass: n.saturating_sub(skip + fail), fail, skip, files: None, secs: c[4].parse().ok(), failures: failed_names(re!(r"(?m)^Test Case '(.+?)' failed")) });
     }
 
     // bun test / vitest: the summary lines, else count (pass)/(fail) lines.
     let line_num = |r: &Regex| r.captures(text).map(|c| num(c.get(1)));
-    let pass = line_num(re!(r"(?m)^\s*(\d+) pass\s*$"));
-    let fail = line_num(re!(r"(?m)^\s*(\d+) fail\s*$"));
-    let ran = re!(r"Ran (\d+) tests? across (\d+) files?\.?\s*\[([\d.]+)(ms|s)\]").captures(text);
-    let failures = failed_names(re!(r"(?m)^\(fail\) (.+?)(?: \[[\d.]+m?s\])?$"));
+    let pass = has(" pass").then(|| line_num(re!(r"(?m)^\s*(\d+) pass\s*$"))).flatten();
+    let fail = has(" fail").then(|| line_num(re!(r"(?m)^\s*(\d+) fail\s*$"))).flatten();
+    let ran = has("Ran ").then(|| re!(r"Ran (\d+) tests? across (\d+) files?\.?\s*\[([\d.]+)(ms|s)\]").captures(text)).flatten();
+    let failures = if has("(fail) ") { failed_names(re!(r"(?m)^\(fail\) (.+?)(?: \[[\d.]+m?s\])?$")) } else { vec![] };
     if pass.is_some() || fail.is_some() || ran.is_some() {
         let secs = ran.as_ref().and_then(|c| c[3].parse::<f64>().ok().map(|n| if &c[4] == "ms" { n / 1000.0 } else { n }));
         return Some(Rich::Tests {
@@ -149,7 +182,7 @@ fn tests(text: &str) -> Option<Rich> {
             failures,
         });
     }
-    let p = re!(r"(?m)^\(pass\) ").find_iter(text).count() as u32;
+    let p = text.lines().filter(|l| l.starts_with("(pass) ")).count() as u32;
     (p as usize + failures.len() >= 3).then(|| Rich::Tests { pass: p, fail: failures.len() as u32, skip: 0, files: None, secs: None, failures })
 }
 

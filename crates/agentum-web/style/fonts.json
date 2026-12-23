@@ -1,0 +1,8 @@
+{
+  "_": "The fonts Settings → Appearance offers instead of the look's own, for every app: the web app (style/fonts.css, theme.rs; a test checks both), the recorder's live box (crates/agentum/src/look.rs), Agentum Notes (plugins/floatnote/web/src/look.js) and Agentum Passwords. In the order the menus show them.",
+  "geist": { "name": "Geist", "font": "'Geist Variable', ui-sans-serif, system-ui, sans-serif" },
+  "inter": { "name": "Inter", "font": "'Inter', ui-sans-serif, system-ui, sans-serif" },
+  "system": { "name": "System", "font": "system-ui, -apple-system, BlinkMacSystemFont, 'Inter', sans-serif" },
+  "jetbrains": { "name": "JetBrains Mono", "font": "'JetBrains Mono', 'Fira Code', ui-monospace, monospace" },
+  "geist-mono": { "name": "Geist Mono", "font": "'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" }
+}

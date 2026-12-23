@@ -44,12 +44,14 @@ pub struct Hub {
     /// Some thread may be due a name (titles.rs).
     titles: tokio::sync::Notify,
     pub out: tokio::sync::broadcast::Sender<Out>,
-    models: Mutex<HashMap<(String, AgentKind), (Instant, Vec<ModelInfo>)>>,
+    pub(crate) models: Mutex<HashMap<(String, AgentKind), (Instant, Vec<ModelInfo>)>>,
     /// The `/` menu per machine, agent and directory (for 30 s).
     commands: Mutex<HashMap<(String, AgentKind, String), (Instant, Vec<CommandInfo>)>>,
     html: Mutex<HashMap<(String, u64), Arc<str>>>,
     /// What each thread's agent was last started with from the plugins (`ThreadSpec.instructions`).
     pub instructions: Mutex<HashMap<String, Option<String>>>,
+    /// The plugins' switches and settings, in memory (plugins.rs).
+    pub plugin_kept: crate::plugins::Kept,
     /// The Surf viewer's sockets relayed through agentd: sock → (machine, to the page).
     pub socks: Mutex<HashMap<String, (String, tokio::sync::mpsc::Sender<agentum_proto::machine::SockMsg>)>>,
 }
@@ -69,12 +71,17 @@ impl Default for Hub {
             html: Default::default(),
             socks: Default::default(),
             instructions: Default::default(),
+            plugin_kept: Default::default(),
         }
     }
 }
 
 impl Hub {
     pub fn publish(&self, ch: &str, m: &WsOut) {
+        // No page is open: nothing to write out.
+        if self.out.receiver_count() == 0 {
+            return;
+        }
         let js: Arc<str> = serde_json::to_string(m).unwrap_or_default().into();
         let _ = self.out.send(Arc::new((ch.to_string(), js)));
     }
@@ -181,6 +188,24 @@ async fn mention_context(app: &App, from: &str, text: &str) -> R<Option<String>>
     Ok((!out.is_empty()).then(|| format!("The person mentioned other Agentum threads (coding sessions, linked as [@title](/code?thread=<id>)). Their recent conversation, for context:\n{out}")))
 }
 
+/// Render what the sidebar's threads say, as a page would ask for it. The highlighter builds each
+/// language's rules at its first code block (some 50 ms on a fast computer, more on a small one): the
+/// first threads opened after the hub started waited for that.
+async fn render_ahead(app: &App) -> usize {
+    let mut all: Vec<(i64, String)> = app.code.threads.read().unwrap().values().filter(|t| !t.archived).map(|t| (t.updated_at, t.id.clone())).collect();
+    all.sort_by_key(|t| std::cmp::Reverse(t.0));
+    all.truncate(30);
+    let n = all.len();
+    for (_, id) in all {
+        let id2 = id.clone();
+        let Ok((events, _)) = app.db.call(move |c| db::events(c, &id2, None, 150)).await else { continue };
+        let app = app.clone();
+        // Not on the threads that answer the pages.
+        let _ = tokio::task::spawn_blocking(move || events.into_iter().for_each(|e| drop(view_of(&app, &id, e)))).await;
+    }
+    n
+}
+
 /// Load summaries; start the scheduler. Called once at boot.
 pub async fn start(app: &App) -> anyhow::Result<()> {
     app.db.call(|c| { db::migrate(c)?; db::migrate_more(c) }).await?;
@@ -225,6 +250,12 @@ pub async fn start(app: &App) -> anyhow::Result<()> {
         }
     });
     titles::start(app);
+    let a = app.clone();
+    tokio::spawn(async move {
+        let t = Instant::now();
+        let n = render_ahead(&a).await;
+        tracing::info!("the messages of {n} threads are ready to open ({} ms)", t.elapsed().as_millis());
+    });
     Ok(())
 }
 
@@ -233,7 +264,18 @@ pub async fn start(app: &App) -> anyhow::Result<()> {
 /// A thread's report is its machine's account's (as the provider last said); `provider`: the
 /// provider's answer, which has every window (a thread's lacks the per-model ones: those stay).
 async fn remember_limits(app: &App, l: AgentLimits, provider: bool) {
-    let put = merge_limits(&mut app.code.limits.write().unwrap(), l, provider, now());
+    let put = {
+        let mut all = app.code.limits.write().unwrap();
+        let was = all.clone();
+        let put = merge_limits(&mut all, l, provider, now());
+        // An agent reports with every answer, mostly the same numbers: those are told (and saved)
+        // once a minute, to keep "reported 2m ago" true.
+        if was.iter().any(|x| put.at - x.at < 60_000 && put == (AgentLimits { at: put.at, ..x.clone() })) {
+            *all = was;
+            return;
+        }
+        put
+    };
     app.code.publish("threads", &WsOut::Limits { limits: put });
     // Every account's report, in the usage plugin's storage (the newest written last wins).
     let _g = app.code.limits_saving.lock().await;
@@ -421,6 +463,7 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
         tracing::warn!("events for unknown thread {thread}");
         return;
     };
+    let was = t.clone();
     let title = t.title.clone();
     let mut keep = vec![];
     let mut max_seq = t.last_seq;
@@ -536,6 +579,16 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
         }
     }
     t.attention = db::attention_of(&t);
+    // Only streamed text (three of every four events): it isn't stored, and nothing a page shows of
+    // the thread changed. It used to write the thread's row and send every page its whole summary,
+    // for each word an agent wrote.
+    if keep.is_empty() && session.is_none() && t == (ThreadSummary { last_seq: max_seq, ..was }) {
+        if let Some(t) = app.code.threads.write().unwrap().get_mut(thread) {
+            t.last_seq = t.last_seq.max(max_seq);
+        }
+        conn.ack(thread, max_seq);
+        return;
+    }
     let id = thread.to_string();
     let (k2, t2, s2) = (keep.clone(), t.clone(), session.clone());
     let stored = app
@@ -1030,15 +1083,33 @@ struct ModelsQ {
 async fn models(State(app): State<App>, Query(q): Query<ModelsQ>) -> R<Json<Models>> {
     let agent = AgentKind::parse(&q.agent).ok_or_else(|| bad("unknown agent"))?;
     let key = (q.machine.clone(), agent);
-    if let Some((at, v)) = app.code.models.lock().unwrap().get(&key) {
-        if at.elapsed() < Duration::from_secs(600) {
-            return Ok(Json(Models { agent, models: v.clone() }));
+    let known = app.code.models.lock().unwrap().get(&key).cloned();
+    match known {
+        Some((at, models)) if at.elapsed() < MODELS_FRESH => Ok(Json(Models { agent, models })),
+        // Getting old: these now, and a new list for the next look (asking starts a whole agent
+        // process on the machine, most of a second that every look after ten minutes waited for).
+        Some((_, models)) if !models.is_empty() && app.code.conn(&q.machine).is_some() => {
+            // (One look asks: the others find the list fresh again.)
+            app.code.models.lock().unwrap().insert(key, (Instant::now(), models.clone()));
+            tokio::spawn(async move {
+                if let Err(e) = ask_models(&app, &q.machine, agent).await {
+                    tracing::info!("{} models on {}: {e}", agent.label(), q.machine);
+                }
+            });
+            Ok(Json(Models { agent, models }))
         }
+        _ => ask_models(&app, &q.machine, agent).await.map(|models| Json(Models { agent, models })).map_err(|e| AppError(StatusCode::BAD_GATEWAY, e)),
     }
-    let v = machine_call(&app, &q.machine, Req::Models { agent }).await.map_err(|e| AppError(StatusCode::BAD_GATEWAY, e))?;
+}
+
+/// How long a machine's list of an agent's models is taken as it is.
+pub(crate) const MODELS_FRESH: Duration = Duration::from_secs(600);
+
+async fn ask_models(app: &App, machine: &str, agent: AgentKind) -> Result<Vec<ModelInfo>, String> {
+    let v = machine_call(app, machine, Req::Models { agent }).await?;
     let list: Vec<ModelInfo> = serde_json::from_value(v.get("models").cloned().unwrap_or(v)).unwrap_or_default();
-    app.code.models.lock().unwrap().insert(key, (Instant::now(), list.clone()));
-    Ok(Json(Models { agent, models: list }))
+    app.code.models.lock().unwrap().insert((machine.to_string(), agent), (Instant::now(), list.clone()));
+    Ok(list)
 }
 
 #[derive(serde::Deserialize)]

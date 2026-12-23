@@ -150,6 +150,7 @@ code.chip-file::before { content: "◇ "; color: var(--primary); }
 .work.open .work-head .chev { transform: rotate(90deg); }
 .work-what { opacity: .75; min-width: 0; }
 .work-steps { display: grid; gap: 1px; margin: 2px 0 0 5px; padding-left: 9px; border-left: 1px solid var(--border); animation: rich-in .2s ease-out; }
+.work-steps[hidden] { display: none; }
 .work .tool { border: 0; background: none; border-radius: 6px; }
 .work .tool-head { padding: 2px 6px; color: var(--subdue); }
 .work .tool-name { font-weight: 400; color: var(--text); overflow: hidden; text-overflow: ellipsis; min-width: 0; }

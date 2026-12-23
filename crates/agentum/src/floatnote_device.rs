@@ -231,33 +231,44 @@ async fn setup_script(
         .into_response())
 }
 
-/// Agentum's look (Glance, Studio or Notes; System / Light / Dark), for Agentum Notes to wear.
-pub async fn look(State(app): State<App>, headers: HeaderMap) -> R<Json<Value>> {
-    authorize(&app, &headers).await?;
-    Ok(Json(crate::look::current(&app).await))
+/// Which computer an app is on: its host name and "mac" or "linux". Apps from before each computer
+/// had its own look send neither.
+#[derive(serde::Deserialize)]
+pub struct Computer {
+    machine: Option<String>,
+    #[serde(default)]
+    os: String,
 }
 
-/// The desktop app's Theme menu changes Agentum's look; the web app adopts it from the hub's
-/// `settings` event where its device hasn't picked its own (Settings → Appearance).
-pub async fn write_look(State(app): State<App>, headers: HeaderMap, Json(body): Json<Value>) -> R<Json<Value>> {
-    authorize(&app, &headers).await?;
-    let theme = body["theme"]
-        .as_str()
-        .filter(|t| crate::look::has_colors(t))
-        .ok_or_else(|| bad("theme is glance, studio or notes"))?;
-    let mode = body["mode"]
-        .as_str()
-        .filter(|m| ["system", "light", "dark"].contains(m))
-        .ok_or_else(|| bad("mode is system, light or dark"))?;
-    let mut settings = app.db.kv_get("settings").await?.unwrap_or_else(|| json!({"env": {}, "ui": {}}));
-    if !settings["ui"].is_object() {
-        settings["ui"] = json!({});
+impl Computer {
+    fn name(&self) -> Option<String> {
+        self.machine.as_deref().and_then(crate::look::computer_name)
     }
-    let icon = settings["ui"]["look"]["icon"].as_str().unwrap_or("teal").to_string();
-    settings["ui"]["look"] = json!({"theme": theme, "mode": mode, "icon": icon});
-    app.db.kv_set("settings", &settings).await?;
+}
+
+/// The look (a theme, System / Light / Dark and a font) of the computer Agentum Notes or Passwords is on.
+pub async fn look(State(app): State<App>, headers: HeaderMap, Query(on): Query<Computer>) -> R<Json<Value>> {
+    authorize(&app, &headers).await?;
+    Ok(Json(match on.name() {
+        Some(name) => crate::look::on_computer(&app, &name, &on.os, &headers, None).await?,
+        None => crate::look::current(&app).await,
+    }))
+}
+
+/// Notes' Theme menu changes the look of its computer only: Passwords there and the browsers on it
+/// follow (the hub's `settings` event), other computers keep theirs. An older app, which doesn't
+/// say where it is, changes the shared one.
+pub async fn write_look(State(app): State<App>, headers: HeaderMap, Query(on): Query<Computer>, Json(body): Json<Value>) -> R<Json<Value>> {
+    authorize(&app, &headers).await?;
+    let look = crate::look::checked(&body)?;
+    if let Some(name) = on.name() {
+        let look = crate::look::on_computer(&app, &name, &on.os, &headers, Some(look)).await?;
+        app.emit(json!({"kind": "settings"}));
+        return Ok(Json(look));
+    }
+    crate::look::share(&app, &look, None).await?;
     app.emit(json!({"kind": "settings"}));
-    Ok(Json(json!({"theme": theme, "mode": mode})))
+    Ok(Json(crate::look::current(&app).await))
 }
 
 pub async fn read(State(app): State<App>, headers: HeaderMap) -> R<Json<Value>> {

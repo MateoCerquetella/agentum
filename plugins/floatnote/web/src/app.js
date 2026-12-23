@@ -15,6 +15,7 @@
 //   connect  {origin, key}           checks them against the hub, saves them, restarts connected
 import { mountNoteEditor } from "./notes.js";
 import { isLocked } from "./lock.js";
+import { FONTS, MODES, THEMES, fontStack, normalLook } from "./look.js";
 import { NOT_CONNECTED } from "./sync.js";
 
 const icon = (path, size = 18) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true">${path}</svg>`;
@@ -76,15 +77,15 @@ const TEMPLATE = `
     <div class="nd-theme-title">Theme</div>
     <div class="nd-theme-group">
       <span class="nd-theme-label">Look</span>
-      <button type="button" role="menuitemradio" data-look="glance" aria-checked="false">Glance</button>
-      <button type="button" role="menuitemradio" data-look="studio" aria-checked="false">Studio</button>
-      <button type="button" role="menuitemradio" data-look="notes" aria-checked="false">Notes</button>
+      ${THEMES.map(([id, name]) => `<button type="button" role="menuitemradio" data-look="${id}" aria-checked="false">${name}</button>`).join("")}
     </div>
     <div class="nd-theme-group">
       <span class="nd-theme-label">Mode</span>
-      <button type="button" role="menuitemradio" data-mode="system" aria-checked="false">System</button>
-      <button type="button" role="menuitemradio" data-mode="light" aria-checked="false">Light</button>
-      <button type="button" role="menuitemradio" data-mode="dark" aria-checked="false">Dark</button>
+      ${MODES.map(([id, name]) => `<button type="button" role="menuitemradio" data-mode="${id}" aria-checked="false">${name}</button>`).join("")}
+    </div>
+    <div class="nd-theme-group nd-theme-fonts">
+      <span class="nd-theme-label">Font</span>
+      ${FONTS.map(([id, name]) => `<button type="button" role="menuitemradio" data-font="${id}" aria-checked="false">${name}</button>`).join("")}
     </div>
   </div>
   <form class="nd-connect" aria-label="Connect to Agentum" hidden>
@@ -100,8 +101,7 @@ const TEMPLATE = `
   <div class="nd-toast" role="status" hidden></div>
 </div>`;
 
-/** The looks the theme menu offers (looks.json has their colours). */
-const LOOK_NAMES = { glance: "Glance", studio: "Studio", notes: "Notes" };
+const LOOK_NAMES = Object.fromEntries(THEMES);
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAY_MS = 86_400_000;
 
@@ -227,17 +227,13 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     themeMenu.hidden = true;
     themeButton.setAttribute("aria-expanded", "false");
   };
-  const currentLook = () => {
-    const look = (getTheme && getTheme()) || {};
-    return {
-      theme: LOOK_NAMES[look.theme] ? look.theme : "glance",
-      mode: ["system", "light", "dark"].includes(look.mode) ? look.mode : "system",
-    };
-  };
+  for (const b of themeMenu.querySelectorAll("[data-font]")) b.style.fontFamily = fontStack(b.dataset.font);
+  const currentLook = () => normalLook(getTheme && getTheme());
   const markTheme = () => {
     const look = currentLook();
     for (const b of themeMenu.querySelectorAll("[data-look]")) b.setAttribute("aria-checked", String(b.dataset.look === look.theme));
     for (const b of themeMenu.querySelectorAll("[data-mode]")) b.setAttribute("aria-checked", String(b.dataset.mode === look.mode));
+    for (const b of themeMenu.querySelectorAll("[data-font]")) b.setAttribute("aria-checked", String(b.dataset.font === look.font));
     themeButton.title = `Theme: ${LOOK_NAMES[look.theme]} · ${look.mode[0].toUpperCase()}${look.mode.slice(1)}`;
     themeButton.setAttribute("aria-label", themeButton.title);
   };
@@ -247,12 +243,14 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     themeButton.setAttribute("aria-expanded", "true");
     const at = themeButton.getBoundingClientRect();
     themeMenu.style.top = `${at.bottom + 6}px`;
-    themeMenu.style.left = `${Math.max(8, Math.min(at.right - 210, window.innerWidth - 220))}px`;
+    themeMenu.style.left = `${Math.max(8, Math.min(at.right - themeMenu.offsetWidth, window.innerWidth - themeMenu.offsetWidth - 8))}px`;
     themeMenu.querySelector("button")?.focus();
   };
   if (!syncNow) syncButton.hidden = true;
   if (!setTheme) themeButton.hidden = true;
   else markTheme();
+  // The look also changes elsewhere (Agentum's Settings, the quick note): its name is asked for when it's about to show.
+  for (const type of ["pointerenter", "focus"]) themeButton.addEventListener(type, markTheme);
 
   function toast(text, ms = 3200) {
     toastEl.textContent = text;
@@ -452,7 +450,7 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     }
   });
 
-  /** The Sync button: every note both ways and Agentum's theme, now; says why when it can't. */
+  /** The Sync button: every note both ways and this computer's theme, now; says why when it can't. */
   async function syncAll() {
     if (syncButton.disabled) return;
     // Not connected yet: connect here instead.
@@ -680,10 +678,9 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     const themeOpt = event.target.closest(".nd-theme button");
     if (themeOpt) {
       const look = currentLook();
-      const theme = themeOpt.dataset.look || look.theme;
-      const mode = themeOpt.dataset.mode || look.mode;
+      const { look: theme = look.theme, mode = look.mode, font = look.font } = themeOpt.dataset;
       closeTheme();
-      Promise.resolve(setTheme(theme, mode))
+      Promise.resolve(setTheme({ theme, mode, font }))
         .then((ok) => { if (ok === false) toast("Couldn't change the theme."); else markTheme(); })
         .catch(() => toast("Couldn't change the theme."));
       return;
