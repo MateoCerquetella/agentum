@@ -35,9 +35,10 @@ fn hashed(token: &str) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(token.as_bytes())))
 }
 
+/// The session cookie. What the database keeps (`sha256:…`) isn't one.
 pub fn token_from(h: &HeaderMap) -> Option<String> {
     let c = h.get(header::COOKIE)?.to_str().ok()?;
-    c.split(';').map(|p| p.trim()).find_map(|p| p.strip_prefix(&format!("{COOKIE}=")).map(String::from))
+    c.split(';').map(|p| p.trim()).find_map(|p| p.strip_prefix(&format!("{COOKIE}=")).map(String::from)).filter(|t| !t.starts_with("sha256:"))
 }
 
 pub async fn user_of(app: &App, h: &HeaderMap) -> Option<String> {
