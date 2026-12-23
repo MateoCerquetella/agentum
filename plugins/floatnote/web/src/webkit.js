@@ -70,7 +70,7 @@ const MUTATING = ["write", "create", "delete", "restore"];
   };
 
   if (notesWindow) {
-    // Agentum's look: the one kept from last time at once, then the hub's (on start and on focus).
+    // This computer's look: the one kept from last time at once, then the hub's (on start and on focus).
     const system = matchMedia("(prefers-color-scheme: dark)");
     let look = savedLook();
     const wear = () => {
@@ -81,12 +81,12 @@ const MUTATING = ["write", "create", "delete", "restore"];
       // Native chrome (title bar, menus) follows Agentum's mode too, not a local override.
       post("state", { state: { appearance: look.mode } }).catch(() => {});
     };
-    const storeLook = (next) => {
+    const storeLook = (next, tell = true) => {
       const clean = normalLook(next);
-      const changed = clean.theme !== look.theme || clean.mode !== look.mode;
+      const changed = clean.theme !== look.theme || clean.mode !== look.mode || clean.font !== look.font;
       look = rememberLook(clean);
       wear();
-      if (changed) post("broadcast", { name: "look", data: look }).catch(() => {});
+      if (changed && tell) post("broadcast", { name: "look", data: look }).catch(() => {});
     };
     wear();
     system.addEventListener("change", wear);
@@ -97,7 +97,7 @@ const MUTATING = ["write", "create", "delete", "restore"];
     const app = mountNotesApp(document.body, {
       call,
       getTheme: () => look,
-      // The Sync button: notes both ways (a full resync), then Agentum's theme.
+      // The Sync button: notes both ways (a full resync), then this computer's theme.
       syncNow: async () => {
         if (!sync) throw new Error("Agentum Notes is still starting.");
         const result = await sync.syncNow();
@@ -107,15 +107,17 @@ const MUTATING = ["write", "create", "delete", "restore"];
       // Connect to Agentum from here: the host checks the code against the hub, saves it and
       // restarts connected.
       connect: ({ origin, key }) => call("connect", { origin, key }),
-      setTheme: async (theme, mode) => {
-        const next = await saveLook(call, theme, mode);
-        if (!next) return false;
-        storeLook(next);
+      setTheme: async (picked) => {
+        // Worn at once; again after the hub has it, in case an older answer came in between.
+        storeLook(picked);
+        storeLook(await saveLook(call, picked));
         return true;
       },
     });
     deliver = (name, data) => {
       if (name === "changed") sync?.poke();
+      // Picked in the quick note, which wears it already (and tells the hub).
+      if (name === "look") return storeLook(data, false);
       app.event(name === "changed" ? "sync" : name, data);
     };
     sync = createSync({

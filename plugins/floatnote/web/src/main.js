@@ -3,7 +3,7 @@ import { copyId, settle } from "./merge.js";
 import { isLocked, parseLock } from "./lock.js";
 
 import template from "./editor.html";
-import { fetchLook, isDark, normalLook, pageLook, quickNoteColors, savedLook, tokens } from "./look.js";
+import { FONTS, MODES, THEMES, fetchLook, isDark, normalLook, pageLook, quickNoteColors, saveLook, savedLook, tokens } from "./look.js";
 
 function mountEditor(host, bridge) {
   const shadow = host.shadowRoot;
@@ -407,14 +407,14 @@ function mountEditor(host, bridge) {
     return [
       { section: "Note" },
       { label: "New Note", kbd: "Ctrl N", run: newNote },
-      { label: "Browse Notes", kbd: "Ctrl P", run: browseNotes },
+      { label: "Browse Notes", kbd: "Ctrl P", list: true, run: browseNotes },
       { label: "Copy Note as Markdown", kbd: "Ctrl ⇧ C", run: copyMarkdown },
       { label: "Copy Note as Plain Text", run: copyPlain },
       { label: "Previous Note", kbd: "Ctrl [", run: () => goHistory(-1) },
       { label: "Next Note", kbd: "Ctrl ]", run: () => goHistory(1) },
       { label: current && isPinned(current.id) ? "Unpin Note" : "Pin Note", kbd: "Ctrl ⇧ P", run: () => current && togglePin(current.id) },
       { label: "Delete Note", danger: true, run: deleteCurrent },
-      { label: "Show Recently Deleted Notes", run: showDeleted },
+      { label: "Show Recently Deleted Notes", list: true, run: showDeleted },
       { section: "View" },
       { label: state.formatbar ? "Hide Format Bar" : "Show Format Bar", kbd: "Ctrl ⇧ F", run: toggleFormatbar },
       { label: state.counter ? "Hide Word Count" : "Show Word Count", run: () => { state.counter = !state.counter; refreshChrome(); persist(); } },
@@ -422,6 +422,8 @@ function mountEditor(host, bridge) {
       { label: "Zoom Out", kbd: "Ctrl −", run: () => setZoom(state.zoom - 0.1) },
       { label: "Actual Size", kbd: "Ctrl 0", run: () => setZoom(1) },
       ...(native ? [
+        { label: "Change Theme", sub: lookName(), list: true, run: () => showThemes() },
+        { label: "Change Font", sub: FONTS.find(([id]) => id === look.font)?.[1], list: true, run: () => showThemes("font") },
         { label: "Open Notes", sub: "The Notes window", run: async () => { if (await flush()) await call("showNotes"); } },
         { label: "Open Notes Folder", sub: notesDir, run: () => call("openFolder") },
         { label: "Quit Agentum Notes", run: async () => { if (await flush()) await call("quit"); } },
@@ -443,8 +445,38 @@ function mountEditor(host, bridge) {
         if (!q) return list;
         return list.filter((a) => !a.section && score(a.label, q) > 0);
       },
-      onEnter: (it) => { closePalette(); return it.run(); },
+      // One that opens another list keeps the focus from the note: it takes it a frame later, and
+      // what's typed next would land in the note.
+      onEnter: (it) => { closePalette({ focus: !it.list }); return it.run(); },
     });
+  }
+  function lookName() {
+    return `${THEMES.find(([id]) => id === look.theme)?.[1]} · ${MODES.find(([id]) => id === look.mode)?.[1]}`;
+  }
+  /** Every look, mode and font; Enter wears one and the list stays, to try the next. */
+  function showThemes(from = "theme") {
+    openPalette("themes", {
+      placeholder: "Search themes and fonts…",
+      footer: "<span>Wear<kbd>↵</kbd></span><span>Done<kbd>Esc</kbd></span>",
+      emptyText: () => "No matching theme or font",
+      source: (q) => {
+        const rows = (list, key) => list.filter(([, name]) => score(name, q) > 0).map(([id, name]) => ({ label: name, dot: look[key] === id, pick: { [key]: id } }));
+        return [["Look", rows(THEMES, "theme")], ["Mode", rows(MODES, "mode")], ["Font", rows(FONTS, "font")]]
+          .flatMap(([section, list]) => (list.length ? [{ section }, ...list] : []));
+      },
+      onEnter: async (it) => {
+        const next = { ...look, ...it.pick };
+        handlers.look(next);
+        renderPalette();
+        // The Notes window wears it too, and the app's own menus and title bars its light or dark.
+        call("broadcast", { name: "look", data: next }).catch(() => {});
+        call("state", { state: { appearance: next.mode } }).catch(() => {});
+        await saveLook(call, next);
+      },
+    });
+    // On the one it wears.
+    pal.sel = from === "font" ? THEMES.length + MODES.length + FONTS.findIndex(([id]) => id === look.font) : THEMES.findIndex(([id]) => id === look.theme);
+    renderPalette();
   }
   async function showDeleted() {
     const deleted = await call("deleted");
@@ -710,7 +742,7 @@ function mountEditor(host, bridge) {
   document.addEventListener("visibilitychange", refreshOnShow);
 
   // Light or dark: the note's own choice (the app's Appearance menu), else Agentum's (or the
-  // device's, when Agentum follows the system). In Agentum the page's look; in the app, the hub's.
+  // device's, when Agentum follows the system). In Agentum the page's look; in the app, this computer's.
   let appearance = "system";
   let look = (!native && pageLook()) || savedLook();
   const systemScheme = matchMedia("(prefers-color-scheme: dark)");
@@ -722,7 +754,9 @@ function mountEditor(host, bridge) {
     host.toggleAttribute("dark", dark);
     const colors = quickNoteColors(look, dark);
     applyTheme({ colors });
-    host.style.setProperty("--font", tokens(look, dark).font);
+    const { font, mono } = tokens(look, dark);
+    host.style.setProperty("--font", font);
+    host.style.setProperty("--font-mono", mono);
     // The app's window behind the note, in the same colour (an older app doesn't know "look").
     if (native) Promise.resolve().then(() => call("look", { ground: colors.ground })).catch(() => {});
   };
@@ -730,7 +764,7 @@ function mountEditor(host, bridge) {
   applyScheme();
   // Agentum's page switching look, or the hub's look changing.
   const lookWatch = !native && typeof MutationObserver !== "undefined" ? new MutationObserver(applyScheme) : null;
-  lookWatch?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-scheme"] });
+  lookWatch?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-scheme", "data-font"] });
   const refreshLook = () => {
     if (!native) return;
     fetchLook(call).then((l) => {
@@ -764,7 +798,7 @@ function mountEditor(host, bridge) {
     refreshChrome();
   })();
   handlers.close = hideWindow;
-  // The Notes window changed Agentum's theme: the quick note wears it too.
+  // The Notes window changed this computer's theme: the quick note wears it too.
   handlers.look = (payload) => {
     if (!payload?.theme) return;
     look = normalLook(payload);

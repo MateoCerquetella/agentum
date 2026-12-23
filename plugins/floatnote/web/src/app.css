@@ -85,9 +85,12 @@ body { container: notesapp / inline-size; }
 .nd-deleted-body { white-space: pre-wrap; font-size: 15px; line-height: 1.6; }
 .nd-toast { position: absolute; right: 16px; bottom: 16px; max-width: 360px; padding: 9px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--popover); color: var(--hi); box-shadow: var(--elevation-float); font-size: 13px; }
 /* Theme picker: changes Agentum's look, so Notes and Agentum stay on the same theme. */
-.nd-theme { position: fixed; z-index: 20; min-width: 190px; padding: 6px; border: 1px solid var(--border); border-radius: calc(var(--radius) + 4px); background: var(--popover); color: var(--hi); box-shadow: var(--elevation-float); }
-.nd-theme-title { padding: 4px 8px 6px; color: var(--base); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.nd-theme { position: fixed; z-index: 20; display: grid; grid-template-columns: minmax(130px, auto) minmax(150px, auto); column-gap: 6px; padding: 6px; border: 1px solid var(--border); border-radius: calc(var(--radius) + 4px); background: var(--popover); color: var(--hi); box-shadow: var(--elevation-float); }
+.nd-theme[hidden] { display: none; }
+.nd-theme-title { grid-column: 1 / -1; padding: 4px 8px 6px; color: var(--base); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 .nd-theme-group { display: flex; flex-direction: column; padding: 4px 0; border-top: 1px solid var(--border); }
+/* The fonts beside the looks and modes, each in its own face. */
+.nd-theme-fonts { grid-column: 2; grid-row: 2 / span 2; }
 .nd-theme-label { padding: 3px 8px; color: var(--base); font-size: 11px; }
 .nd-theme button { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: calc(var(--radius) - 1px); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .nd-theme button:hover, .nd-theme button:focus-visible { background: var(--hl); color: var(--hi); outline: none; }

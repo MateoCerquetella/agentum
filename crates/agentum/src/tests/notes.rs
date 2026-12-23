@@ -104,17 +104,17 @@ async fn a_floatnote_device_reaches_only_its_preferences() {
     assert_eq!(v["state"], json!({"pinned": ["a"], "zoom": 1.5, "formatbar": true, "counter": true}));
     // Agentum's look, for Agentum Notes to wear: Glance and the system's until one is picked.
     assert_eq!(device(Method::GET, "/api/floatnote-device/look", "test-device-key-0123456789abcdeX", None).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "glance", "mode": "system"}));
+    assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "glance", "mode": "system", "font": ""}));
     k.app.db.kv_set("settings", &json!({"ui": {"look": {"theme": "studio", "mode": "dark", "icon": "blue"}}})).await.unwrap();
-    assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "studio", "mode": "dark"}));
+    assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "studio", "mode": "dark", "font": ""}));
     // The desktop app's Theme menu writes the hub look and keeps the app icon's colour.
-    assert_eq!(device(Method::PUT, "/api/floatnote-device/look", key, Some(json!({"theme": "glance", "mode": "light"}))).await.1, json!({"theme": "glance", "mode": "light"}));
-    assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "glance", "mode": "light"}));
-    assert_eq!(k.app.db.kv_get("settings").await.unwrap().unwrap()["ui"]["look"], json!({"theme": "glance", "mode": "light", "icon": "blue"}));
+    assert_eq!(device(Method::PUT, "/api/floatnote-device/look", key, Some(json!({"theme": "glance", "mode": "light"}))).await.1, json!({"theme": "glance", "mode": "light", "font": ""}));
+    assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "glance", "mode": "light", "font": ""}));
+    assert_eq!(k.app.db.kv_get("settings").await.unwrap().unwrap()["ui"]["look"], json!({"theme": "glance", "mode": "light", "font": "", "icon": "blue"}));
     // The Notes look (a Themes plugin look with colours in looks.json) can be picked from Notes too.
-    assert_eq!(device(Method::PUT, "/api/floatnote-device/look", key, Some(json!({"theme": "notes", "mode": "light"}))).await.1, json!({"theme": "notes", "mode": "light"}));
-    assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "notes", "mode": "light"}));
-    assert_eq!(k.app.db.kv_get("settings").await.unwrap().unwrap()["ui"]["look"], json!({"theme": "notes", "mode": "light", "icon": "blue"}));
+    assert_eq!(device(Method::PUT, "/api/floatnote-device/look", key, Some(json!({"theme": "notes", "mode": "light"}))).await.1, json!({"theme": "notes", "mode": "light", "font": ""}));
+    assert_eq!(device(Method::GET, "/api/floatnote-device/look", key, None).await.1, json!({"theme": "notes", "mode": "light", "font": ""}));
+    assert_eq!(k.app.db.kv_get("settings").await.unwrap().unwrap()["ui"]["look"], json!({"theme": "notes", "mode": "light", "font": "", "icon": "blue"}));
     assert_eq!(device(Method::PUT, "/api/floatnote-device/look", "wrong-device-key-0123456789", Some(json!({"theme": "glance", "mode": "light"}))).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(device(Method::PUT, "/api/floatnote-device/look", key, Some(json!({"theme": "nope", "mode": "dark"}))).await.0, StatusCode::BAD_REQUEST);
     assert_eq!(device(Method::PUT, "/api/floatnote-device/look", key, Some(json!({"theme": "glance", "mode": "sepia"}))).await.0, StatusCode::BAD_REQUEST);

@@ -1,6 +1,7 @@
 {
-  "_": "Agentum's looks (index.css) as plain colours, for what draws outside the web app: the recorder's live box (crates/agentum/src/look.rs) and Agentum Notes (plugins/floatnote/web/src/look.js). Glance is copied from index.css (a test checks it); Studio's oklch tokens are resolved to sRGB. Notes is the Themes plugin's macOS Notes look, as style/plugins/agentum-themes.css draws it.",
+  "_": "Agentum's looks (index.css) as plain colours, for what draws outside the web app: the recorder's live box (crates/agentum/src/look.rs) and Agentum Notes (plugins/floatnote/web/src/look.js). Glance is copied from index.css (a test checks it); Studio's oklch tokens are resolved to sRGB. The others are the Themes plugin's looks, as style/plugins/agentum-themes.css draws them (a test checks them). In the order the theme menus list them.",
   "glance": {
+    "name": "Glance",
     "font": "'JetBrains Mono', 'Fira Code', ui-monospace, monospace",
     "mono": "'JetBrains Mono', 'Fira Code', ui-monospace, monospace",
     "radius": "6px",
@@ -16,6 +17,7 @@
     }
   },
   "studio": {
+    "name": "Studio",
     "font": "'Geist Variable', ui-sans-serif, system-ui, sans-serif",
     "mono": "'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
     "radius": "8px",
@@ -30,7 +32,56 @@
       "primary": "#007b7b", "primary-hover": "#006569", "on-primary": "#ecf8f8", "positive": "#67aaed", "negative": "#f66c69", "warm": "#e9b452"
     }
   },
+  "lavender": {
+    "name": "Lavender",
+    "font": "'Geist Variable', ui-sans-serif, system-ui, sans-serif",
+    "mono": "'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "radius": "8px",
+    "light": {
+      "bg": "#f8f6fc", "sidebar": "#eeebf4", "widget": "#ffffff", "popover": "#ffffff", "hl": "#eae5f3", "border": "#dcd5e7", "border-strong": "#c6bdd6",
+      "hi": "#1f1b2e", "text": "#302c40", "base": "#60576f", "subdue": "#8a8299",
+      "primary": "#76509e", "primary-hover": "#5f3e84", "on-primary": "#ffffff", "positive": "#337047", "negative": "#a64155", "warm": "#865b18"
+    },
+    "dark": {
+      "bg": "#191823", "sidebar": "#111117", "widget": "#22202e", "popover": "#22202e", "hl": "#292631", "border": "#302d3e", "border-strong": "#423e54",
+      "hi": "#efedf8", "text": "#d2d0e3", "base": "#aaa6bf", "subdue": "#7c7792",
+      "primary": "#c4a4ed", "primary-hover": "#d6bff4", "on-primary": "#251b36", "positive": "#8ccb91", "negative": "#eca0a8", "warm": "#e9c085"
+    }
+  },
+  "ember": {
+    "name": "Ember",
+    "font": "'Geist Variable', ui-sans-serif, system-ui, sans-serif",
+    "mono": "'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "radius": "10px",
+    "light": {
+      "bg": "#fdf8f3", "sidebar": "#f5ebe1", "widget": "#ffffff", "popover": "#ffffff", "hl": "#f0e2d4", "border": "#e8d9ca", "border-strong": "#d2bca7",
+      "hi": "#2a1a12", "text": "#44322a", "base": "#6f5b4c", "subdue": "#957f6c",
+      "primary": "#bf4a12", "primary-hover": "#9c3a0b", "on-primary": "#ffffff", "positive": "#4b7a24", "negative": "#bd2c44", "warm": "#946000"
+    },
+    "dark": {
+      "bg": "#1b1614", "sidebar": "#14100e", "widget": "#241d1a", "popover": "#241d1a", "hl": "#302621", "border": "#392e28", "border-strong": "#51423a",
+      "hi": "#fbf1e9", "text": "#e6d9ce", "base": "#b8a698", "subdue": "#8a796d",
+      "primary": "#ff8f52", "primary-hover": "#ffab7a", "on-primary": "#2a1206", "positive": "#a3cf7e", "negative": "#ff7a85", "warm": "#f2c063"
+    }
+  },
+  "forest": {
+    "name": "Forest",
+    "font": "'JetBrains Mono', 'Fira Code', ui-monospace, monospace",
+    "mono": "'JetBrains Mono', 'Fira Code', ui-monospace, monospace",
+    "radius": "6px",
+    "light": {
+      "bg": "#f5f9f4", "sidebar": "#e7efe7", "widget": "#ffffff", "popover": "#ffffff", "hl": "#dde9df", "border": "#cfdfd3", "border-strong": "#b1c8b8",
+      "hi": "#10241a", "text": "#253a2f", "base": "#4c6557", "subdue": "#768d80",
+      "primary": "#1b7a4b", "primary-hover": "#13603a", "on-primary": "#ffffff", "positive": "#52780f", "negative": "#b5384a", "warm": "#8d6205"
+    },
+    "dark": {
+      "bg": "#111916", "sidebar": "#0c1310", "widget": "#18221e", "popover": "#18221e", "hl": "#21302a", "border": "#263730", "border-strong": "#37503f",
+      "hi": "#eaf6ef", "text": "#cddfd5", "base": "#9ab4a7", "subdue": "#6d8879",
+      "primary": "#5fd6a0", "primary-hover": "#8ae6bc", "on-primary": "#06210f", "positive": "#b4d96a", "negative": "#f28b8b", "warm": "#e9c46a"
+    }
+  },
   "notes": {
+    "name": "Notes",
     "font": "-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Inter', 'Helvetica Neue', system-ui, sans-serif",
     "mono": "ui-monospace, 'SF Mono', Menlo, monospace",
     "radius": "8px",

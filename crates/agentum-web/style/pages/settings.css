@@ -29,6 +29,13 @@
 .set-lock svg { color: var(--primary); }
 .set-lock form { margin-top: 6px; }
 
+.set-fonts { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 8px; }
+.set-font { display: flex; flex-direction: column; align-items: center; justify-content: space-between; gap: 6px; min-height: 66px; padding: 9px 6px; border-radius: 10px; border: 1px solid var(--border); background: var(--widget); font-family: var(--font); letter-spacing: 0; }
+.set-font b { color: var(--hi); font-size: 20px; line-height: 24px; font-weight: 500; }
+.set-font svg { height: 24px; color: var(--base); }
+.set-font span { font-size: 12px; white-space: nowrap; }
+.set-font:hover { border-color: var(--border-strong); }
+.set-font.on { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
 .set-icons { display: flex; flex-wrap: wrap; gap: 8px; }
 .set-icon { padding: 3px; border-radius: 13px; border: 2px solid transparent; background: none; line-height: 0; cursor: pointer; transition: transform .12s ease, border-color .12s ease; }
 .set-icon img { border-radius: 10px; display: block; }

@@ -3,7 +3,7 @@
 //! agent nothing restarts: every reader asks `app.setting(KEY)` live.
 use crate::{state::App, util::*};
 use agentum_proto::AgentKind;
-use axum::{extract::{Query, State}, Json};
+use axum::{extract::{Query, State}, http::HeaderMap, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -106,7 +106,7 @@ fn validate(f: &Value, v: &str) -> Result<String, String> {
     }
 }
 
-pub async fn get(State(app): State<App>) -> R<Json<Value>> {
+pub async fn get(State(app): State<App>, headers: HeaderMap) -> R<Json<Value>> {
     let st = app.db.kv_get("settings").await?.unwrap_or(json!({}));
     let fs: Vec<Value> = fields().as_array().unwrap().iter().map(|f| {
         let mut f = f.clone();
@@ -117,7 +117,7 @@ pub async fn get(State(app): State<App>) -> R<Json<Value>> {
     }).collect();
     let cals = crate::calendar::calendars(&app).await.unwrap_or_default();
     let accounts = crate::mail::accounts_brief(&app).await.unwrap_or_default();
-    Ok(Json(json!({"fields": fs, "ui": st.get("ui").cloned().unwrap_or(json!({})), "calendars": cals, "accounts": accounts, "brand": app.db.kv_get("brand").await?.unwrap_or(json!("Agentum")), "ha_token": !ha_token_of(&app).await?.is_empty()})))
+    Ok(Json(json!({"fields": fs, "ui": st.get("ui").cloned().unwrap_or(json!({})), "calendars": cals, "accounts": accounts, "brand": app.db.kv_get("brand").await?.unwrap_or(json!("Agentum")), "ha_token": !ha_token_of(&app).await?.is_empty(), "computers": crate::look::computers(&app, &headers).await})))
 }
 
 const HA_TOKEN: &str = "ha_token";
@@ -176,7 +176,7 @@ pub async fn post(State(app): State<App>, headers: axum::http::HeaderMap, Json(b
     app.db.kv_set("settings", &st).await?;
     load(&app).await?;
     app.emit(json!({"kind": "settings"}));
-    get(State(app)).await.map(IntoResponse::into_response)
+    get(State(app), headers).await.map(IntoResponse::into_response)
 }
 
 /// The sidebar's order (page ids): a layout choice, so no Touch ID unlock like the rest of Settings.
@@ -247,20 +247,23 @@ pub async fn project_model(State(app): State<App>, Json(body): Json<Value>) -> R
     Ok(Json(json!({"ok": true})))
 }
 
-/// The look (Glance or Studio) and System / Light / Dark, the last picked on any device: a device
-/// that hasn't picked its own follows it (one that has keeps its own), and so does what draws
-/// outside the web app (look.rs).
-pub async fn look(State(app): State<App>, Json(body): Json<Value>) -> R<Json<Value>> {
+/// The look (Glance or Studio), System / Light / Dark and the font picked on a device. The computer its browser
+/// is on wears it, apps included (look.rs), and a new device starts with it; every other one keeps
+/// its own. With `computer`, that computer's look only.
+pub async fn look(State(app): State<App>, headers: HeaderMap, Json(body): Json<Value>) -> R<Json<Value>> {
+    if let Some(name) = body["computer"].as_str() {
+        if !crate::look::pick(&app, Some(name), &headers, &crate::look::checked(&body)?).await? { return Err(not_found()); }
+        app.emit(json!({"kind": "settings"}));
+        return Ok(Json(json!({"ok": true})));
+    }
     // Glance, Studio, or a look a plugin adds (the web app only adopts ids it knows).
     let theme = body["theme"].as_str().filter(|t| (1..=32).contains(&t.len()) && t.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')).ok_or_else(|| bad("theme is a look's id, like glance or studio"))?;
     let mode = body["mode"].as_str().filter(|m| ["system", "light", "dark"].contains(m)).ok_or_else(|| bad("mode is system, light or dark"))?;
     // The app icon's colour (web.rs serves it); an old page that doesn't send one keeps it.
     let icon = body["icon"].as_str().filter(|c| crate::web::ICON_COLORS.contains(c));
-    let mut st = app.db.kv_get("settings").await?.unwrap_or(json!({"env": {}, "ui": {}}));
-    if !st["ui"].is_object() { st["ui"] = json!({}); }
-    let icon = icon.map(str::to_string).or_else(|| st["ui"]["look"]["icon"].as_str().map(str::to_string)).unwrap_or_else(|| "teal".into());
-    st["ui"]["look"] = json!({"theme": theme, "mode": mode, "icon": icon});
-    app.db.kv_set("settings", &st).await?;
+    crate::look::share(&app, &json!({"theme": theme, "mode": mode, "font": body["font"]}), icon).await?;
+    // A look a plugin adds without colours in looks.json is the web app's alone.
+    if let Ok(look) = crate::look::checked(&body) { crate::look::pick(&app, None, &headers, &look).await?; }
     app.emit(json!({"kind": "settings"}));
     Ok(Json(json!({"ok": true})))
 }

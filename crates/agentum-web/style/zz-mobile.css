@@ -32,9 +32,6 @@ html, body { overscroll-behavior: none; }
   html[data-theme] .shell:has(> .sidebar.open) > .main { transform: translateX(100%); visibility: hidden; transition: transform var(--glide), visibility 0s .38s; }
   html[data-theme] .shell.pulling > .sidebar { transform: translateX(calc((var(--list) - 1) * 28%)); visibility: visible; transition: none; }
   html[data-theme] .shell.pulling > .main { transform: translateX(calc(var(--list) * 100%)); visibility: visible; transition: none; }
-  /* Glass is see-through: over its wallpaper, not over the other screen. */
-  html[data-theme="glass"] .shell > .sidebar { background: var(--glass-base); backdrop-filter: none; -webkit-backdrop-filter: none; }
-  html[data-theme="glass"] .shell > .main { background: var(--glass-wall), var(--glass-base); }
   /* Where a swipe back starts on the Agents pages (app.rs); under the header, beside the text. */
   .main:has(.thread-slots) > .edge { display: block; position: absolute; z-index: 30; left: 0; top: calc(52px + var(--sat)); bottom: 0; width: 20px; touch-action: none; }
 
@@ -213,7 +210,6 @@ html, body { overscroll-behavior: none; }
   .pane:has(.thread-slots) .pk:has(> .pk-pop)::before { content: ""; position: fixed; inset: 0; z-index: 79; background: rgb(0 0 0 / .36); animation: dim-in .25s ease-out; }
   .pane:has(.thread-slots) :is(.pk > .pk-pop, .nudger > .nudger-pop, .sched > .sched-pop) { position: fixed; inset: auto 0 0; z-index: 80; width: auto; max-width: none; max-height: 82dvh; padding: 22px 8px calc(10px + var(--sab)); border: 0; border-radius: 18px 18px 0 0; background: var(--sheet, var(--widget)); overflow-y: auto; overscroll-behavior: contain; animation: sheet-in .34s cubic-bezier(.32, .72, 0, 1); }
   .pane:has(.thread-slots) :is(.pk > .pk-pop, .nudger > .nudger-pop, .sched > .sched-pop)::before { content: ""; position: absolute; top: 8px; left: 50%; width: 36px; height: 5px; margin-left: -18px; border-radius: 99px; background: color-mix(in srgb, var(--subdue) 45%, transparent); }
-  html[data-theme="glass"] .pane { --sheet: var(--glass-solid); }
   .pane:has(.thread-slots) :is(.pk-list, .mp-list) { max-height: none; overflow: visible; }
   .pane:has(.thread-slots) .pk-item { min-height: 48px; gap: 12px; padding: 8px 12px; border-radius: 12px; font-size: 16px; }
   .pane:has(.thread-slots) .pk-item > svg { flex: none; width: 19px; height: 19px; }
