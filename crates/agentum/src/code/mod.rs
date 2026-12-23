@@ -634,6 +634,7 @@ pub fn routes() -> Router<App> {
         .route("/api/code/threads/{id}/image", get(image::thread_image))
         .route("/api/code/threads/{id}/send", post(send_h))
         .route("/api/code/threads/{id}/stop", post(stop))
+        .route("/api/code/threads/{id}/ready", post(ready))
         .route("/api/code/threads/{id}/answer", post(answer))
         .route("/api/code/models", get(models))
         .route("/api/code/commands", get(commands))
@@ -678,6 +679,7 @@ pub async fn machine_call(app: &App, machine: &str, req: Req) -> Result<Value, S
     let needs = match &req {
         Req::Commands { .. } => Some(("commands", "slash commands")),
         Req::Queued { .. } => Some(("queued", "steering a queued message")),
+        Req::Ready { .. } => Some(("ready", "getting an agent ready")),
         Req::Fs(FsReq::Image { .. }) => Some(("image", "showing images")),
         _ => None,
     };
@@ -1061,6 +1063,16 @@ pub async fn send(app: &App, id: &str, b: SendBody) -> R<()> {
         }
         Err(e) => Err(AppError(StatusCode::BAD_GATEWAY, e)),
     }
+}
+
+/// A message is being written to an idle thread: its agent's process, which ends after 10 quiet
+/// minutes, starts now, so the message doesn't wait for it. `ok`: it was asked to.
+async fn ready(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>> {
+    let t = app.code.summary(&id).ok_or_else(not_found)?;
+    // (After a switch the next message starts another agent, not this session.)
+    let ask = !t.state.busy() && app.db.kv_get(&handoff_key(&id)).await?.is_none();
+    let ok = ask && machine_call(&app, &t.machine, Req::Ready { thread: id }).await.is_ok();
+    Ok(Json(json!({"ok": ok})))
 }
 
 async fn stop(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>> {

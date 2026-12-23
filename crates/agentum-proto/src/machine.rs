@@ -150,6 +150,10 @@ pub enum Req {
     SetModel { thread: ThreadId, model: String, #[serde(default)] effort: Option<String> },
     /// End the agent process (it is resumed on the next send).
     Sleep { thread: ThreadId },
+    /// A message is being written: start the agent process of an idle thread now (its session
+    /// resumed, no turn), so the send doesn't wait for it. Only to an agentd whose
+    /// [`Hello::features`] has "ready".
+    Ready { thread: ThreadId },
     Models { agent: AgentKind },
     AddProject { path: String },
     Fs(FsReq),

@@ -32,6 +32,7 @@ enum Cmd {
     Answer { ask: String, option: String, text: Option<String>, reply: Reply },
     SetModel { model: String, effort: Option<String>, reply: Reply },
     Sleep { reply: Reply },
+    Ready { reply: Reply },
     Queued { seq: u64, action: QueuedAction, reply: Reply },
 }
 
@@ -178,6 +179,9 @@ impl Threads {
     }
     pub fn sleep(self: &Arc<Self>, id: &str) -> anyhow::Result<Answer> {
         self.submit(id, |reply| Cmd::Sleep { reply })
+    }
+    pub fn ready(self: &Arc<Self>, id: &str) -> anyhow::Result<Answer> {
+        self.submit(id, |reply| Cmd::Ready { reply })
     }
     pub fn queued(self: &Arc<Self>, id: &str, seq: u64, action: QueuedAction) -> anyhow::Result<Answer> {
         self.submit(id, |reply| Cmd::Queued { seq, action, reply })
@@ -501,6 +505,17 @@ impl Actor {
                 };
                 self.emit(EventKind::Notice { text: what });
                 let _ = reply.send(Ok(Value::Null));
+            }
+            Cmd::Ready { reply } => {
+                let _ = reply.send(Ok(Value::Null));
+                // Someone is writing: it isn't idle.
+                self.last_active = Instant::now();
+                if self.session.is_none() && !self.row.state.busy() && self.row.retry_at.is_none() && self.row.session_id.is_some() {
+                    // One that won't start says so when there is a message for it.
+                    if let Err(e) = self.ensure_session().await {
+                        tracing::info!("thread {}: not ready ahead of its message: {e:#}", self.row.id);
+                    }
+                }
             }
             Cmd::Queued { seq, action, reply } => {
                 let r = self.queued(seq, action).await;

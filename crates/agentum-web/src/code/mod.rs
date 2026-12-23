@@ -1137,6 +1137,22 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
             });
         })
     };
+    // From the first key on, the agent gets ready for the message (its process may have ended).
+    const READY_MS: f64 = 5.0 * 60.0 * 1000.0;
+    let ready_at = StoredValue::new(f64::MIN);
+    let get_ready = {
+        let id = id.clone();
+        move || {
+            let now = js_sys::Date::now();
+            if summary.with_untracked(|s| s.as_ref().is_none_or(|s| s.state.busy())) || now - ready_at.get_value() < READY_MS {
+                return;
+            }
+            ready_at.set_value(now);
+            let id = id.clone();
+            // (If it can't, the message starts it, as ever.)
+            spawn_local(async move { let _ = api_post::<Value>(&format!("/code/threads/{id}/ready"), &json!({})).await; });
+        }
+    };
     let cx = ComposerCx { thread: Some(id.clone()), summary, text, send };
     // The model chip changes the thread's model (and effort) for the next turns.
     let agent = RwSignal::new(summary.get_untracked().map(|s| s.agent).unwrap_or(AgentKind::ClaudeCode));
@@ -1216,7 +1232,7 @@ fn Composer(id: String, summary: Signal<Option<ThreadSummary>>) -> impl IntoView
                     (false, false) => "Reply… / for commands and skills, @ for threads and files",
                 }
                     prop:value=text
-                    on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set(&key, &v); text.set(v); ta.sync() }
+                    on:input=move |e| { let v = event_target_value(&e); agentum_ui::store::set(&key, &v); text.set(v); ta.sync(); get_ready() }
                     on:click=move |_| ta.sync() on:keyup=move |e| if e.key().starts_with("Arrow") || e.key() == "Home" || e.key() == "End" { ta.sync() }
                     on:keydown=move |e| {
                         if ta.on_key(&e) { return; }

@@ -229,6 +229,26 @@ async fn agentd_against_a_fake_hub() {
 
     // Sleep ends the process; the next send resumes it.
     c.ok(Req::Sleep { thread: THREAD.into() }).await;
+
+    // Someone writes: it starts right away, the same session, and nothing of it shows. The message
+    // then finds it running.
+    let starts = || std::fs::read_to_string(home.join("claude.log")).unwrap().lines().filter(|l| l.starts_with("start")).map(String::from).collect::<Vec<_>>();
+    let before = starts().len();
+    c.ok(Req::Ready { thread: THREAD.into() }).await;
+    let t0 = std::time::Instant::now();
+    while starts().len() == before {
+        assert!(t0.elapsed() < Duration::from_secs(10), "it never started");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(starts().last().unwrap().contains("resume=fake-session-1"), "{:?}", starts());
+    c.ok(Req::Ready { thread: THREAD.into() }).await;
+    c.ok(Req::Send { thread: THREAD.into(), input: input("hello again"), mode: SendMode::Queue }).await;
+    let evs = c.events_until(|e| matches!(e.kind, EventKind::State { state: ThreadState::Idle })).await;
+    assert!(matches!(&evs[0].kind, EventKind::User { text, .. } if text == "hello again"), "{evs:?}");
+    assert!(!evs.iter().any(|e| matches!(e.kind, EventKind::State { state: ThreadState::Starting })), "{evs:?}");
+    assert_eq!(starts().len(), before + 1, "one process");
+    c.ack(evs.last().unwrap().seq);
+    c.ok(Req::Sleep { thread: THREAD.into() }).await;
     agentd.kill();
     if std::env::var_os("AGENTD_KEEP_TEST_HOME").is_none() {
         let _ = std::fs::remove_dir_all(&home);

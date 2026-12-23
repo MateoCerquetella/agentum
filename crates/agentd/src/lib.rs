@@ -154,7 +154,7 @@ impl App {
             projects: self.projects.lock().unwrap().clone(),
             threads: self.threads.live(),
             stats: machine::stats(),
-            features: vec!["secrets".into(), "usage".into(), "commands".into(), "queued".into(), "codex-goals".into(), "switch-agent".into(), "image".into()],
+            features: vec!["secrets".into(), "usage".into(), "commands".into(), "queued".into(), "codex-goals".into(), "switch-agent".into(), "image".into(), "ready".into()],
         }
     }
 
@@ -250,6 +250,7 @@ impl App {
             Req::Answer { thread, ask, option, text } => wait(self.threads.answer(&thread, ask, option, text)),
             Req::SetModel { thread, model, effort } => wait(self.threads.set_model(&thread, model, effort)),
             Req::Sleep { thread } => wait(self.threads.sleep(&thread)),
+            Req::Ready { thread } => wait(self.threads.ready(&thread)),
             Req::Models { agent } => async move { app.threads.models(agent).await }.boxed(),
             Req::Usage { agent } => async move { app.threads.usage(agent).await }.boxed(),
             Req::Queued { thread, seq, action } => wait(self.threads.queued(&thread, seq, action)),
