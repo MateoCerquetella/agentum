@@ -9,7 +9,7 @@ fn err_view(e: String) -> AnyView {
     view! { <div class="empty err">{e}</div> }.into_any()
 }
 fn loading() -> AnyView {
-    view! { <div class="empty">"Loading…"</div> }.into_any()
+    skel::people(7)
 }
 
 // ---------------------------------------------------------- Reply Zero ----

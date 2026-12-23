@@ -213,7 +213,7 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
                             let a_on = tab.get() == agent.get();
                             let cur = if a_on { model.get() } else { None };
                             if models.get().is_none() {
-                                return view! { <div class="mp-empty">"Loading models…"</div> }.into_any();
+                                return skel::rows(4);
                             }
                             let all = rows.get();
                             let searching = !q.get().is_empty();

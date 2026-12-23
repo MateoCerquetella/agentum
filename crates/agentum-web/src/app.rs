@@ -26,6 +26,16 @@ pub fn App() -> impl IntoView {
             }
         }
     });
+    // Before we know who you are, index.html's skeleton stays; next time it shows only if you're in.
+    Effect::new(move |_| {
+        let Some(who) = me.get() else { return };
+        if who.is_some() || !unreachable.get_untracked() {
+            store::set("agentum.in", if who.is_some() { "1" } else { "" });
+        }
+        if let Some(boot) = document().get_element_by_id("boot") {
+            boot.remove();
+        }
+    });
     view! {
         {move || match me.get() {
             None => ().into_any(),

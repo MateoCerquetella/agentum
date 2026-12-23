@@ -187,7 +187,7 @@ fn FilesTab(cx: ThreadCx) -> impl IntoView {
                 } else {
                     match place.get() {
                         Some((m, c)) => dir_view(cx.clone(), thread.clone(), m, c, 0),
-                        None => view! { <div class="empty small">"Loading…"</div> }.into_any(),
+                        None => skel::rows(8),
                     }
                 }}
             </div>
@@ -204,7 +204,7 @@ fn dir_view(cx: ThreadCx, thread: String, machine: String, path: String, depth: 
     let k = key(&machine, &path);
     view! {
         {move || match lists().with(|l| l.get(&k).cloned()) {
-            None => view! { <div class="fx-row subdue small" style=indent(depth + 1)>"Loading…"</div> }.into_any(),
+            None => view! { <div style=indent(depth + 1)>{skel::rows(if depth == 0 { 8 } else { 2 })}</div> }.into_any(),
             Some(Err(e)) => view! { <div class="fx-row err small" style=indent(depth + 1)>{e}</div> }.into_any(),
             Some(Ok(entries)) if entries.is_empty() && depth > 0 => view! { <div class="fx-row subdue small" style=indent(depth + 1)>"Empty"</div> }.into_any(),
             Some(Ok(entries)) => entries

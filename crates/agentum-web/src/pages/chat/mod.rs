@@ -702,7 +702,7 @@ fn Secretary(pane: Pane) -> impl IntoView {
             <Show when=move || list_open.get()><ChatList st=st/></Show>
             <div class="chat-main">
                 <div node_ref=st.scroll class="chat-scroll">
-                    <Show when=move || st.loading.get()><div class="empty">"Loading chat…"</div></Show>
+                    <Show when=move || st.loading.get()>{skel::talk()}</Show>
                     <Show when=move || !st.loading.get() && st.msgs.with(|m| m.is_empty())>
                         <div class="chat-empty">
                             <span class="chat-empty-bot"><Icon name=Signal::derive(move || if st.nobody.get() { "eye".to_string() } else { "lock".to_string() }) size=40 class="muted"/></span>

@@ -401,7 +401,7 @@ fn Today() -> impl IntoView {
             return main().into_any();
         }
         view! {
-            <main class="td-main"><section class="td-card"><div class="td-say">{move || { let e = err.get(); if e.is_empty() { c.t("Writing your brief…") } else { format!("{} ({e}).", c.t("Could not load the brief")) } }}</div></section></main>
+            <main class="td-main"><section class="td-card">{move || { let e = err.get(); if e.is_empty() { skel::items(4) } else { view! { <div class="td-say">{format!("{} ({e}).", c.t("Could not load the brief"))}</div> }.into_any() } }}</section></main>
         }
         .into_any()
     };

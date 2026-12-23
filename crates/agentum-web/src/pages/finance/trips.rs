@@ -139,6 +139,7 @@ pub fn Trips(#[prop(into)] currency: Signal<String>) -> impl IntoView {
                         <span class="grow"/>
                         <button class="btn small primary" on:click=move |_| adding.set(Some(Draft::default()))><Icon name="plus" size=12/>"Trip"</button>
                     </div>
+                    {move || data.with(Option::is_none).then(|| skel::tiles(3))}
                     {move || adding.get().map(|d| view! { <Form draft=d on_done=Callback::new(move |id: Option<String>| {
                         adding.set(None);
                         if let Some(id) = id { set_param("trip", Some(&id)); }

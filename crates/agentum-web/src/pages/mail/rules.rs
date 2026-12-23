@@ -82,7 +82,7 @@ pub fn Rules() -> impl IntoView {
             if !err.get().is_empty() && rules.with(Option::is_none) {
                 return view! { <div class="empty err">{err.get()}</div> }.into_any();
             }
-            let Some(list) = rules.get() else { return view! { <div class="empty">"Loading…"</div> }.into_any() };
+            let Some(list) = rules.get() else { return skel::items(6) };
             let interval = c.meta.with(|m| m.as_ref().map(|m| m.interval).filter(|i| *i > 0).unwrap_or(300));
             view! {
                 <div class="ml-rules">

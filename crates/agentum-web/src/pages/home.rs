@@ -121,7 +121,7 @@ fn Home() -> impl IntoView {
     });
     on_cleanup(move || asked.remove());
     move || match url.get() {
-        None => ().into_any(),
+        None => skel::tiles(6),
         Some(u) if u.is_empty() => view! { <div class="empty">"Add your Home Assistant address in Settings → App."</div> }.into_any(),
         Some(u) => view! {
             <iframe node_ref=frame src=u title="Home Assistant" style="width:100%;height:100%;border:0;display:block" allow="fullscreen" on:load=move |_| { loaded.set(true); tell() }/>

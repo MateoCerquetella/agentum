@@ -161,7 +161,7 @@ pub fn Budget(currency: Signal<String>) -> impl IntoView {
     };
 
     view! {
-        <div class="bud">
+        <div class="bud" class:sk-nums=move || data.with(Option::is_none)>
             <div class="bud-head">
                 <button class="icon-btn" aria-label="Previous month" on:click=move |_| go("prev")><Icon name="chevron-left" size=16/></button>
                 <b class="bud-month">{move || month_label(&month.get())}</b>
@@ -219,6 +219,9 @@ pub fn Budget(currency: Signal<String>) -> impl IntoView {
                 {move || {
                     let mut active: Vec<Value> = cats().into_iter().filter(|c| c["budgeted_e4"].as_i64().unwrap_or(0) > 0 || c["spent_e4"].as_i64().unwrap_or(0) > 0).collect();
                     active.sort_by_key(|c| -(c["spent_e4"].as_i64().unwrap_or(0).max(c["budgeted_e4"].as_i64().unwrap_or(0))));
+                    if data.with(Option::is_none) {
+                        return skel::items(7);
+                    }
                     if active.is_empty() {
                         return view! { <div class="fin-empty small subdue">"Nothing spent this month yet."</div> }.into_any();
                     }

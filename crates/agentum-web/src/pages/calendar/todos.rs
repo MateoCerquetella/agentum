@@ -81,7 +81,7 @@ pub fn TodoPanel(cx: Cx, on_close: Callback<()>, sheet: Signal<bool>) -> impl In
             </Show>
             <section data-sec="today">
                 {head("", "Today", Signal::derive(move || groups.with(|g| g[1].iter().filter(|t| !t.done).count())))}
-                <Show when=move || groups.with(|g| !g[1].is_empty()) fallback=|| view! { <div class="ctd-empty">"Nothing due today."</div> }>
+                <Show when=move || groups.with(|g| !g[1].is_empty()) fallback=move || if cx.todos_in.get() { view! { <div class="ctd-empty">"Nothing due today."</div> }.into_any() } else { skel::rows(4) }>
                     <For each=move || groups.get()[1].clone() key=tkey let:t>{row(t)}</For>
                 </Show>
             </section>

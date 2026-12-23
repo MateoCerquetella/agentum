@@ -358,7 +358,7 @@ pub fn UsageW() -> impl IntoView {
     let ov = overview();
     let cards = Memo::new(move |_| ov.with(|o| o.as_ref().map(|o| agents_use(o).into_iter().map(|u| (u.agent, u.key)).collect::<Vec<_>>())));
     move || match cards.get() {
-        None => view! { <div class="dw-empty">"Loading…"</div> }.into_any(),
+        None => skel::items(2),
         Some(a) if a.is_empty() => view! { <div class="dw-empty">"No agent has reported its limits yet. "<button class="btn" on:click=move |_| refresh_usage()>"Ask now"</button></div> }.into_any(),
         Some(a) => view! { <div class="dw-usage">{a.into_iter().map(|(agent, key)| view! { <UsageCard agent=agent account=key/> }).collect_view()}</div> }.into_any(),
     }

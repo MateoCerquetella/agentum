@@ -650,7 +650,7 @@ pub fn Memories() -> impl IntoView {
                 <button class="btn" disabled=move || add.get().trim().is_empty()><Icon name="plus" size=13/>" Add"</button>
             </form>
             {move || match list.get() {
-                None => view! { <div class="muted small">"Loading…"</div> }.into_any(),
+                None => skel::rows(5),
                 Some(l) if l.is_empty() => view! { <div class="muted small">"Nothing yet. Tell the Secretary “remember that…” and it shows up here."</div> }.into_any(),
                 Some(l) => l.into_iter().map(|m| {
                     let id = m["id"].as_str().map(str::to_string).unwrap_or_else(|| m["id"].to_string());

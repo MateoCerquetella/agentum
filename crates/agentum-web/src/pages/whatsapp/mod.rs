@@ -406,7 +406,7 @@ fn WhatsAppPage() -> impl IntoView {
     };
     let found = move |id: &str| review.with(|r| r.iter().filter(|i| i["chat"] == id).count());
     let list = move || {
-        let Some(v) = chats.get() else { return view! { <div class="muted small wa-pad">"Loading…"</div> }.into_any() };
+        let Some(v) = chats.get() else { return skel::people(9) };
         if v.is_empty() {
             return view! {
                 <div class="wa-pad col" style="gap:8px">
@@ -557,7 +557,7 @@ fn Recap(day: String, tick: RwSignal<u32>, review: RwSignal<Vec<Value>>, filter:
     let is_today = day == today();
     let (prev, next) = (shift(&day, -1), shift(&day, 1));
     let body = move || {
-        let Some(v) = r.get() else { return view! { <div class="muted small">"Loading…"</div> }.into_any() };
+        let Some(v) = r.get() else { return skel::text() };
         let people = v["people"].as_array().cloned().unwrap_or_default();
         if people.is_empty() {
             return view! { <div class="muted small">"No WhatsApp this day."</div> }.into_any();

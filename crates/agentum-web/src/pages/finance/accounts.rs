@@ -267,7 +267,7 @@ pub fn AccountPage(id: String, meta: RwSignal<Option<Value>>) -> impl IntoView {
         meta.with(|m| m.as_ref().and_then(|m| m["kinds"].as_array().cloned()).unwrap_or_default()).into_iter().filter(move |k| (k["liability"] == true) == liab).collect::<Vec<_>>()
     };
     view! {
-        <div class="acct">
+        <div class="acct" class:sk-nums=move || data.with(Option::is_none)>
             <button class="btn small acct-back" on:click=move |_| set_param("account", None)><Icon name="chevron-left" size=14/>"Accounts"</button>
             <div class="fin-top">
                 <div class="fin-net">

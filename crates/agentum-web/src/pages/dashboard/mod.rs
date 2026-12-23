@@ -23,6 +23,8 @@ use wasm_bindgen::JsCast;
 
 const DRAG: &str = "text/agentum-widget";
 const PAGE_KEY: &str = "agentum.dash.page";
+/// Whether it had several pages last time: their tabs' row is there while it loads, so nothing drops.
+const TABS_KEY: &str = "agentum.dash.tabs";
 
 pub fn page(pane: Pane) -> AnyView {
     view! { <Dashboard pane=pane/> }.into_any()
@@ -69,6 +71,7 @@ fn Dashboard(pane: Pane) -> impl IntoView {
     load();
 
     let pages = Memo::new(move |_| data.with(|d| d.as_ref().and_then(|d| d["layout"]["pages"].as_array().cloned()).unwrap_or_default()));
+    Effect::new(move |_| if data.with(Option::is_some) { store::set(TABS_KEY, if pages.with(Vec::len) > 1 { "1" } else { "" }) });
     let pg = Memo::new(move |_| page.get().min(pages.with(|p| p.len().saturating_sub(1))));
     let cols = Memo::new(move |_| -> Cols {
         pages.with(|p| {
@@ -84,6 +87,10 @@ fn Dashboard(pane: Pane) -> impl IntoView {
     let view = Memo::new(move |_| {
         if editing.get() {
             return "columns";
+        }
+        // Not known yet: no view is lit, and the page is a skeleton.
+        if data.with(Option::is_none) {
+            return "";
         }
         let v = pages.with(|p| p.get(pg.get()).and_then(|p| p["view"].as_str()).unwrap_or("columns").to_string());
         VIEWS.iter().find(|x| x.0 == v).map_or("columns", |x| x.0)
@@ -282,7 +289,10 @@ fn Dashboard(pane: Pane) -> impl IntoView {
                 </div>
             </Show>
             <Show when=move || !err.get().is_empty()><div class="small err" style="padding:8px 14px">{move || err.get()}</div></Show>
-            {move || data.with(|d| d.is_none()).then(|| view! { <div class="empty">"Loading…"</div> })}
+            {move || (data.with(Option::is_none) && err.with(String::is_empty)).then(|| view! {
+                {store::flag(TABS_KEY).then(|| view! { <div class="dash-bar"><div class="dash-tabs sk"><button disabled>"\u{a0}"<i style="width:64px"/></button></div></div> })}
+                {news::coming()}
+            })}
             {move || match view.get() {
                 "columns" => view! {
                     <div class="dash-scroll">

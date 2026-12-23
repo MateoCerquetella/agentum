@@ -23,7 +23,7 @@ pub(super) fn Waiting(tick: RwSignal<u32>, filter: RwSignal<&'static str>) -> im
         });
     });
     let body = move || {
-        let Some(v) = list.get() else { return view! { <div class="muted small">"Loading…"</div> }.into_any() };
+        let Some(v) = list.get() else { return skel::people(4) };
         if v.is_empty() {
             return view! {
                 <section class="card wa-card wa-w-empty">
