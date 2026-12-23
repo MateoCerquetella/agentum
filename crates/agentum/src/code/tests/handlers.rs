@@ -6,6 +6,7 @@ use agentum_proto::machine::{AgentAccount, FsReq, GitReq, Reply, Req, UsageReply
 use agentum_proto::{AgentKind, Input, Permission, RateLimit, SendMode, ThreadState};
 use axum::http::StatusCode;
 use serde_json::{json, Value};
+use std::time::{Duration, Instant};
 
 fn start_input(r: &Req) -> (&str, &Input, Option<&String>) {
     match r {
@@ -442,6 +443,27 @@ async fn models_and_commands_are_asked_once_then_kept() {
     k.machine("mars", &[]).await;
     let (s, v) = k.get("/api/code/commands?machine=mars&agent=codex&cwd=/x").await;
     assert_eq!((s, v["error"].as_str()), (StatusCode::BAD_GATEWAY, Some("agentd on mars is too old for slash commands: update it")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_list_of_models_is_shown_while_a_new_one_is_asked_for() {
+    let k = kit().await;
+    let m = k.machine("jupiter", &[]).await;
+    let list = |id: &str| serde_json::from_value::<Vec<agentum_proto::machine::ModelInfo>>(json!([{"id": id, "label": id}])).unwrap();
+    m.on(|_| ok(json!([{"id": "opus-6", "label": "Opus 6"}])));
+    // (A machine up for less than the list's life can't have an old one.)
+    let Some(old) = Instant::now().checked_sub(code::MODELS_FRESH + Duration::from_secs(1)) else { return };
+    let put = |machine: &str, id: &str| k.app.code.models.lock().unwrap().insert((machine.into(), AgentKind::ClaudeCode), (old, list(id)));
+    put("jupiter", "opus-5");
+    let first = |v: &Value| v["models"][0]["id"].as_str().unwrap_or("").to_string();
+    let url = "/api/code/models?machine=jupiter&agent=claude-code";
+    assert_eq!(first(&k.get(url).await.1), "opus-5", "at once");
+    eventually("the new list", || k.app.code.models.lock().unwrap()[&("jupiter".into(), AgentKind::ClaudeCode)].1[0].id == "opus-6").await;
+    assert_eq!(first(&k.get(url).await.1), "opus-6");
+    assert_eq!(m.reqs().iter().filter(|r| matches!(r, Req::Models { .. })).count(), 1);
+    // A machine that is offline still says so.
+    put("mars", "opus-5");
+    assert_eq!(k.get("/api/code/models?machine=mars&agent=claude-code").await.0, StatusCode::BAD_GATEWAY);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

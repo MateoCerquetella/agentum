@@ -103,7 +103,7 @@ pub fn get_thread(c: &Connection, id: &str) -> rusqlite::Result<Option<ThreadSum
 
 /// Insert or update a thread's summary columns.
 pub fn save_thread(c: &Connection, t: &ThreadSummary) -> rusqlite::Result<()> {
-    c.execute(
+    c.prepare_cached(
         "INSERT INTO code_threads(id, machine, agent, model, effort, permission, project, cwd, branch, title, state, unread, pinned, archived, ord, section, parent, created_at, updated_at, preview, asking, queued, usage, cost, last_seq, snoozed_until, archived_at, title_set, goal, jobs)
          VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30)
          ON CONFLICT(id) DO UPDATE SET machine=excluded.machine, agent=excluded.agent, model=excluded.model, effort=excluded.effort, permission=excluded.permission,
@@ -111,6 +111,8 @@ pub fn save_thread(c: &Connection, t: &ThreadSummary) -> rusqlite::Result<()> {
            archived=excluded.archived, ord=excluded.ord, section=excluded.section, parent=excluded.parent, updated_at=excluded.updated_at, preview=excluded.preview,
            asking=excluded.asking, queued=excluded.queued, usage=excluded.usage, cost=excluded.cost, last_seq=excluded.last_seq,
            snoozed_until=excluded.snoozed_until, archived_at=excluded.archived_at, title_set=excluded.title_set, goal=excluded.goal, jobs=excluded.jobs",
+    )?
+    .execute(
         params![
             t.id, t.machine, t.agent.id(), t.model, t.effort, enum_str(&t.permission), t.project, t.cwd, t.branch, t.title, enum_str(&t.state),
             t.unread as i64, t.pinned as i64, t.archived as i64, t.order, t.section, t.parent, t.created_at, t.updated_at, t.preview, t.asking,

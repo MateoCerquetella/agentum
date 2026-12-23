@@ -81,6 +81,24 @@ pub fn group(o: &Overview, now: i64, q: &str) -> Groups {
     Groups { projects: out, snoozed: snoozed_v, settled }
 }
 
+/// Whether the list would be drawn the same from `b` as from `a`. A thread at work changes many
+/// times a minute (its last event, its tokens and cost, what it last said) and none of that is in
+/// the list. `ago`: how a time reads there.
+fn draws_same(a: &Overview, b: &Overview, ago: impl Fn(i64) -> String) -> bool {
+    let homes = |o: &Overview| o.machines.iter().map(|m| (m.id.clone(), m.home.clone())).collect::<Vec<_>>();
+    let row = |a: &ThreadSummary, b: &ThreadSummary| {
+        a == b || {
+            let mut b = b.clone();
+            (b.last_seq, b.usage, b.cost_usd, b.preview) = (a.last_seq, a.usage.clone(), a.cost_usd, a.preview.clone());
+            if ago(a.updated_at) == ago(b.updated_at) {
+                b.updated_at = a.updated_at;
+            }
+            *a == b
+        }
+    };
+    a.threads.len() == b.threads.len() && a.threads.iter().zip(&b.threads).all(|(a, b)| row(a, b)) && homes(a) == homes(b)
+}
+
 /// The visible order (roots and their children), for ⌘⇧[ ].
 pub fn order(o: &Overview, now: i64) -> Vec<String> {
     group(o, now, "").projects.into_iter().flat_map(|(_, fam)| fam.into_iter().flat_map(|(r, kids)| std::iter::once(r.id).chain(kids.into_iter().map(|k| k.id)))).collect()
@@ -547,7 +565,9 @@ fn Card(t: ThreadSummary, kids: Vec<ThreadSummary>, on: Signal<Vec<String>>, sub
                 </div>
                 // Not while dragging: it would sit over the left pane's drop zone.
                 {move || (hover.get() && !agentum_ui::dnd::dragging().get()).then(|| {
-                    let views = crate::plugins::thread_hover(&t_hover);
+                    // As it is now: the row may have been drawn a while ago.
+                    let t = overview().with_untracked(|o| o.as_ref().and_then(|o| o.threads.iter().find(|t| t.id == t_hover.id).cloned()));
+                    let views = crate::plugins::thread_hover(t.as_ref().unwrap_or(&t_hover));
                     (!views.is_empty()).then(|| view! { <div class="hover-card">{views}</div> })
                 })}
             </div>
@@ -766,7 +786,7 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
     let clock = RwSignal::new(now_ms());
     let tick = StoredValue::new_local(Some(gloo_timers::callback::Interval::new(60_000, move || clock.set(now_ms()))));
     on_cleanup(move || tick.set_value(None));
-    // The list as drawn. Every thread update draws it anew (new cards), so it holds still while a
+    // The list as drawn. A thread update that shows in it draws it anew (new cards), so it holds still while a
     // name is edited in it, and from a press on it until the press or the drag ends: a card
     // replaced under the pointer loses the click, never starts its drag, or ends it (Chrome drops
     // a drag whose source goes away).
@@ -774,12 +794,18 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
     let ov = RwSignal::new(live.get_untracked());
     let now = RwSignal::new(clock.get_untracked());
     Effect::new(move |_| {
-        if held.get() || agentum_ui::dnd::dragging().get() || RENAMING.with(|r| r.with(Option::is_some)) {
-            live.track();
-            clock.track();
-        } else {
-            ov.set(live.get());
-            now.set(clock.get());
+        live.track();
+        clock.track();
+        if !(held.get() || agentum_ui::dnd::dragging().get() || RENAMING.with(|r| r.with(Option::is_some))) {
+            // The plain list goes by latest activity: every update can move a row.
+            let plain = !crate::plugins::is_on("dockside");
+            let same = !plain && now.get_untracked() == clock.get_untracked()
+                && live.with_untracked(|l| ov.with_untracked(|o| matches!((o, l), (Some(o), Some(l)) if draws_same(o, l, ago_ms))));
+            if same {
+                return;
+            }
+            ov.set(live.get_untracked());
+            now.set(clock.get_untracked());
             // A row's own show or hide lasts while its sub-agents run: the next ones follow the
             // header again (a row once shown stayed shown with the header off).
             ov.with_untracked(|o| {
@@ -835,6 +861,14 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
         }
     });
     let press = StoredValue::new(None::<((String, String), i32, i32)>);
+    // The mouse rests on a row, or presses it: that thread is made ready, so the click only shows it.
+    let resting = StoredValue::new_local(None::<(String, gloo_timers::callback::Timeout)>);
+    let rest_on = move |e: &web_sys::PointerEvent| {
+        let on = (e.pointer_type() == "mouse" && e.buttons() == 0).then(|| hit_thread(e)).flatten().map(|(id, _)| id);
+        if resting.with_value(|r| r.as_ref().map(|r| &r.0) != on.as_ref()) {
+            resting.set_value(on.map(|id| (id.clone(), gloo_timers::callback::Timeout::new(70, move || crate::code::prepare(&id)))));
+        }
+    };
     let mail_folded = crate::pages::mail::side::folded();
     let dock_on = move || crate::plugins::is_on("dockside");
     let list = move || {
@@ -900,9 +934,14 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
                     </button>
                 </div>
                 <div class="dk-scroll"
+                    on:pointerover=move |e| rest_on(&e)
+                    on:pointerleave=move |_| resting.set_value(None)
                     on:pointerdown=move |e| {
                         if e.button() == 0 {
-                            held.set(true)
+                            held.set(true);
+                            if let Some((id, _)) = hit_thread(&e).filter(|_| e.pointer_type() == "mouse") {
+                                crate::code::prepare(&id);
+                            }
                         }
                         press.set_value((e.button() == 0).then(|| hit_thread(&e).map(|hit| (hit, e.client_x(), e.client_y()))).flatten())
                     }
@@ -955,6 +994,31 @@ mod tests {
         let heads: Vec<(&str, usize)> = g.projects.iter().map(|(k, fam)| (k.as_str(), fam.len())).collect();
         // Home folders sort by their last part (ada), as before.
         assert_eq!(heads, [("jupiter:/home/ada", 1), ("mac:/Users/ada", 1), ("empirical-factory", 2)]);
+    }
+
+    #[test]
+    fn the_list_is_drawn_again_only_for_what_it_shows() {
+        let o = Overview { machines: vec![], threads: vec![thread("a", "jupiter", "/x"), thread("b", "jupiter", "/x")], limits: vec![] };
+        let ago = |ms: i64| format!("{}m", ms / 60_000);
+        let same = |f: fn(&mut Overview)| {
+            let mut now = o.clone();
+            f(&mut now);
+            draws_same(&o, &now, ago)
+        };
+        // A tool call of a thread at work: nothing of it is in the list.
+        assert!(same(|o| {
+            let t = &mut o.threads[1];
+            (t.last_seq, t.cost_usd, t.preview, t.updated_at) = (9, 0.4, "Reading".into(), 2000);
+            t.usage = Some(Default::default());
+        }));
+        assert!(!same(|o| o.threads[1].updated_at = 70_000), "another minute");
+        assert!(!same(|o| o.threads[1].state = ThreadState::Running));
+        assert!(!same(|o| o.threads[0].unread = true));
+        assert!(!same(|o| o.threads[0].title = "Named".into()));
+        assert!(!same(|o| o.threads[0].branch = Some("fix".into())));
+        assert!(!same(|o| o.threads.reverse()));
+        assert!(!same(|o| { o.threads.pop(); }));
+        assert!(!same(|o| o.machines.push(serde_json::from_value(json!({"id": "jupiter", "name": "jupiter", "online": true, "home": "/x"})).unwrap())), "its heading");
     }
 
     #[test]
