@@ -107,7 +107,7 @@ static TRIES: Mutex<Option<HashMap<String, (u32, Instant)>>> = Mutex::new(None);
 /// Who is trying to sign in, for the tries limit: the address the proxy in front of the hub saw.
 /// That proxy appends it to X-Forwarded-For, so it's the last entry; earlier ones are whatever the
 /// client sent, and taking the first let anyone dodge the limit with a made-up header.
-fn client_ip(h: &HeaderMap) -> String {
+pub(crate) fn client_ip(h: &HeaderMap) -> String {
     let last = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).and_then(|v| v.rsplit(',').next()).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
     last("x-forwarded-for").or_else(|| last("x-real-ip")).unwrap_or_else(|| "local".into())
 }

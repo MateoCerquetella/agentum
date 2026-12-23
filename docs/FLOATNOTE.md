@@ -70,9 +70,17 @@ above the list) for 30 days. In Agentum you can also pin notes to the top of the
 list; pins live in the hub's database beside the Markdown files. The floating
 quick note is the same app's other window: **Float** in a note's toolbar opens
 that note there, and **Open Notes** in its Actions palette brings the Notes
-window back. The theme button in the Notes window changes Agentum's look
-(Glance, Studio or Notes; System, Light or Dark); every open Agentum page and
-the quick note follow it.
+window back.
+
+Each computer has its own look (Glance, Studio, Lavender, Ember, Forest or
+Notes; System, Light or Dark) and font (the look's own, Geist, Inter, System,
+JetBrains Mono or Geist Mono; code stays monospaced). Change them with the theme
+button in the Notes window, **Change Theme** or **Change Font** in the quick
+note's Actions, or Agentum's Settings → Appearance. Notes, the quick note, Agentum Passwords and the browsers on that
+computer follow it; your other computers keep theirs. Settings → Appearance also
+lists every computer with the apps, so you can change one from another. Agentum
+tells that a browser is on the same computer as the apps by its address, so
+through a VPN or behind another router they may each keep their own.
 
 ### Locked notes
 

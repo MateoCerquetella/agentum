@@ -1,7 +1,6 @@
 /* A story being read (pages/dashboard/story.rs, thread.rs): its article stays in view on the left
    while its discussion scrolls on the right; one column where both don't fit. */
 .rdr-story { container: story / size; }
-html[data-theme="glass"] .rdr-over { --bg: var(--glass-base); } /* over the Dashboard, not through it */
 .st-page { --link: color-mix(in oklab, var(--primary) 68%, var(--hi)); /* readable on Studio dark too */
   --line: color-mix(in oklab, var(--hi) 17%, var(--bg));
   display: grid; grid-template-columns: clamp(280px, 27cqi, 360px) minmax(0, 720px); justify-content: center; column-gap: clamp(40px, 5cqi, 72px); row-gap: 44px; padding: 36px 44px 90px; font-size: 14px; color: var(--text); }
