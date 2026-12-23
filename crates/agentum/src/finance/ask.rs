@@ -1,6 +1,7 @@
 //! The Secretary's finance tool: read-only answers from the Finance data, as plain text the model
 //! can quote. Actions: cash, overview (net worth, every account), spending (by category over a
-//! period), budget (a month), transactions (search), recurring, goals, uncategorized.
+//! period), budget (a month), transactions (search), recurring, goals, uncategorized, review (a
+//! year at a glance), places (where the money went), trips, services.
 use super::*;
 use chrono::Datelike;
 
@@ -23,6 +24,63 @@ fn period(a: &Value, today: NaiveDate) -> (NaiveDate, NaiveDate) {
         return (first.checked_sub_months(chrono::Months::new(n.min(60) as u32 - 1)).unwrap_or(first), today);
     }
     (first, today)
+}
+
+/// To the cent: converted and averaged amounts have more decimals than anyone reads.
+pub(super) fn cents(e4: i64) -> String {
+    fmt_money((e4 + if e4 < 0 { -50 } else { 50 }) / 100 * 100)
+}
+
+/// The year so far (or the period asked for) at a glance, added up here so the model doesn't have to.
+fn review(c: &rusqlite::Connection, a: &Value, today: NaiveDate) -> rusqlite::Result<String> {
+    let asked = ["start_date", "month", "months"].iter().any(|k| a.get(*k).is_some_and(|v| !v.is_null()));
+    let (f, t) = if asked { period(a, today) } else { (NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap_or(today), today) };
+    let r = super::reports::report(c, f, t, false, today)?;
+    let cur = super::fx::Fx::load(c)?.base;
+    let n = |v: &Value| v.as_i64().unwrap_or(0);
+    let months = arr(&r, "months").len().max(1) as i64;
+    let (inc, spent) = (n(&r["totals"]["income_e4"]), n(&r["totals"]["spending_e4"]));
+    let cats = arr(&r, "categories");
+    // Paying a debt back isn't what life costs.
+    let debt: i64 = cats.iter().filter(|x| s(x, "name").to_lowercase().contains("loan")).map(|x| n(&x["total_e4"])).sum();
+    let living = spent - debt;
+    let share = |v: i64| if living > 0 { format!("{:.0}%", v as f64 / living as f64 * 100.0) } else { "-".into() };
+    let line = |i: usize, m: &Value| format!("- {}: in {}, out {}", m.as_str().unwrap_or(""), cents(n(&r["income_e4"][i])), cents(n(&r["spending_e4"][i])));
+    Ok(format!(
+        "{f} to {t}, all in {cur} (moves between own accounts and card payments not counted):\nIncome {}\nMoney out {}, of which debt payments {} and living costs {} ({} a month on average)\nLeft after living costs {}{}\nMonth by month:\n{}\nLiving costs by category (total, share, average a month):\n{}\nWhere most went:\n{}",
+        cents(inc), cents(spent), cents(debt), cents(living), cents(living / months), cents(inc - living),
+        if inc > 0 { format!(" ({:.0}% of income)", (inc - living) as f64 / inc as f64 * 100.0) } else { String::new() },
+        arr(&r, "months").iter().enumerate().map(|(i, m)| line(i, m)).collect::<Vec<_>>().join("\n"),
+        cats.iter().filter(|x| !s(x, "name").to_lowercase().contains("loan")).map(|x| { let v = n(&x["total_e4"]); format!("- {}: {} ({}, {})", s(x, "name"), cents(v), share(v), cents(v / months)) }).collect::<Vec<_>>().join("\n"),
+        arr(&r, "places").iter().map(|x| format!("- {}: {}", s(x, "name"), cents(n(&x["total_e4"])))).collect::<Vec<_>>().join("\n"),
+    ))
+}
+
+/// Where the money went, by the name on the transaction: how much and how many times. Narrowed by
+/// query, category and account.
+fn places(c: &rusqlite::Connection, a: &Value, today: NaiveDate) -> rusqlite::Result<String> {
+    let (f, t) = period(a, today);
+    let fx = super::fx::Fx::load(c)?;
+    let (q, cat, acct) = (s(a, "query").to_lowercase(), s(a, "category").to_lowercase(), s(a, "account").to_lowercase());
+    let rows: Vec<(String, i64, String, String, String, String)> = c
+        .prepare(&format!("SELECT x.date, x.amount, x.currency, x.name, coalesce(k.name, 'No category'), x.account FROM {} x LEFT JOIN fin_categories k ON k.id=x.category_id
+            WHERE x.date >= ?1 AND x.date <= ?2 AND coalesce(k.kind, 'expense') <> 'income'", extras::counted_sql()))?
+        .query_map(params![f.to_string(), t.to_string()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut by: BTreeMap<String, (i64, usize)> = BTreeMap::new();
+    let (mut total, mut count) = (0, 0);
+    for (day, amount, cur, name, k, account) in rows {
+        if !name.to_lowercase().contains(&q) || !k.to_lowercase().contains(&cat) || !account.to_lowercase().contains(&acct) {
+            continue;
+        }
+        let v = fx.on(amount, &cur, &day);
+        let e = by.entry(autocat::merchant(&name)).or_default();
+        (e.0, e.1, total, count) = (e.0 + v, e.1 + 1, total + v, count + 1);
+    }
+    let mut v: Vec<_> = by.into_iter().filter(|x| x.1 .0 > 0).collect();
+    v.sort_by_key(|x| -x.1 .0);
+    Ok(format!("Places {f} to {t}, in {}: {} in {count} transactions\n{}", fx.base, cents(total),
+        v.iter().take(25).map(|(n, (x, k))| format!("- {n}: {} ({k} times)", cents(*x))).collect::<Vec<_>>().join("\n")))
 }
 
 pub async fn answer(app: &App, action: &str, a: &Value) -> anyhow::Result<String> {
@@ -137,7 +195,22 @@ pub async fn answer(app: &App, action: &str, a: &Value) -> anyhow::Result<String
                         format!("- {n}: {} of {}{}", amt(saved, &cur), amt(*target, &cur), when.as_ref().map(|w| format!(" by {w}")).unwrap_or_default())
                     }).collect::<Vec<_>>().join("\n")
                 }
-                other => format!("unknown finance action {other}; use one of: cash, overview, spending, budget, transactions, uncategorized, recurring, goals"),
+                "review" | "year" => review(c, &a, today)?,
+                "places" | "merchants" => places(c, &a, today)?,
+                "trips" => {
+                    let l = super::trips::summary(c)?;
+                    if l.is_empty() { "No trips in Finance → Trips.".into() } else { format!("Trips:\n{}", l.join("\n")) }
+                }
+                "services" => {
+                    let year = period(&a, today).0.year();
+                    let v = super::services::of_year(c, year, today)?;
+                    let lines: Vec<String> = arr(&v, "items").iter().map(|x| {
+                        let months = |want: &[&str]| arr(x, "months").iter().enumerate().filter(|(_, m)| want.contains(&m["status"].as_str().unwrap_or(""))).map(|(i, _)| (i + 1).to_string()).collect::<Vec<_>>().join(",");
+                        format!("- {} | paid in months {} | no payment found in months {} | total {}", s(x, "name"), months(&["paid"]), months(&["late", "overdue"]), amt(x["total_e4"].as_i64().unwrap_or(0), &cur))
+                    }).collect();
+                    if lines.is_empty() { "No services in Finance → Services.".into() } else { format!("Services in {year}:\n{}", lines.join("\n")) }
+                }
+                other => format!("unknown finance action {other}; use one of: cash, overview, review, spending, places, budget, transactions, uncategorized, recurring, goals, trips, services"),
             })
         })
         .await

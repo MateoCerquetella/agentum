@@ -18,6 +18,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+mod advisor;
 pub mod ask;
 mod autocat;
 mod extras;
@@ -107,6 +108,7 @@ pub fn routes() -> Router<App> {
     manage::routes()
         .merge(reports::routes())
         .merge(autocat::routes())
+        .merge(advisor::routes())
         .merge(extras::routes())
         .merge(statements::routes())
         .merge(fx::routes())
@@ -124,6 +126,11 @@ pub fn routes() -> Router<App> {
         .route("/api/finance/categories", post(create_category))
         .route("/api/finance/budget", get(budget).put(set_budget))
         .route("/api/finance/budget/copy", post(copy_budget))
+}
+
+/// Finance only talks to a model on your own network: with one anywhere else it's as if none was set up.
+pub(crate) fn model_ready(app: &App) -> bool {
+    crate::llm::configured(app) && crate::llm::is_own(&crate::llm::base(app), &crate::llm::model(app))
 }
 
 /// "1234.5600" → 12345600 (ten-thousandths). Exact: no floats on the way.

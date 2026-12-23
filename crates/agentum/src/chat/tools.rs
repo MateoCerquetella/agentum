@@ -82,7 +82,7 @@ pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
     defs.retain(|tool| agentum_plugin::tool_app(tool["function"]["name"].as_str().unwrap_or_default()).is_none_or(|a| !off.contains(&a)));
     if finance && access.allows("finance") && !off.contains(&"finance") {
         defs.push(f("finance", "Read the user's money from their Finance pages in Agentum (accounts entered by hand, transactions, budgets): cash, net worth and every account's balance, spending and income by category over a period, a month's budget, transactions, recurring payments, savings goals. Read-only. Call it instead of guessing or telling the user to check an app. For 'how much cash do I have' use action=cash; for 'what did I spend on X in October' use action=spending with month or action=transactions with category.",
-            json!({"action": {"type": "string", "description": "cash | overview | spending | budget | transactions | uncategorized | recurring | goals"},
+            json!({"action": {"type": "string", "description": "cash | overview | review (a whole year at a glance) | spending | places (where the money went) | budget | transactions | uncategorized | recurring | goals | trips | services"},
                    "args": {"type": "object", "description": "optional: start_date and end_date (YYYY-MM-DD), month (YYYY-MM), months (last N months), query (words in the description), category, account, limit"}}), &["action"]));
     }
     defs

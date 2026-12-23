@@ -415,6 +415,8 @@ button.trip:hover { transform: translateY(-2px); }
 .trip-price.fin-amt { padding: 6px 4px; color: var(--hi); }
 .trip-price.trip-sum { align-self: flex-start; font-size: 24px; font-weight: 600; color: #fff; }
 .trip-price:hover { text-decoration: underline dotted; text-underline-offset: 3px; }
+.trip-cat { height: auto; padding: 2px 0; border: 0; background: none; box-shadow: none; color: inherit; font: inherit; cursor: pointer; }
+.trip-cat:hover { color: var(--hi); }
 .trip-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
 .trip-fact { min-width: 0; height: auto; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--widget); box-shadow: none; text-align: left; font-size: 12px; cursor: pointer; }
 .trip-fact b { font-size: 16px; font-weight: 600; color: var(--hi); font-variant-numeric: tabular-nums; }
@@ -436,3 +438,14 @@ button.trip:hover { transform: translateY(-2px); }
 .svc-year .late { color: var(--negative); }
 .svc-year .due { color: var(--subdue); }
 .svc-year .sum { padding-right: 12px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--hi); }
+
+/* Ask: a question, the answer, what it was read from. */
+.ask { display: flex; flex-direction: column; gap: 12px; max-width: 760px; }
+.ask-q { align-self: flex-end; max-width: 85%; padding: 8px 14px; border-radius: 14px; background: var(--hl); color: var(--hi); overflow-wrap: anywhere; }
+.ask-a { min-width: 0; overflow-wrap: anywhere; }
+.ask-a details { margin-top: 8px; }
+.ask-a summary { cursor: pointer; }
+.ask-a pre { margin: 4px 0 10px; white-space: pre-wrap; font-size: 11.5px; }
+.ask-ideas { display: flex; flex-wrap: wrap; gap: 8px; }
+.ask-box { display: flex; gap: 8px; }
+.ask-box input { flex: 1; min-width: 0; }

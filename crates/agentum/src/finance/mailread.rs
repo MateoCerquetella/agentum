@@ -249,7 +249,7 @@ fn statement_of(v: &Value) -> Option<Statement> {
 
 /// Read new mail and keep what's about money. Returns a line per email read.
 pub async fn scan(app: &App, limit: usize) -> anyhow::Result<Vec<Value>> {
-    if !crate::llm::configured(app) {
+    if !model_ready(app) {
         anyhow::bail!("no model set up (Settings → Your model)");
     }
     let cfg = settings(app).await;
@@ -502,7 +502,7 @@ async fn finds(State(app): State<App>) -> R<Json<Value>> {
         })
         .await?;
     let checked = app.db.kv_get("finance.mail.checked").await?;
-    Ok(Json(json!({"finds": rows, "checked": checked, "model": crate::llm::configured(&app)})))
+    Ok(Json(json!({"finds": rows, "checked": checked, "model": model_ready(&app)})))
 }
 
 /// A find as one yes/no question: "Add Hertz, ARS 553,978.45, to ICBC Visa?"
@@ -530,7 +530,7 @@ pub async fn questions(app: &App, limit: usize) -> anyhow::Result<Vec<Value>> {
 
 async fn get_settings(State(app): State<App>) -> R<Json<Value>> {
     let mut v = settings(&app).await;
-    v["model"] = json!(crate::llm::configured(&app));
+    v["model"] = json!(model_ready(&app));
     v["checked"] = app.db.kv_get("finance.mail.checked").await?.unwrap_or(Value::Null);
     Ok(Json(v))
 }
