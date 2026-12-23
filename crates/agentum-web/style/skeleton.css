@@ -48,11 +48,11 @@
 
 /* Where the page around it has its own margins */
 .dash-tabs.sk i { display: inline-block; vertical-align: middle; }
-.st .sk-people > div, .set-body .sk > div, .md-card .sk > div, .td-card .sk > div, .dw .sk > div, .ctd .sk > div, .dash-pics > aside > .sk > div { --sk-pad: 0; }
+.st-page .sk-people > div, .set-body .sk > div, .md-card .sk > div, .td-card .sk > div, .dw .sk > div, .ctd .sk > div, .dash-pics > aside > .sk > div { --sk-pad: 0; }
 .sk .news-pic { height: auto; margin: 0; border-radius: 8px; background: var(--sk); }
 .lead > .sk .news-tx i:not(.sk-low) { height: 19px; }
 .sk .sk-sky { height: 154px; border-radius: 0; }
-.st .sk-text { padding-top: 26px; }
+.st-page .sk-text { padding-top: 26px; }
 .st-art .sk-tiles { grid-template-columns: minmax(0, 1fr); }
 .wiki-main > .sk-text, .ml-pane .sk-text, .md-main > .sk-text { --sk-pad: 28px; }
 

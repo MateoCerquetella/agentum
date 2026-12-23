@@ -301,7 +301,7 @@ fn headlines_coming(r: &Option<Result<Value, String>>) -> Option<AnyView> {
 /// The whole page, before its layout is known: the story you came for, or the pictures.
 pub fn coming() -> AnyView {
     if expect_context::<Desk>().open.get().is_some() {
-        return view! { <div class="rdr-over"><section class="rdr-story"><div class="st"><aside class="st-art">{story::article_coming()}</aside><main class="st-talk">{skel::comments(6)}</main></div></section></div> }.into_any();
+        return view! { <div class="rdr-over"><section class="rdr-story"><div class="st-page"><aside class="st-art">{story::article_coming()}</aside><main class="st-talk">{skel::comments(6)}</main></div></section></div> }.into_any();
     }
     view! {
         <div class="dash-scroll">
