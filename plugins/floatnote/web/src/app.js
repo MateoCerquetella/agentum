@@ -51,6 +51,7 @@ const TEMPLATE = `
       <span class="nd-picked" role="status"></span>
       <button type="button" class="btn" data-act="pick-recover" hidden>Recover</button>
       <button type="button" class="btn danger" data-act="pick-delete">Delete</button>
+      <button type="button" class="btn danger" data-act="pick-purge" hidden>Delete for good</button>
       <button type="button" class="btn ghost" data-act="pick-done">Done</button>
     </footer>
     <footer class="nd-foot" hidden>
@@ -65,6 +66,7 @@ const TEMPLATE = `
       <span class="nd-grow"></span>
       <button type="button" class="nd-icon" data-act="float" title="Float this note (the quick note window)" aria-label="Float this note">${ICONS.float}</button>
       <button type="button" class="nd-icon" data-act="delete" title="Delete note" aria-label="Delete note">${ICONS.trash}</button>
+      <button type="button" class="btn danger" data-act="purge" hidden>Delete for good</button>
       <button type="button" class="btn" data-act="recover" hidden>${ICONS.recover}Recover</button>
     </header>
     <div class="nd-editor"></div>
@@ -213,6 +215,9 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
   let created = null; // a new note, kept listed while it's still empty
   let query = "";
   let toastTimer = null;
+  // Delete for good asks once more: the button says so, and its next click does it.
+  let sure = null; // "purge" or "pick-purge"
+  let sureTimer = null;
 
   editorHost.setAttribute("note", "");
   const editor = mountNoteEditor(editorHost, { call, openUrl, ...(quietMs ? { quietMs } : {}), ...(maxWaitMs ? { maxWaitMs } : {}) });
@@ -314,9 +319,13 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     if (picking) {
       const n = picked.size;
       $(".nd-picked").textContent = n ? `${n} selected` : "Select notes";
-      const del = $('[data-act="pick-delete"]'), rec = $('[data-act="pick-recover"]');
+      const del = $('[data-act="pick-delete"]'), rec = $('[data-act="pick-recover"]'), purge = $('[data-act="pick-purge"]');
       del.hidden = trashView;
-      rec.hidden = !trashView;
+      rec.hidden = purge.hidden = !trashView;
+      // Nothing picked: all of them (the ones the search shows).
+      const all = n || list.length;
+      purge.disabled = !all;
+      purge.textContent = sure === "pick-purge" ? `Really delete ${all}?` : n ? `Delete ${n} for good` : "Delete all for good";
       del.disabled = rec.disabled = !n;
       del.textContent = n > 1 ? `Delete ${n}` : "Delete";
       rec.textContent = n > 1 ? `Recover ${n}` : "Recover";
@@ -327,13 +336,14 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     $('[data-act="float"]').hidden = !editing;
     $('[data-act="delete"]').hidden = !editing;
     status.hidden = !editing;
-    $('[data-act="recover"]').hidden = !(trashView && open);
+    $('[data-act="recover"]').hidden = $('[data-act="purge"]').hidden = !(trashView && open);
+    $('[data-act="purge"]').textContent = sure === "purge" ? "Really delete it?" : "Delete for good";
     deletedEl.hidden = !(trashView && open);
     if (trashView && open) {
       const { title, locked } = describe(open);
       const body = locked ? "This note is locked. Recover it to open it." : (open.body || "").split("\n").slice(1).join("\n").trim();
       const left = daysLeft(open);
-      deletedEl.innerHTML = `<p class="nd-deleted-head">Deleted ${escape(when(open.mtime).toLowerCase())}. Recover it to edit it, or it's deleted for good in ${left} ${left === 1 ? "day" : "days"}.</p>
+      deletedEl.innerHTML = `<p class="nd-deleted-head">Deleted ${escape(when(open.mtime).toLowerCase())}. Recover it to edit it. It's deleted for good in ${left} ${left === 1 ? "day" : "days"}.</p>
         <h2>${escape(title || "New Note")}</h2><div class="nd-deleted-body">${escape(body)}</div>`;
     }
     blank.hidden = !!open || editing;
@@ -596,6 +606,35 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     toast(failed ? `Recovered ${ids.length - failed} of ${ids.length} notes.` : `Recovered ${ids.length} ${ids.length === 1 ? "note" : "notes"}.`);
   }
 
+  function unsure() {
+    clearTimeout(sureTimer);
+    sure = null;
+  }
+  /** Delete for good: the open note in Recently Deleted, or the picked ones (all, with none
+   *  picked). The first click only asks. */
+  async function purge(act) {
+    if (sure !== act) {
+      unsure();
+      sure = act;
+      sureTimer = setTimeout(() => { sure = null; render(); }, 5000);
+      render();
+      return;
+    }
+    unsure();
+    const ids = act === "purge" ? [selected] : picked.size ? [...picked] : rows().map((n) => n.id);
+    let failed = 0;
+    for (const id of ids) {
+      try { await call("purge", { id }); } catch { failed++; }
+    }
+    if (ids.includes(selected)) selected = null;
+    picking = false;
+    picked.clear();
+    await load();
+    setPane("list");
+    const done = ids.length - failed;
+    toast(failed ? `Deleted ${done} of ${ids.length} notes for good.` : `Deleted ${done} ${done === 1 ? "note" : "notes"} for good.`);
+  }
+
   async function recover() {
     try {
       const id = await call("restore", { id: selected });
@@ -647,6 +686,7 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
       return;
     }
     const row = event.target.closest(".nd-row");
+    if (sure && !event.target.closest(`[data-act="${sure}"]`)) { unsure(); render(); }
     if (row) {
       const id = row.dataset.id;
       const toggle = event.metaKey || event.ctrlKey, range = event.shiftKey;
@@ -667,6 +707,7 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     else if (act === "pick-done") stopPicking();
     else if (act === "pick-delete") deletePicked().catch(report);
     else if (act === "pick-recover") recoverPicked().catch(report);
+    else if (act === "purge" || act === "pick-purge") purge(act).catch(report);
     else if (act === "theme") { if (themeMenu.hidden) openTheme(); else closeTheme(); }
     else if (act === "new") newNote();
     else if (act === "trash") showView("trash");
