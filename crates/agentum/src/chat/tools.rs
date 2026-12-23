@@ -82,7 +82,7 @@ pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
     defs.retain(|tool| agentum_plugin::tool_app(tool["function"]["name"].as_str().unwrap_or_default()).is_none_or(|a| !off.contains(&a)));
     if finance && access.allows("finance") && !off.contains(&"finance") {
         defs.push(f("finance", "Read the user's money from their Finance pages in Agentum (accounts entered by hand, transactions, budgets): cash, net worth and every account's balance, spending and income by category over a period, a month's budget, transactions, recurring payments, savings goals. Read-only. Call it instead of guessing or telling the user to check an app. For 'how much cash do I have' use action=cash; for 'what did I spend on X in October' use action=spending with month or action=transactions with category.",
-            json!({"action": {"type": "string", "description": "cash | overview | spending | budget | transactions | uncategorized | recurring | goals"},
+            json!({"action": {"type": "string", "description": "cash | overview | review (a whole year at a glance) | spending | places (where the money went) | budget | transactions | uncategorized | recurring | goals | trips | services"},
                    "args": {"type": "object", "description": "optional: start_date and end_date (YYYY-MM-DD), month (YYYY-MM), months (last N months), query (words in the description), category, account, limit"}}), &["action"]));
     }
     defs
@@ -361,20 +361,22 @@ async fn needs_me(app: &App) -> anyhow::Result<String> {
         .filter(|n| n["due"].as_str().is_some_and(|d| !d.is_empty() && d.get(..10).unwrap_or(d) <= today.as_str()))
         .take(10).map(|n| format!("- id={} | {} | due {}", s(n, "id"), s(n, "title"), s(n, "due"))).collect();
     if !due.is_empty() { out.push(format!("To-dos due today or overdue:\n{}", due.join("\n"))); }
-    let money: Vec<String> = crate::finance::mailread::questions(app, 8).await.unwrap_or_default().iter().map(|q| format!("- {}", s(q, "question"))).collect();
+    let asked = if finance_configured(app) { crate::finance::mailread::questions(app, 8).await.unwrap_or_default() } else { vec![] };
+    let money: Vec<String> = asked.iter().map(|q| format!("- {}", s(q, "question"))).collect();
     if !money.is_empty() { out.push(format!("Finance questions from the user's mail (they answer yes or no on Today or in Finance → Transactions → From mail):\n{}", money.join("\n"))); }
     let working = code["working"].as_u64().unwrap_or(0);
     if working > 0 { out.push(format!("({working} coding agents are working; nothing needed from the user there.)")); }
     Ok(if out.is_empty() { "Nothing is waiting on the user.".into() } else { out.join("\n\n") })
 }
 
-/// Finance is part of Agentum now: the tool is always there (it says so when there's no data).
-pub fn finance_configured() -> bool {
-    true
+/// The finance tool is there when your model runs on your own network (it says so when there's no data).
+pub fn finance_configured(app: &App) -> bool {
+    crate::finance::model_ready(app)
 }
 
 /// Read-only answers from the Finance pages.
 async fn finance(app: &App, a: &Value) -> anyhow::Result<String> {
+    anyhow::ensure!(finance_configured(app), "Finance is only read by a model on the user's own network, and this one isn't.");
     let args = if a["args"].is_object() { a["args"].clone() } else { json!({}) };
     crate::finance::ask::answer(app, &s(a, "action"), &args).await
 }

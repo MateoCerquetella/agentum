@@ -301,10 +301,20 @@ fn Trip(id: String, currency: Signal<String>) -> impl IntoView {
         let entry = text(&x, "id");
         let (cur, e4) = (text(&x, "currency"), x["amount_e4"].as_i64().unwrap_or(0));
         let own = (cur != shown.get()).then(|| money(e4, &cur));
-        let sub = [if day { label(&text(&x, "date")) } else { String::new() }, text(&x, "category"), text(&x, "account")].into_iter().filter(|s| !s.is_empty()).chain(own).collect::<Vec<_>>().join(" · ");
+        let sub = [if day { label(&text(&x, "date")) } else { String::new() }, text(&x, "account")].into_iter().filter(|s| !s.is_empty()).chain(own).collect::<Vec<_>>().join(" · ");
+        // As in Transactions: the category with its colour. Here a tap leaves only that one.
+        let cat = category(&x);
+        let color = x["color"].as_str().unwrap_or("#888").to_string();
+        let chip = view! { <i class="fin-dot-c" style=format!("background:{color}")/>{cat.clone()} };
+        let class = if x["category"].is_null() { "fin-chip none" } else { "fin-chip" };
+        let chip = if inside {
+            view! { <button class=format!("{class} trip-cat") title="Only this category" on:click=move |_| only.update(|o| *o = if *o == cat { String::new() } else { cat.clone() })>{chip}</button> }.into_any()
+        } else {
+            view! { <span class=class>{chip}</span> }.into_any()
+        };
         view! {
             <div class="rec-row">
-                <div class="svc-found"><span class="fin-tx-name truncate">{text(&x, "name")}</span><span class="fin-tx-sub truncate">{sub}</span></div>
+                <div class="svc-found"><span class="fin-tx-name truncate">{text(&x, "name")}</span><span class="fin-tx-sub"><span class="truncate">{sub}</span>{chip}</span></div>
                 <button class="fin-amt trip-price" title=hint on:click=flip>{money(price(&x), &shown.get())}</button>
                 {if inside {
                     view! { <button class="icon-btn" title="Not part of this trip" aria-label="Not part of this trip" on:click=move |_| include(entry.clone(), false)><Icon name="x" size=13/></button> }.into_any()

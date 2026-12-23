@@ -63,6 +63,23 @@ pub fn think_for(model: &str, enabled: bool) -> Value {
 }
 pub fn configured(app: &App) -> bool { !app.setting("AGENTUM_MAIL_LLM_URL").is_empty() && !model(app).is_empty() }
 
+/// Whether the model runs on your own network: this machine, a private address or a local name,
+/// and not a model Ollama passes on to its cloud.
+pub fn is_own(url: &str, model: &str) -> bool {
+    let tag = model.rsplit(':').next().unwrap_or("");
+    if model.contains(':') && (tag == "cloud" || tag.ends_with("-cloud")) { return false; }
+    match url::Url::parse(url).ok().and_then(|u| u.host().map(|h| h.to_owned())) {
+        // 100.64.0.0/10 is what Tailscale and other mesh VPNs hand out.
+        Some(url::Host::Ipv4(i)) => i.is_loopback() || i.is_private() || i.is_link_local() || (i.octets()[0] == 100 && i.octets()[1] & 0xc0 == 64),
+        Some(url::Host::Ipv6(i)) => i.is_loopback() || i.segments()[0] & 0xfe00 == 0xfc00 || i.segments()[0] & 0xffc0 == 0xfe80,
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_lowercase();
+            !d.contains('.') || [".lan", ".local", ".internal", ".home.arpa", ".localhost", ".ts.net"].iter().any(|x| d.ends_with(x))
+        }
+        None => false,
+    }
+}
+
 pub fn strip_think(s: &str) -> String {
     let re = regex::Regex::new(r"(?s)<think>.*?</think>").unwrap();
     let t = re.replace_all(s, "");
@@ -280,5 +297,21 @@ mod json_tests {
         assert!(v.is_object());
         assert!(super::extract_json("[1, 2]").unwrap().is_array());
         assert!(super::extract_json("```json\n[{\"a\": [1]}]\n```").unwrap().is_array());
+    }
+}
+
+#[cfg(test)]
+mod own_tests {
+    use super::is_own;
+    #[test]
+    fn only_a_model_on_your_own_network_is_yours() {
+        for u in ["http://127.0.0.1:11434/v1", "http://192.168.1.20:11434", "http://10.8.0.3:11434/v1", "http://100.90.1.2:11434", "http://[::1]:11434", "http://localhost:11434", "http://gpu:11434", "http://gpu.lan/v1"] {
+            assert!(is_own(u, "qwen3:8b"), "{u}");
+        }
+        for u in ["https://api.example.com/v1", "http://8.8.8.8:11434", "http://100.200.1.2", "https://gpu.lan.example.com", "http://172.32.0.1", "", "not a url"] {
+            assert!(!is_own(u, "qwen3:8b"), "{u}");
+        }
+        assert!(!is_own("http://127.0.0.1:11434", "gpt-oss:120b-cloud") && !is_own("http://127.0.0.1:11434", "big:cloud"));
+        assert!(is_own("http://127.0.0.1:11434", "hf.co/someone/cloud-model-GGUF:Q4_K_M"));
     }
 }

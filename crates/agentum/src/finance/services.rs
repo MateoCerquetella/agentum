@@ -187,37 +187,35 @@ struct Year {
     year: Option<i32>,
 }
 
-/// Every service across a year: per month paid (how much, when), due, late, or nothing where it
-/// wasn't on the list yet. Months to come are left out.
 async fn year(State(app): State<App>, Query(q): Query<Year>) -> R<Json<Value>> {
     let today = today(&app);
     let year = q.year.unwrap_or(today.year());
-    let v = app
-        .db
-        .call(move |c| {
-            let fx = fx::Fx::load(c)?;
-            let mut rows: Vec<Value> = services(c)?.iter().map(|s| json!({"id": s.id, "name": s.name, "months": vec![Value::Null; 12], "total_e4": 0})).collect();
-            let mut paid = vec![0i64; 12];
-            for m in 1..=12u32 {
-                let month = format!("{year:04}-{m:02}");
-                let Some((first, last)) = month_bounds(&month).filter(|b| b.0 <= today) else { break };
-                let l = month_list(c, &month, first, last, today, false)?;
-                let i = m as usize - 1;
-                paid[i] = l["paid_e4"].as_i64().unwrap_or(0);
-                for it in l["items"].as_array().into_iter().flatten() {
-                    let Some(row) = rows.iter_mut().find(|r| r["id"] == it["id"]) else { continue };
-                    let p = &it["paid"];
-                    let base = p["amount_e4"].as_i64().map(|a| fx.on(a, p["currency"].as_str().unwrap_or(""), p["on"].as_str().unwrap_or("")));
-                    // A month that's over without a payment was missed, whatever its due day.
-                    let status = if p.is_null() && last < today { "late" } else { it["status"].as_str().unwrap_or("due") };
-                    row["months"][i] = json!({"status": status, "on": p["on"], "amount_e4": p["amount_e4"], "currency": p["currency"], "base_e4": base});
-                    row["total_e4"] = json!(row["total_e4"].as_i64().unwrap_or(0) + base.unwrap_or(0));
-                }
-            }
-            Ok(json!({"year": year, "currency": fx.base, "items": rows, "paid_e4": paid}))
-        })
-        .await?;
-    Ok(Json(v))
+    Ok(Json(app.db.call(move |c| of_year(c, year, today)).await?))
+}
+
+/// Every service across a year: per month paid (how much, when), due, late, or nothing where it
+/// wasn't on the list yet. Months to come are left out.
+pub fn of_year(c: &rusqlite::Connection, year: i32, today: NaiveDate) -> rusqlite::Result<Value> {
+    let fx = fx::Fx::load(c)?;
+    let mut rows: Vec<Value> = services(c)?.iter().map(|s| json!({"id": s.id, "name": s.name, "months": vec![Value::Null; 12], "total_e4": 0})).collect();
+    let mut paid = vec![0i64; 12];
+    for m in 1..=12u32 {
+        let month = format!("{year:04}-{m:02}");
+        let Some((first, last)) = month_bounds(&month).filter(|b| b.0 <= today) else { break };
+        let l = month_list(c, &month, first, last, today, false)?;
+        let i = m as usize - 1;
+        paid[i] = l["paid_e4"].as_i64().unwrap_or(0);
+        for it in l["items"].as_array().into_iter().flatten() {
+            let Some(row) = rows.iter_mut().find(|r| r["id"] == it["id"]) else { continue };
+            let p = &it["paid"];
+            let base = p["amount_e4"].as_i64().map(|a| fx.on(a, p["currency"].as_str().unwrap_or(""), p["on"].as_str().unwrap_or("")));
+            // A month that's over without a payment was missed, whatever its due day.
+            let status = if p.is_null() && last < today { "late" } else { it["status"].as_str().unwrap_or("due") };
+            row["months"][i] = json!({"status": status, "on": p["on"], "amount_e4": p["amount_e4"], "currency": p["currency"], "base_e4": base});
+            row["total_e4"] = json!(row["total_e4"].as_i64().unwrap_or(0) + base.unwrap_or(0));
+        }
+    }
+    Ok(json!({"year": year, "currency": fx.base, "items": rows, "paid_e4": paid}))
 }
 
 /// Monthly payments in your history that aren't services yet.

@@ -134,7 +134,7 @@ pub async fn run(app: &App, account: Option<String>, prio: crate::llm::Prio) -> 
         .await?;
     let mut by_model = 0;
     let mut asked = false;
-    if !rest.is_empty() && !cats.is_empty() && crate::llm::configured(app) {
+    if !rest.is_empty() && !cats.is_empty() && model_ready(app) {
         for batch in rest.chunks(25) {
             let (sys, user) = prompt(&cats, &examples, batch);
             let msgs = vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": user})];
@@ -149,7 +149,7 @@ pub async fn run(app: &App, account: Option<String>, prio: crate::llm::Prio) -> 
     if by_history + by_model > 0 {
         app.emit(json!({"kind": "finance"}));
     }
-    Ok(json!({"history": by_history, "model": by_model, "left": left, "model_answered": asked || rest.is_empty(), "model_set_up": crate::llm::configured(app)}))
+    Ok(json!({"history": by_history, "model": by_model, "left": left, "model_answered": asked || rest.is_empty(), "model_set_up": model_ready(app)}))
 }
 
 /// After something came in uncategorized: in the background, without waiting for it.
