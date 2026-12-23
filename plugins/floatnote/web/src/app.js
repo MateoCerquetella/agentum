@@ -4,7 +4,7 @@
 //
 // Host events (webkit.js forwards them to `event`):
 //   sync {state?, ids?}  notes changed: pulled from the hub, or written by the floating note;
-//                        `state` (synced, syncing, offline, local, conflict) marks the Sync button
+//                        `state` (synced, syncing, offline, local, conflict, partial) marks the Sync button
 //   new                  File › New Note on the Mac
 //   shown                the window came back: list again (and see whether an update is waiting)
 //
@@ -361,6 +361,7 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
   const SYNC_TITLES = {
     synced: "Synced with Agentum", syncing: "Syncing with Agentum…", offline: "Can't reach Agentum: edits wait here",
     local: "Not connected to Agentum", conflict: "Synced; a note changed on both sides was kept as a copy",
+    partial: "Synced, except for a large note",
   };
   function markSync(state) {
     if (!SYNC_TITLES[state]) return;
@@ -462,10 +463,15 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     syncButton.classList.add("busy");
     try {
       await editor.flush().catch(() => {});
-      const { ids = [], conflicts = 0 } = (await syncNow()) || {};
+      const { ids = [], conflicts = 0, refused = [] } = (await syncNow()) || {};
       await load();
       const changed = ids.length ? `${ids.length} ${ids.length === 1 ? "note" : "notes"} updated` : "everything was up to date";
       toast(`Synced notes and theme: ${changed}${conflicts ? `, ${conflicts} kept as a copy` : ""}.`);
+      if (refused.length) {
+        const note = (notes || []).find((n) => n.id === refused[0].id);
+        const name = `“${(note && describe(note).title) || "New Note"}”`;
+        toast(`Synced, but ${name}${refused.length > 1 ? ` and ${refused.length - 1} more` : ""} only stays on this computer: ${refused[0].why}`, 8000);
+      }
     } catch (error) {
       if ((error?.message || "") === NOT_CONNECTED && openConnect()) return;
       toast(`Couldn't sync. ${error?.message || error}`, 8000);

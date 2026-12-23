@@ -36,7 +36,7 @@ body { container: notesapp / inline-size; }
 .nd { height: 100%; display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); position: relative; }
 .nd-icon { display: inline-grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: var(--radius); background: transparent; color: var(--base); cursor: pointer; }
 .nd-icon:hover { background: var(--hl); color: var(--hi); }
-.nd-sync[data-state="offline"], .nd-sync[data-state="local"] { color: var(--warm, #a8721a); }
+.nd-sync[data-state="offline"], .nd-sync[data-state="local"], .nd-sync[data-state="partial"] { color: var(--warm, #a8721a); }
 .nd-sync.busy svg { animation: nd-spin .9s linear infinite; }
 .nd-sync:disabled { cursor: progress; }
 @keyframes nd-spin { to { transform: rotate(360deg); } }

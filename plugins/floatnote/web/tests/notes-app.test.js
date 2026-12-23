@@ -218,6 +218,19 @@ test("the Sync button syncs now, lists what came in, and says why when it can't"
   expect(button.title).toContain("Can't reach Agentum");
 });
 
+test("the Sync button names the note that is too large to sync", async () => {
+  const fake = host([["a", "Trip photos", 10], ["b", "Second", 9]]);
+  const mounted = mount(fake, { syncNow: async () => ({ ids: [], conflicts: 0, refused: [{ id: "a", why: "This note is too large to sync." }] }) });
+  await until(() => mounted.titles().length === 2, "the list");
+  const toast = mounted.root.querySelector(".nd-toast");
+  const button = mounted.root.querySelector('[data-act="sync"]');
+  button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  await until(() => !toast.hidden && toast.textContent.includes("only stays"), "the toast");
+  expect(toast.textContent).toBe("Synced, but “Trip photos” only stays on this computer: This note is too large to sync.");
+  mounted.app.event("sync", { state: "partial" });
+  expect(button.title).toContain("except for a large note");
+});
+
 test("without a sync the Sync button is hidden", async () => {
   const fake = host([["a", "First", 10]]);
   const { root, titles } = mount(fake);

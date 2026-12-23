@@ -17,7 +17,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/floatnotes", get(list).post(create))
         .route("/api/floatnotes/sync", get(sync_info))
-        .route("/api/floatnotes/{id}", get(read).put(write).delete(remove))
+        .route("/api/floatnotes/{id}", get(read).put(write).delete(remove).layer(floatnote_sync::body_limit()))
         .route("/api/floatnotes-trash", get(trash))
         .route("/api/floatnotes-trash/{id}", axum::routing::delete(purge))
         .route("/api/floatnotes-trash/{id}/restore", axum::routing::post(restore))

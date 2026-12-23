@@ -213,6 +213,9 @@ code, see below), the hub refused the key, or the hub couldn't be reached.
 When this computer isn't connected yet, Sync opens **Connect to Agentum**. Its
 colour turns amber while this computer is offline or not connected.
 
+A note can be up to 20 MB, pictures included. A bigger one stays on the computer
+it's on, and Sync names it; the other notes sync as usual.
+
 Under the list, the app's version and **Check for Updates**: it installs the
 newest release now (what the hourly updater does), and **Restart to Update**
 then switches to it, back in the Notes window. When the hourly updater already

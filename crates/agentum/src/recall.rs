@@ -72,6 +72,12 @@ pub fn pieces(text: &str) -> Vec<String> {
     out
 }
 
+/// A note's words, without the pictures kept in its Markdown (`data:` URIs, megabytes of base64).
+fn words_only(md: &str) -> std::borrow::Cow<'_, str> {
+    static DATA: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"data:[\w.+-]+/[\w.+-]+;base64,[A-Za-z0-9+/=]*").unwrap());
+    DATA.replace_all(md, "")
+}
+
 /// Everything to index now, from the apps that are on.
 async fn gather(app: &App) -> anyhow::Result<Vec<Chunk>> {
     let mut on: HashSet<&'static str> = HashSet::new();
@@ -170,7 +176,7 @@ async fn gather(app: &App) -> anyhow::Result<Vec<Chunk>> {
                 let Ok(md) = std::fs::read_to_string(&f) else { continue };
                 let ts = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
                 let title = md.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim_start_matches('#').trim().to_string();
-                for (i, p) in pieces(&md).into_iter().enumerate() {
+                for (i, p) in pieces(&words_only(&md)).into_iter().enumerate() {
                     out.push(Chunk { id: format!("note:{id}:{i}"), kind: "note", r#ref: id.clone(), ts, title: flat(&title), text: p });
                 }
             }
@@ -415,6 +421,13 @@ mod tests {
         assert!(p.len() >= 3 && p.iter().all(|x| x.chars().count() <= PIECE && !x.starts_with(' ') && !x.ends_with(' ')), "{p:?}");
         let paras = format!("{}\n\n{}", "a".repeat(500), "b".repeat(500));
         assert_eq!(pieces(&paras).len(), 2);
+    }
+
+    #[test]
+    fn a_notes_pictures_are_not_words() {
+        let md = format!("Trip\n\n![map](data:image/svg+xml;base64,{}==)\n\nBring the passport", "QUJD/+".repeat(500_000));
+        assert_eq!(pieces(&words_only(&md)), ["Trip\n![map]()\nBring the passport"]);
+        assert_eq!(words_only("data: 12, base64, x"), "data: 12, base64, x");
     }
 
     #[test]
