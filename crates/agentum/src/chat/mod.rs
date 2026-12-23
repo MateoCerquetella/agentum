@@ -139,7 +139,7 @@ async fn system_prompt(app: &App, access: Access) -> String {
         " Use web_search for current public facts or when the user asks to look something up online. Send only public search terms, leaving out private details and workspace data. Include links to sources you use."
     } else { " Web search and page fetching are off for this reply." };
     let money = if tools::finance_configured(app) {
-        " The user's money is in Agentum's Finance pages: use the finance tool (read-only) for cash and account balances, net worth, spending and income by category, budgets, transactions, recurring payments and goals; never guess amounts."
+        " The user's money is in Agentum's Finance pages: use the finance tool (read-only) for cash and account balances, net worth, spending and income by category, budgets, transactions, recurring payments, goals, trips and services; never guess amounts. For how the year is going or what to improve, start with action=review. Its records are already added up: quote their numbers with the currency instead of doing sums, and for advice name the two or three things that matter most."
     } else { "" };
     // The same inline UI as the coding agents (the Generative UI plugin); with it off, the older JSON nodes.
     let ui = if crate::plugins::plugin_on(app, "genui").await {
