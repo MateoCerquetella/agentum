@@ -167,8 +167,11 @@ pub fn PersonalChats() -> impl IntoView {
         <div class="ag-side-chats">
             {move || {
                 let v = shown();
+                if all.with(|a| a.is_none()) {
+                    return skel::items(4);
+                }
                 if v.is_empty() {
-                    let msg = if all.with(|a| a.is_none()) { "Loading chats…" } else if !find.get().trim().is_empty() { "Nothing matches." } else { "No chats yet. Start one with +." };
+                    let msg = if !find.get().trim().is_empty() { "Nothing matches." } else { "No chats yet. Start one with +." };
                     return view! { <p class="dock-empty">{msg}</p> }.into_any();
                 }
                 v.into_iter().map(|s| {

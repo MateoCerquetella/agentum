@@ -839,6 +839,7 @@ pub fn Timeline(
             <Show when=move || more_before.get()>
                 <button class="btn small" style="margin:0 auto 8px;display:block" on:click=move |_| on_older.run(None)>"Earlier"</button>
             </Show>
+            <Show when=move || !loaded.get() && items.with(|i| i.is_empty()) && partial.with(|p| p.is_empty())>{skel::talk()}</Show>
             <Show when=move || loaded.get() && items.with(|i| i.is_empty()) && partial.with(|p| p.is_empty())>
                 <div class="empty">"Nothing here yet."</div>
             </Show>

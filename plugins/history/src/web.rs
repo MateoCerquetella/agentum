@@ -190,7 +190,7 @@ fn CommitView(cx: ThreadCx, sha: String, place: Memo<Option<(String, String)>>, 
         </div>
         <div class="hx-body">
             {move || err.get().map(|e| view! { <div class="err small">{e}</div> })}
-            {move || info.get().is_none().then(|| err.with(|e| e.is_none()).then(|| view! { <div class="empty small">"Loading…"</div> }))}
+            {move || info.get().is_none().then(|| err.with(|e| e.is_none()).then(|| skel::items(6)))}
             {move || info.get().map(|_| view! {
                 <div class="hx-msg">
                     <b>{field("subject")}</b>

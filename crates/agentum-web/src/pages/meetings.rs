@@ -271,7 +271,7 @@ fn Meetings() -> impl IntoView {
                 <nav class="md-navs">
                     <button class="md-nav" class:on=is_all on:click=move |_| go(None, None, false)>
                         <Icon name="layers" size=15/><span class="md-nav-l">"All meetings"</span>
-                        <span class="md-count">{move || ctx.facets.with(|f| f["all"].as_i64().unwrap_or(0))}</span>
+                        <span class="md-count">{move || ctx.facets.with(|f| f["all"].as_i64())}</span>
                     </button>
                     <button class="md-nav" title="Ask about all your meetings in Chat" on:click=move |_| navigate("chat", Where::Replace, &[])>
                         <Icon name="chat" size=15/><span class="md-nav-l">"Chat"</span>
@@ -455,7 +455,7 @@ fn Cards(q: RwSignal<String>) -> impl IntoView {
             </div>
             {move || p_t.get().is_some().then(|| view! { <div class="small muted md-trash-note">"Meetings in the Trash stay until you delete them for good."</div> })}
             {move || match ctx.list.get() {
-                None => view! { <div class="md-cards">{(0..6).map(|_| view! { <div class="md-card skel"/> }).collect_view()}</div> }.into_any(),
+                None => view! { <div class="md-cards">{(0..6).map(|_| view! { <div class="md-card skel">{skel::items(2)}</div> }).collect_view()}</div> }.into_any(),
                 Some(v) if v.is_empty() && empty_all() => view! {
                     <div class="md-empty">
                         <Icon name="mic" size=28/>
@@ -610,7 +610,7 @@ fn Meeting(id: String, on_back: Callback<()>) -> impl IntoView {
         agentum_ui::store::set("agentum.meetings.panel.open", if open { "1" } else { "0" });
     };
 
-    move || m.get().map(|v| {
+    move || m.with(Option::is_none).then(skel::text).or_else(|| m.get().map(|v| {
         let id = id_s.get_value();
         let title = str_of(&v, "title");
         let at = v["started_at"].as_i64().unwrap_or(0);
@@ -713,7 +713,8 @@ fn Meeting(id: String, on_back: Callback<()>) -> impl IntoView {
                 </Show>
             </div>
         }
-    })
+        .into_any()
+    }))
 }
 
 /// While it records: what has been said so far and the action items found in it. The recorder

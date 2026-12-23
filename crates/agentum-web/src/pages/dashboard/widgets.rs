@@ -46,7 +46,7 @@ pub(super) fn fetch(path: String, every: Option<u32>) -> RwSignal<Option<Result<
 }
 pub(super) fn loading(r: &Option<Result<Value, String>>) -> Option<AnyView> {
     match r {
-        None => Some(view! { <div class="dw-empty">"Loading…"</div> }.into_any()),
+        None => Some(skel::rows(3)),
         Some(Err(e)) => Some(view! { <div class="dw-empty err">{e.clone()}</div> }.into_any()),
         Some(Ok(_)) => None,
     }
@@ -839,7 +839,7 @@ fn TodoW() -> impl IntoView {
             <input placeholder="Add a to-do…" prop:value=move || text.get() on:input=move |e| text.set(event_target_value(&e)) aria-label="Add a to-do"/>
         </form>
         {move || match todos.get() {
-            None => view! { <div class="dw-empty">"Loading…"</div> }.into_any(),
+            None => skel::rows(3),
             Some(v) if v.is_empty() => view! { <div class="dw-empty">"Nothing to do."</div> }.into_any(),
             Some(v) => view! {
                 <ul class="dw-todos">

@@ -78,7 +78,7 @@ pub fn Recurring(currency: Signal<String>) -> impl IntoView {
         }
     };
     view! {
-        <div class="rep">
+        <div class="rep" class:sk-nums=move || data.with(Option::is_none)>
             <div class="rep-sum">
                 <div><div class="fin-label">"Due in 30 days"</div><div class="fin-mid">{move || money(num("due_30_e4"), &currency.get())}</div></div>
                 <div><div class="fin-label">"Payments a month"</div><div class="fin-mid">{move || money(num("monthly_out_e4"), &currency.get())}</div></div>
@@ -92,7 +92,7 @@ pub fn Recurring(currency: Signal<String>) -> impl IntoView {
             <h3 class="acct-h">"Coming up"</h3>
             {move || {
                 let soon = items(&|x| x["status"] == "due");
-                if soon.is_empty() { view! { <div class="fin-empty small subdue">"Nothing due in the next 30 days."</div> }.into_any() } else { view! { <div class="fin-group">{soon.into_iter().map(row).collect_view()}</div> }.into_any() }
+                if data.with(Option::is_none) { skel::items(5) } else if soon.is_empty() { view! { <div class="fin-empty small subdue">"Nothing due in the next 30 days."</div> }.into_any() } else { view! { <div class="fin-group">{soon.into_iter().map(row).collect_view()}</div> }.into_any() }
             }}
             {move || {
                 let later = items(&|x| x["status"] == "later");

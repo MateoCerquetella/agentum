@@ -92,6 +92,7 @@ pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>, #[
     let total = RwSignal::new(0i64);
     let busy = RwSignal::new(false);
     let mode = RwSignal::new(None::<Mode>);
+    let got = RwSignal::new(false);
     let d = RwSignal::new(Draft::default());
     let new_cat = RwSignal::new(None::<String>);
 
@@ -108,6 +109,7 @@ pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>, #[
                     let new: Vec<Value> = v["entries"].as_array().cloned().unwrap_or_default();
                     total.set(v["total"].as_i64().unwrap_or(0));
                     if more { rows.update(|r| r.extend(new)) } else { rows.set(new) }
+                    got.set(true);
                 }
                 Err(e) => toast_bad(e.message),
             }
@@ -446,7 +448,7 @@ pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>, #[
                 <button class="btn" hidden=fixed on:click=move |_| importing.update(|x| *x = !*x)><Icon name="download" size=14/>"Import CSV"</button>
                 <a class="btn" download="finance.csv" title="These transactions as a spreadsheet"
                     href=move || format!("/api/finance/export.csv?from={}&to={}&account={}", from.get(), to.get(), enc(&account.get()))><Icon name="file" size=14/>"Export"</a>
-                <span class="small subdue">{move || format!("{} of {}", rows.with(|r| r.len()), total.get())}</span>
+                <span class="small subdue">{move || got.get().then(|| format!("{} of {}", rows.with(|r| r.len()), total.get()))}</span>
             </div>
             <Show when=move || importing.get()><CsvImport meta=meta on_done=Callback::new(move |_| importing.set(false))/></Show>
             {move || {
@@ -488,7 +490,8 @@ pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>, #[
             {form}
             <div class="fin-list">
                 {list}
-                <Show when=move || rows.with(|r| r.is_empty())>
+                {move || (!got.get()).then(|| skel::items(8))}
+                <Show when=move || got.get() && rows.with(|r| r.is_empty())>
                     <div class="fin-empty small subdue">"Nothing matches."</div>
                 </Show>
             </div>

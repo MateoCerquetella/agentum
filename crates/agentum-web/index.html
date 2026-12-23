@@ -242,6 +242,18 @@
   </head>
   <body>
     <div id="root"></div>
+    <!-- The app's shape while it loads (style/skeleton.css); app.rs takes it away. Not for the sign-in page. -->
+    <div id="boot" class="boot" aria-hidden="true" hidden>
+      <div class="shell">
+        <nav class="sidebar"><div class="sk"><i style="width:60%"></i><i class="sk-find"></i><i style="width:48%"></i><i style="width:66%"></i><i style="width:41%"></i><i style="width:57%"></i><i style="width:52%"></i><i style="width:63%"></i><i style="width:45%"></i></div></nav>
+        <main class="main"><section class="pane"><header class="pane-head"></header><div class="pane-body"><div class="sk sk-items"><div><i style="width:42%"></i><i class="sk-low" style="width:26%"></i></div><div><i style="width:71%"></i><i class="sk-low" style="width:33%"></i></div><div><i style="width:58%"></i><i class="sk-low" style="width:22%"></i></div><div><i style="width:80%"></i><i class="sk-low" style="width:37%"></i></div><div><i style="width:49%"></i><i class="sk-low" style="width:29%"></i></div></div></div></section></main>
+      </div>
+    </div>
+    <script>
+      try { if (localStorage.getItem('agentum.in')) { var boot = document.getElementById('boot'), side = boot.querySelector('.sidebar'), sideW = +localStorage.getItem('agentum.sidebar.w');
+        boot.hidden = false; if (localStorage.getItem('agentum.sidebar') === 'collapsed') side.classList.add('collapsed'); else if (sideW > 0) side.style.setProperty('--side-w', sideW + 'px');
+        if (localStorage.getItem('agentum.sidebar.hidden')) boot.firstElementChild.classList.add('side-hidden'); } } catch (e) {}
+    </script>
     <script type="module" src="/assets/{{FLOATNOTE}}"></script>
     <script type="module">import init from '/assets/{{JS}}'; init({ module_or_path: '/assets/{{WASM}}' });</script>
   </body>

@@ -83,7 +83,7 @@ pub fn Machines() -> impl IntoView {
                 <button class="btn primary" disabled=move || adding.get() || name.get().trim().is_empty()><Icon name="plus" size=13/>"Add machine"</button>
             </form>
             {move || match list.get() {
-                None => view! { <div class="muted small">"Loading…"</div> }.into_any(),
+                None => skel::rows(5),
                 Some(v) if v.is_empty() => view! { <div class="muted small">"No machines yet. Add one, then run its install command there."</div> }.into_any(),
                 Some(v) => v.into_iter().map(|m| {
                     let (id1, id2, id3) = (m.id.clone(), m.id.clone(), m.name.clone());

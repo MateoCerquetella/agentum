@@ -249,7 +249,7 @@ pub fn Reader(r: Reading, on_close: Callback<()>) -> impl IntoView {
                 if !err.get().is_empty() {
                     return view! { <div class="empty err">"Could not open: "{err.get()}</div> }.into_any();
                 }
-                let Some(full) = m.get() else { return view! { <div class="empty">"Loading…"</div> }.into_any() };
+                let Some(full) = m.get() else { return skel::text() };
                 // Pictures already inside the email (cid:) aren't listed again.
                 let atts: Vec<Att> = full.attachments.iter().filter(|a| !a.embedded).cloned().collect();
                 let pics: Vec<Att> = atts.iter().filter(|a| PICS.contains(&a.content_type.to_lowercase().as_str())).cloned().collect();

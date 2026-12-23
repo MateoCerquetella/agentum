@@ -260,7 +260,7 @@ pub fn Inbox(msgs: List, f: RwSignal<Filter>, set_f: Callback<Filter>, with_nav:
                     return view! { <div class="empty err">{error.get()}</div> }.into_any();
                 }
                 if msgs.with(Option::is_none) {
-                    return view! { <div class="empty">"Loading…"</div> }.into_any();
+                    return skel::people(9);
                 }
                 if all.with(Vec::is_empty) {
                     return view! { <div class="empty">"Nothing here."</div> }.into_any();

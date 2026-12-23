@@ -185,7 +185,7 @@ pub fn Reports(currency: Signal<String>) -> impl IntoView {
         v
     });
     view! {
-        <div class="rep">
+        <div class="rep" class:sk-nums=move || data.with(Option::is_none)>
             <div class="fin-ranges" role="tablist" aria-label="Range">
                 {RANGES.into_iter().map(|(name, k)| view! {
                     <button role="tab" aria-selected=move || (range.get() == k).to_string() class=move || { if range.get() == k { "on" } else { "" } } on:click=move |_| range.set(k.to_string())>{name}</button>

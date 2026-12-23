@@ -160,9 +160,13 @@ fn Finance() -> impl IntoView {
     let range = RwSignal::new(agentum_ui::store::get("agentum.finance.range").and_then(|r| r.parse::<i32>().ok()).unwrap_or(12));
     let cur = move || data.with(|d| d.as_ref().map(|d| d["currency"].as_str().unwrap_or("USD").to_string()).unwrap_or_default());
     let num = move |k: &str| data.with(|d| d.as_ref().and_then(|d| d[k].as_i64()).unwrap_or(0));
+    // Its tabs open at once; what each shows is a skeleton until it's in. Without accounts there are none.
+    let coming = move || data.with(Option::is_none) && failed.with(Option::is_none);
+    let has = move || data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())));
     view! {
         <div class="finx">
-        <Show when=move || data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
+        {move || coming().then(|| view! { <aside class="fin-side">{skel::rows(9)}</aside> })}
+        <Show when=has>
             <side::AccountsPanel data=data on_new=Callback::new(move |debt: bool| adding.set(Some(debt)))/>
         </Show>
         <div class="fin">
@@ -175,7 +179,7 @@ fn Finance() -> impl IntoView {
                     <button class="btn primary" on:click=move |_| adding.set(Some(false))><Icon name="plus" size=14/>"Add an account"</button>
                 </div>
             })}
-            <Show when=move || data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
+            <Show when=move || coming() || has()>
                 <div class="fin-tabs" role="tablist" aria-label="Finance">
                     {TABS.into_iter().map(|(name, pages)| {
                         let on = move || pages.iter().any(|p| is(p.1));
@@ -200,13 +204,14 @@ fn Finance() -> impl IntoView {
             <Show when=move || is("mail")><mailfinds::MailFinds meta=meta/></Show>
             <Show when=move || is("categories")><manage::Categories/></Show>
             <Show when=move || is("rules")><manage::Rules meta=meta/></Show>
-            <Show when=move || on_tx() && data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
+            <Show when=move || on_tx() && (coming() || has())>
                 <tx::Transactions meta=meta reload_meta=Callback::new(move |_| load_meta())/>
             </Show>
-            <Show when=move || on_budget() && data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
+            <Show when=move || on_budget() && (coming() || has())>
                 <budget::Budget currency=Signal::derive(cur)/>
             </Show>
-            <Show when=move || on_overview() && data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())))>
+            {move || (on_overview() && coming()).then(|| view! { <div class="nw">{skel::figures()}</div> })}
+            <Show when=move || on_overview() && has()>
                 <NetChart data=data range=range>
                     <div class="fin-label">"Net worth"</div>
                     <div class="fin-big">{move || money(num("net_worth_e4"), &cur())}</div>
@@ -310,7 +315,7 @@ pub fn FinanceW() -> impl IntoView {
     let n = move |s: RwSignal<Option<Value>>, k: &str| s.with(|d| d.as_ref().and_then(|d| d[k].as_i64()).unwrap_or(0));
     let go = move |tab: &'static str| navigate("finance", agentum_ui::nav::Where::Replace, &if tab.is_empty() { vec![] } else { vec![("tab", tab)] });
     view! {
-        <div class="finw">
+        <div class="finw" class:sk-nums=move || sum.with(Option::is_none)>
             {move || sum.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_none_or(|a| a.is_empty()))).then(|| view! {
                 <div class="small subdue">"No accounts in Finance yet."</div>
             })}

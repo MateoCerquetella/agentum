@@ -77,13 +77,16 @@ pub fn MailFinds(meta: RwSignal<Option<Value>>) -> impl IntoView {
                     {move || match data.get() {
                         Some(d) if d["model"] == false => "Set up your model in Settings → Your model, and it reads your mail for money: statements from any bank, purchases, money in and out, bills.".to_string(),
                         Some(d) => format!("Your model reads new mail about money and puts here what it finds.{}", d["checked"].as_i64().map(|t| format!(" Last read {}.", ago(t))).unwrap_or_default()),
-                        None => "Loading…".to_string(),
+                        None => String::new(),
                     }}
                     " "<a href="/settings?tab=finance">"What it reads"</a>
                 </span>
                 <button class="btn small" disabled=move || scanning.get() on:click=move |_| scan()>{move || if scanning.get() { "Reading…" } else { "Read now" }}</button>
             </div>
             {move || {
+                if data.with(Option::is_none) {
+                    return skel::items(5);
+                }
                 let finds = data.get().and_then(|d| d["finds"].as_array().cloned()).unwrap_or_default();
                 if finds.is_empty() {
                     return view! { <div class="fin-empty small subdue">"Nothing yet. New statements, receipts, transfers and bills show up here as they arrive."</div> }.into_any();
