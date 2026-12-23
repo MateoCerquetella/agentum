@@ -61,5 +61,25 @@ async fn reports_cover_the_months_asked_for() {
     let d = k.get("/api/finance/reports").await;
     assert_eq!(d["months"].as_array().unwrap().len(), 12);
     assert_eq!(d["to"], k.today().format("%Y-%m").to_string());
-    assert_eq!(reports::months_between(NaiveDate::from_ymd_opt(2026, 11, 15).unwrap(), NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()).len(), 3);
+    let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+    assert_eq!(reports::months_between(day(2026, 11, 15), day(2027, 1, 1)).len(), 3);
+    // Too many months: the latest ones, not the first.
+    let long = reports::months_between(day(2000, 1, 1), day(2026, 12, 31));
+    assert_eq!((long.len(), long.last().copied()), (240, Some(day(2026, 12, 1))));
+}
+
+#[tokio::test]
+async fn all_starts_at_the_first_transaction() {
+    let k = Kit::new().await;
+    let month = |v: &Value, i: usize| v["months"][i].as_str().unwrap_or("").to_string();
+    // Nothing yet: this month.
+    let r = k.get("/api/finance/reports?from=all").await;
+    assert_eq!((r["months"].as_array().unwrap().len(), month(&r, 0)), (1, k.today().format("%Y-%m").to_string()));
+    // An account opened long before isn't a transaction.
+    let a = k.account("Checking", "Depository", "USD", "100", "2019-01-01").await;
+    k.spend(&a, "2025-11-20", "Market", "40").await;
+    k.spend(&a, "2026-02-03", "Market", "20").await;
+    let r = k.get("/api/finance/reports?from=all&to=2026-03").await;
+    assert_eq!((month(&r, 0), month(&r, 4), r["months"].as_array().unwrap().len()), ("2025-11".into(), "2026-03".into(), 5));
+    assert_eq!((r["totals"]["spending_e4"].as_i64(), r["totals"]["avg_spending_e4"].as_i64()), (Some(600_000), Some(120_000)));
 }

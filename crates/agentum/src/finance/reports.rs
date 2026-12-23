@@ -13,17 +13,22 @@ pub fn routes() -> Router<App> {
 #[derive(Deserialize)]
 struct RangeQ {
     /// First and last month (YYYY-MM) or day (YYYY-MM-DD); default: the 12 months to this one.
+    /// `from=all` starts at the first month with a counted transaction.
     from: Option<String>,
     to: Option<String>,
     /// "day": a value per day (a year at most) instead of per month.
     by: Option<String>,
 }
 
-/// The months from `from` to `to`, inclusive.
+/// The most months a report goes over.
+const MOST: u32 = 240;
+
+/// The months from `from` to `to`, inclusive; the latest ones when there are too many.
 pub fn months_between(from: NaiveDate, to: NaiveDate) -> Vec<NaiveDate> {
     let mut v = vec![];
-    let mut m = from.with_day(1).unwrap_or(from);
-    while m <= to && v.len() < 240 {
+    let first = |d: NaiveDate| d.with_day(1).unwrap_or(d);
+    let mut m = first(from).max(first(to).checked_sub_months(chrono::Months::new(MOST - 1)).unwrap_or(from));
+    while m <= to {
         v.push(m);
         m = match m.checked_add_months(chrono::Months::new(1)) {
             Some(n) => n,
@@ -147,16 +152,27 @@ pub fn report(c: &rusqlite::Connection, from: NaiveDate, to: NaiveDate, daily: b
     }))
 }
 
+/// The first day of the month of the first counted transaction up to `to`; without any, `to`'s month.
+fn beginning(c: &rusqlite::Connection, to: NaiveDate) -> rusqlite::Result<NaiveDate> {
+    let d: Option<String> = c.query_row(&format!("SELECT MIN(date) FROM {} WHERE date <= ?1", super::extras::counted_sql()), [to.to_string()], |r| r.get(0))?;
+    let d = d.as_deref().and_then(date).unwrap_or(to);
+    Ok(d.with_day(1).unwrap_or(d))
+}
+
 async fn reports(State(app): State<App>, Query(q): Query<RangeQ>) -> R<Json<Value>> {
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
     // A day as it is; a month from its first day or to its last.
     let first = |v: &str| date(v).or_else(|| month_bounds(v).map(|b| b.0));
     let last = |v: &str| date(v).or_else(|| month_bounds(v).map(|b| b.1));
     let to = q.to.as_deref().and_then(last).or_else(|| month_bounds(&today.to_string()).map(|b| b.1)).unwrap_or(today);
-    let from = q.from.as_deref().and_then(first).unwrap_or_else(|| {
-        let m = to.with_day(1).unwrap_or(to);
-        m.checked_sub_months(chrono::Months::new(11)).unwrap_or(m)
-    });
+    let from = if q.from.as_deref() == Some("all") {
+        app.db.call(move |c| beginning(c, to)).await?
+    } else {
+        q.from.as_deref().and_then(first).unwrap_or_else(|| {
+            let m = to.with_day(1).unwrap_or(to);
+            m.checked_sub_months(chrono::Months::new(11)).unwrap_or(m)
+        })
+    };
     if from > to {
         return Err(bad("from must be before to"));
     }

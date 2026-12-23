@@ -18,11 +18,11 @@ pub(super) fn shift(month: &str, by: i32) -> String {
     format!("{:04}-{:02}", n.div_euclid(12), n.rem_euclid(12) + 1)
 }
 /// "2026" and -1 → "2025"; never past `last`, the year we're in.
-fn turn(year: &str, by: i32, last: &str) -> String {
+pub(super) fn turn(year: &str, by: i32, last: &str) -> String {
     let n = |y: &str| y.parse::<i32>().unwrap_or(2026);
     format!("{:04}", (n(year) + by).min(n(last)))
 }
-fn this_year() -> String {
+pub(super) fn this_year() -> String {
     this_month()[..4].to_string()
 }
 fn text(v: &Value, k: &str) -> String {
