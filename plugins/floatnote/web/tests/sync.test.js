@@ -433,3 +433,79 @@ test("Sync now passes on why the hub refused", async () => {
   await expect(refusing.syncNow()).rejects.toThrow("The hub refused this device key.");
   expect(f.reports.at(-1).state).toBe("offline");
 });
+
+/** A hub that takes notes up to `max` characters; `gets`: the long polls that reached it. */
+function smallHub(f, max) {
+  const seen = { max, waits: 0, sent: [] };
+  const call = async (command, args) => {
+    if (command === "hubFetch" && args.path.endsWith("/notes/wait")) seen.waits++;
+    if (command === "hubFetch" && args.method === "PUT") {
+      seen.sent.push(decodeURIComponent(args.path.split("/").pop()));
+      if (args.body.md.length > seen.max) return { status: 413, body: { error: "This note is too big to sync (over 10 MB)." } };
+    }
+    return f.call(command, args);
+  };
+  return { seen, call };
+}
+
+test("a note too big for the hub stays here; the others, deletes and live changes still sync", async () => {
+  const f = fixture();
+  const { seen, call } = smallHub(f, 50);
+  f.local.set("gone", { id: "gone", md: "Deleted later", mtime: 1 });
+  const sync = createSync({ call, emit: (payload) => f.reports.push(payload) });
+  await sync.start({ watch: false });
+  f.local.delete("gone");
+  f.local.set("big", { id: "big", md: "x".repeat(60), mtime: 2 });
+  f.local.set("after", { id: "after", md: "Listed after it", mtime: 3 });
+  await sync.pass();
+  expect(f.remote.get("after").md).toBe("Listed after it");
+  expect(f.remote.get("gone").deleted).toBe(true);
+  expect(f.remote.has("big")).toBe(false);
+  expect(f.local.get("big").md.length).toBe(60);
+  expect(f.reports.at(-1)).toMatchObject({ state: "refused", refused: [{ id: "big", error: "This note is too big to sync (over 10 MB)." }] });
+
+  // Not sent again and again while it's the same text.
+  await sync.pass();
+  await sync.pass();
+  expect(seen.sent.filter((id) => id === "big").length).toBe(1);
+
+  // Shortened, it goes.
+  f.local.set("big", { id: "big", md: "Shorter now", mtime: 9 });
+  await sync.pass();
+  expect(f.remote.get("big").md).toBe("Shorter now");
+  expect(f.reports.at(-1)).toMatchObject({ state: "synced", refused: [] });
+});
+
+test("the app keeps listening for changes with a note the hub refuses; Sync now tries it again", async () => {
+  const f = fixture();
+  const { seen, call } = smallHub(f, 50);
+  f.local.set("big", { id: "big", md: "x".repeat(60), mtime: 1 });
+  const slow = async (command, args) => {
+    if (command === "hubFetch" && args.path.endsWith("/notes/wait")) await new Promise((done) => setTimeout(done, 5));
+    return call(command, args);
+  };
+  const sync = createSync({ call: slow, emit: (payload) => f.reports.push(payload) });
+  await sync.start();
+  await new Promise((done) => setTimeout(done, 60));
+  expect(seen.waits).toBeGreaterThan(1);
+  expect(f.reports.some((r) => r.state === "offline")).toBe(false);
+  expect((await sync.syncNow()).refused.map((r) => r.id)).toEqual(["big"]);
+  // The hub takes longer notes since its update.
+  seen.max = 1000;
+  expect((await sync.syncNow()).refused).toEqual([]);
+  sync.stop();
+  expect(f.remote.get("big").md.length).toBe(60);
+});
+
+test("a note's text gets longer than the default to go over a slow connection", async () => {
+  const f = fixture();
+  await f.remotePut("theirs", "From mars");
+  f.local.set("mine", { id: "mine", md: "From the Mac", mtime: 1 });
+  const times = [];
+  const call = (command, args) => {
+    if (command === "hubFetch" && /\/notes\/(mine|theirs)$/.test(args.path)) times.push([args.method, args.timeout]);
+    return f.call(command, args);
+  };
+  await createSync({ call }).start({ watch: false });
+  expect(times).toEqual([["GET", 45], ["PUT", 45]]);
+});

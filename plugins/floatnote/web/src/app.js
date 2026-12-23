@@ -4,7 +4,7 @@
 //
 // Host events (webkit.js forwards them to `event`):
 //   sync {state?, ids?}  notes changed: pulled from the hub, or written by the floating note;
-//                        `state` (synced, syncing, offline, local, conflict) marks the Sync button
+//                        `state` (synced, syncing, offline, local, conflict, refused) marks the Sync button
 //   new                  File › New Note on the Mac
 //   shown                the window came back: list again (and see whether an update is waiting)
 //
@@ -362,10 +362,20 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     synced: "Synced with Agentum", syncing: "Syncing with Agentum…", offline: "Can't reach Agentum: edits wait here",
     local: "Not connected to Agentum", conflict: "Synced; a note changed on both sides was kept as a copy",
   };
-  function markSync(state) {
-    if (!SYNC_TITLES[state]) return;
+  /** "“Server log” is too big to sync and stays on this computer", for the notes the hub won't take. */
+  function stuck(refused) {
+    const names = refused.map(({ id }) => {
+      const note = (notes || []).find((n) => n.id === id);
+      return `“${(note && describe(note).title) || "New Note"}”`;
+    });
+    if (names.length === 1) return `${names[0]} is too big to sync and stays on this computer`;
+    return `${names.slice(0, 2).join(", ")}${names.length > 2 ? ` and ${names.length - 2} more` : ""} are too big to sync and stay on this computer`;
+  }
+  function markSync(state, refused = []) {
+    const title = state === "refused" && refused.length ? `${stuck(refused)}. The others are synced` : SYNC_TITLES[state];
+    if (!title) return;
     syncButton.dataset.state = state;
-    syncButton.title = `${SYNC_TITLES[state]} · Sync now`;
+    syncButton.title = `${title} · Sync now`;
   }
 
   // --- updates: the footer under the list ---------------------------------------------------------
@@ -462,10 +472,11 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
     syncButton.classList.add("busy");
     try {
       await editor.flush().catch(() => {});
-      const { ids = [], conflicts = 0 } = (await syncNow()) || {};
+      const { ids = [], conflicts = 0, refused = [] } = (await syncNow()) || {};
       await load();
       const changed = ids.length ? `${ids.length} ${ids.length === 1 ? "note" : "notes"} updated` : "everything was up to date";
-      toast(`Synced notes and theme: ${changed}${conflicts ? `, ${conflicts} kept as a copy` : ""}.`);
+      const left = refused.length ? ` ${stuck(refused)}.` : "";
+      toast(`Synced notes and theme: ${changed}${conflicts ? `, ${conflicts} kept as a copy` : ""}.${left}`, left ? 8000 : undefined);
     } catch (error) {
       if ((error?.message || "") === NOT_CONNECTED && openConnect()) return;
       toast(`Couldn't sync. ${error?.message || error}`, 8000);
@@ -792,7 +803,7 @@ export function mountNotesApp(root, { call, openUrl = (url) => call("openUrl", {
   return {
     ready,
     event(name, data) {
-      if (name === "sync") markSync(data?.state);
+      if (name === "sync") markSync(data?.state, data?.refused);
       // A sync pass reports its state often; only changed notes need a new list.
       if (name === "sync" && !data?.ids?.length) return undefined;
       if (name === "shown") readVersion();

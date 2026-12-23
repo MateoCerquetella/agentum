@@ -6,7 +6,7 @@
 //! changed on two computers returns 409 with the current copy instead of overwriting it.
 use crate::{floatnote, floatnote_device::authorize, state::App, util::*};
 use axum::{
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
@@ -23,6 +23,18 @@ use std::{
 static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static EPOCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 const EPOCH_KEY: &str = "floatnote.sync_epoch";
+
+/// The longest note the hub takes, in bytes of Markdown.
+const NOTE_MAX: usize = 10_000_000;
+/// A save's JSON around it: escaped, a note can take three times its size. (Over axum's own 2 MB
+/// the save was refused before it got here, with an answer the apps couldn't read.)
+pub const BODY_MAX: usize = 3 * NOTE_MAX;
+
+/// A 413 when `md` is over [`NOTE_MAX`]: the apps keep that note on the device and sync the rest.
+pub fn fits(md: &str) -> Result<(), AppError> {
+    if md.len() <= NOTE_MAX { return Ok(()); }
+    Err(AppError(StatusCode::PAYLOAD_TOO_LARGE, format!("This note is too big to sync (over {} MB).", NOTE_MAX / 1_000_000)))
+}
 
 /// Every note mutation runs under this lock, so the revision check and the file write cannot
 /// interleave with another device's write.
@@ -283,9 +295,7 @@ async fn write(State(app): State<App>, headers: HeaderMap, Path(id): Path<String
     if !floatnote_core::valid_id(&id) {
         return Err(bad("bad note id"));
     }
-    if b.md.len() > 1_000_000 {
-        return Err(bad("This note is too large to sync."));
-    }
+    fits(&b.md)?;
     let _guard = lock().await;
     let r = row(&app, &id).await?;
     let new_here = r.as_ref().is_none_or(|r| r.deleted);
@@ -347,7 +357,7 @@ pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/floatnote-device/notes", get(list))
         .route("/api/floatnote-device/notes/wait", get(wait))
-        .route("/api/floatnote-device/notes/{id}", get(read).put(write).delete(remove))
+        .route("/api/floatnote-device/notes/{id}", get(read).put(write).delete(remove).layer(DefaultBodyLimit::max(BODY_MAX)))
 }
 
 #[cfg(test)]
@@ -407,6 +417,25 @@ mod tests {
         assert!(v["mtime"].as_f64().unwrap() < ahead - 86_400.0, "a date ahead is ignored: {v}");
         let (_, v) = request(&router, Method::PUT, "/api/floatnote-device/notes/plain", json!({"md": "No date", "base_rev": 0})).await;
         assert!(v["mtime"].as_f64().unwrap() > in_2019 + 1e8);
+    }
+
+    /// A note of a few MB syncs (axum's own limit is 2 MB); one over the limit is a 413 with a reason.
+    #[tokio::test]
+    async fn a_long_note_syncs_and_a_huge_one_says_why_not() {
+        unsafe { std::env::set_var("AGENTUM_FLOATNOTE_DEVICE_KEY", "test-device-key-0123456789abcdef") };
+        let (app, temp) = app().await;
+        app.db.call(|c| crate::db::migrate(c)).await.unwrap();
+        let router = routes().with_state(app.clone());
+
+        let long = "a line of a log\n".repeat(300_000); // 4.8 MB, and more once escaped
+        let (s, v) = request(&router, Method::PUT, "/api/floatnote-device/notes/long", json!({"md": long, "base_rev": 0})).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(std::fs::read_to_string(temp.path().join("notes/long.md")).unwrap().len(), long.len());
+
+        let (s, v) = request(&router, Method::PUT, "/api/floatnote-device/notes/huge", json!({"md": "x".repeat(NOTE_MAX + 1), "base_rev": 0})).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(v["error"], "This note is too big to sync (over 10 MB).");
+        assert!(!temp.path().join("notes/huge.md").exists());
     }
 
     #[tokio::test]

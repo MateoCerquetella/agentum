@@ -7,7 +7,7 @@
 //! are atomic. A write that carries the mtime it started from is refused
 //! (409, with the note as it is now) when the file changed elsewhere since.
 use crate::{floatnote_sync, state::App, util::*};
-use axum::{extract::{Path, Query, State}, http::StatusCode, response::{IntoResponse, Response}, routing::get, Json, Router};
+use axum::{extract::{DefaultBodyLimit, Path, Query, State}, http::StatusCode, response::{IntoResponse, Response}, routing::get, Json, Router};
 use serde_json::{json, Value};
 use floatnote_core::{Note, Summary, delete_in, valid_id, write_in};
 pub(crate) use floatnote_core::{create_in, list_in, read_in, search_in};
@@ -23,6 +23,7 @@ pub fn routes() -> Router<App> {
         .route("/api/floatnotes-trash/{id}/restore", axum::routing::post(restore))
         .route("/api/floatnotes/{id}/tidy", axum::routing::post(tidy))
         .route("/api/floatnotes/{id}/meta", axum::routing::put(set_meta))
+        .layer(DefaultBodyLimit::max(floatnote_sync::BODY_MAX))
 }
 
 pub fn dir(app: &App) -> PathBuf {
@@ -77,8 +78,9 @@ async fn read(State(app): State<App>, Path(id): Path<String>) -> R<Json<Note>> {
 }
 /// A new note (`md`).
 async fn create(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Note>> {
-    let _guard = floatnote_sync::lock().await;
     let (d, md) = (dir(&app), s(&b, "md"));
+    floatnote_sync::fits(&md)?;
+    let _guard = floatnote_sync::lock().await;
     let stamp = crate::today::now(&app).format("%Y-%m-%d %H.%M.%S").to_string();
     let note = blocking(move || {
         let id = create_in(&d, &stamp, &md)?;
@@ -97,8 +99,9 @@ pub(crate) async fn date_note(app: &App, id: &str, when: f64, written: f64) -> f
 
 async fn write(State(app): State<App>, Path(id): Path<String>, Json(b): Json<Value>) -> R<Response> {
     if !valid_id(&id) { return Err(bad("bad note id")); }
-    let _guard = floatnote_sync::lock().await;
     let (d, md, base) = (dir(&app), s(&b, "md"), b["mtime"].as_f64());
+    floatnote_sync::fits(&md)?;
+    let _guard = floatnote_sync::lock().await;
     let (md_record, id_write) = (md.clone(), id.clone());
     match blocking(move || write_in(&d, &id_write, &md, base)).await?.map_err(anyhow::Error::from)? {
         Ok(m) => {

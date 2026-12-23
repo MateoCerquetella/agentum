@@ -208,6 +208,10 @@ test("the Sync button syncs now, lists what came in, and says why when it can't"
   await until(() => !toast.hidden, "the toast");
   expect(toast.textContent).toBe("Synced notes and theme: 1 note updated.");
   expect(button.disabled).toBe(false);
+  // A note the hub won't take is named, on the button and after a sync.
+  mounted.app.event("sync", { state: "refused", ids: [], conflicts: 0, refused: [{ id: "a", error: "too big" }] });
+  expect(button.dataset.state).toBe("refused");
+  expect(button.title).toBe("“First” is too big to sync and stays on this computer. The others are synced · Sync now");
   fail = "The hub refused this device key.";
   button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
   await until(() => toast.textContent.startsWith("Couldn't"), "the error");

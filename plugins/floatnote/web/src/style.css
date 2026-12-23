@@ -151,7 +151,7 @@ kbd { font: calc(10.5 * var(--u)) var(--font); letter-spacing: 0.04em; color: va
 #status .k { margin-right: 0.5em; }
 #status .sync { font-size: 0.72em; font-weight: 600; letter-spacing: 0.14em; color: var(--mute); }
 #status .sync.synced { color: var(--signal); }
-#status .sync.offline, #status .sync.conflict { color: var(--alert); }
+#status .sync.offline, #status .sync.conflict, #status .sync.refused { color: var(--alert); }
 #app.formatbar-on #status { display: none; }
 #toast {
   position: absolute; left: 50%; bottom: calc(52 * var(--u)); transform: translateX(-50%); padding: calc(7 * var(--u)) calc(16 * var(--u));

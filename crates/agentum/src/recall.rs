@@ -27,6 +27,8 @@ const BATCH: usize = 32;
 /// A WhatsApp window ends after this long a pause, or at this many characters.
 const WA_GAP: i64 = 2 * 3600;
 const PIECE: usize = 800;
+/// How much of one note is indexed: a pasted log of several MB would be thousands of vectors.
+const NOTE_CHARS: usize = 200_000;
 /// What each kind of piece comes from: the app that has to be on.
 pub const KINDS: [(&str, &str); 6] = [("whatsapp", "whatsapp"), ("mail", "mail"), ("meeting", "meetings"), ("note", "notes"), ("calendar", "calendar"), ("memory", "")];
 
@@ -71,6 +73,9 @@ pub fn pieces(text: &str) -> Vec<String> {
     if !cur.trim().is_empty() { out.push(cur); }
     out
 }
+
+/// The first `n` characters of `s`.
+fn clip_at(s: &str, n: usize) -> &str { s.char_indices().nth(n).map_or(s, |(i, _)| &s[..i]) }
 
 /// Everything to index now, from the apps that are on.
 async fn gather(app: &App) -> anyhow::Result<Vec<Chunk>> {
@@ -170,7 +175,7 @@ async fn gather(app: &App) -> anyhow::Result<Vec<Chunk>> {
                 let Ok(md) = std::fs::read_to_string(&f) else { continue };
                 let ts = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
                 let title = md.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim_start_matches('#').trim().to_string();
-                for (i, p) in pieces(&md).into_iter().enumerate() {
+                for (i, p) in pieces(clip_at(&md, NOTE_CHARS)).into_iter().enumerate() {
                     out.push(Chunk { id: format!("note:{id}:{i}"), kind: "note", r#ref: id.clone(), ts, title: flat(&title), text: p });
                 }
             }
@@ -415,6 +420,7 @@ mod tests {
         assert!(p.len() >= 3 && p.iter().all(|x| x.chars().count() <= PIECE && !x.starts_with(' ') && !x.ends_with(' ')), "{p:?}");
         let paras = format!("{}\n\n{}", "a".repeat(500), "b".repeat(500));
         assert_eq!(pieces(&paras).len(), 2);
+        assert_eq!((clip_at("año", 2), clip_at("año", 9)), ("añ", "año"));
     }
 
     #[test]

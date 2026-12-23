@@ -115,7 +115,7 @@ function mountEditor(host, bridge) {
       statusEl.innerHTML = words ? `<span class="k">WORDS</span> ${words}` : "";
     } else statusEl.textContent = "";
     if (native) {
-      const label = { synced: "SYNCED", syncing: "SYNCING", offline: "OFFLINE", local: "LOCAL", conflict: "CONFLICT" }[syncState];
+      const label = { synced: "SYNCED", syncing: "SYNCING", offline: "OFFLINE", local: "LOCAL", conflict: "CONFLICT", refused: "NOT ALL SYNCED" }[syncState];
       if (label) statusEl.innerHTML += `<span class="sync ${syncState}">${label}</span>`;
     }
   }
