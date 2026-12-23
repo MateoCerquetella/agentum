@@ -417,12 +417,13 @@ test("Delete for good asks once more, then empties Recently Deleted: one, some o
   expect($(".nd-toast").textContent).toBe("Deleted 1 note for good.");
 
   click('[data-act="pick"]');
-  expect($('[data-act="pick-purge"]').textContent).toBe("Delete all for good");
+  expect($('[data-act="pick-purge"]').textContent).toBe("Delete all");
   rowClick("b");
-  expect($('[data-act="pick-purge"]').textContent).toBe("Delete 1 for good");
+  expect($('[data-act="pick-purge"]').textContent).toBe("Delete 1");
   rowClick("b");
   click('[data-act="pick-purge"]');
   expect($('[data-act="pick-purge"]').textContent).toBe("Really delete 3?");
+  expect($('[data-act="pick-recover"]').hidden).toBe(true);
   click('[data-act="pick-purge"]');
   await until(() => fake.trash.size === 0, "all deleted for good");
   expect(fake.notes.has("a")).toBe(true);
