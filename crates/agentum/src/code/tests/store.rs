@@ -1,6 +1,6 @@
 //! The Code tables, thread images, automatic titles and the timeline's markdown.
 use super::kit::*;
-use crate::code::{db, render};
+use crate::code::{db, render, titles};
 use agentum_proto::machine::{FsReq, Reply, Req};
 use agentum_proto::{AgentKind, EventKind, GoalStatus, Job, Permission, StopReason, ThreadGoal, ThreadState, Usage};
 use axum::http::StatusCode;
@@ -114,7 +114,7 @@ fn an_older_table_gets_the_new_columns() {
     db::migrate_more(&c).unwrap();
     db::migrate_more(&c).unwrap();
     let after = cols(&c);
-    for name in ["snoozed_until", "archived_at", "title_set", "goal", "jobs"] {
+    for name in ["snoozed_until", "archived_at", "title_set", "goal", "jobs", "titled"] {
         assert_eq!(after.iter().filter(|c| *c == name).count(), 1, "{name}");
     }
 }
@@ -179,7 +179,7 @@ async fn an_older_agentd_s_images_are_read_where_the_hub_runs() {
     assert_eq!(serde_json::from_slice::<Value>(&b).unwrap()["error"], "../etc.png: no such image here (is agentd on jupiter up to date?)");
 }
 
-/// A model server that answers every chat with `answer`, keeping what it was asked.
+/// A model server that answers every chat with `answer`, keeping what it was asked; the titles' worker runs.
 async fn model(k: &Kit, answer: &'static str) -> Arc<Mutex<Vec<Value>>> {
     let asked: Arc<Mutex<Vec<Value>>> = Arc::default();
     let a2 = asked.clone();
@@ -199,6 +199,7 @@ async fn model(k: &Kit, answer: &'static str) -> Arc<Mutex<Vec<Value>>> {
     let mut s = k.app.settings.write().unwrap();
     s.insert("AGENTUM_MAIL_LLM_URL".into(), format!("http://{addr}/v1"));
     s.insert("AGENTUM_MAIL_LLM_MODEL".into(), "test-model".into());
+    titles::start(&k.app);
     asked
 }
 
@@ -224,11 +225,75 @@ async fn the_persons_model_names_a_thread_after_its_first_turn() {
     }
     let req = asked.lock().unwrap()[0].clone();
     assert_eq!(req["model"], "test-model");
-    assert_eq!(req["messages"][1]["content"], "First request: can you look at the cart\nThe agent's latest answer: The total rounds per line.");
+    assert_eq!(req["messages"][1]["content"], "Project: shop\nFirst request: can you look at the cart\nThe agent's latest answer: The total rounds per line.");
     // The second turn isn't one to rename after.
     m.ingest("t_title00001", vec![user(4, "and taxes"), turn_done(5)]).await;
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     assert_eq!(asked.lock().unwrap().len(), 1);
+    // The third is, and the model sees the title it gave.
+    m.ingest("t_title00001", vec![user(6, "now the invoices"), turn_done(7)]).await;
+    eventually("the model is asked again", || asked.lock().unwrap().len() == 2).await;
+    let ask = asked.lock().unwrap()[1]["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(ask.starts_with("Project: shop\nTitle now: Cart total rounding\nFirst request: can you look at the cart\nLater request: and taxes\nLater request: now the invoices"), "{ask}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_waits_for_the_model_to_be_back_and_then_gets_its_name() {
+    let k = kit().await;
+    let m = k.machine("jupiter", &[]).await;
+    {
+        // The model is off: nothing listens there.
+        let mut s = k.app.settings.write().unwrap();
+        s.insert("AGENTUM_MAIL_LLM_URL".into(), "http://127.0.0.1:9/v1".into());
+        s.insert("AGENTUM_MAIL_LLM_MODEL".into(), "test-model".into());
+    }
+    let put = async |id: &str, change: fn(&mut agentum_proto::api::ThreadSummary)| {
+        let mut t = thread(id, "jupiter");
+        t.title = "this is broken".into();
+        change(&mut t);
+        k.put(&t, true).await;
+        m.ingest(id, vec![user(1, "this is broken"), turn_done(2), user(3, "and the total"), turn_done(4)]).await;
+    };
+    put("t_waits00001", |_| {}).await;
+    put("t_waits00002", |t| (t.archived, t.archived_at) = (true, Some(chrono::Utc::now().timestamp_millis()))).await;
+    put("t_waits00003", |t| (t.archived, t.archived_at) = (true, Some(1))).await;
+    assert!(titles::catch_up(&k.app).await.unwrap(), "they wait");
+    assert_eq!(k.summary("t_waits00001").title, "this is broken");
+    model(&k, "Broken cart total").await;
+    eventually("the name", || k.summary("t_waits00001").title == "Broken cart total" && k.summary("t_waits00002").title == "Broken cart total").await;
+    eventually("nothing waits", || k.app.gate.busy().eq(&false)).await;
+    assert!(!titles::catch_up(&k.app).await.unwrap());
+    // Settled long ago: off the sidebar, left as it was.
+    assert_eq!(k.summary("t_waits00003").title, "this is broken");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_given_back_is_written_by_the_model_at_once() {
+    let k = kit().await;
+    let m = k.machine("jupiter", &[]).await;
+    let asked = model(&k, "Cart total rounding").await;
+    let mut t = thread("t_giveback01", "jupiter");
+    t.title = "My name for it".into();
+    t.title_set = true;
+    k.put(&t, true).await;
+    // The agent's own name for it doesn't replace the person's.
+    m.ingest("t_giveback01", vec![user(1, "look at the cart"), ev(2, EventKind::Title { title: "The agent's name".into() }), turn_done(3)]).await;
+    assert_eq!(k.summary("t_giveback01").title, "My name for it");
+    assert!(asked.lock().unwrap().is_empty());
+    k.patch("/api/code/threads/t_giveback01", json!({"title": ""})).await;
+    eventually("the model's name", || k.summary("t_giveback01").title == "Cart total rounding").await;
+    // It isn't told the old one, which it would keep.
+    assert!(!asked.lock().unwrap()[0]["messages"][1]["content"].as_str().unwrap().contains("My name"));
+    // Asked for, a side chat and a thread settled long ago get one too.
+    let (mut side, mut old) = (thread("t_giveback02", "jupiter"), thread("t_giveback03", "jupiter"));
+    side.parent = Some("t_giveback01".into());
+    (old.archived, old.archived_at) = (true, Some(1));
+    for t in [side, old] {
+        k.put(&t, true).await;
+        m.ingest(&t.id, vec![user(1, "look at the cart"), turn_done(2)]).await;
+        k.patch(&format!("/api/code/threads/{}", t.id), json!({"title": ""})).await;
+        eventually("its name", || k.summary(&t.id).title == "Cart total rounding").await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

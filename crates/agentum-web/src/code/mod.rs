@@ -879,10 +879,11 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
                 return;
             }
             let pin = pinned.get();
-            let (i1, i2, i3, i5) = (id_p.clone(), id_a.clone(), id_t.clone(), id_p.clone());
+            let (i1, i2, i3, i4, i5) = (id_p.clone(), id_a.clone(), id_t.clone(), id_p.clone(), id_p.clone());
             let _ = p.menu.try_set(vec![
                 PaneAction::new("terminal", "Terminal beside", move || navigate("panel", if p.right { Where::Left } else { Where::Right }, &[("tab", "terminal"), ("thread", &i1)])),
                 PaneAction::new("edit", "Rename", move || p.renaming.set(true)),
+                PaneAction::new("sparkle", "Rename with AI", move || name_with_ai(&i4)),
                 PaneAction::new("pin", if pin { "Unpin" } else { "Pin" }, move || patch_thread(&i2, PatchThread { pinned: Some(!pin), ..Default::default() })),
                 PaneAction::new("alarm", "Snooze until tomorrow", move || patch_thread(&i5, PatchThread { snoozed_until: Some(Some(tomorrow_9())), ..Default::default() })),
                 PaneAction::new("check-circle", "Settle (archive)", move || { patch_thread(&i3, PatchThread { archived: Some(true), ..Default::default() }); navigate("code", at, &[("thread", "")]) }),
@@ -979,6 +980,12 @@ pub(crate) fn patch_thread(id: &str, p: PatchThread) {
             toast_bad(e.message);
         }
     });
+}
+
+/// Your model names the thread from its conversation, now and as the work moves on.
+pub(crate) fn name_with_ai(id: &str) {
+    patch_thread(id, PatchThread { title: Some(String::new()), ..Default::default() });
+    toast("Your model is naming it. If it's off, the name comes when it's back.");
 }
 
 /// Give a thread this name (shown at once). Empty: it goes back to being named by itself.
