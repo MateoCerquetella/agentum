@@ -24,6 +24,8 @@ pub struct Item {
     pub source: Option<String>,
     pub image: Option<String>,
     pub description: Option<String>,
+    /// What the title leaves out, in one short line by your model (the hub's gists.rs).
+    pub gist: Option<String>,
     pub score: Option<i64>,
     pub comments: Option<i64>,
     pub comments_url: Option<String>,
@@ -62,7 +64,9 @@ impl Feed {
             let all = data.with(|d| d.as_ref().and_then(|d| d.as_ref().ok()).and_then(|v| v["items"].as_array().cloned())).unwrap_or_default();
             all.into_iter().filter_map(|i| serde_json::from_value(i).ok()).collect()
         });
-        Feed { title: s(w, "title"), first: o["collapse-after"].as_u64().filter(|n| *n > 0).unwrap_or(12) as usize, cards: o["style"] == "horizontal-cards", data, items }
+        // Three columns of headlines: whole rows.
+        let first = o["collapse-after"].as_u64().filter(|n| *n > 0).unwrap_or(12).next_multiple_of(3) as usize;
+        Feed { title: s(w, "title"), first, cards: o["style"] == "horizontal-cards", data, items }
     }
     fn settled(&self) -> bool {
         self.data.with(Option::is_some)
@@ -97,6 +101,16 @@ impl Desk {
             self.mark(k);
         }
         nav::set_param_at(self.slot, "story", key);
+    }
+    /// Back from the story: on a phone it slides away first.
+    pub fn back(self) {
+        match document().query_selector(".rdr-over").ok().flatten().filter(|_| agentum_ui::narrow()) {
+            Some(over) => {
+                let _ = over.class_list().add_1("leaving");
+                set_timeout(move || self.show(None), std::time::Duration::from_millis(260));
+            }
+            None => self.show(None),
+        }
     }
     /// A link to the story: Hacker News's opens here (a new tab when asked for one), the others there.
     fn link(self, it: &Item, class: &'static str, inside: AnyView) -> AnyView {
@@ -133,6 +147,12 @@ pub fn site_icon(it: &Item) -> impl IntoView + use<> {
     }
 }
 
+/// A headline: the title, its line, and when.
+fn headline(it: &Item) -> impl IntoView + use<> {
+    let gist = it.gist.clone().map(|g| view! { <span class="news-gist">{g}</span> });
+    view! { <span class="news-tx"><b>{it.title.clone()}</b>{gist}{small(it)}</span> }
+}
+
 /// "3h", and how many comments there are.
 fn small(it: &Item) -> impl IntoView + use<> {
     let when = it.time.map(ago).unwrap_or_default();
@@ -156,15 +176,17 @@ pub fn picture(src: Option<String>, min: u32, gone: RwSignal<bool>) -> impl Into
     })
 }
 
-/// A story with its picture; without one, its first lines instead. The lead has both.
+/// A story with its picture and its line. Until that's written the lead has the article's first
+/// lines, and so does one without a picture.
 fn tile(d: Desk, it: &Item, lead: bool) -> AnyView {
     let gone = RwSignal::new(false);
-    let about = it.description.clone().filter(|a| !a.is_empty());
+    let class = if it.gist.is_some() { "news-gist" } else { "news-about" };
+    let about = it.gist.clone().or(it.description.clone()).filter(|a| !a.is_empty());
     let inside = view! {
         {picture(it.image.clone(), if lead { 500 } else { 280 }, gone)}
         <span class="news-tx">
             <b>{it.title.clone()}</b>
-            {about.map(|a| view! { <span class="news-about">{a}</span> })}
+            {about.map(|a| view! { <span class=class>{a}</span> })}
             <span class="news-by">{site_icon(it)}{small(it)}</span>
         </span>
     }
@@ -180,7 +202,7 @@ fn Headlines(#[prop(into)] items: Signal<Vec<Item>>, n: usize) -> impl IntoView 
     view! {
         <ul class="news-rows">
             {move || items.with(|l| l.iter().take(if all.get() { usize::MAX } else { n }).map(|it| {
-                let inside = view! { {site_icon(it)}<span class="news-tx"><b>{it.title.clone()}</b>{small(it)}</span> }.into_any();
+                let inside = view! { {site_icon(it)}{headline(it)} }.into_any();
                 view! { <li>{d.link(it, "news-a", inside)}</li> }
             }).collect_view())}
         </ul>
@@ -320,7 +342,7 @@ pub fn Reader(feeds: Vec<Feed>) -> impl IntoView {
                         let (k, k2, k3) = (it.key(), it.key(), it.key());
                         view! {
                             <button class="rdr-row" class:read=move || d.read.with(|r| r.contains(&k)) aria-current=move || shown.with(|s| s.as_ref().is_some_and(|s| s.1 == k2)).then_some("true") on:click=move |_| d.show(Some(&k3))>
-                                {site_icon(&it)}<span class="news-tx"><b>{it.title.clone()}</b>{small(&it)}</span>
+                                {site_icon(&it)}{headline(&it)}
                             </button>
                         }
                     }).collect_view()}
@@ -336,18 +358,22 @@ pub fn Reader(feeds: Vec<Feed>) -> impl IntoView {
     }
 }
 
-/// Over the pictures or the columns: the Hacker News story you clicked, until Back or Esc.
+/// Over the pictures or the columns: the Hacker News story you clicked, until Back or Esc. On a
+/// phone it's a screen pushed over them, and a swipe right anywhere on it, or on the header, pulls it aside.
 #[component]
 pub fn OpenStory() -> impl IntoView {
     let d = expect_context::<Desk>();
+    let over = NodeRef::<leptos::html::Div>::new();
     agentum_ui::on_window(leptos::ev::keydown, move |e| {
         let typing = e.target().and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()).is_some_and(|t| matches!(t.tag_name().as_str(), "INPUT" | "TEXTAREA"));
         if e.key() == "Escape" && !typing && d.open.get_untracked().is_some() {
-            d.show(None);
+            d.back();
         }
     });
+    let el = move || over.get_untracked().map(|e| e.unchecked_into::<web_sys::HtmlElement>());
+    crate::stack::pull(el, || false, move |on, _| on.closest(".pushed, .pane-head").ok().flatten().is_some(), move || d.back());
     move || d.open.get().and_then(|k| k.parse::<i64>().ok()).map(|id| {
         let it = Memo::new(move |_| d.clicked.get().filter(|i| i.id == Some(id)));
-        view! { <div class="rdr-over"><StoryPane id=Some(id) it=it back="Dashboard"/></div> }
+        view! { <div node_ref=over class="rdr-over pushed"><StoryPane id=Some(id) it=it back="Dashboard"/></div> }
     })
 }

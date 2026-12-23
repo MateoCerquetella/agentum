@@ -19,7 +19,8 @@ It is all Rust: the server, the agent daemon, and the web app (Leptos compiled t
   and to-dos beside the grid.
 - **Notes and to-dos**, a **Today** page that plans your day, and a **Dashboard**: the news you
   follow (Hacker News with its comments, any feed) beside your day, markets and servers, drawn as
-  pictures, columns or a reader, one click apart.
+  pictures, columns or a reader, one click apart. Your own model writes the short line under a
+  title, and what an article and its readers say.
 - **Meetings from Eardrop** (meeting notes recorded on your computer): each note it sends
   arrives in Meetings, Today and the Secretary; start coding from one with its summary as the brief.
 - **The Secretary**: a private chat on *your own* model (Ollama), with voice, that can look across

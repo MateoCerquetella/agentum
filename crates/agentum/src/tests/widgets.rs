@@ -389,10 +389,10 @@ async fn a_hacker_news_story_with_its_comments() {
     .await;
     let v = k.ok("/api/hn/7").await;
     assert_eq!((v["title"].clone(), v["total"].clone(), v["url"].clone(), v["image"].clone()), (json!("Ask HN: why?"), json!(4), Value::Null, Value::Null));
-    assert_eq!(v["html"], "Tell me.&lt;script&gt;x&lt;/script&gt;");
+    assert_eq!(v["html"], "<p>Tell me.&lt;script&gt;x&lt;/script&gt;</p>");
     assert_eq!(v["comments"], json!([
-        {"by": "[deleted]", "time": 11, "html": "", "replies": [{"by": "bob", "time": 13, "html": "<i>Best</i>", "replies": []}]},
-        {"by": "ann", "time": 10, "html": "First in", "replies": []}]));
+        {"id": 72, "by": "[deleted]", "time": 11, "html": "", "replies": [{"id": 74, "by": "bob", "time": 13, "html": "<p><i>Best</i></p>", "replies": []}]},
+        {"id": 71, "by": "ann", "time": 10, "html": "<p>First in</p>", "replies": []}]));
     let v = k.ok("/api/hn/8").await;
     assert_eq!((v["total"].clone(), v["comments"].clone()), (json!(1), json!([])));
     let (st, e) = k.get("/api/hn/9").await;

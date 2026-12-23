@@ -1,0 +1,125 @@
+/* A story being read (pages/dashboard/story.rs, thread.rs): its article stays in view on the left
+   while its discussion scrolls on the right; one column where both don't fit. */
+.rdr-story { container: story / size; }
+html[data-theme="glass"] .rdr-over { --bg: var(--glass-base); } /* over the Dashboard, not through it */
+.st { --link: color-mix(in oklab, var(--primary) 68%, var(--hi)); /* readable on Studio dark too */
+  --line: color-mix(in oklab, var(--hi) 17%, var(--bg));
+  display: grid; grid-template-columns: clamp(280px, 27cqi, 360px) minmax(0, 720px); justify-content: center; column-gap: clamp(40px, 5cqi, 72px); row-gap: 44px; padding: 36px 44px 90px; font-size: 14px; color: var(--text); }
+.st-art { position: sticky; top: 32px; align-self: start; max-height: calc(100cqh - 44px); margin: -4px; padding: 4px; overflow-y: auto; scrollbar-width: none; }
+.st-head .news-pic { margin-bottom: 20px; border-radius: 12px; }
+.st h2 { margin: 0; font-size: 26px; font-weight: 500; line-height: 1.22; letter-spacing: -.02em; color: var(--hi); overflow-wrap: anywhere; text-wrap: balance; }
+.st h3 { margin: 0; font-size: 16px; font-weight: 500; color: var(--hi); }
+.st-gist { margin: 10px 0 0; font-size: 16.5px; line-height: 1.5; text-wrap: pretty; }
+.st-from { display: flex; align-items: center; gap: 9px; margin: 14px 0 0; font-size: 13px; color: var(--base); }
+.st-go { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.st-go .btn { padding: 8px 14px; }
+.st-own { margin-top: 24px; font-size: 14.5px; }
+.st-short { margin-top: 28px; }
+.st-short ul { list-style: none; margin: 10px 0 0; padding: 0; }
+.st-short li { position: relative; padding-left: 16px; font-size: 14.5px; line-height: 1.5; text-wrap: pretty; }
+.st-short li::before { content: ""; position: absolute; left: 0; top: .62em; width: 5px; height: 5px; border-radius: 50%; background: var(--primary); }
+.st-short li + li { margin-top: 9px; }
+
+/* What someone wrote */
+.st-tx { line-height: 1.6; overflow-wrap: anywhere; }
+.st-tx > * { margin: 0; }
+.st-tx > * + * { margin-top: 9px; }
+.st-tx blockquote { padding-left: 12px; border-left: 3px solid var(--line); color: var(--base); }
+.st :is(.st-tx, .st-from) a { color: var(--link); text-decoration: none; }
+.st :is(.st-tx, .st-from) a:hover { text-decoration: underline; }
+.st-tx pre { padding: 10px 12px; border-radius: 8px; background: var(--hl); font-size: 12.5px; white-space: pre-wrap; }
+
+/* What the readers say: a line, and who says it */
+.st-talk > .st-from:first-child { margin-top: 4px; }
+.st-say { margin-bottom: 42px; }
+.st-say h3 { margin-bottom: 8px; }
+.st-say button { --av: 26px; display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 14px; align-items: center; width: calc(100% + 24px); margin: 0 -12px; padding: 10px 12px; border: 0; border-radius: 10px; background: transparent; font: inherit; font-size: 17px; line-height: 1.42; color: var(--hi); text-align: left; text-wrap: pretty; }
+.st-say button:hover { background: var(--hl); }
+.cm-av { width: var(--av); height: var(--av); font-size: calc(var(--av) * .42); letter-spacing: 0; user-select: none; }
+.cm-faces { display: inline-flex; flex: none; isolation: isolate; }
+.cm-faces .cm-av { box-shadow: 0 0 0 2px var(--bg); }
+.cm-faces .cm-av + .cm-av { margin-left: calc(var(--av) * -.27); }
+
+/* The threads. A line runs from each avatar to the replies under it. */
+.cm-top { --av: 34px; --gap: 12px; margin-top: 34px; scroll-margin-top: 28px; border-radius: 6px; }
+h3 + .cm-top { margin-top: 22px; }
+.cm-top.at { animation: cm-at 2.4s ease-out; }
+@keyframes cm-at { 0%, 40% { background: var(--hl); box-shadow: 0 0 0 12px var(--hl); } }
+.cm { position: relative; display: grid; grid-template-columns: var(--av) minmax(0, 1fr); gap: var(--gap); }
+.cm-by { display: flex; align-items: baseline; gap: 7px; margin: 0; font-size: 12.5px; line-height: 20px; color: var(--base); }
+.cm-by b { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 14px; font-weight: 500; color: var(--hi); }
+.cm .st-tx { margin-top: 2px; font-size: 15px; }
+.cm.cut .st-tx { max-height: 9.6em; overflow: hidden; cursor: pointer; -webkit-mask: linear-gradient(#000 65%, transparent); mask: linear-gradient(#000 65%, transparent); }
+.cm.cut blockquote { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; } /* it leaves room for the answer */
+.cm-more { padding: 3px 0; border: 0; background: transparent; color: var(--base); font: inherit; font-size: 13px; font-weight: 500; line-height: 20px; }
+.cm-more:hover { color: var(--hi); }
+.cm-open { --av: 20px; display: flex; align-items: center; gap: 9px; width: calc(100% - 38px); margin: 6px 0 0 38px; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--base); font: inherit; font-size: 13px; text-align: left; }
+.cm-open:hover { background: var(--hl); }
+.cm-open b { flex: none; font-weight: 500; color: var(--link); }
+.cm-peek { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-peek * { display: inline; }
+.cm-peek blockquote:not(:last-child) { display: none; }
+.cm-open[aria-expanded="true"] { width: fit-content; }
+.cm-open[aria-expanded="true"] :is(.cm-faces, .cm-peek) { display: none; }
+
+.cm-fork { --from: 34px; --in: 46px; --av: 26px; --gap: 10px; position: relative; padding-left: var(--in); margin-top: 14px; }
+.cm-fork .cm-fork { --from: 26px; --in: 36px; margin-top: 16px; }
+.cm-fork .cm-by { line-height: 18px; }
+.cm-fork .cm-by b { font-size: 13.5px; }
+.cm-fork .cm .st-tx { font-size: 14.5px; }
+.cm-fork .cm.cut .st-tx { max-height: 8em; }
+.cm-br { position: relative; }
+.cm-br + .cm-br { margin-top: 18px; }
+.cm-br > .cm + .cm { margin-top: 16px; }
+.cm.on::before { content: ""; position: absolute; left: calc(var(--av) / 2 - 1px); top: calc(var(--av) + 5px); bottom: -13px; width: 2px; background: var(--line); }
+.cm-top > .cm.on::before { bottom: -56px; }
+.cm-fork > .cm-br::before { content: ""; position: absolute; left: calc(var(--from) / 2 - var(--in) - 1px); top: -18px; width: calc(var(--in) - var(--from) / 2 - 3px); height: calc(var(--av) / 2 + 19px); border: solid var(--line); border-width: 0 0 2px 2px; border-bottom-left-radius: 12px; }
+.cm-fork > .cm-br:not(:last-child)::after { content: ""; position: absolute; left: calc(var(--from) / 2 - var(--in) - 1px); top: -18px; bottom: 0; width: 2px; background: var(--line); }
+/* Pressed anywhere, a thread's first line folds it. */
+.cm-line { position: absolute; z-index: 1; left: calc(var(--from) / 2 - 10px); top: 0; bottom: 0; width: 20px; padding: 0; border: 0; background: transparent; cursor: pointer; }
+.cm-line:hover ~ .cm-br::before { border-color: var(--base); }
+.cm-line:hover ~ .cm-br::after { background: var(--base); }
+
+/* The way back, where the page's title was; the reader has its own where it shows one or the other. */
+.st-back { display: inline-flex; align-items: center; gap: 4px; margin-left: -8px; padding: 5px 10px 5px 4px; border: 0; border-radius: var(--radius); background: transparent; color: var(--hi); font: inherit; font-size: 15px; font-weight: 500; }
+.st-back:hover { background: var(--hl); }
+.pane-head:has(.st-back) > :is(.title, .mobile-bar) { display: none; }
+.pane-head:has(.st-back) > [id^="pane-tools-"] { order: -1; }
+.pane-head:has(.st-back) > .side-toggle { order: -2; }
+.rdr-back { display: none; margin: 0 0 14px -10px; }
+@media (min-width: 761px) { @container dash (max-width: 760px) { .rdr .rdr-back { display: inline-flex; } } }
+
+/* A paper's story has no discussion: its article in the middle. */
+.st.solo { grid-template-columns: minmax(0, 720px); }
+.st.solo .st-art { position: static; max-height: none; }
+.st.solo h2 { font-size: 30px; }
+.st.solo .st-own { font-size: 15.5px; }
+@container story (max-width: 979px) {
+  .st { grid-template-columns: minmax(0, 720px); }
+  .st-art { position: static; max-height: none; overflow: visible; }
+}
+@container story (min-width: 621px) and (max-width: 979px) {
+  .st:not(.solo) .st-head:not(.bare) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 38%); gap: 32px; }
+  .st:not(.solo) .st-head .news-pic { order: 1; margin: 0; }
+}
+@container story (max-width: 620px) {
+  .st { row-gap: 36px; padding: 18px 18px calc(70px + var(--sab, 0px)); }
+  .st-head .news-pic { width: calc(100% + 36px); max-width: none; margin: -18px -18px 16px; border-radius: 0; }
+  .st h2, .st.solo h2 { font-size: 24px; }
+  .st-say button { gap: 12px; font-size: 16px; }
+  .cm-top { --av: 30px; --gap: 10px; }
+  .cm-open { width: calc(100% - 32px); margin-left: 32px; min-height: 36px; }
+  .cm-more { padding: 6px 0; }
+  .cm-fork { --from: 30px; --in: 27px; --av: 24px; --gap: 8px; }
+  .cm-fork .cm-fork { --from: 24px; --in: 20px; }
+}
+/* On a phone it's a screen pushed over the Dashboard, and pulled aside by the finger (stack.rs). */
+@media (max-width: 760px) {
+  .pane-head .st-back { height: 44px; margin-left: 6px; font-size: 17px; font-weight: 600; }
+  .pane-head .st-back svg { width: 24px; height: 24px; margin-left: -4px; color: var(--primary); }
+  .rdr-over { touch-action: pan-y pinch-zoom; box-shadow: -12px 0 32px rgb(0 0 0 / .14); transition: transform .26s cubic-bezier(.32, .72, 0, 1); animation: st-push .34s cubic-bezier(.32, .72, 0, 1); }
+  .rdr-over.leaving { transform: translateX(100%); }
+  .rdr-over.pulling { transform: translateX(calc(var(--list) * 100%)); transition: none; animation: none; }
+}
+@keyframes st-push { from { transform: translateX(100%); } }
+@media (prefers-reduced-motion: reduce) { .rdr-over { animation: none !important; transition: none !important; } }

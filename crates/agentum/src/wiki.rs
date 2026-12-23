@@ -142,7 +142,7 @@ pub async fn subjects(app: &App) -> anyhow::Result<Vec<Person>> {
 }
 
 /// Lowercase without accents, for matching names ("José" = "jose").
-fn fold(s: &str) -> String {
+pub fn fold(s: &str) -> String {
     s.to_lowercase().chars().map(|c| match c {
         'á' | 'à' | 'ä' | 'â' | 'ã' => 'a', 'é' | 'è' | 'ë' | 'ê' => 'e', 'í' | 'ì' | 'ï' | 'î' => 'i',
         'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o', 'ú' | 'ù' | 'ü' | 'û' => 'u', 'ñ' => 'n', 'ç' => 'c', c => c,

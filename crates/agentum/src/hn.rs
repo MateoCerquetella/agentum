@@ -14,11 +14,19 @@ const MOST: usize = 300;
 
 /// GET /api/hn/{id}
 pub async fn story(State(app): State<App>, Path(id): Path<i64>) -> R<Json<Value>> {
-    let a = app.clone();
-    Ok(Json(app.cache.get_or(&format!("hn:{id}"), Duration::from_secs(300), || async move { Ok(serde_json::to_value(load(&a, id).await?)?) }).await?))
+    let mut story = get(&app, id).await?;
+    crate::gists::add_to(&app, &mut story).await?;
+    Ok(Json(serde_json::to_value(story).map_err(anyhow::Error::from)?))
+}
+
+/// The story and its comments, kept for five minutes.
+pub async fn get(app: &App, id: i64) -> anyhow::Result<Story> {
+    let v = app.cache.get_or(&format!("hn:{id}"), Duration::from_secs(300), || async { Ok(serde_json::to_value(load(app, id).await?)?) }).await?;
+    Ok(serde_json::from_value(v)?)
 }
 
 fn item(id: i64) -> String { format!("https://hacker-news.firebaseio.com/v0/item/{id}.json") }
+pub fn discussion_url(id: i64) -> String { format!("https://news.ycombinator.com/item?id={id}") }
 /// A post's or comment's replies, best first.
 fn kids(v: &Value) -> Vec<i64> { v["kids"].as_array().into_iter().flatten().filter_map(Value::as_i64).collect() }
 
@@ -29,6 +37,7 @@ async fn load(app: &App, id: i64) -> anyhow::Result<Story> {
     let (about, mut found) = tokio::join!(article(app, id, url.as_deref()), discussion(app, &post));
     Ok(Story {
         id, title, url,
+        by: post["by"].as_str().unwrap_or("").to_string(),
         image: about["image"].as_str().map(str::to_string),
         about: about["description"].as_str().map(str::to_string),
         score: post["score"].as_i64().unwrap_or(0),
@@ -36,7 +45,16 @@ async fn load(app: &App, id: i64) -> anyhow::Result<Story> {
         html: safe_html(post["text"].as_str().unwrap_or("")),
         total: post["descendants"].as_i64().unwrap_or(0),
         comments: comments(&post, &mut found),
+        ..Default::default()
     })
+}
+
+/// The first comments, best first, as plain text and without their replies.
+pub async fn first_comments(app: &App, id: i64) -> anyhow::Result<Vec<(i64, String)>> {
+    let mut ids = kids(&get_json(app, &item(id)).await?);
+    ids.truncate(20);
+    let got = futures::future::join_all(ids.into_iter().map(|id| async move { Some((id, get_json(app, &item(id)).await.ok()?)) })).await;
+    Ok(got.into_iter().flatten().filter(|(_, c)| c["dead"] != true && c["deleted"] != true).map(|(id, c)| (id, strip_tags(c["text"].as_str().unwrap_or("")))).collect())
 }
 
 /// The first threads' comments by id. Hacker News gives them one at a time, so each level of
@@ -62,6 +80,7 @@ fn comments(of: &Value, found: &mut HashMap<i64, Value>) -> Vec<Comment> {
         let text = c["text"].as_str().filter(|_| c["dead"] != true).unwrap_or("");
         // One that was deleted stays only to hold its replies.
         (!text.is_empty() || !replies.is_empty()).then(|| Comment {
+            id,
             by: c["by"].as_str().unwrap_or("[deleted]").to_string(),
             time: c["time"].as_i64().unwrap_or(0),
             html: safe_html(text),
@@ -75,7 +94,7 @@ fn comments(of: &Value, found: &mut HashMap<i64, Value>) -> Vec<Comment> {
 pub async fn article(app: &App, id: i64, url: Option<&str>) -> Value {
     let Some(url) = url else { return Value::Null };
     app.cache.get_or(&format!("hn-article:{id}"), Duration::from_secs(6 * 3600), || async {
-        let html = page(url).await.unwrap_or_default();
+        let html = page(app, url).await.unwrap_or_default();
         Ok(json!({
             "image": meta(&html, "og:image").and_then(|i| url::Url::parse(url).ok()?.join(&i).ok()).filter(|i| i.scheme() == "https").map(String::from),
             "description": meta(&html, "og:description").or_else(|| meta(&html, "description")),
@@ -83,27 +102,31 @@ pub async fn article(app: &App, id: i64, url: Option<&str>) -> Value {
     }).await.unwrap_or_default()
 }
 
-/// The start of an article's HTML. Anyone can post a link, so every hop must be a public address;
-/// a slow site is left out rather than waited for.
-async fn page(url: &str) -> anyhow::Result<String> {
-    let get = async {
-        let mut u = url::Url::parse(url)?;
-        for _ in 0..4 {
-            let r = public_client(&u).await?.get(u.clone()).header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) agentum/1.0").header("Accept", "text/html").send().await?;
-            if r.status().is_redirection() {
-                u = u.join(r.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or_default())?;
-                continue;
-            }
-            let (mut body, mut parts) = (vec![], r.error_for_status()?.bytes_stream());
-            while let Some(b) = parts.next().await {
-                body.extend_from_slice(&b?);
-                if body.len() > 400_000 { break; }
-            }
-            return Ok(String::from_utf8_lossy(&body).into_owned());
+/// An article's HTML; a slow site is left out rather than waited for.
+pub async fn page(app: &App, url: &str) -> anyhow::Result<String> {
+    // Only in the tests, whose sites are all on this machine.
+    let fake = upstream(app, url);
+    if fake != url { return Ok(app.http.get(fake).send().await?.error_for_status()?.text().await?); }
+    tokio::time::timeout(Duration::from_secs(4), public_page(url)).await?
+}
+
+/// The start of a page. Anyone can post a link, so every hop must be a public address.
+async fn public_page(url: &str) -> anyhow::Result<String> {
+    let mut u = url::Url::parse(url)?;
+    for _ in 0..4 {
+        let r = public_client(&u).await?.get(u.clone()).header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) agentum/1.0").header("Accept", "text/html").send().await?;
+        if r.status().is_redirection() {
+            u = u.join(r.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or_default())?;
+            continue;
         }
-        anyhow::bail!("too many redirects")
-    };
-    tokio::time::timeout(Duration::from_secs(4), get).await?
+        let (mut body, mut parts) = (vec![], r.error_for_status()?.bytes_stream());
+        while let Some(b) = parts.next().await {
+            body.extend_from_slice(&b?);
+            if body.len() > 400_000 { break; }
+        }
+        return Ok(String::from_utf8_lossy(&body).into_owned());
+    }
+    anyhow::bail!("too many redirects")
 }
 
 /// `<meta property="og:image" content="…">`'s content, its attributes in any order.
@@ -139,7 +162,16 @@ fn safe_html(html: &str) -> String {
         out += &tag(&t);
         at = m.end();
     }
-    out + &plain(&html[at..])
+    out += &plain(&html[at..]);
+    // An address as it reads: without what every one starts with.
+    static SCHEME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(noreferrer">)https?:(?:&#x2F;|/){2}(?:www\.)?"#).unwrap());
+    let out = SCHEME.replace_all(&out, "$1");
+    // "> like this" is how people quote there, some in italics.
+    let quoted = |p: &str| p.strip_prefix("&gt;").or_else(|| p.strip_prefix("<i>&gt;")?.strip_suffix("</i>")).map(|q| q.trim_start_matches("&gt;").trim().to_string());
+    out.split("<p>").map(|p| match quoted(p.trim()) {
+        Some(q) => format!("<blockquote>{q}</blockquote>"),
+        None => format!("<p>{p}</p>"),
+    }).filter(|p| p != "<p></p>").collect()
 }
 
 #[cfg(test)]
@@ -149,8 +181,10 @@ mod tests {
     #[test]
     fn comment_html_keeps_only_hacker_news_tags() {
         assert_eq!(safe_html(r#"So <i>true</i>.<p>See <a href="https:&#x2F;&#x2F;a.example&#x2F;?x=1&amp;y=2" rel="nofollow">https:&#x2F;&#x2F;a.example</a>"#),
-            r#"So <i>true</i>.<p>See <a href="https://a.example/?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">https:&#x2F;&#x2F;a.example</a>"#);
-        assert_eq!(safe_html("<pre><code>a &lt; b</code></pre>"), "<pre><code>a &lt; b</code></pre>");
+            r#"<p>So <i>true</i>.</p><p>See <a href="https://a.example/?x=1&amp;y=2" target="_blank" rel="noopener noreferrer">a.example</a></p>"#);
+        assert_eq!(safe_html("<pre><code>a &lt; b</code></pre>"), "<p><pre><code>a &lt; b</code></pre></p>");
+        assert_eq!(safe_html("&gt; It&#x27;s <i>fast</i><p>Is it?<p>"), "<blockquote>It&#x27;s <i>fast</i></blockquote><p>Is it?</p>");
+        assert_eq!(safe_html("<i>&gt; It&#x27;s fast</i><p>Is it?"), "<blockquote>It&#x27;s fast</blockquote><p>Is it?</p>");
         for (bad, out) in [
             ("<script>alert(1)</script>", "&lt;script&gt;alert(1)&lt;/script&gt;"),
             ("<img src=x onerror=alert(1)>", "&lt;img src=x onerror=alert(1)&gt;"),
@@ -158,7 +192,7 @@ mod tests {
             ("<a href=\"javascript:alert(1)\">x</a>", "<a>x</a>"),
             ("<a href=\"java&#x73;cript:alert(1)\" onclick=\"x()\">x</a>", "<a>x</a>"),
         ] {
-            assert_eq!(safe_html(bad), out);
+            assert_eq!(safe_html(bad), format!("<p>{out}</p>"));
         }
     }
 
@@ -173,7 +207,7 @@ mod tests {
     #[tokio::test]
     async fn an_article_on_the_home_network_is_never_fetched() {
         for u in ["http://127.0.0.1:1/", "http://192.168.1.1/", "http://[::1]/", "file:///etc/passwd", "ftp://a.example/"] {
-            let e = page(u).await.unwrap_err().to_string();
+            let e = public_page(u).await.unwrap_err().to_string();
             assert!(e.contains("public"), "{u}: {e}");
         }
     }

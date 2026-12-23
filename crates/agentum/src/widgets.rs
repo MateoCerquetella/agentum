@@ -78,7 +78,7 @@ pub fn types() -> Value {
     })
 }
 
-async fn widgets_of(app: &App) -> anyhow::Result<Value> {
+pub async fn widgets_of(app: &App) -> anyhow::Result<Value> {
     let mut all = app.db.kv_get("dash.widgets").await?.unwrap_or_else(default_widgets);
     if let Some(a) = all.as_array_mut() {
         for w in default_widgets().as_array().into_iter().flatten().filter(|w| CORE.contains(&w["id"].as_str().unwrap_or(""))) {
@@ -130,13 +130,21 @@ pub async fn delete_widget(State(app): State<App>, Path(id): Path<String>) -> R<
 /// GET /api/widgets/:id/data — the fetched content for one widget.
 pub async fn widget_data(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>> {
     let all = widgets_of(&app).await?;
-    let w = all.as_array().unwrap().iter().find(|x| s(x, "id") == id).cloned().ok_or_else(not_found)?;
+    let w = all.as_array().unwrap().iter().find(|x| s(x, "id") == id).ok_or_else(not_found)?;
+    let mut v = data(&app, w).await?;
+    if crate::gists::is_news(w) { crate::gists::add(&app, &mut v).await?; }
+    Ok(Json(v))
+}
+
+/// A widget's content, kept for a while.
+pub async fn data(app: &App, w: &Value) -> anyhow::Result<Value> {
+    let id = s(w, "id");
     let o = w["options"].clone();
-    let ty = s(&w, "type");
+    let ty = s(w, "type");
     let key = format!("w:{id}:{}", o);
     let ttl = Duration::from_secs(match ty.as_str() { "markets" | "watchlist" => 300, "monitor" => 60, "weather" => 900, "dolar" => 900, "server" => 300, "releases" | "repository" => 3600, _ => 600 });
     let a = app.clone();
-    let v = app.cache.get_or(&key, ttl, || async move {
+    app.cache.get_or(&key, ttl, || async move {
         match ty.as_str() {
             "markets" => markets(&a, &o).await,
             "watchlist" => watchlist(&a, &o).await,
@@ -154,8 +162,7 @@ pub async fn widget_data(State(app): State<App>, Path(id): Path<String>) -> R<Js
             "sky" => Ok(crate::today::sky(&a).await),
             _ => Ok(json!({})),
         }
-    }).await?;
-    Ok(Json(v))
+    }).await
 }
 
 pub async fn get_json(app: &App, url: &str) -> anyhow::Result<Value> {
@@ -381,9 +388,9 @@ async fn hacker_news(app: &App, o: &Value) -> anyhow::Result<Value> {
         Some((i, about))
     })).await;
     Ok(json!({"items": items.into_iter().flatten().map(|(i, about)| json!({
-        "id": i["id"], "title": i["title"], "url": i.get("url").cloned().unwrap_or(json!(format!("https://news.ycombinator.com/item?id={}", i["id"]))),
-        "comments_url": format!("https://news.ycombinator.com/item?id={}", i["id"]), "score": i["score"], "comments": i["descendants"], "time": i["time"],
-        "image": about["image"], "description": about["description"],
+        "id": i["id"], "title": i["title"], "url": i.get("url").cloned().unwrap_or_else(|| json!(crate::hn::discussion_url(i["id"].as_i64().unwrap_or(0)))),
+        "comments_url": crate::hn::discussion_url(i["id"].as_i64().unwrap_or(0)), "score": i["score"], "comments": i["descendants"], "time": i["time"],
+        "image": about["image"], "description": i["text"].as_str().map_or(about["description"].clone(), |t| json!(strip_tags(t))),
         "domain": url::Url::parse(i["url"].as_str().unwrap_or("")).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
     })).collect::<Vec<_>>()}))
 }
