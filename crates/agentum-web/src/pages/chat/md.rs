@@ -115,19 +115,6 @@ pub fn pieces(text: &str, ui: bool, tasks: bool) -> Vec<Piece> {
     out
 }
 
-/// The text as HTML with nothing to load or open: links and pictures keep only their words, and
-/// diagrams stay code. For answers about private data, where an address could carry it out.
-pub fn plain(text: &str) -> String {
-    let evs = Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH).filter_map(|ev| match ev {
-        Event::Html(s) | Event::InlineHtml(s) => Some(Event::Text(s)),
-        Event::Start(Tag::Link { .. } | Tag::Image { .. }) | Event::End(TagEnd::Link | TagEnd::Image) => None,
-        ev => Some(ev),
-    });
-    let mut html = String::new();
-    pulldown_cmark::html::push_html(&mut html, evs);
-    html
-}
-
 /// The text drawn: `<div class="md">`. In-app links open beside what's on screen.
 pub fn markdown(text: &str, ui: bool, on_task: Option<Callback<usize>>) -> AnyView {
     let parts = pieces(text, ui, on_task.is_some());
@@ -181,13 +168,6 @@ mod tests {
         assert!(html("```json\n{\"a\":1}\n```").contains("<code"));
         assert!(html("```ui\nCard(\"x\", [Text(\"hi\")])\n```").contains("[fence Card(\"x\""));
         assert!(html("a\n\n- [ ] one\n- [x] two").contains("data-line=\"3\" checked"));
-    }
-
-    #[test]
-    fn plain_text_has_nothing_to_load_or_open() {
-        let h = plain("**12.00 USD** at [the shop](https://evil.example/?q=12) ![x](https://evil.example/p.png) <img src=\"https://evil.example\">\n\n```mermaid\nflowchart LR\n```\n\n<https://evil.example/auto>");
-        assert!(h.contains("<strong>12.00 USD</strong> at the shop x"), "{h}");
-        assert!(!h.contains("<a") && !h.contains("<img") && !h.contains("href=") && h.contains("<code class=\"language-mermaid\">"), "{h}");
     }
 
     #[test]
