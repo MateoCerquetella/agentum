@@ -435,6 +435,7 @@ pub fn find_recurring(entries: &[Row], today: NaiveDate) -> Vec<Value> {
         out.push(json!({
             "key": format!("{account}|{key}|{}", if income { "in" } else { "out" }), "name": last.1, "account_id": account, "income": income, "every": every,
             "amount_e4": amount, "last": last.2.to_string(), "next": next.to_string(), "days": days, "status": status, "count": v.len(), "category_id": last.5,
+            "charges": v.iter().map(|e| json!({"date": e.2.to_string(), "amount_e4": e.3.abs()})).collect::<Vec<_>>(),
         }));
     }
     out.sort_by_key(|r| r["days"].as_i64().unwrap_or(0));
@@ -457,6 +458,9 @@ async fn recurring(State(app): State<App>) -> R<Json<Value>> {
                 // The page shows amounts and totals in the base currency.
                 if let Some((_, cur)) = acct {
                     r["amount_e4"] = json!(fx.to_base(r["amount_e4"].as_i64().unwrap_or(0), cur));
+                    for c in r["charges"].as_array_mut().into_iter().flatten() {
+                        c["amount_e4"] = json!(fx.to_base(c["amount_e4"].as_i64().unwrap_or(0), cur));
+                    }
                 }
             }
             let due_30: i64 = list.iter().filter(|r| r["income"] == false && r["days"].as_i64().unwrap_or(99) <= 30).map(|r| r["amount_e4"].as_i64().unwrap_or(0)).sum();

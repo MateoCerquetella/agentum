@@ -250,12 +250,6 @@ button.fin-row:hover { background: var(--hl); }
 .fin-date input { width: 140px; }
 .fin-chip.tag { color: var(--primary); }
 .fin-split { display: flex; flex-direction: column; gap: 6px; }
-.rec-row { display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 4px; }
-.rec-row + .rec-row { border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
-.rec-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; border: 0; background: transparent; box-shadow: none; text-align: left; padding: 4px 8px; border-radius: 8px; color: var(--text); }
-.rec-main:hover { background: var(--hl); }
-.rec-when { color: var(--subdue); }
-.rec-when.late { color: var(--negative); }
 .svc { padding-left: 12px; }
 .svc.late .td-ring { border-color: var(--negative); }
 .svc .td-ring { box-shadow: none; min-width: 0; min-height: 0; }
@@ -440,3 +434,109 @@ button.trip:hover { transform: translateY(-2px); }
 .svc-year .late { color: var(--negative); }
 .svc-year .due { color: var(--subdue); }
 .svc-year .sum { padding-right: 12px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--hi); }
+
+/* ── Recurring (planning.rs): a ring calendar with each payment's icon on its day. Sizes, shadows and
+   timing are measured from the design it copies, at one of its points to one pixel. ── */
+/* A calendar's ring (also agentum-paper.css). */
+:root { --wire: url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 10 21%22%3E%3Cdefs%3E%3ClinearGradient id=%22a%22%3E%3Cstop offset=%22.12%22 stop-color=%22%23909093%22/%3E%3Cstop offset=%22.36%22 stop-color=%22%23ededee%22/%3E%3Cstop offset=%22.55%22 stop-color=%22%23d6d6d8%22/%3E%3Cstop offset=%22.85%22 stop-color=%22%237f7f83%22/%3E%3C/linearGradient%3E%3C/defs%3E%3Cpath d=%22M5 0C3.2 0 1.9 1.3 1.9 3.400L1.7 11C1.6 13 .4 14.2 .4 16.400a4.6 4.6 0 0 0 9.2 0C9.6 14.2 8.4 13 8.3 11L8.1 3.400C8.1 1.3 6.8 0 5 0Z%22 fill=%22url(%23a)%22/%3E%3Cpath d=%22M1.5 13C1.1 14 .4 14.9 .4 16.400a4.6 4.6 0 0 0 9.2 0C9.6 14.9 8.9 14 8.5 13 8 15.5 7 17 5 17S2 15.5 1.5 13Z%22 fill=%22%234c4c50%22 fill-opacity=%22.62%22/%3E%3C/svg%3E"); }
+.pc { --ink: var(--hi); --line: color-mix(in srgb, var(--hi) 9%, transparent); --page: var(--widget); position: relative; width: 100%; max-width: 345px; margin: 0 auto; display: flex; flex-direction: column; color: var(--ink); }
+.pc button { border: 0; background: transparent; box-shadow: none; padding: 0; color: inherit; }
+.pc-info { position: absolute; top: 4px; right: -4px; z-index: 6; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; color: var(--subdue) !important; }
+.pc-info:hover, .pc-info[aria-expanded="true"] { color: var(--ink) !important; }
+.pc-sum { text-align: center; padding: 22px 0 48px; }
+.pc-total { font-size: 47px; line-height: 56px; font-weight: 600; letter-spacing: -.012em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pc-total > span { display: inline-flex; }
+.pc-roll { position: relative; display: inline-grid; overflow: hidden; -webkit-mask-image: linear-gradient(transparent, #000 16%, #000 84%, transparent); mask-image: linear-gradient(transparent, #000 16%, #000 84%, transparent); }
+.pc-roll i { grid-area: 1 / 1; font-style: normal; animation: .34s calc(var(--n) * 55ms) cubic-bezier(.3, .1, .2, 1) both; }
+.pc-roll i:first-child { animation-name: pc-digit-out; } .pc-roll i:last-child { animation-name: pc-digit-in; }
+@keyframes pc-digit-out { to { transform: translateY(-105%); filter: blur(1.5px); } }
+@keyframes pc-digit-in { from { transform: translateY(105%); filter: blur(1.5px); } }
+.pc-label { display: grid; place-items: center; margin-top: 3px; font-size: 15px; line-height: 20px; color: var(--base); }
+.pc-label > span { grid-area: 1 / 1; }
+.pc-label .old { animation: pc-gone .12s both; } .pc-label .new { animation: pc-come .2s .12s both; }
+@keyframes pc-gone { to { opacity: 0; } } @keyframes pc-come { from { opacity: 0; } }
+.pc-about { margin: -26px 0 40px; display: grid; gap: 8px; font-size: 13.5px; color: var(--base); }
+.pc-about p { margin: 0 0 4px; } .pc-about div { display: flex; align-items: center; gap: 8px; } .pc-about div span { flex: 1; min-width: 0; }
+.pc-about b { font-weight: 550; color: var(--ink); font-variant-numeric: tabular-nums; } .pc-about .pc-in b { color: var(--positive); }
+
+.pc-cal { position: relative; perspective: 1900px; perspective-origin: 50% 0; }
+.pc-sheet { position: relative; box-sizing: border-box; padding: 21px 14px 16px; border-radius: 21px; background: var(--page); }
+.pc-now { position: relative; border-radius: 21px; box-shadow: 0 0 0 1px var(--line), 0 1px 2px rgb(0 0 0 / .04), 0 14px 22px -8px rgb(0 0 0 / .08), 0 28px 44px -8px rgb(0 0 0 / .07); }
+/* The months still under this one. */
+.pc-now::before, .pc-now::after { content: ""; position: absolute; z-index: -1; height: 40px; border-radius: 0 0 21px 21px; background: color-mix(in srgb, var(--page) 95%, #000); box-shadow: 0 0 0 1px var(--line), 0 1px 1px rgb(0 0 0 / .12); }
+.pc-now::before { left: 2px; right: 2px; bottom: -4px; } .pc-now::after { left: 5px; right: 5px; bottom: -8px; z-index: -2; }
+.pc-cal { z-index: 0; }
+.pc-rings { position: absolute; z-index: 2; top: -8px; left: 30px; right: 30px; display: flex; justify-content: space-between; pointer-events: none; }
+.pc-rings i { width: 10px; height: 21px; background: var(--wire) center / 100% 100% no-repeat; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .18)); }
+.pc-head { display: flex; align-items: center; height: 26px; padding-left: 6px; font-size: 18.5px; letter-spacing: -.012em; }
+.pc-head b { font-weight: 600; } .pc-head span { flex: 1; margin-left: 6px; color: var(--subdue); }
+.pc-head button { width: 41px; height: 40px; display: grid; place-items: center; color: var(--base) !important; border-radius: 12px; }
+.pc-head button:last-child { margin-right: -7px; } .pc-head button:hover { color: var(--ink) !important; }
+.pc-week, .pc-days { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; }
+.pc-week { padding: 11px 0 7px; font-size: 12px; line-height: 17px; color: var(--subdue); }
+.pc-days > * { height: 42.5px; display: grid; place-items: center; font-size: 15px; font-weight: 500; font-variant-numeric: tabular-nums; }
+.pc-days .pc-out { color: color-mix(in srgb, var(--ink) 24%, transparent); }
+.pc-days span.today { background: radial-gradient(circle closest-side, var(--ink) 14.600px, transparent 15.200px) center / 32px 32px no-repeat; color: var(--page); }
+.pc-tile { flex: none; display: grid; place-items: center; width: 31px; height: 31px; border-radius: 8.500px; overflow: hidden; background: #fff; box-shadow: 0 0 0 .5px rgb(0 0 0 / .10); }
+.pc-tile img { width: 100%; height: 100%; display: block; } .pc-tile.bank img { width: 82%; height: 82%; object-fit: contain; }
+.pc-tile.letter { background: hsl(var(--h) 42% 46%); color: #fff; font-size: 15px; font-weight: 650; box-shadow: none; }
+.pc-stick { position: relative; cursor: pointer; }
+.pc-lay { grid-area: 1 / 1; translate: calc(-1px + var(--k) * 4px) calc(-2px - var(--k) * 4px); rotate: calc(-6deg + var(--k) * 9deg); }
+.pc-stick:nth-child(2n) .pc-lay { rotate: calc(5deg - var(--k) * 9deg); }
+.pc-stick .pc-tile { width: 29px; height: 29px; box-shadow: 0 0 0 .5px rgb(0 0 0 / .05), 0 2px 5px rgb(0 0 0 / .20); transition: transform .18s cubic-bezier(.3, 1.4, .5, 1); }
+.pc-stick:hover .pc-tile { transform: translateY(-2px); }
+.pc-stick:active .pc-tile { transform: scale(.94); }
+.pc-day { position: absolute; left: calc(50% + 5px); top: calc(50% + 4px); display: flex; align-items: center; gap: 1px; height: 15.500px; min-width: 15.500px; justify-content: center; padding: 0 3.500px; border-radius: 8px; background: var(--page); font-size: 10.500px; font-weight: 600; letter-spacing: -.02em; box-shadow: 0 1px 3px rgb(0 0 0 / .16); }
+.pc-day svg { color: var(--positive); stroke-width: 3; }
+.pc-stick.today .pc-day { background: var(--ink); color: var(--page); }
+.pc-stick.hop .pc-lay { animation: pc-hop .42s cubic-bezier(.3, .1, .3, 1); }
+@keyframes pc-hop { 35% { transform: translateY(-5px) scale(1.12) rotate(4deg); } 70% { transform: translateY(.5px) scale(.99); } }
+
+/* The page turning: strips hinged one under the other. The bottom ones bend first, so it curls. */
+.pc-turn { --sh: calc((101px + var(--rows) * 42.5px) / 10); position: absolute; inset: 0; z-index: 3; pointer-events: none; animation: pc-behind .64s step-end both; }
+.pc-turn, .pc-strip { transform-style: preserve-3d; }
+.pc-strip { position: absolute; left: 0; right: 0; top: var(--sh); height: calc(var(--sh) + .6px); transform-origin: 50% 0; animation: pc-curl .5s ease-in-out both; animation-delay: calc((9 - var(--i)) * 15ms); }
+.pc-turn > .pc-strip { top: 0; animation: pc-over .64s linear both; }
+.pc-turn.back, .pc-turn.back .pc-strip { animation-direction: reverse; }
+.pc-turn.back .pc-strip .pc-strip { animation-delay: calc(var(--i) * 15ms); }
+.pc-face, .pc-back { position: absolute; inset: 0; overflow: hidden; -webkit-backface-visibility: hidden; backface-visibility: hidden; background: var(--page); }
+.pc-face > div { margin-top: calc(var(--sh) * var(--i) * -1); }
+/* One light over the whole back, not one a strip. It's a little bigger than the front and off it, or
+   Firefox shows the front along the folds. */
+.pc-back { inset: -1px 0; transform: rotateX(180deg) translateZ(.8px); background: linear-gradient(color-mix(in srgb, var(--page) 84%, #000), var(--page) 22%, var(--page) 48%, color-mix(in srgb, var(--page) 93%, #000) 78%, color-mix(in srgb, var(--page) 86%, #000)) 0 calc(var(--sh) * (var(--i) - 9)) / 100% calc(var(--sh) * 10); }
+.pc-turn > .pc-strip > .pc-face { border-radius: 21px 21px 0 0; }
+.pc-strip:not(:has(> .pc-strip)) > .pc-face { border-radius: 0 0 21px 21px; } .pc-strip:not(:has(> .pc-strip)) > .pc-back { border-radius: 21px 21px 0 0; }
+@keyframes pc-over { 0% { transform: rotateX(0) rotateZ(0); } 20% { transform: rotateX(5deg) rotateZ(-.8deg); } 42% { transform: rotateX(56deg) rotateZ(-2.6deg); } 62% { transform: rotateX(146deg) rotateZ(-2.4deg); } 80% { transform: rotateX(236deg) rotateZ(-1deg); } 100% { transform: rotateX(350deg); } }
+@keyframes pc-curl { 0% { transform: rotateX(0); } 30%, 72% { transform: rotateX(17deg); } 100% { transform: rotateX(0); } }
+/* Over the top, it goes down behind the rings and the month in front. */
+@keyframes pc-behind { 0% { z-index: 3; } 66%, 100% { z-index: -3; } }
+/* Its shadow on the page under it. */
+.pc-cal.turning .pc-now .pc-sheet::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; background: linear-gradient(rgb(0 0 0 / .13), rgb(0 0 0 / .02) 70%, transparent); animation: pc-shade .5s both; }
+@keyframes pc-shade { to { opacity: 0; } }
+
+.pc-bar { display: flex; align-items: center; justify-content: space-between; padding: 40px 0 0; }
+.pc-bar h3 { margin: 0; font-size: 19px; line-height: 29px; font-weight: 600; letter-spacing: -.012em; }
+.pc-bar label { position: relative; display: flex; align-items: center; height: 29px; border-radius: 99px; background: color-mix(in srgb, var(--ink) 5.5%, transparent); color: var(--base); }
+/* The menu lies over the words, unseen: a phone wants 16px in a field, the words are smaller. */
+.pc-bar label { gap: 5px; padding: 0 10px 0 12px; font-size: 13px; font-weight: 500; }
+.pc .pc-bar select { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0; opacity: 0; cursor: pointer; }
+.pc-bar label:focus-within { box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 25%, transparent); }
+/* The list scrolls under both its edges, which blur it. */
+.pc-edge { position: relative; margin: 0 -10px; }
+.pc-edge::before, .pc-edge::after { content: ""; position: absolute; z-index: 2; left: 0; right: 0; height: 14px; pointer-events: none; -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); }
+.pc-edge::before { top: 0; background: linear-gradient(var(--bg), transparent); -webkit-mask-image: linear-gradient(#000 40%, transparent); mask-image: linear-gradient(#000 40%, transparent); }
+.pc-edge::after { bottom: 0; height: 20px; background: linear-gradient(transparent, var(--bg)); -webkit-mask-image: linear-gradient(transparent, #000 60%); mask-image: linear-gradient(transparent, #000 60%); }
+.pc-list { position: relative; max-height: max(214px, calc(100dvh - 706px)); overflow-y: auto; padding: 10px 10px 16px; scrollbar-width: none; }
+.pc-list::-webkit-scrollbar { display: none; }
+.pc-row > button { display: flex; align-items: center; gap: 11px; width: 100%; height: 46px; text-align: left; border-radius: 12px; }
+.pc-name { flex: 1; min-width: 0; display: grid; line-height: 18px; } .pc-name b, .pc-amt { font-size: 15px; font-weight: 550; letter-spacing: -.01em; }
+.pc-name small { font-size: 12.5px; color: var(--subdue); } .pc-name em { font-style: normal; color: var(--negative); margin-left: 6px; }
+.pc-amt { font-variant-numeric: tabular-nums; }
+.pc-more { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 0 0 10px 42px; font-size: 12.5px; color: var(--subdue); }
+.pc-more > span { flex-basis: 100%; } .pc-more button { color: var(--ink); font-weight: 500; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+.pc-more button:hover { text-decoration-color: currentColor; }
+.pc-none { margin: 0; padding: 14px 0; font-size: 14px; color: var(--subdue); }
+.pc.sk-nums .pc-label, .pc.sk-nums .pc-total { opacity: .25; }
+/* A digit with nothing before it, or after it. */
+.pc-roll i:first-child { position: absolute; inset: 0; text-align: center; }
+@media (prefers-reduced-motion: reduce) { .pc *, .pc *::before { animation: none !important; } .pc-roll i:first-child, .pc-label .old { display: none; } }

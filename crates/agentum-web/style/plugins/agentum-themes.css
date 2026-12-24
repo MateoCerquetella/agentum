@@ -1,4 +1,4 @@
-/* The Themes plugin's looks: Lavender, Ember, Forest and Notes. Each sets the tokens Glance and Studio
+/* The Themes plugin's looks: Lavender, Ember, Forest, Notes and Paperlike. Each sets the tokens Glance and Studio
    set at the end of index.css (--bg … --radius, --font), for dark and light. Pages are drawn with
    Glance's base rules, so these are colour, type and surface changes only. The colours are
    looks.json's (a test in crates/agentum/src/look.rs checks it), which Agentum Notes, Agentum
@@ -75,6 +75,37 @@ html[data-theme="notes"][data-scheme="light"] {
   color-scheme: light;
 }
 
+/* ── Paperlike: white sheets on a pale desk, black ink, soft shadows; charcoal paper in dark. Drawn on
+   Studio's shell: the page wears data-theme="studio" and data-look="paper" (theme.rs), so these are
+   Studio's own tokens too. What's made of paper is agentum-paper.css. ── */
+html[data-look="paper"] {
+  --bg: #19191b; --sidebar: #111113; --widget: #212124; --hl: #2a2a2e; --border: #2c2c30; --border-strong: #404046;
+  --hi: #f3f3f5; --text: #dddde1; --base: #a4a4ac; --subdue: #7c7c84;
+  --primary: #f3f3f5; --primary-hover: #cfcfd5; --on-primary: #121214; --positive: #4cc38a; --negative: #ff6b70; --warm: #e9b44c; --money: #e9b44c;
+  --chart-1: #f3f3f5; --chart-2: #4cc38a; --chart-3: #5aa9ff; --chart-4: #e9b44c; --chart-5: #ff6b70; --chart-6: #b794f6;
+  --radius: 11px; --font: 'Inter', ui-sans-serif, system-ui, sans-serif; --mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+html[data-look="paper"][data-scheme="light"] {
+  --bg: #ffffff; --sidebar: #f3f3f4; --widget: #ffffff; --hl: #f1f1f3; --border: #ececee; --border-strong: #dcdce0;
+  --hi: #121214; --text: #26262a; --base: #6d6d75; --subdue: #8a8a92;
+  --primary: #121214; --primary-hover: #3a3a40; --on-primary: #ffffff; --positive: #1a8a4a; --negative: #d93036; --warm: #a8720a; --money: #a8720a;
+  --chart-1: #121214; --chart-2: #1a8a4a; --chart-3: #0a6fe0; --chart-4: #a8720a; --chart-5: #d93036; --chart-6: #7c4fd0;
+  --canvas: #ffffff; --ink: #121214; --shade: #121214; --frame: #f3f3f4; --hairline: rgb(18 18 20 / .06); --input: #dcdce0; --ring: #9a9aa2;
+  --muted: #f3f3f4; --accent: #f1f1f3; --muted-foreground: #6d6d75; --primary-foreground: #ffffff; --success: #1a8a4a; --destructive: #d93036; --warning: #a8720a;
+  --elevation-raised: 0 0 0 1px rgb(18 18 20 / .04), 0 1px 2px rgb(18 18 20 / .08), 0 3px 8px -3px rgb(18 18 20 / .10);
+  --elevation-card: 0 0 0 1px rgb(18 18 20 / .04), 0 2px 4px rgb(18 18 20 / .04), 0 18px 36px -18px rgb(18 18 20 / .20);
+  --elevation-float: 0 0 0 1px rgb(18 18 20 / .05), 0 6px 14px rgb(18 18 20 / .06), 0 32px 60px -24px rgb(18 18 20 / .32);
+  color-scheme: light;
+}
+html[data-look="paper"][data-scheme="dark"] {
+  --bg: #19191b; --sidebar: #111113; --widget: #212124; --hl: #2a2a2e; --border: #2c2c30; --border-strong: #404046;
+  --hi: #f3f3f5; --text: #dddde1; --base: #a4a4ac; --subdue: #7c7c84;
+  --primary: #f3f3f5; --primary-hover: #cfcfd5; --on-primary: #121214; --positive: #4cc38a; --negative: #ff6b70; --warm: #e9b44c; --money: #e9b44c;
+  --canvas: #19191b; --ink: #f3f3f5; --frame: #111113; --hairline: rgb(255 255 255 / .07); --input: #404046; --ring: #7c7c84;
+  --muted: #26262a; --accent: #2a2a2e; --card: #212124; --popover: #212124; --muted-foreground: #a4a4ac; --primary-foreground: #121214; --success: #4cc38a; --destructive: #ff6b70; --warning: #e9b44c;
+}
+
 /* Type: the Geist looks as Studio sets it. */
 html:is([data-theme="lavender"], [data-theme="ember"]) body { font: 14px/1.5 var(--font); letter-spacing: -0.006em; }
 html:is([data-theme="lavender"], [data-theme="ember"]) :is(code, pre, kbd, samp, .mono) { font-family: var(--mono); letter-spacing: 0; }
@@ -91,3 +122,5 @@ html:is([data-theme="lavender"], [data-theme="ember"], [data-theme="forest"], [d
 .sw-forest-light { background: #f5f9f4; } .sw-forest-light i:nth-child(1) { background: #e7efe7; } .sw-forest-light i:nth-child(2) { background: #1b7a4b; } .sw-forest-light i:nth-child(3) { background: #dde9df; }
 .sw-notes-dark { background: #1e1e1e; } .sw-notes-dark i:nth-child(1) { background: #282828; } .sw-notes-dark i:nth-child(2) { background: #f0be00; } .sw-notes-dark i:nth-child(3) { background: #353535; }
 .sw-notes-light { background: #ffffff; } .sw-notes-light i:nth-child(1) { background: #f0efed; } .sw-notes-light i:nth-child(2) { background: #c99700; } .sw-notes-light i:nth-child(3) { background: #ebe9e6; }
+.sw-paper-dark { background: #19191b; } .sw-paper-dark i:nth-child(1) { background: #111113; } .sw-paper-dark i:nth-child(2) { background: #f3f3f5; } .sw-paper-dark i:nth-child(3) { background: #2a2a2e; }
+.sw-paper-light { background: #ffffff; } .sw-paper-light i:nth-child(1) { background: #f3f3f4; } .sw-paper-light i:nth-child(2) { background: #121214; } .sw-paper-light i:nth-child(3) { background: #f1f1f3; }

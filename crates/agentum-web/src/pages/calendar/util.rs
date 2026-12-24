@@ -82,7 +82,8 @@ pub fn parts(s: &str) -> (i64, i64, i64) {
 pub fn ymd(y: i64, m: i64, d: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
-fn serial(s: &str) -> i64 {
+/// The day's number, to count days between two.
+pub fn serial(s: &str) -> i64 {
     let (y, m, d) = parts(s);
     days_from_civil(y, m, d)
 }

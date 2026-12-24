@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DEFAULT_LOOK, FONTS, THEMES, fetchLook, isDark, normalLook, quickNoteColors, rememberLook, saveLook, savedLook, tokens } from "../src/look.js";
+import { DEFAULT_LOOK, FONTS, THEMES, fetchLook, isDark, normalLook, pageLook, quickNoteColors, rememberLook, saveLook, savedLook, tokens } from "../src/look.js";
 
 const store = () => {
   const m = new Map();
@@ -39,7 +39,7 @@ describe("Agentum's look in Agentum Notes", () => {
   });
 
   test("every look has all its colours, in light and dark, and the ones that are gone fall back", () => {
-    expect(THEMES).toEqual([["glance", "Glance"], ["studio", "Studio"], ["lavender", "Lavender"], ["ember", "Ember"], ["forest", "Forest"], ["notes", "Notes"]]);
+    expect(THEMES).toEqual([["glance", "Glance"], ["studio", "Studio"], ["lavender", "Lavender"], ["ember", "Ember"], ["forest", "Forest"], ["notes", "Notes"], ["paper", "Paperlike"]]);
     const names = Object.keys(tokens({ theme: "glance" }, true)).sort();
     for (const [theme] of THEMES) {
       for (const dark of [false, true]) {
@@ -49,6 +49,12 @@ describe("Agentum's look in Agentum Notes", () => {
     }
     expect(normalLook({ theme: "monokai", mode: "dark" })).toEqual({ theme: "glance", mode: "dark", font: "" });
     expect(normalLook({ theme: "glass", mode: "dark" })).toEqual({ theme: "glance", mode: "dark", font: "" });
+  });
+
+  test("the page's look, also when it's drawn on another one's shell", () => {
+    expect(pageLook({ dataset: { theme: "ember", scheme: "light" } })).toEqual({ theme: "ember", mode: "light", font: "" });
+    expect(pageLook({ dataset: { theme: "studio", look: "paper", scheme: "dark" } })).toEqual({ theme: "paper", mode: "dark", font: "" });
+    expect(pageLook({ dataset: {} })).toBeNull();
   });
 
   test("a font over the look's own; code keeps the look's monospaced one", () => {

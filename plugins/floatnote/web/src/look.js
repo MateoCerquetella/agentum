@@ -105,7 +105,8 @@ export function applyPageLook(look, dark, root = document.documentElement) {
 
 /** In Agentum's web app: the look the page itself wears. */
 export function pageLook(root = globalThis.document?.documentElement) {
-  const theme = root?.dataset?.theme;
+  // Paperlike is drawn on Studio, so the page says "studio" there and names the look beside it.
+  const theme = root?.dataset?.look || root?.dataset?.theme;
   const scheme = root?.dataset?.scheme;
   return theme ? normalLook({ theme, mode: scheme || "system", font: root.dataset.font }) : null;
 }

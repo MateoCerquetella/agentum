@@ -764,7 +764,7 @@ function mountEditor(host, bridge) {
   applyScheme();
   // Agentum's page switching look, or the hub's look changing.
   const lookWatch = !native && typeof MutationObserver !== "undefined" ? new MutationObserver(applyScheme) : null;
-  lookWatch?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-scheme", "data-font"] });
+  lookWatch?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-look", "data-scheme", "data-font"] });
   const refreshLook = () => {
     if (!native) return;
     fetchLook(call).then((l) => {
