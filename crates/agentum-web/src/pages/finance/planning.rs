@@ -293,7 +293,7 @@ pub fn Recurring(currency: Signal<String>) -> impl IntoView {
             <div class="pc-cal" class:turning=move || turning.with(Option::is_some)>
                 // Going back, the page before comes down over this one: this one stays till it's there.
                 <div class="pc-now">{move || match turning.get() {
-                    Some((from, false)) => sheet_of(&from, None),
+                    Some((from, false)) => sheet_of(&from, Some(go)),
                     _ => sheet_of(&first.get(), Some(go)),
                 }}</div>
                 {move || turning.get().map(|(from, on)| {
