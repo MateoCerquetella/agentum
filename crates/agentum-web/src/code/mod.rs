@@ -343,6 +343,7 @@ fn NewThreadPage() -> impl IntoView {
     let reuse = RwSignal::new(false);
     let existing = RwSignal::new(None::<String>);
     let starts = RwSignal::new(None::<(String, Value)>);
+    let fetched_at = StoredValue::new(f64::MIN);
     let text = RwSignal::new(agentum_ui::store::get("agentum.draft.new").unwrap_or_default());
     let busy = RwSignal::new(false);
     let images = RwSignal::new(Vec::<String>::new());
@@ -503,10 +504,28 @@ fn NewThreadPage() -> impl IntoView {
         base.set(None);
         existing.set(None);
         starts.set(None);
+        fetched_at.set_value(js_sys::Date::now());
         spawn_local(async move {
             let req = agentum_proto::machine::Req::Git(agentum_proto::machine::GitReq::StartPoints { repo: p });
             let v = api_post::<Value>("/code/call", &json!({"machine": m, "req": req})).await.unwrap_or(Value::Null);
             let _ = starts.try_set(Some((key, v)));
+        });
+    });
+    // Asking that also has the machine fetch from the remote, so the send doesn't wait for it; what
+    // it fetched is good for a minute, so it's asked again while someone writes for longer.
+    const FETCH_MS: f64 = 45.0 * 1000.0;
+    Effect::new(move |before: Option<()>| {
+        text.track();
+        let now = js_sys::Date::now();
+        let fresh = worktree.get_untracked() && !reuse.get_untracked() && base.with_untracked(|b| b.is_none());
+        let (m, p) = (machine.get_untracked(), project.get_untracked());
+        if before.is_none() || !fresh || m.is_empty() || p.is_empty() || now - fetched_at.get_value() < FETCH_MS {
+            return;
+        }
+        fetched_at.set_value(now);
+        spawn_local(async move {
+            let req = agentum_proto::machine::Req::Git(agentum_proto::machine::GitReq::StartPoints { repo: p });
+            let _ = api_post::<Value>("/code/call", &json!({"machine": m, "req": req})).await;
         });
     });
     let sp = move || starts.with(|s| s.as_ref().map(|(_, v)| v.clone()));
