@@ -858,6 +858,7 @@ async fn read(State(app): State<App>, Path(chat): Path<String>) -> R<Json<Value>
     // Who has a page, to link the names on this one.
     p["chats"] = json!(all.iter().map(|o| json!({"chat": o["chat"], "name": o["name"], "kind": o["kind"]})).collect::<Vec<_>>());
     p["told"] = json!(told(&app, &s(&p, "kind"), &name).await?);
+    p["circle"] = json!(circle(&s(&p, "kind"), &s(&p["page"], "role")));
     let m = marks(&app, &chat).await?;
     let tz = app.tz();
     p["page"] = as_of(&p["page"], &m, chrono::Utc::now().with_timezone(&tz).date_naive(), &tz);

@@ -558,9 +558,12 @@ fn Article(v: Value) -> impl IntoView {
         </div>
     }.into_any()));
     let chat_btn = matches!(kind.as_str(), "person" | "group");
+    let circle = CIRCLES.iter().find(|c| v["circle"] == c.0).map(|c| c.1);
 
     view! {
         <article class="wiki-page">
+            // Paperlike's folder: its tab says which group they're in.
+            {circle.map(|c| view! { <div class="wiki-tab">{c}</div> })}
             <button class="wiki-back-btn" on:click=move |_| set_param("p", None)><Icon name="chevron-left" size=15/>"Wiki"</button>
             <header class="wiki-head">
                 {avatar(&name, &kind, true)}

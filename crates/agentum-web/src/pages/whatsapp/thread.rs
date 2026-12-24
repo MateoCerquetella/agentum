@@ -415,7 +415,8 @@ fn bubble(m: Value, first: bool, group: bool, flashed: bool, picking: bool, play
     let (m_reply, m_edit, m_del, id_r, id_p, id_c, text_c, id_f, m_f) = (m.clone(), m.clone(), m.clone(), id.clone(), id.clone(), id.clone(), text.clone(), id.clone(), m.clone());
     view! {
         <div class=row_class id=format!("wa-m-{id}")>
-            <div class=class style=format!("--meta-w:{}px", 44 + if mine { 20 } else { 0 } + if m["edited"] == true { 42 } else { 0 })>
+            // Room at the end of the text for its time, as long as it's written ("19:02", "10:47 PM").
+            <div class=class style=format!("--meta-w:{}px", 14 + 6 * hhmm(ts).chars().count() + if mine { 20 } else { 0 } + if m["edited"] == true { 42 } else { 0 })>
                 {(group && first && !mine && !who.is_empty()).then(|| view! { <b class="wa-from" style=format!("--from-h:{}", hue(&sender))>{who.clone()}</b> })}
                 {(!quoted.is_empty()).then(|| {
                     let q2 = qid.clone();
