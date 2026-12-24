@@ -1,17 +1,21 @@
 //! OpenCode: one `opencode serve` per agentd (started on first use, stopped when no session has
 //! used it for `idle_minutes`), its v2 HTTP API and its event stream (`/api/event`).
-use super::{Agent, DriverOut, Session, StartOpts, Tx, permission_options, tool_kind, tool_title};
-use crate::http::{self, enc};
+use super::{Agent, DriverOut, Kid, Session, StartOpts, Tx, permission_options, tool_kind, tool_title};
+use crate::handover::Fd;
+use crate::http::{self, HeldSse, Sse, enc};
 use agentum_proto::machine::ModelInfo;
 use agentum_proto::{AgentKind, AskKind, AskOption, EventKind, FileDiff, Input, Job, Permission, PlanEntry, StopReason, Usage};
 use async_trait::async_trait;
 use base64::Engine;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::process::{Child, Command};
+use std::os::fd::{AsFd, OwnedFd};
+use tokio::process::Command;
+use tokio::sync::{oneshot, watch};
 
 fn s(v: &Value, k: &str) -> String {
     v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string()
@@ -24,7 +28,7 @@ fn tokens(t: &Value) -> Usage {
     Usage { input: n(t, "input"), output: n(t, "output") + n(t, "reasoning"), cache_read: n(cache, "read"), cache_write: n(cache, "write"), context_used: None, context_window: None }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 enum Pending {
     Permission,
     Form { fields: Vec<Value> },
@@ -34,7 +38,8 @@ enum Pending {
 pub type Call = (&'static str, String, Value);
 
 /// OpenCode's events of one session → thread events.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Translator {
     pub session: String,
     cwd: String,
@@ -368,16 +373,100 @@ type Route = (Arc<Mutex<Translator>>, Tx);
 pub struct Server {
     pub addr: String,
     auth: String,
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<Kid>>,
     pid: Option<u32>,
+    /// Its output (only for the log): with nobody holding the other end, writing it would end it.
+    pipes: Vec<OwnedFd>,
     routes: Mutex<HashMap<String, Route>>,
     /// A subagent's session → its parent's (the thread's main session): what its jobs belong to.
     parents: Mutex<HashMap<String, String>>,
     last_used: Mutex<Instant>,
     dead: std::sync::atomic::AtomicBool,
+    /// Asks [`listen`] to stop and give its stream back.
+    hold: watch::Sender<bool>,
+    stream: Mutex<Option<oneshot::Receiver<Option<Sse>>>>,
+}
+
+/// A running server, for the next agentd.
+#[derive(Serialize, Deserialize)]
+struct HeldServer {
+    addr: String,
+    auth: String,
+    pid: u32,
+    pipes: Vec<Fd>,
+    parents: HashMap<String, String>,
+    stream: Option<HeldSse>,
 }
 
 impl Server {
+    fn new(addr: String, auth: String, child: Kid, pid: Option<u32>, pipes: Vec<OwnedFd>) -> Arc<Server> {
+        for p in &pipes {
+            let Some(p) = p.as_fd().try_clone_to_owned().ok().and_then(|p| tokio::net::unix::pipe::Receiver::from_owned_fd(p).ok()) else { continue };
+            tokio::spawn(async move {
+                use tokio::io::AsyncBufReadExt;
+                let mut lines = tokio::io::BufReader::new(p).lines();
+                while let Ok(Some(l)) = lines.next_line().await {
+                    tracing::debug!("opencode serve: {l}");
+                }
+            });
+        }
+        Arc::new(Server {
+            addr,
+            auth,
+            child: Mutex::new(Some(child)),
+            pid,
+            pipes,
+            routes: Mutex::new(HashMap::new()),
+            parents: Mutex::new(HashMap::new()),
+            last_used: Mutex::new(Instant::now()),
+            dead: false.into(),
+            hold: watch::channel(false).0,
+            stream: Mutex::new(None),
+        })
+    }
+
+    /// One event of the stream, to the thread it is of.
+    fn heard(&self, data: &str) {
+        let Ok(ev) = serde_json::from_str::<Value>(data) else { return };
+        let ty = s(&ev, "type");
+        // A subagent's session belongs to the thread of its parent.
+        if ty == "session.created" {
+            let d = ev.get("data").unwrap_or(&Value::Null);
+            let (child, parent) = (s(d, "sessionID"), s(d, "parentID"));
+            if !child.is_empty() && !parent.is_empty() && child != parent {
+                self.link_child(&child, &parent);
+            }
+            return;
+        }
+        // A background job (a subagent, a shell, a code-mode run): its thread stays Working until
+        // it ends, even after the main turn is over.
+        if ty == "experimental.job.updated" {
+            let info = ev.get("data").and_then(|d| d.get("info")).cloned().unwrap_or(Value::Null);
+            let job = job_of(&info);
+            let parent = s(&info, "sessionID");
+            if let Some(root) = self.root_of(&parent) {
+                let child = s(&info, "childSessionID");
+                if !child.is_empty() {
+                    self.link_child(&child, &root);
+                }
+                let route = self.routes.lock().unwrap().get(&root).cloned();
+                if let Some((_, tx)) = route {
+                    self.touch();
+                    let _ = tx.send(DriverOut::Event(EventKind::Job { job }));
+                }
+            }
+            return;
+        }
+        let Some(sid) = Translator::session_of(&ev) else { return };
+        let route = self.routes.lock().unwrap().get(&sid).cloned();
+        if let Some((tr, tx)) = route {
+            self.touch();
+            for e in tr.lock().unwrap().event(&ev) {
+                let _ = tx.send(DriverOut::Event(e));
+            }
+        }
+    }
+
     pub async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> anyhow::Result<Value> {
         let r = http::request(&self.addr, method, path, &self.auth, body).await?;
         if !r.ok() {
@@ -453,24 +542,50 @@ impl Server {
 pub struct OpencodeAgent {
     server: tokio::sync::Mutex<Option<Arc<Server>>>,
     idle: Duration,
+    /// An adopted server's event stream, until its sessions are adopted too ([`OpencodeAgent::adopted`]).
+    stream: Mutex<Option<Sse>>,
 }
 
 impl OpencodeAgent {
     pub fn new(idle_minutes: u64) -> OpencodeAgent {
-        OpencodeAgent { server: tokio::sync::Mutex::new(None), idle: Duration::from_secs(idle_minutes.max(1) * 60) }
+        OpencodeAgent { server: tokio::sync::Mutex::new(None), idle: Duration::from_secs(idle_minutes.max(1) * 60), stream: Mutex::new(None) }
     }
 
-    async fn server(&self, bin: &PathBuf) -> anyhow::Result<Arc<Server>> {
-        let mut g = self.server.lock().await;
-        if let Some(s) = g.as_ref()
-            && s.alive()
-        {
-            s.touch();
-            return Ok(s.clone());
+    /// Put the server down for the next agentd. Before its sessions: what it says from here on
+    /// stays in the stream.
+    pub async fn hold_server(&self) -> Option<Value> {
+        let s = self.server.lock().await.clone().filter(|s| s.alive())?;
+        s.hold.send_replace(true);
+        let back = s.stream.lock().unwrap().take()?;
+        let stream = tokio::time::timeout(Duration::from_secs(5), back).await.ok()?.ok()?;
+        let pipes = s.pipes.iter().filter_map(|p| p.try_clone().ok()).map(Fd::put).collect();
+        // Not dropped: that would end it.
+        std::mem::forget(s.child.lock().unwrap().take());
+        Some(json!(HeldServer { addr: s.addr.clone(), auth: s.auth.clone(), pid: s.pid?, pipes, parents: s.parents.lock().unwrap().clone(), stream: stream.and_then(|s| s.hold().ok()) }))
+    }
+
+    /// Take up the server another agentd put down. Its sessions come next, then [`Self::adopted`].
+    pub async fn adopt_server(&self, held: Value) -> anyhow::Result<()> {
+        let h: HeldServer = serde_json::from_value(held)?;
+        let pipes = h.pipes.into_iter().map(Fd::take).collect::<anyhow::Result<Vec<_>>>()?;
+        let s = Server::new(h.addr, h.auth, Kid::adopt(h.pid), Some(h.pid), pipes);
+        *s.parents.lock().unwrap() = h.parents;
+        *self.stream.lock().unwrap() = h.stream.and_then(|x| Sse::adopt(x).ok());
+        self.stop_when_idle(&s);
+        *self.server.lock().await = Some(s);
+        Ok(())
+    }
+
+    /// The adopted server's sessions are all here: hear what it says.
+    pub async fn adopted(&self) {
+        if let Some(s) = self.server.lock().await.as_ref() {
+            listen(s, self.stream.lock().unwrap().take());
         }
-        let s = start_server(bin).await?;
-        // Stop it when no session has used it for a while.
-        let (weak, idle) = (Arc::downgrade(&s), self.idle);
+    }
+
+    /// Stop the server when no session has used it for a while.
+    fn stop_when_idle(&self, s: &Arc<Server>) {
+        let (weak, idle) = (Arc::downgrade(s), self.idle);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(30)).await;
@@ -486,6 +601,18 @@ impl OpencodeAgent {
                 }
             }
         });
+    }
+
+    async fn server(&self, bin: &PathBuf) -> anyhow::Result<Arc<Server>> {
+        let mut g = self.server.lock().await;
+        if let Some(s) = g.as_ref()
+            && s.alive()
+        {
+            s.touch();
+            return Ok(s.clone());
+        }
+        let s = start_server(bin).await?;
+        self.stop_when_idle(&s);
         *g = Some(s.clone());
         Ok(s)
     }
@@ -514,26 +641,10 @@ async fn start_server(bin: &PathBuf) -> anyhow::Result<Arc<Server>> {
         .kill_on_drop(true)
         .process_group(0);
     let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("starting opencode serve: {e}"))?;
-    for pipe in [child.stdout.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>), child.stderr.take().map(|p| Box::new(p) as Box<dyn tokio::io::AsyncRead + Unpin + Send>)].into_iter().flatten() {
-        tokio::spawn(async move {
-            use tokio::io::AsyncBufReadExt;
-            let mut lines = tokio::io::BufReader::new(pipe).lines();
-            while let Ok(Some(l)) = lines.next_line().await {
-                tracing::debug!("opencode serve: {l}");
-            }
-        });
-    }
+    let pipes = [child.stdout.take().map(|p| p.into_owned_fd()), child.stderr.take().map(|p| p.into_owned_fd())].into_iter().flatten().collect::<Result<Vec<_>, _>>()?;
     let auth = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("opencode:{password}")));
-    let server = Arc::new(Server {
-        addr: format!("127.0.0.1:{port}"),
-        auth,
-        pid: child.id(),
-        child: Mutex::new(Some(child)),
-        routes: Mutex::new(HashMap::new()),
-        parents: Mutex::new(HashMap::new()),
-        last_used: Mutex::new(Instant::now()),
-        dead: false.into(),
-    });
+    let pid = child.id();
+    let server = Server::new(format!("127.0.0.1:{port}"), auth, Kid::Own(child), pid, pipes);
     let t0 = Instant::now();
     loop {
         if let Ok(r) = http::request(&server.addr, "GET", "/api/info", &server.auth, None).await
@@ -541,7 +652,7 @@ async fn start_server(bin: &PathBuf) -> anyhow::Result<Arc<Server>> {
         {
             break;
         }
-        let exited = server.child.lock().unwrap().as_mut().map(|c| c.try_wait().ok().flatten().is_some()).unwrap_or(true);
+        let exited = server.child.lock().unwrap().as_mut().is_none_or(|c| c.ended());
         if exited || t0.elapsed() > Duration::from_secs(60) {
             server.kill();
             anyhow::bail!("opencode serve did not come up");
@@ -549,59 +660,47 @@ async fn start_server(bin: &PathBuf) -> anyhow::Result<Arc<Server>> {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     tracing::info!("opencode serve on {} (in {:?})", server.addr, t0.elapsed());
-    // One event stream for every session.
-    let weak = Arc::downgrade(&server);
+    listen(&server, None);
+    Ok(server)
+}
+
+/// One event stream for every session (`stream`: the one the last agentd was reading), until the
+/// server ends or is put down.
+fn listen(server: &Arc<Server>, mut stream: Option<Sse>) {
+    let weak = Arc::downgrade(server);
+    let mut held = server.hold.subscribe();
+    let (back, rx) = oneshot::channel();
+    *server.stream.lock().unwrap() = Some(rx);
     tokio::spawn(async move {
         loop {
             let Some(srv) = weak.upgrade() else { return };
             if !srv.alive() {
                 return;
             }
+            if *held.borrow() {
+                let _ = back.send(None);
+                return;
+            }
             let (addr, auth) = (srv.addr.clone(), srv.auth.clone());
             drop(srv);
-            match http::sse(&addr, "/api/event", &auth).await {
+            let opened = match stream.take() {
+                Some(s) => Ok(s),
+                None => http::sse(&addr, "/api/event", &auth).await,
+            };
+            match opened {
                 Ok(mut stream) => loop {
-                    match stream.next().await {
+                    let next = tokio::select! {
+                        biased;
+                        _ = crate::handover::yes(&mut held) => {
+                            let _ = back.send(Some(stream));
+                            return;
+                        }
+                        n = stream.next() => n,
+                    };
+                    match next {
                         Ok(Some(data)) => {
-                            let Ok(ev) = serde_json::from_str::<Value>(&data) else { continue };
                             let Some(srv) = weak.upgrade() else { return };
-                            let ty = s(&ev, "type");
-                            // A subagent's session belongs to the thread of its parent.
-                            if ty == "session.created" {
-                                let d = ev.get("data").unwrap_or(&Value::Null);
-                                let (child, parent) = (s(d, "sessionID"), s(d, "parentID"));
-                                if !child.is_empty() && !parent.is_empty() && child != parent {
-                                    srv.link_child(&child, &parent);
-                                }
-                                continue;
-                            }
-                            // A background job (a subagent, a shell, a code-mode run): its thread
-                            // stays Working until it ends, even after the main turn is over.
-                            if ty == "experimental.job.updated" {
-                                let info = ev.get("data").and_then(|d| d.get("info")).cloned().unwrap_or(Value::Null);
-                                let job = job_of(&info);
-                                let parent = s(&info, "sessionID");
-                                if let Some(root) = srv.root_of(&parent) {
-                                    let child = s(&info, "childSessionID");
-                                    if !child.is_empty() {
-                                        srv.link_child(&child, &root);
-                                    }
-                                    let route = srv.routes.lock().unwrap().get(&root).cloned();
-                                    if let Some((_, tx)) = route {
-                                        srv.touch();
-                                        let _ = tx.send(DriverOut::Event(EventKind::Job { job }));
-                                    }
-                                }
-                                continue;
-                            }
-                            let Some(sid) = Translator::session_of(&ev) else { continue };
-                            let route = srv.routes.lock().unwrap().get(&sid).cloned();
-                            if let Some((tr, tx)) = route {
-                                srv.touch();
-                                for e in tr.lock().unwrap().event(&ev) {
-                                    let _ = tx.send(DriverOut::Event(e));
-                                }
-                            }
+                            srv.heard(&data);
                         }
                         Ok(None) => break,
                         Err(e) => {
@@ -615,7 +714,10 @@ async fn start_server(bin: &PathBuf) -> anyhow::Result<Arc<Server>> {
             tokio::time::sleep(Duration::from_millis(500)).await;
             // Did the server die?
             let Some(s) = weak.upgrade() else { return };
-            let exited = s.child.lock().unwrap().as_mut().map(|c| c.try_wait().ok().flatten().is_some()).unwrap_or(true);
+            if *held.borrow() {
+                continue;
+            }
+            let exited = s.child.lock().unwrap().as_mut().is_none_or(|c| c.ended());
             if exited {
                 tracing::warn!("opencode serve exited");
                 s.kill();
@@ -623,7 +725,6 @@ async fn start_server(bin: &PathBuf) -> anyhow::Result<Arc<Server>> {
             }
         }
     });
-    Ok(server)
 }
 
 struct Live {
@@ -631,6 +732,25 @@ struct Live {
     sid: String,
     tr: Arc<Mutex<Translator>>,
     out: Tx,
+    model: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Held {
+    tr: Translator,
+    model: Option<String>,
+}
+
+/// The context window of a session's model, for Usage (the catalog may still be loading).
+fn learn_window(server: &Arc<Server>, tr: &Arc<Mutex<Translator>>, model: Option<String>) {
+    let Some(m) = model else { return };
+    let (server, tr) = (server.clone(), tr.clone());
+    tokio::spawn(async move {
+        let cwd = tr.lock().unwrap().cwd.clone();
+        if let Ok(list) = server.model_list(&cwd).await {
+            tr.lock().unwrap().context_window = models_from_list(&list, None).into_iter().find(|x| x.id == m).and_then(|x| x.context_window);
+        }
+    });
 }
 
 #[async_trait]
@@ -691,18 +811,21 @@ impl Agent for OpencodeAgent {
         let info = server.call("GET", &format!("/api/session/{sid}"), None).await.unwrap_or(Value::Null);
         let model = info.get("data").and_then(|d| d.get("model")).map(|m| format!("{}/{}", s(m, "providerID"), s(m, "id"))).filter(|m| m != "/");
         let tr = Arc::new(Mutex::new(Translator::new(&sid, &cwd)));
-        // The context window of its model, for Usage (the catalog may still be loading).
-        if let Some(m) = model.clone() {
-            let (server, tr, cwd) = (server.clone(), tr.clone(), cwd.clone());
-            tokio::spawn(async move {
-                if let Ok(list) = server.model_list(&cwd).await {
-                    tr.lock().unwrap().context_window = models_from_list(&list, None).into_iter().find(|x| x.id == m).and_then(|x| x.context_window);
-                }
-            });
+        learn_window(&server, &tr, model.clone());
+        server.routes.lock().unwrap().insert(sid.clone(), (tr.clone(), out.clone()));
+        let _ = out.send(DriverOut::Event(EventKind::Session { session_id: sid.clone(), model: model.clone() }));
+        Ok(Box::new(Live { server, sid, tr, out, model }))
+    }
+
+    async fn adopt(&self, held: Value, out: Tx) -> anyhow::Result<Box<dyn Session>> {
+        let h: Held = serde_json::from_value(held)?;
+        let server = self.server.lock().await.clone().filter(|s| s.alive()).ok_or_else(|| anyhow::anyhow!("its server is gone"))?;
+        let (sid, tr) = (h.tr.session.clone(), Arc::new(Mutex::new(h.tr)));
+        if tr.lock().unwrap().context_window.is_none() {
+            learn_window(&server, &tr, h.model.clone());
         }
         server.routes.lock().unwrap().insert(sid.clone(), (tr.clone(), out.clone()));
-        let _ = out.send(DriverOut::Event(EventKind::Session { session_id: sid.clone(), model }));
-        Ok(Box::new(Live { server, sid, tr, out }))
+        Ok(Box::new(Live { server, sid, tr, out, model: h.model }))
     }
 
     async fn models(&self, bin: PathBuf, cwd: PathBuf) -> anyhow::Result<Vec<ModelInfo>> {
@@ -778,6 +901,12 @@ impl Session for Live {
         }
         self.server.routes.lock().unwrap().remove(&self.sid);
         self.server.touch();
+    }
+
+    async fn hold(&mut self) -> anyhow::Result<Value> {
+        // (The server's stream was put down before: nothing more reaches the translator.)
+        let tr = std::mem::take(&mut *self.tr.lock().unwrap());
+        Ok(json!(Held { tr, model: self.model.clone() }))
     }
 }
 

@@ -46,8 +46,8 @@ pub struct Surfs {
     socks: Mutex<HashMap<String, mpsc::UnboundedSender<Message>>>,
     /// One create/start/stop at a time.
     lock: tokio::sync::Mutex<()>,
-    /// Each project's agent endpoint: browser id → the port it listens on.
-    proxies: Mutex<HashMap<String, u16>>,
+    /// Each project's agent endpoint: browser id → the port it listens on, and the project.
+    proxies: Mutex<HashMap<String, (u16, PathBuf)>>,
     /// Agent connections open through each endpoint (open is use: the idle stop waits).
     conns: Mutex<HashMap<String, usize>>,
     /// Why Docker can't run the browser here (None: it can), and when that was learnt (a "no"
@@ -451,9 +451,27 @@ impl Surfs {
         env
     }
 
+    /// The agent endpoints, for the next agentd: running agents know them by port.
+    pub fn hold(&self) -> Vec<(String, u16, PathBuf)> {
+        self.proxies.lock().unwrap().iter().map(|(id, (port, project))| (id.clone(), *port, project.clone())).collect()
+    }
+
+    /// Listen again on the endpoints the last agentd had.
+    pub async fn adopt(self: &Arc<Self>, held: Vec<(String, u16, PathBuf)>) {
+        for (id, port, project) in held {
+            match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+                Ok(l) => {
+                    self.proxies.lock().unwrap().insert(id.clone(), (port, project.clone()));
+                    tokio::spawn(self.clone().forward(l, id, project));
+                }
+                Err(e) => tracing::warn!("surf {id}: its agents' endpoint on port {port} is gone: {e}"),
+            }
+        }
+    }
+
     /// The project's agent endpoint, listening from the first time an agent there asks for it.
     async fn endpoint(self: &Arc<Self>, id: &str, project: &Path) -> Option<u16> {
-        if let Some(p) = self.proxies.lock().unwrap().get(id) {
+        if let Some((p, _)) = self.proxies.lock().unwrap().get(id) {
             return Some(*p);
         }
         let start = u32::from_str_radix(&id[..6], 16).unwrap_or(0) % PROXY_SPAN as u32;
@@ -462,10 +480,10 @@ impl Surfs {
             let Ok(listener) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await else { continue };
             {
                 let mut m = self.proxies.lock().unwrap();
-                if let Some(p) = m.get(id) {
+                if let Some((p, _)) = m.get(id) {
                     return Some(*p);
                 }
-                m.insert(id.to_string(), port);
+                m.insert(id.to_string(), (port, project.to_path_buf()));
             }
             tracing::info!("surf {id}: agent endpoint for {} on 127.0.0.1:{port}", project.display());
             tokio::spawn(self.clone().forward(listener, id.to_string(), project.to_path_buf()));
@@ -1058,5 +1076,30 @@ mod wake_test {
         println!("endpoint {url}: answered in {took:?}, browser {running:?}: {}", crate::util::truncate(&r, 200));
         assert!(r.contains("product"), "not a CDP answer: {r}");
         assert_eq!(running.as_deref(), Some("running"));
+    }
+
+    /// Agents know their browser's endpoint by its port: the next agentd listens on the same.
+    #[tokio::test]
+    async fn the_endpoints_stay_where_they_are() {
+        let dir = std::env::temp_dir().join(format!("agentd-surf-hold-{}", std::process::id()));
+        let new = || async {
+            let (tx, _rx) = mpsc::channel(1);
+            Arc::new(Surfs::new(Db::open(&dir.join("t.db")).unwrap(), tx, None).await)
+        };
+        let (before, project) = (new().await, PathBuf::from("/home/ada/shop"));
+        // (A listener of this test's own: the first one goes with the process it was in.)
+        let port = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        before.proxies.lock().unwrap().insert("abc123".into(), (port, project.clone()));
+        let held = before.hold();
+        assert_eq!(held, [("abc123".to_string(), port, project.clone())]);
+        let after = new().await;
+        after.adopt(held.clone()).await;
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok());
+        assert_eq!(after.endpoint("abc123", &project).await, Some(port), "a new agent there gets the same");
+        // Taken by something else meanwhile: said, and the project gets another when asked.
+        let last = new().await;
+        last.adopt(held).await;
+        assert!(last.hold().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

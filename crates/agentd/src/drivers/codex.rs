@@ -1,8 +1,9 @@
 //! Codex: `codex app-server`, newline JSON-RPC on stdio (no "jsonrpc" field), one process per thread.
-use super::{Agent, DriverOut, Proc, Session, StartOpts, Tx, permission_options, tool_title};
+use super::{Agent, DriverOut, HeldProc, Output, Proc, Session, StartOpts, Tx, permission_options, tool_title};
 use agentum_proto::machine::{AgentAccount, ModelInfo, UsageReply};
 use agentum_proto::{AgentKind, AskKind, AskOption, EventKind, FileDiff, GoalCommand, Input, Permission, PlanEntry, RateLimit, StopReason, ThreadGoal, ToolKind, Usage};
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -19,7 +20,7 @@ pub enum Act {
     Write(Value),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingAsk {
     rpc_id: Value,
     method: String,
@@ -34,7 +35,8 @@ fn n(v: &Value, k: &str) -> u64 {
 }
 
 /// Codex's notifications and server requests → thread events.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Translator {
     cwd: String,
     /// Prefix of ask ids, so they stay unique across processes of one thread.
@@ -463,13 +465,11 @@ impl Rpc {
 
 static GEN: AtomicU32 = AtomicU32::new(0);
 
-async fn connect(bin: &PathBuf, cwd: &PathBuf, env: &[(String, String)], out: Tx, tr: Arc<Mutex<Translator>>) -> anyhow::Result<Rpc> {
-    let mut cmd = Command::new(bin);
-    cmd.arg("app-server").current_dir(cwd).envs(env.iter().map(|(k, v)| (k, v)));
-    let (proc, child, stdout) = Proc::spawn(cmd, "codex")?;
+/// What Codex says, to its thread; `next`: the last request's number.
+fn listen(proc: Proc, output: Output, tr: Arc<Mutex<Translator>>, out: Tx, next: u64) -> Rpc {
     let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
     let (p2, o2, writer) = (super::FailOnExit(pending.clone()), out.clone(), proc.writer.clone());
-    super::read_lines(stdout, child, proc.stderr.clone(), out, move |v| {
+    super::read_lines(output, out, move |v| {
         let method = v.get("method").and_then(|m| m.as_str()).map(str::to_string);
         let id = v.get("id").cloned();
         match (method, id) {
@@ -495,7 +495,14 @@ async fn connect(bin: &PathBuf, cwd: &PathBuf, env: &[(String, String)], out: Tx
             _ => {}
         }
     });
-    let rpc = Rpc { proc, pending, next: AtomicU64::new(0) };
+    Rpc { proc, pending, next: AtomicU64::new(next) }
+}
+
+async fn connect(bin: &PathBuf, cwd: &PathBuf, env: &[(String, String)], out: Tx, tr: Arc<Mutex<Translator>>) -> anyhow::Result<Rpc> {
+    let mut cmd = Command::new(bin);
+    cmd.arg("app-server").current_dir(cwd).envs(env.iter().map(|(k, v)| (k, v)));
+    let (proc, output) = Proc::spawn(cmd, "codex")?;
+    let rpc = listen(proc, output, tr, out, 0);
     let r = rpc
         .call("initialize", json!({"clientInfo": {"name": "agentd", "title": "Agentum", "version": env!("CARGO_PKG_VERSION")}, "capabilities": {"experimentalApi": true}}), Duration::from_secs(60))
         .await;
@@ -556,6 +563,16 @@ async fn ollama_models() -> Vec<ModelInfo> {
         .filter(|n| !n.contains("embed"))
         .map(|n| ModelInfo { id: format!("ollama/{n}"), label: format!("{n} (Ollama, this machine)"), efforts: vec![], default_effort: None, default: false, context_window: None })
         .collect()
+}
+
+#[derive(Serialize, Deserialize)]
+struct Held {
+    proc: HeldProc,
+    tr: Translator,
+    next: u64,
+    thread_id: String,
+    model: Option<String>,
+    effort: Option<String>,
 }
 
 struct Live {
@@ -623,6 +640,16 @@ impl Agent for CodexAgent {
         tr.lock().unwrap().thread_id = Some(thread_id.clone());
         let _ = out.send(DriverOut::Event(EventKind::Session { session_id: thread_id.clone(), model: model.clone() }));
         Ok(Box::new(Live { rpc, tr, out, thread_id, model: opts.model.or(model), effort: opts.effort }))
+    }
+
+    async fn adopt(&self, held: Value, out: Tx) -> anyhow::Result<Box<dyn Session>> {
+        let h: Held = serde_json::from_value(held)?;
+        // The next process's asks must not be named as this one's.
+        GEN.fetch_max(h.tr.generation + 1, Ordering::Relaxed);
+        let (proc, output) = Proc::adopt(h.proc, "codex")?;
+        let tr = Arc::new(Mutex::new(h.tr));
+        let rpc = listen(proc, output, tr.clone(), out.clone(), h.next);
+        Ok(Box::new(Live { rpc, tr, out, thread_id: h.thread_id, model: h.model, effort: h.effort }))
     }
 
     async fn models(&self, bin: PathBuf, cwd: PathBuf) -> anyhow::Result<Vec<ModelInfo>> {
@@ -789,6 +816,12 @@ impl Session for Live {
 
     async fn close(&mut self) {
         self.rpc.proc.kill();
+    }
+
+    async fn hold(&mut self) -> anyhow::Result<Value> {
+        let proc = self.rpc.proc.hold().await?;
+        let tr = std::mem::take(&mut *self.tr.lock().unwrap());
+        Ok(json!(Held { proc, tr, next: self.rpc.next.load(Ordering::Relaxed), thread_id: self.thread_id.clone(), model: self.model.clone(), effort: self.effort.clone() }))
     }
 }
 

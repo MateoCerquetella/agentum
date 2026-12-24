@@ -98,6 +98,7 @@ cargo install wasm-bindgen-cli --version <the wasm-bindgen version in Cargo.lock
 scripts/check.sh       # what CI runs: tests, clippy, the wasm check
 deploy/build.sh        # dist/agentum-<arch>, dist/agentd-<arch>
 deploy/install-hub.sh  # install the hub from origin/main (refuses a build without the live commit)
+deploy/update-agentd.sh mars local  # update agentd on those machines (local: this one)
 ```
 
 Every change goes to `main`, and every install comes from it.
@@ -113,6 +114,11 @@ Every change goes to `main`, and every install comes from it.
    The agents together get up to 65% of its memory, plus swap worth up to 33% of its memory (or
    all the swap, if it has less); past that, only the largest process is stopped.
    `systemctl --user edit agentd` changes it.
+
+   To update a machine, put the new `agentd` in the old one's place and run `agentd reload`
+   (`deploy/update-agentd.sh` does both). Agents in the middle of a turn, their open questions and
+   terminals keep running; only connections to the project's browser are cut. `systemctl restart`
+   ends them.
 
 ### Configuration
 

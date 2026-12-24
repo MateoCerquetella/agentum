@@ -19,10 +19,11 @@
 //! Cursor remembers the last model picked (over ACP or `--model`) as the machine's default for
 //! new sessions, its CLI included: a thread's model is set only when it differs from the
 //! session's. (`cursor-agent --model X acp` doesn't apply X to ACP sessions; it only saves it.)
-use super::{Agent, DriverOut, Proc, Session, StartOpts, Tx, permission_options, tool_kind, tool_title};
+use super::{Agent, DriverOut, HeldProc, Output, Proc, Session, StartOpts, Tx, permission_options, tool_kind, tool_title};
 use agentum_proto::machine::{AgentAccount, ModelInfo, UsageReply};
 use agentum_proto::{AgentKind, AskKind, AskOption, EventKind, FileDiff, Input, Permission, PlanEntry, RateLimit, StopReason, ToolKind, Usage};
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -39,14 +40,14 @@ pub enum Act {
     Write(Value),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingAsk {
     rpc_id: Value,
     method: String,
     params: Value,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 struct ToolSeen {
     output: String,
     diffs: Vec<FileDiff>,
@@ -66,6 +67,7 @@ fn refuse(id: &Value, what: &str) -> Value {
 }
 
 /// Cursor's messages → thread events.
+#[derive(Serialize, Deserialize)]
 pub struct Translator {
     cwd: String,
     /// Names this process's items and asks (unique across the thread's processes).
@@ -81,6 +83,7 @@ pub struct Translator {
     pub replaying: bool,
     /// We sent `session/cancel`.
     pub cancelling: bool,
+    #[serde(with = "crate::handover::ago")]
     started: Option<Instant>,
     warned: HashSet<String>,
 }
@@ -630,14 +633,12 @@ fn emit(acts: Vec<Act>, out: &Tx, writer: &tokio::sync::mpsc::UnboundedSender<St
     }
 }
 
-/// Start `cursor-agent acp` and initialize it: the connection and the agent's capabilities.
-async fn connect(bin: &PathBuf, cwd: &PathBuf, env: &[(String, String)], out: Tx, tr: Arc<Mutex<Translator>>) -> anyhow::Result<(Rpc, Value)> {
-    let mut cmd = Command::new(bin);
-    cmd.arg("acp").current_dir(cwd).envs(env.iter().map(|(k, v)| (k, v)));
-    let (proc, child, stdout) = Proc::spawn(cmd, "cursor")?;
-    let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
+/// What Cursor says, to its thread; `next`: the last request's number, `prompts`: those of the
+/// turns whose end is still to come.
+fn listen(proc: Proc, output: Output, tr: Arc<Mutex<Translator>>, out: Tx, next: u64, prompts: Vec<u64>) -> Rpc {
+    let pending: Pending = Arc::new(Mutex::new(prompts.into_iter().map(|id| (id, Waiter::Prompt)).collect()));
     let (p2, o2, writer) = (super::FailOnExit(pending.clone()), out.clone(), proc.writer.clone());
-    super::read_lines(stdout, child, proc.stderr.clone(), out, move |v| {
+    super::read_lines(output, out, move |v| {
         let method = v.get("method").and_then(|m| m.as_str()).map(str::to_string);
         let id = v.get("id").cloned().filter(|i| !i.is_null());
         let params = v.get("params").unwrap_or(&Value::Null);
@@ -667,7 +668,15 @@ async fn connect(bin: &PathBuf, cwd: &PathBuf, env: &[(String, String)], out: Tx
         };
         emit(acts, &o2, &writer);
     });
-    let rpc = Rpc { proc, pending, next: AtomicU64::new(0) };
+    Rpc { proc, pending, next: AtomicU64::new(next) }
+}
+
+/// Start `cursor-agent acp` and initialize it: the connection and the agent's capabilities.
+async fn connect(bin: &PathBuf, cwd: &PathBuf, env: &[(String, String)], out: Tx, tr: Arc<Mutex<Translator>>) -> anyhow::Result<(Rpc, Value)> {
+    let mut cmd = Command::new(bin);
+    cmd.arg("acp").current_dir(cwd).envs(env.iter().map(|(k, v)| (k, v)));
+    let (proc, output) = Proc::spawn(cmd, "cursor")?;
+    let rpc = listen(proc, output, tr, out, 0, vec![]);
     // No editor files or terminals: Cursor uses its own tools.
     let init = json!({"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}, "clientInfo": {"name": "agentd", "title": "Agentum", "version": env!("CARGO_PKG_VERSION")}});
     match rpc.call("initialize", init, Duration::from_secs(60)).await {
@@ -688,6 +697,18 @@ async fn new_session(rpc: &Rpc, cwd: &str) -> anyhow::Result<Value> {
 }
 
 pub struct CursorAgent;
+
+#[derive(Serialize, Deserialize)]
+struct Held {
+    proc: HeldProc,
+    tr: Translator,
+    next: u64,
+    prompts: Vec<u64>,
+    session: String,
+    options: bool,
+    images: bool,
+    instructions: Option<String>,
+}
 
 struct Live {
     rpc: Rpc,
@@ -761,6 +782,14 @@ impl Agent for CursorAgent {
         Ok(Box::new(Live { rpc, tr, out, session, options, images, instructions: opts.instructions }))
     }
 
+    async fn adopt(&self, held: Value, out: Tx) -> anyhow::Result<Box<dyn Session>> {
+        let h: Held = serde_json::from_value(held)?;
+        let (proc, output) = Proc::adopt(h.proc, "cursor")?;
+        let tr = Arc::new(Mutex::new(h.tr));
+        let rpc = listen(proc, output, tr.clone(), out.clone(), h.next, h.prompts);
+        Ok(Box::new(Live { rpc, tr, out, session: h.session, options: h.options, images: h.images, instructions: h.instructions }))
+    }
+
     async fn models(&self, bin: PathBuf, cwd: PathBuf) -> anyhow::Result<Vec<ModelInfo>> {
         // A session lists them (an empty one: no turn is made).
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
@@ -806,6 +835,14 @@ impl Session for Live {
 
     async fn close(&mut self) {
         self.rpc.proc.kill();
+    }
+
+    async fn hold(&mut self) -> anyhow::Result<Value> {
+        // Before its reader goes: that forgets who waits.
+        let prompts = self.rpc.pending.lock().unwrap().iter().filter(|(_, w)| matches!(w, Waiter::Prompt)).map(|(id, _)| *id).collect();
+        let proc = self.rpc.proc.hold().await?;
+        let tr = std::mem::replace(&mut *self.tr.lock().unwrap(), Translator::new("", Permission::Ask, ""));
+        Ok(json!(Held { proc, tr, next: self.rpc.next.load(Ordering::Relaxed), prompts, session: self.session.clone(), options: self.options, images: self.images, instructions: self.instructions.take() }))
     }
 }
 

@@ -1,12 +1,15 @@
 //! Terminals: a shell in a PTY per terminal id, its output streamed (coalesced ~8 ms or 32 KB)
 //! and kept in a 256 KB ring for repainting.
+use crate::handover::{Bytes, Fd, HeldTerm};
 use agentum_proto::machine::{FromAgentd, TermReq};
 use anyhow::{Context, bail};
 use base64::Engine;
-use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::{PipeReader, PipeWriter, Read, Write};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,10 +22,34 @@ const FLUSH_AFTER: Duration = Duration::from_millis(8);
 struct Term {
     cwd: String,
     cmd: Option<String>,
-    master: Box<dyn MasterPty + Send>,
+    master: File,
     input: std::sync::mpsc::Sender<Vec<u8>>,
     ring: Arc<Mutex<VecDeque<u8>>>,
     pid: Option<u32>,
+    /// Taken and closed, it stops the reading; then everything read is in the ring.
+    reading: Arc<Mutex<Option<PipeWriter>>>,
+    read: tokio::sync::oneshot::Receiver<()>,
+}
+
+/// Fit the terminal's program to a size.
+fn resize(master: &File, cols: u16, rows: u16) -> anyhow::Result<()> {
+    let ws = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+    // SAFETY: a terminal we hold, and a size that outlives the call.
+    let r = unsafe { libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ as _, &ws) };
+    anyhow::ensure!(r == 0, "resizing: {}", std::io::Error::last_os_error());
+    Ok(())
+}
+
+/// Wait until the terminal has something to read; false: stop reading (`stop`'s other end closed).
+fn readable(master: &File, stop: &PipeReader) -> bool {
+    let mut p = [libc::pollfd { fd: master.as_raw_fd(), events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: stop.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+    loop {
+        // SAFETY: two descriptors we hold.
+        let r = unsafe { libc::poll(p.as_mut_ptr(), 2, -1) };
+        if r >= 0 || std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return p[1].revents == 0;
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -58,7 +85,7 @@ impl Terms {
             TermReq::Resize { term, cols, rows } => {
                 let map = self.map.lock().unwrap();
                 let t = map.get(&term).with_context(|| format!("no terminal {term}"))?;
-                t.master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })?;
+                resize(&t.master, cols, rows)?;
                 Ok(Value::Null)
             }
             TermReq::Close { term } => {
@@ -100,7 +127,7 @@ impl Terms {
         let size = PtySize { rows: rows.max(2), cols: cols.max(10), pixel_width: 0, pixel_height: 0 };
         if let Some(t) = self.map.lock().unwrap().get(&term) {
             // Already open (a page reconnecting): just fit it.
-            let _ = t.master.resize(size);
+            let _ = resize(&t.master, size.cols, size.rows);
             return Ok(json!({"term": term, "existing": true}));
         }
         if !Path::new(&cwd).is_dir() {
@@ -124,9 +151,45 @@ impl Terms {
         let mut child = pair.slave.spawn_command(cb).context("starting the shell")?;
         drop(pair.slave);
         let pid = child.process_id();
-        let mut reader = pair.master.try_clone_reader()?;
-        let mut writer = pair.master.take_writer()?;
-        let ring = Arc::new(Mutex::new(VecDeque::with_capacity(16 * 1024)));
+        // SAFETY: open as long as `pair` is.
+        let master = unsafe { BorrowedFd::borrow_raw(pair.master.as_raw_fd().context("the terminal has no descriptor")?) }.try_clone_to_owned()?;
+        self.run(term.clone(), cwd, cmd, master, pid, VecDeque::with_capacity(16 * 1024), move || child.wait().ok().map(|s| s.exit_code() as i32))?;
+        Ok(json!({"term": term, "pid": pid}))
+    }
+
+    /// Take up a terminal another agentd put down ([`Terms::hold`]).
+    pub fn adopt(&self, h: HeldTerm) -> anyhow::Result<()> {
+        let pid = h.pid;
+        self.run(h.term, h.cwd, h.cmd, h.master.take()?, pid, h.ring.0.into(), move || {
+            let s = crate::handover::wait_pid(pid?)?;
+            Some(s.code().unwrap_or(1))
+        })
+    }
+
+    /// Put every terminal down for the next agentd.
+    pub async fn hold(&self) -> Vec<HeldTerm> {
+        let all: Vec<(String, Term)> = self.map.lock().unwrap().drain().collect();
+        let mut held = vec![];
+        for (term, t) in all {
+            t.reading.lock().unwrap().take();
+            // (An error: its program has just ended.)
+            if !matches!(tokio::time::timeout(Duration::from_secs(5), t.read).await, Ok(Ok(()))) {
+                continue;
+            }
+            let ring = Bytes(t.ring.lock().unwrap().iter().copied().collect());
+            held.push(HeldTerm { term, cwd: t.cwd, cmd: t.cmd, pid: t.pid, master: Fd::put(t.master.into()), ring });
+        }
+        held
+    }
+
+    /// Serve a terminal: its keystrokes, its output, its end (`wait` blocks until then).
+    #[allow(clippy::too_many_arguments)]
+    fn run(&self, term: String, cwd: String, cmd: Option<String>, master: OwnedFd, pid: Option<u32>, ring: VecDeque<u8>, wait: impl FnOnce() -> Option<i32> + Send + 'static) -> anyhow::Result<()> {
+        let master = File::from(master);
+        let (mut reader, mut writer) = (master.try_clone()?, master.try_clone()?);
+        let ring = Arc::new(Mutex::new(ring));
+        let (stop, reading) = std::io::pipe()?;
+        let reading = Arc::new(Mutex::new(Some(reading)));
 
         // Keystrokes, in order, on their own thread.
         let (in_tx, in_rx) = std::sync::mpsc::channel::<Vec<u8>>();
@@ -143,12 +206,17 @@ impl Terms {
         // terminal works whether or not a page is showing it.
         let (chunk_tx, mut chunk_rx) = mpsc::channel::<Vec<u8>>(64);
         let answer_tx = in_tx.clone();
+        let (stopped_tx, stopped_rx) = tokio::sync::oneshot::channel::<bool>();
+        let (read_tx, read) = tokio::sync::oneshot::channel::<()>();
         std::thread::Builder::new().name("agentd-term-out".into()).spawn(move || {
             let mut buf = vec![0u8; 16 * 1024];
             let mut carry: Vec<u8> = Vec::new();
-            loop {
+            let stopped = loop {
+                if !readable(&reader, &stop) {
+                    break true;
+                }
                 match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
+                    Ok(0) | Err(_) => break false,
                     Ok(n) => {
                         let (reply, keep) = answer_queries(&carry, &buf[..n]);
                         carry = keep;
@@ -156,17 +224,18 @@ impl Terms {
                             let _ = answer_tx.send(reply);
                         }
                         if chunk_tx.blocking_send(buf[..n].to_vec()).is_err() {
-                            break;
+                            break false;
                         }
                     }
                 }
-            }
+            };
+            let _ = stopped_tx.send(stopped);
         })?;
-        let (out, r2, id2) = (self.out.clone(), ring.clone(), term.clone());
+        // (The task has `reading` too: a terminal that is closed is read to its end.)
+        let (out, r2, id2, whole) = (self.out.clone(), ring.clone(), term.clone(), reading.clone());
         let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<Option<i32>>();
         std::thread::Builder::new().name("agentd-term-wait".into()).spawn(move || {
-            let code = child.wait().ok().map(|s| s.exit_code() as i32);
-            let _ = exit_tx.send(code);
+            let _ = exit_tx.send(wait());
         })?;
         let map = self.map.clone();
         tokio::spawn(async move {
@@ -210,12 +279,18 @@ impl Terms {
                     }
                 }
             }
+            drop(whole);
+            if stopped_rx.await.unwrap_or(false) {
+                // Put down, not ended.
+                let _ = read_tx.send(());
+                return;
+            }
             let code = exit_rx.await.ok().flatten();
             map.lock().unwrap().remove(&id2);
             let _ = out.send(FromAgentd::TermExit { term: id2, code }).await;
         });
-        self.map.lock().unwrap().insert(term.clone(), Term { cwd, cmd, master: pair.master, input: in_tx, ring, pid });
-        Ok(json!({"term": term, "pid": pid}))
+        self.map.lock().unwrap().insert(term, Term { cwd, cmd, master, input: in_tx, ring, pid, reading, read });
+        Ok(())
     }
 
     /// End every terminal (agentd is stopping).

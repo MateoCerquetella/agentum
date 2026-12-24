@@ -3,13 +3,18 @@
 //! at a time, so it is tested from recorded lines.
 use agentum_proto::machine::ModelInfo;
 use agentum_proto::{AgentKind, EventKind, GoalCommand, Input, Permission, ToolKind};
+use crate::handover::{Bytes, Fd};
+use anyhow::Context;
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdout, Command};
-use tokio::sync::mpsc;
+use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::sync::{mpsc, oneshot, watch};
 
 pub mod claude;
 pub mod codex;
@@ -17,7 +22,7 @@ pub mod cursor;
 pub mod opencode;
 
 /// What a running agent tells its thread.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum DriverOut {
     Event(EventKind),
     /// The provider refused requests because its usage quota was exhausted.
@@ -65,12 +70,17 @@ pub trait Session: Send {
     async fn set_model(&mut self, model: &str, effort: Option<&str>) -> anyhow::Result<bool>;
     /// End the session's process.
     async fn close(&mut self);
+    /// Put the session down without ending it, for the agentd that takes this one's place
+    /// ([`Agent::adopt`]). Nothing else is asked of it afterwards.
+    async fn hold(&mut self) -> anyhow::Result<serde_json::Value>;
 }
 
 #[async_trait]
 pub trait Agent: Send + Sync {
     fn kind(&self) -> AgentKind;
     async fn start(&self, opts: StartOpts, out: Tx) -> anyhow::Result<Box<dyn Session>>;
+    /// Take up a session another agentd put down ([`Session::hold`]).
+    async fn adopt(&self, held: serde_json::Value, out: Tx) -> anyhow::Result<Box<dyn Session>>;
     async fn models(&self, bin: PathBuf, cwd: PathBuf) -> anyhow::Result<Vec<ModelInfo>>;
 }
 
@@ -96,37 +106,238 @@ impl Agents {
     }
 }
 
+/// A process we wait for: one we started, or one the agentd before us did.
+pub enum Kid {
+    Own(Child),
+    Adopted(Adopted),
+}
+
+/// Still our child (the same process started it, before the new agentd took its place), but no
+/// `Child` of this one's.
+pub struct Adopted {
+    pid: u32,
+    exit: Option<oneshot::Receiver<Option<ExitStatus>>>,
+}
+
+impl Kid {
+    pub fn adopt(pid: u32) -> Kid {
+        let (tx, rx) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::handover::wait_pid(pid));
+        });
+        Kid::Adopted(Adopted { pid, exit: Some(rx) })
+    }
+
+    pub async fn wait(&mut self) -> Option<ExitStatus> {
+        match self {
+            Kid::Own(c) => c.wait().await.ok(),
+            Kid::Adopted(a) => {
+                let s = a.exit.as_mut()?.await.ok().flatten();
+                a.exit = None;
+                s
+            }
+        }
+    }
+
+    /// Has it ended?
+    pub fn ended(&mut self) -> bool {
+        match self {
+            Kid::Own(c) => c.try_wait().ok().flatten().is_some(),
+            Kid::Adopted(a) => match a.exit.as_mut().map(|e| e.try_recv()) {
+                Some(Err(oneshot::error::TryRecvError::Empty)) => false,
+                _ => {
+                    a.exit = None;
+                    true
+                }
+            },
+        }
+    }
+}
+
+/// As `kill_on_drop`.
+impl Drop for Adopted {
+    fn drop(&mut self) {
+        if self.exit.as_mut().is_some_and(|e| matches!(e.try_recv(), Err(oneshot::error::TryRecvError::Empty))) {
+            // SAFETY: our child, not waited for yet: the pid is still its.
+            unsafe {
+                libc::kill(self.pid as i32, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+/// The lines of a pipe. Reading can stop at any moment ([`Lines::next`] is cancel safe) and what
+/// was read of the next lines taken along.
+struct Lines<R> {
+    r: R,
+    buf: Vec<u8>,
+    /// Where the next line starts, and up to where there is no line end.
+    start: usize,
+    seen: usize,
+}
+
+impl<R: AsyncRead + Unpin> Lines<R> {
+    fn new(r: R, unread: Vec<u8>) -> Lines<R> {
+        Lines { r, buf: unread, start: 0, seen: 0 }
+    }
+
+    /// The next line without its end; the last one may have none. None: the pipe is closed.
+    async fn next(&mut self) -> std::io::Result<Option<&[u8]>> {
+        loop {
+            if let Some(i) = self.buf[self.seen..].iter().position(|b| *b == b'\n') {
+                let (from, end) = (self.start, self.seen + i);
+                self.start = end + 1;
+                self.seen = self.start;
+                return Ok(Some(&self.buf[from..end]));
+            }
+            self.buf.drain(..self.start);
+            self.start = 0;
+            self.seen = self.buf.len();
+            self.buf.reserve(64 * 1024);
+            if self.r.read_buf(&mut self.buf).await? == 0 {
+                self.start = self.buf.len();
+                self.seen = self.start;
+                return Ok(Some(&self.buf[..]).filter(|l| !l.is_empty()));
+            }
+        }
+    }
+
+    fn into_parts(mut self) -> (R, Vec<u8>) {
+        self.buf.drain(..self.start);
+        (self.r, self.buf)
+    }
+}
+
+/// How far the tasks on a process's pipes should put them down.
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+enum Hold {
+    No,
+    /// Stop reading (what is read may still be answered).
+    Reading,
+    All,
+}
+
+/// Until `h` is asked for; never, once nobody can ask.
+async fn asked(rx: &mut watch::Receiver<Hold>, h: Hold) {
+    if rx.wait_for(|x| *x >= h).await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
+/// A process another agentd can take up: its pipes, and what was between us and it.
+#[derive(Serialize, Deserialize)]
+pub struct HeldProc {
+    pid: u32,
+    stdin: Fd,
+    stdout: Fd,
+    stderr: Fd,
+    /// Written for it, not yet in its pipe.
+    unwritten: Bytes,
+    /// Read from it, not yet a whole line.
+    unread: Bytes,
+    tail: VecDeque<String>,
+}
+
+/// What [`read_lines`] reads: a process's output.
+pub struct Output {
+    kid: Kid,
+    stdout: ChildStdout,
+    unread: Vec<u8>,
+    tail: Arc<Mutex<VecDeque<String>>>,
+    hold: watch::Receiver<Hold>,
+    back: oneshot::Sender<(ChildStdout, Vec<u8>)>,
+}
+
+/// The pipes on their way back from the tasks that use them.
+struct Pipes {
+    stdin: oneshot::Receiver<(ChildStdin, Vec<u8>)>,
+    stdout: oneshot::Receiver<(ChildStdout, Vec<u8>)>,
+    stderr: oneshot::Receiver<ChildStderr>,
+}
+
 /// A child process speaking newline-delimited JSON on stdio.
 pub struct Proc {
     pub pid: Option<u32>,
     writer: mpsc::UnboundedSender<String>,
     pub stderr: Arc<Mutex<VecDeque<String>>>,
+    hold: watch::Sender<Hold>,
+    pipes: Option<Pipes>,
 }
 
 impl Proc {
     /// Spawn `cmd` (in its own process group, so closing it ends its children too).
-    pub fn spawn(mut cmd: Command, name: &'static str) -> anyhow::Result<(Proc, Child, ChildStdout)> {
+    pub fn spawn(mut cmd: Command, name: &'static str) -> anyhow::Result<(Proc, Output)> {
         use std::process::Stdio;
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).process_group(0);
         let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("starting {name}: {e}"))?;
         let pid = child.id();
-        let mut stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
+        let (stdin, stdout, stderr) = (child.stdin.take().unwrap(), child.stdout.take().unwrap(), child.stderr.take().unwrap());
+        Ok(Proc::run(Kid::Own(child), pid, (stdin, vec![]), (stdout, vec![]), (stderr, VecDeque::new()), name))
+    }
+
+    /// Take up a process another agentd put down ([`Proc::hold`]).
+    pub fn adopt(h: HeldProc, name: &'static str) -> anyhow::Result<(Proc, Output)> {
+        let kid = Kid::adopt(h.pid);
+        let stdin = ChildStdin::from_std(h.stdin.take()?.into())?;
+        let stdout = ChildStdout::from_std(h.stdout.take()?.into())?;
+        let stderr = ChildStderr::from_std(h.stderr.take()?.into())?;
+        Ok(Proc::run(kid, Some(h.pid), (stdin, h.unwritten.0), (stdout, h.unread.0), (stderr, h.tail), name))
+    }
+
+    fn run(kid: Kid, pid: Option<u32>, stdin: (ChildStdin, Vec<u8>), stdout: (ChildStdout, Vec<u8>), stderr: (ChildStderr, VecDeque<String>), name: &'static str) -> (Proc, Output) {
+        let (hold, held) = watch::channel(Hold::No);
         let (writer, mut rx) = mpsc::unbounded_channel::<String>();
+        let (in_back, in_rx) = oneshot::channel();
+        let (out_back, out_rx) = oneshot::channel();
+        let (err_back, err_rx) = oneshot::channel();
+        let mut h = held.clone();
+        let (mut pipe, mut left) = stdin;
         tokio::spawn(async move {
-            while let Some(mut line) = rx.recv().await {
-                line.push('\n');
-                if stdin.write_all(line.as_bytes()).await.is_err() || stdin.flush().await.is_err() {
-                    break;
+            let mut done = 0;
+            loop {
+                if done == left.len() {
+                    left.clear();
+                    done = 0;
+                    tokio::select! {
+                        biased;
+                        _ = asked(&mut h, Hold::All) => break,
+                        l = rx.recv() => match l {
+                            Some(l) => left.extend_from_slice(l.as_bytes()),
+                            None => return,
+                        },
+                    }
+                    left.push(b'\n');
+                }
+                tokio::select! {
+                    biased;
+                    _ = asked(&mut h, Hold::All) => break,
+                    r = pipe.write(&left[done..]) => match r {
+                        Ok(n) if n > 0 => done += n,
+                        _ => return,
+                    },
                 }
             }
+            left.drain(..done);
+            rx.close();
+            while let Ok(l) = rx.try_recv() {
+                left.extend_from_slice(l.as_bytes());
+                left.push(b'\n');
+            }
+            let _ = in_back.send((pipe, left));
         });
-        let tail = Arc::new(Mutex::new(VecDeque::new()));
-        let t = tail.clone();
+        let (pipe, tail) = stderr;
+        let tail = Arc::new(Mutex::new(tail));
+        let (t, mut h) = (tail.clone(), held.clone());
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(l)) = lines.next_line().await {
+            let mut lines = Lines::new(pipe, vec![]);
+            loop {
+                let l = tokio::select! {
+                    biased;
+                    _ = asked(&mut h, Hold::Reading) => break,
+                    l = lines.next() => l,
+                };
+                let Ok(Some(l)) = l else { break };
+                let l = String::from_utf8_lossy(l).trim_end_matches('\r').to_string();
                 tracing::debug!("{name} stderr: {l}");
                 let mut t = t.lock().unwrap();
                 if t.len() >= 30 {
@@ -134,8 +345,38 @@ impl Proc {
                 }
                 t.push_back(l);
             }
+            let _ = err_back.send(lines.into_parts().0);
         });
-        Ok((Proc { pid, writer, stderr: tail }, child, stdout))
+        let out = Output { kid, stdout: stdout.0, unread: stdout.1, tail: tail.clone(), hold: held, back: out_back };
+        (Proc { pid, writer, stderr: tail, hold, pipes: Some(Pipes { stdin: in_rx, stdout: out_rx, stderr: err_rx }) }, out)
+    }
+
+    /// Put the process down: nothing reads or writes its pipes any more, and nothing between us
+    /// and it is lost. An error: it has ended, or its pipes are stuck.
+    pub async fn hold(&mut self) -> anyhow::Result<HeldProc> {
+        let r = self.put_down().await;
+        if let (Err(_), Some(pid)) = (&r, self.pid) {
+            // Its thread starts over; two of it would answer. (Gone already: nothing to end.)
+            // SAFETY: the process group we created.
+            unsafe {
+                libc::kill(-(pid as i32), libc::SIGKILL);
+            }
+        }
+        r
+    }
+
+    async fn put_down(&mut self) -> anyhow::Result<HeldProc> {
+        let pid = self.pid.context("no process")?;
+        let p = self.pipes.take().context("already put down")?;
+        let wait = Duration::from_secs(5);
+        // First what we read (it may want an answer written), then the writing.
+        self.hold.send_replace(Hold::Reading);
+        let (stdout, unread) = tokio::time::timeout(wait, p.stdout).await.context("still reading its output")?.context("it has ended")?;
+        let stderr = tokio::time::timeout(wait, p.stderr).await.context("still reading its errors")??;
+        self.hold.send_replace(Hold::All);
+        let (stdin, unwritten) = tokio::time::timeout(wait, p.stdin).await.context("still writing to it")?.context("it closed its input")?;
+        let tail = self.stderr.lock().unwrap().clone();
+        Ok(HeldProc { pid, stdin: Fd::put(stdin.into_owned_fd()?), stdout: Fd::put(stdout.into_owned_fd()?), stderr: Fd::put(stderr.into_owned_fd()?), unwritten: Bytes(unwritten), unread: Bytes(unread), tail })
     }
 
     pub fn write(&self, v: &serde_json::Value) -> anyhow::Result<()> {
@@ -187,26 +428,32 @@ impl<K, V> Drop for FailOnExit<K, V> {
     }
 }
 
-/// Read JSON lines from `stdout`, handing each to `f`; at EOF wait for the child and report.
-pub fn read_lines(
-    stdout: ChildStdout,
-    mut child: Child,
-    tail: Arc<Mutex<VecDeque<String>>>,
-    out: Tx,
-    mut f: impl FnMut(serde_json::Value) + Send + 'static,
-) {
+/// Read JSON lines from a process's output, handing each to `f`; at its end wait for the process
+/// and report. Put down ([`Proc::hold`]), it gives the pipe back instead.
+pub fn read_lines(o: Output, out: Tx, mut f: impl FnMut(serde_json::Value) + Send + 'static) {
+    let Output { mut kid, stdout, unread, tail, mut hold, back } = o;
     tokio::spawn(async move {
-        let mut lines = BufReader::with_capacity(64 * 1024, stdout).lines();
+        let mut lines = Lines::new(stdout, unread);
         loop {
-            match lines.next_line().await {
+            let l = tokio::select! {
+                biased;
+                _ = asked(&mut hold, Hold::Reading) => {
+                    // Not dropped: that would end it.
+                    std::mem::forget(kid);
+                    let _ = back.send(lines.into_parts());
+                    return;
+                }
+                l = lines.next() => l,
+            };
+            match l {
                 Ok(Some(l)) => {
-                    let l = l.trim();
+                    let l = l.trim_ascii();
                     if l.is_empty() {
                         continue;
                     }
-                    match serde_json::from_str(l) {
+                    match serde_json::from_slice(l) {
                         Ok(v) => f(v),
-                        Err(_) => tracing::debug!("agent said (not JSON): {}", crate::util::truncate(l, 300)),
+                        Err(_) => tracing::debug!("agent said (not JSON): {}", crate::util::truncate(&String::from_utf8_lossy(l), 300)),
                     }
                 }
                 Ok(None) => break,
@@ -216,17 +463,15 @@ pub fn read_lines(
                 }
             }
         }
-        let status = child.wait().await.ok();
+        drop(back);
+        let status = kid.wait().await;
         // Give the stderr reader a moment to catch the last lines.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let err = match status {
-            Some(s) if s.success() => None,
-            Some(s) => {
-                let t = tail_text(&tail);
-                Some(if t.is_empty() { format!("the agent exited ({s})") } else { t })
-            }
-            None => Some("the agent exited".into()),
-        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let err = (!status.is_some_and(|s| s.success())).then(|| match (tail_text(&tail), status) {
+            (t, _) if !t.is_empty() => t,
+            (_, Some(s)) => format!("the agent exited ({s})"),
+            (_, None) => "the agent exited".into(),
+        });
         let _ = out.send(DriverOut::Exited(err));
     });
 }
@@ -378,12 +623,12 @@ mod tests {
     async fn run_sh(script: &str) -> (Vec<serde_json::Value>, Option<String>) {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(script);
-        let (proc, child, stdout) = Proc::spawn(cmd, "sh").unwrap();
+        let (proc, output) = Proc::spawn(cmd, "sh").unwrap();
         assert!(proc.pid.is_some());
         let (tx, mut rx) = mpsc::unbounded_channel();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s2 = seen.clone();
-        read_lines(stdout, child, proc.stderr.clone(), tx, move |v| s2.lock().unwrap().push(v));
+        read_lines(output, tx, move |v| s2.lock().unwrap().push(v));
         let exited = match tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await.unwrap() {
             Some(DriverOut::Exited(e)) => e,
             other => panic!("{other:?}"),
@@ -410,11 +655,11 @@ mod tests {
         // `cat` answers what it's written; killing it ends its group.
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg("cat; echo done >&2");
-        let (proc, child, stdout) = Proc::spawn(cmd, "cat").unwrap();
+        let (proc, output) = Proc::spawn(cmd, "cat").unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let s2 = seen.clone();
-        read_lines(stdout, child, proc.stderr.clone(), tx, move |v| s2.lock().unwrap().push(v));
+        read_lines(output, tx, move |v| s2.lock().unwrap().push(v));
         proc.write(&json!({"hello": "agent"})).unwrap();
         let t0 = std::time::Instant::now();
         while seen.lock().unwrap().is_empty() {
@@ -430,5 +675,45 @@ mod tests {
         assert!(Proc::spawn(Command::new("/nonexistent/agent"), "ghost").err().unwrap().to_string().starts_with("starting ghost: "));
         assert_eq!(Agents::new(5).get(AgentKind::Cursor).kind(), AgentKind::Cursor);
         assert_eq!(Agents::new(5).get(AgentKind::Opencode).kind(), AgentKind::Opencode);
+    }
+
+    /// A process put down in the middle of a line and with input it hasn't taken loses neither,
+    /// however often; and its end is still noticed.
+    #[tokio::test]
+    async fn a_process_put_down_and_taken_up() {
+        let mut cmd = Command::new("sh");
+        // Half a line, then nothing until it is told to go on; then it reads everything.
+        cmd.arg("-c").arg("printf '{\"a\":'; echo oops >&2; while [ ! -e \"$0\" ]; do sleep 0.02; done; echo '1}'; read -r l; printf '{\"got\":%s}\\n' ${#l}; read -r l; echo \"$l\"; exit 7");
+        let go = std::env::temp_dir().join(format!("agentd-hold-{}", std::process::id()));
+        let _ = std::fs::remove_file(&go);
+        cmd.arg(&go);
+        let (mut proc, mut output) = Proc::spawn(cmd, "sh").unwrap();
+        let pid = proc.pid;
+        let big = "x".repeat(300_000);
+        proc.write(&json!(big)).unwrap();
+        proc.write(&json!({"b": 2})).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        for _ in 0..3 {
+            let s2 = seen.clone();
+            read_lines(output, tx.clone(), move |v| s2.lock().unwrap().push(v));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let held = proc.hold().await.unwrap();
+            assert_eq!((held.unread.0.as_slice(), held.tail.len()), (&b"{\"a\":"[..], 1));
+            assert!(held.unwritten.0.len() > 100_000, "a pipe holds 64 KB: {}", held.unwritten.0.len());
+            let held: HeldProc = serde_json::from_str(&serde_json::to_string(&held).unwrap()).unwrap();
+            (proc, output) = Proc::adopt(held, "sh").unwrap();
+            assert_eq!(proc.pid, pid);
+        }
+        std::fs::write(&go, "").unwrap();
+        let s2 = seen.clone();
+        read_lines(output, tx, move |v| s2.lock().unwrap().push(v));
+        match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap() {
+            Some(DriverOut::Exited(Some(e))) => assert_eq!(e, "oops"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(*seen.lock().unwrap(), vec![json!({"a": 1}), json!({"got": 300_002}), json!({"b": 2})]);
+        assert!(proc.hold().await.is_err(), "it has ended");
+        let _ = std::fs::remove_file(&go);
     }
 }

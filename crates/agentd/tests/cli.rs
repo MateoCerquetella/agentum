@@ -51,7 +51,7 @@ fn version_help_and_mistakes() {
     let h = home("misc");
     let o = agentd(&h, &["version"], &[]);
     assert!(o.status.success());
-    assert_eq!(out(&o), format!("agentd {} (protocol {})\n", env!("CARGO_PKG_VERSION"), agentum_proto::PROTOCOL));
+    assert_eq!(out(&o), format!("agentd {} (protocol {}, handover {})\n", env!("CARGO_PKG_VERSION"), agentum_proto::PROTOCOL, agentd::handover::FORMAT));
     let o = agentd(&h, &["--help"], &[]);
     assert!(out(&o).starts_with("agentd: Agentum's machine daemon"));
     let o = agentd(&h, &["frobnicate"], &[]);
