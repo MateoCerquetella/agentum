@@ -245,8 +245,8 @@ pub async fn start(app: &App) -> anyhow::Result<()> {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(40)).await;
         loop {
-            usage_refresh(&a).await;
-            tokio::time::sleep(Duration::from_secs(300)).await;
+            usage_refresh(&a, false).await;
+            tokio::time::sleep(Duration::from_millis(USAGE_EVERY as u64)).await;
         }
     });
     titles::start(app);
@@ -350,38 +350,80 @@ fn usage_askees(all: &[AgentLimits], agent: AgentKind, mut online: Vec<String>) 
     ask
 }
 
+/// How often the limits are checked, and the longest a check leaves out one with nothing to tell.
+const USAGE_EVERY: i64 = 5 * 60_000;
+const USAGE_REST: i64 = 60 * 60_000;
+
+/// Whether a check leaves out a machine whose agent couldn't tell its limits (signed out, expired)
+/// `fails` times in a row: twice as long after each, up to an hour. It starts the agent's program
+/// there only to hear the same, and takes the turn of the account's other machines.
+fn usage_rests(fails: u32, since: i64) -> bool {
+    since < (USAGE_EVERY << fails.saturating_sub(1).min(4)).min(USAGE_REST)
+}
+
+/// Whether `agent` worked on one of `machines` after `at` (or does now). A minute's slack: a
+/// thread's times are its machine's clock's.
+fn worked_since(app: &App, agent: AgentKind, machines: impl Fn(&str) -> bool, at: i64) -> bool {
+    app.code.threads.read().unwrap().values().any(|t| t.agent == agent && machines(&t.machine) && (t.state.busy() || t.updated_at + 60_000 > at))
+}
+
 /// Each subscription agent's limits asked of its provider now (agentd's `Req::Usage`), on the
 /// online machines that have it ([`usage_askees`]): machines signed in to different accounts (a
 /// work organization here, a personal one there) each get theirs; one account's reports are one.
-pub async fn usage_refresh(app: &App) -> Vec<AgentLimits> {
+/// Not `all` (the regular check): only where the answer can be another than the last time.
+pub async fn usage_refresh(app: &App, all: bool) -> Vec<AgentLimits> {
     let machines = agentd::machines(app).await;
     let known = app.code.limits.read().unwrap().clone();
+    let t = now();
     let mut asks = vec![];
     for agent in [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::Cursor] {
         let online = machines
             .iter()
             .filter(|m| m.online && m.agents.iter().any(|a| a.agent == agent && a.installed))
-            .filter(|m| app.code.conn(&m.id).is_some_and(|c| c.hello.read().unwrap().features.iter().any(|f| f == "usage")))
+            .filter(|m| {
+                app.code.conn(&m.id).is_some_and(|c| {
+                    let failed = c.usage_failed.lock().unwrap().get(&agent).copied();
+                    c.hello.read().unwrap().features.iter().any(|f| f == "usage")
+                        && (all || failed.is_none_or(|(n, at)| !usage_rests(n, t - at) || worked_since(app, agent, |x| x == m.id, at)))
+                })
+            })
             .map(|m| m.id.clone())
             .collect();
         for id in usage_askees(&known, agent, online) {
+            // Asking Codex or Cursor starts its program (seconds of a small machine's CPU); Claude's
+            // is one request. An account nobody worked with has the limits it had.
+            if !all
+                && agent != AgentKind::ClaudeCode
+                && let Some(l) = known.iter().find(|l| l.agent == agent && l.covers(&id))
+                && t - l.at < USAGE_REST
+                && !worked_since(app, agent, |x| l.covers(x), l.at)
+            {
+                continue;
+            }
             let Some(c) = app.code.conn(&id) else { continue };
-            asks.push(async move { (agent, id, c.call(Req::Usage { agent }, Duration::from_secs(45)).await) });
+            asks.push(async move {
+                let r = c.call(Req::Usage { agent }, Duration::from_secs(45)).await;
+                (agent, id, c, r)
+            });
         }
     }
     let mut got = vec![];
-    for (agent, machine, r) in futures::future::join_all(asks).await {
-        let v = match r {
-            Ok(v) => v,
+    for (agent, machine, c, r) in futures::future::join_all(asks).await {
+        let u: UsageReply = match r {
+            Ok(v) => serde_json::from_value(v).unwrap_or_default(),
             Err(e) => {
                 tracing::info!("{} usage on {machine}: {e}", agent.label());
-                continue;
+                UsageReply::default()
             }
         };
-        let u: UsageReply = serde_json::from_value(v).unwrap_or_default();
         if u.limits.is_empty() {
+            let mut failed = c.usage_failed.lock().unwrap();
+            let f = failed.entry(agent).or_default();
+            // The person asking again and again doesn't make the checks rarer.
+            *f = (if all { f.0.max(1) } else { f.0 + 1 }, now());
             continue;
         }
+        c.usage_failed.lock().unwrap().remove(&agent);
         let (account, account_label) = u.account.map(|a| (Some(a.id), Some(a.label))).unwrap_or_default();
         let l = AgentLimits { agent, machine, limits: u.limits, at: now(), plan: u.plan, account, account_label, machines: vec![] };
         remember_limits(app, l.clone(), true).await;
@@ -392,7 +434,7 @@ pub async fn usage_refresh(app: &App) -> Vec<AgentLimits> {
 
 /// POST /api/code/usage/refresh: ask now; every known report back.
 async fn usage_refresh_h(State(app): State<App>) -> Json<Vec<AgentLimits>> {
-    usage_refresh(&app).await;
+    usage_refresh(&app, true).await;
     Json(app.code.limits.read().unwrap().clone())
 }
 
@@ -1278,6 +1320,20 @@ mod tests {
         assert_eq!(mentions_plain(t), "Look at @Fix login and @x and @Fix login, not @y.");
         assert_eq!(mentions_plain("mail me [@ home"), "mail me [@ home");
         assert_eq!(title_of("[@Fix login](/code?thread=ab) why?"), "@Fix login why?");
+    }
+
+    #[test]
+    fn a_machine_that_cannot_tell_its_limits_is_asked_less_and_less() {
+        // The checks (every 5 minutes, from the first failure) that ask in the next 6 hours.
+        let (mut fails, mut last, mut asked) = (1, 0, vec![]);
+        for min in (5..=360).step_by(5) {
+            if !usage_rests(fails, (min - last) * 60_000) {
+                (fails, last) = (fails + 1, min);
+                asked.push(min);
+            }
+        }
+        assert_eq!(asked, [5, 15, 35, 75, 135, 195, 255, 315]);
+        assert!(usage_rests(u32::MAX, USAGE_REST - 1) && !usage_rests(u32::MAX, USAGE_REST));
     }
 
     fn report(machine: &str, account: Option<&str>, windows: &[(&str, f64)], at: i64) -> AgentLimits {

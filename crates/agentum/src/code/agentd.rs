@@ -1,7 +1,7 @@
 //! agentd's connection: `GET /agentd` (WebSocket), `Authorization: Bearer <machine token>`.
 //! One per machine; the hub sends requests and acks, agentd sends events, replies and output.
 use crate::state::App;
-use agentum_proto::{Job, ThreadState};
+use agentum_proto::{AgentKind, Job, ThreadState};
 use agentum_proto::api::{Machine, ThreadSummary, WsOut};
 use agentum_proto::machine::{FromAgentd, Hello, Reply, Req, ToAgentd};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -22,6 +22,8 @@ pub struct Conn {
     pub hello: RwLock<Hello>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Reply>>>,
     next: AtomicU64,
+    /// The agents that couldn't tell their limits here: how many checks in a row, and when last.
+    pub usage_failed: Mutex<HashMap<AgentKind, (u32, i64)>>,
 }
 
 impl Conn {
@@ -198,7 +200,7 @@ pub async fn upgrade(State(app): State<App>, headers: HeaderMap, ws: WebSocketUp
 async fn run(app: App, id: String, sock: WebSocket) {
     let (mut sink, mut stream) = sock.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    let conn = Arc::new(Conn { id: id.clone(), tx, hello: RwLock::new(Hello::default()), pending: Mutex::new(HashMap::new()), next: AtomicU64::new(1) });
+    let conn = Arc::new(Conn { id: id.clone(), tx, hello: RwLock::new(Hello::default()), pending: Mutex::new(HashMap::new()), next: AtomicU64::new(1), usage_failed: Default::default() });
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
             if sink.send(Message::Text(m.into())).await.is_err() {
