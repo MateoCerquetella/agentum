@@ -7,6 +7,7 @@ use agentum_proto::machine::{FromAgentd, Reply, ToAgentd};
 use anyhow::Context;
 use futures::{SinkExt, StreamExt};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -19,6 +20,8 @@ const BATCH: usize = 500;
 const PING_EVERY: Duration = Duration::from_secs(20);
 /// No frame from the hub for this long: the connection is dead.
 const SILENT: Duration = Duration::from_secs(70);
+/// How long the answers still being worked on hold up a replacement of agentd.
+const GOODBYE: Duration = Duration::from_secs(5);
 
 fn jitter(d: Duration) -> Duration {
     // ±20%, from the clock's low bits (good enough to spread reconnects).
@@ -45,11 +48,24 @@ pub fn tls_config(ca: Option<&str>) -> anyhow::Result<rustls::ClientConfig> {
     Ok(rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions()?.with_root_certificates(roots).with_no_client_auth())
 }
 
+/// Until agentd is being replaced ([`App::leave`]).
 pub async fn run(app: Arc<App>) {
+    let mut leaving = app.leaving.subscribe();
+    tokio::select! {
+        _ = stay(&app) => {}
+        // (Connected, `session` says goodbye itself, and `stay` returns.)
+        _ = async {
+            crate::handover::yes(&mut leaving).await;
+            tokio::time::sleep(GOODBYE * 2).await;
+        } => {}
+    }
+}
+
+async fn stay(app: &Arc<App>) {
     let mut backoff = MIN_BACKOFF;
-    loop {
+    while !*app.leaving.borrow() {
         let t0 = Instant::now();
-        match session(&app).await {
+        match session(app).await {
             Ok(()) => tracing::info!("hub closed the connection"),
             Err(e) => tracing::warn!("hub: {e:#}"),
         }
@@ -60,6 +76,9 @@ pub async fn run(app: Arc<App>) {
         app.surf.close_all_socks();
         if t0.elapsed() > Duration::from_secs(30) {
             backoff = MIN_BACKOFF;
+        }
+        if *app.leaving.borrow() {
+            return;
         }
         let wait = jitter(backoff);
         backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -117,6 +136,9 @@ async fn session(app: &Arc<App>) -> anyhow::Result<()> {
     let mut ping = tokio::time::interval(PING_EVERY);
     ping.reset();
     let mut last_rx = Instant::now();
+    let mut leaving = app.leaving.subscribe();
+    // Set once we are leaving: nothing more is read, what is being answered still is.
+    let mut goodbye: Option<tokio::time::Instant> = None;
     loop {
         // Events first: everything queued goes out before we wait again.
         while app.outbox.has_unsent() {
@@ -126,9 +148,23 @@ async fn session(app: &Arc<App>) -> anyhow::Result<()> {
             }
             sink.flush().await?;
         }
+        if let Some(end) = goodbye
+            && (app.answering.load(Ordering::Relaxed) == 0 || tokio::time::Instant::now() >= end)
+        {
+            // The answers are among these; a terminal may go on adding more.
+            for _ in 0..out.len() {
+                if let Ok(m) = out.try_recv() {
+                    sink.feed(Message::text(serde_json::to_string(&m)?)).await?;
+                }
+            }
+            sink.send(Message::Close(None)).await?;
+            return Ok(());
+        }
         tokio::select! {
             biased;
-            m = stream.next() => {
+            _ = crate::handover::yes(&mut leaving), if goodbye.is_none() => goodbye = Some(tokio::time::Instant::now() + GOODBYE),
+            _ = tokio::time::sleep(Duration::from_millis(20)), if goodbye.is_some() => {}
+            m = stream.next(), if goodbye.is_none() => {
                 let m = match m {
                     Some(m) => m?,
                     None => return Ok(()),
@@ -181,13 +217,15 @@ fn incoming(app: &Arc<App>, text: &str) {
         ToAgentd::SockClose { sock } => app.surf.sock_close(&sock),
         ToAgentd::Req { id, req } => {
             let fut = app.dispatch(req);
-            let out = app.out.clone();
+            let (out, app) = (app.out.clone(), app.clone());
+            app.answering.fetch_add(1, Ordering::Relaxed);
             tokio::spawn(async move {
                 let result = match fut.await {
                     Ok(v) => Reply::Ok(v),
                     Err(e) => Reply::Err(format!("{e:#}")),
                 };
                 let _ = out.send(FromAgentd::Reply { id, result }).await;
+                app.answering.fetch_sub(1, Ordering::Relaxed);
             });
         }
     }

@@ -3,6 +3,7 @@
 # agentd's integration test. It answers initialize, then per user message:
 #   "ask…"  a Bash tool call behind a permission prompt
 #   "plan…" an ExitPlanMode approval, then (if approved) a Bash tool call behind a prompt
+#   "quota…" the usage limit, which resets in $FAKE_CLAUDE_RESET (2) seconds
 #   "slow…" ten text deltas, 0.25 s apart (an interrupt control request stops it)
 #   else    one short reply
 if [ "$1" = "--version" ]; then echo "9.9.9 (Claude Code)"; exit 0; fi
@@ -51,7 +52,9 @@ while IFS= read -r line; do
       init
       case "$text" in
         quota*)
-          reset=$(( $(date +%s) + 2 ))
+          # (With time for another message to be queued.)
+          [ -n "$FAKE_CLAUDE_RESET" ] && sleep 1
+          reset=$(( $(date +%s) + ${FAKE_CLAUDE_RESET:-2} ))
           say '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":'"$reset"'}}'
           result error_during_execution "You have hit your limit" true ;;
         ask*)
@@ -106,6 +109,9 @@ while IFS= read -r line; do
             say '{"type":"assistant","message":{"id":"'"$m"'","content":[{"type":"text","text":"1 2 3 4 5 6 7 8 9 10 "}]}}'
             result success counted false
           fi ;;
+        linger*)
+          # Says nothing more, then takes a moment to go.
+          echo "gone for good" >&2; exec >&-; sleep 30; exit 3 ;;
         crash*)
           echo "crashed mid-turn" >&2; exit 3 ;;
         die*)

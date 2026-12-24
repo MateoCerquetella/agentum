@@ -20,6 +20,8 @@ pub fn unit_path() -> PathBuf {
 pub fn unit_text(exe: &str, path_env: &str, system: bool) -> String {
     let mut u = String::from("[Unit]\nDescription=Agentum agentd (coding agents, terminals and git for the hub)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\n");
     u.push_str(&format!("ExecStart={exe} run\n"));
+    // A new binary without ending the agents and terminals.
+    u.push_str(&format!("ExecReload={exe} reload\n"));
     u.push_str("Restart=always\nRestartSec=2\n");
     // Every agent and what it runs lives in this unit. By default systemd stops all of it when one
     // process runs out of memory: only that process goes, and before it takes the machine with it.
@@ -68,15 +70,23 @@ pub fn install(a: InstallArgs) -> anyhow::Result<()> {
     let path_env = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin:/bin".into());
     let unit = unit_path();
     std::fs::create_dir_all(unit.parent().unwrap())?;
-    std::fs::write(&unit, unit_text(&exe.to_string_lossy(), &path_env, system))?;
+    let text = unit_text(&exe.to_string_lossy(), &path_env, system);
+    let same = std::fs::read_to_string(&unit).is_ok_and(|t| t == text);
+    std::fs::write(&unit, text)?;
     println!("wrote {}", unit.display());
     if std::env::var_os("AGENTD_NO_SYSTEMCTL").is_some() {
         return Ok(());
     }
     systemctl(system, &["daemon-reload"])?;
     systemctl(system, &["enable", "agentd"])?;
-    // `restart` so a reinstall picks up the new config and binary.
-    systemctl(system, &["restart", "agentd"])?;
+    // A reinstall picks up the new config and binary. Only a new unit (or an agentd that can't be
+    // replaced while it runs) needs the restart, which ends the agents that are working.
+    let status = crate::App::status_path(&cfg);
+    if same && crate::handover::replaceable(&status).is_ok() {
+        crate::handover::reload(&status)?;
+    } else {
+        systemctl(system, &["restart", "agentd"])?;
+    }
     println!("agentd is running ({} unit). `agentd status` shows how it is doing.", if system { "system" } else { "user" });
     if !system {
         let user = std::env::var("USER").unwrap_or_default();
@@ -143,7 +153,7 @@ mod tests {
     #[test]
     fn unit_has_path_and_run() {
         let u = super::unit_text("/opt/agentd", "/home/me/.local/bin:/usr/bin", false);
-        assert!(u.contains("ExecStart=/opt/agentd run\n"));
+        assert!(u.contains("ExecStart=/opt/agentd run\nExecReload=/opt/agentd reload\n"));
         assert!(u.contains("Environment=PATH=/home/me/.local/bin:/usr/bin\n"));
         assert!(u.contains("WantedBy=default.target"));
         assert!(u.contains("\nOOMPolicy=continue\nMemoryMax=65%\nMemorySwapMax=33%\n"), "one agent out of memory doesn't stop the others");

@@ -155,7 +155,12 @@ impl Agentd {
 
     /// With more environment (the fakes read theirs from it).
     pub fn spawn_env(home: &Path, env: &[(&str, &str)]) -> Agentd {
-        let child = Command::new(env!("CARGO_BIN_EXE_agentd"))
+        Self::spawn_bin(Path::new(env!("CARGO_BIN_EXE_agentd")), home, env)
+    }
+
+    /// From another place (a test that replaces the binary).
+    pub fn spawn_bin(bin: &Path, home: &Path, env: &[(&str, &str)]) -> Agentd {
+        let child = Command::new(bin)
             .arg("run")
             .env("HOME", home)
             .env_remove("XDG_CONFIG_HOME")
@@ -176,6 +181,10 @@ impl Agentd {
             .unwrap();
         Agentd { home: home.to_path_buf(), child }
     }
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Stop it as systemd does (SIGTERM, then SIGKILL after 5 s), so it exits cleanly and a
     /// coverage run (`cargo llvm-cov`) counts the code it ran.
     pub fn kill(&mut self) {

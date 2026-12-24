@@ -1,5 +1,7 @@
 //! A tiny HTTP/1.1 client for talking to a local server (OpenCode): JSON requests and an SSE stream.
+use crate::handover::{Bytes, Fd};
 use anyhow::{Context, bail};
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -37,6 +39,7 @@ pub fn enc(s: &str) -> String {
     o
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy)]
 enum Body {
     Length(usize),
     Chunked { left: usize, done: bool },
@@ -178,9 +181,25 @@ pub async fn request(addr: &str, method: &str, path: &str, auth: &str, body: Opt
 
 /// A server-sent event stream: `next()` gives each event's data.
 pub struct Sse {
-    c: Conn,
-    buf: Vec<u8>,
+    stream: TcpStream,
+    at: At,
+}
+
+/// How far into the stream we are.
+#[derive(Serialize, Deserialize)]
+struct At {
+    body: Body,
+    /// Read from the connection, not looked at.
+    raw: Bytes,
+    /// The body so far, from the last line that wasn't whole.
+    buf: Bytes,
     data: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct HeldSse {
+    stream: Fd,
+    at: At,
 }
 
 pub async fn sse(addr: &str, path: &str, auth: &str) -> anyhow::Result<Sse> {
@@ -188,33 +207,102 @@ pub async fn sse(addr: &str, path: &str, auth: &str) -> anyhow::Result<Sse> {
     if !(200..300).contains(&c.status) {
         bail!("event stream: HTTP {}", c.status);
     }
-    Ok(Sse { c, buf: Vec::new(), data: String::new() })
+    let raw = Bytes(c.r.buffer().to_vec());
+    Ok(Sse { stream: c.r.into_inner(), at: At { body: c.body, raw, buf: Bytes::default(), data: String::new() } })
+}
+
+impl At {
+    /// Move what `raw` holds of the body to `buf`; true at the body's end.
+    fn body(&mut self) -> anyhow::Result<bool> {
+        let raw = &mut self.raw.0;
+        loop {
+            match &mut self.body {
+                Body::Length(n) => {
+                    let k = raw.len().min(*n);
+                    self.buf.0.extend(raw.drain(..k));
+                    *n -= k;
+                    return Ok(*n == 0);
+                }
+                Body::Eof => {
+                    self.buf.0.append(raw);
+                    return Ok(false);
+                }
+                Body::Chunked { done: true, .. } => return Ok(true),
+                Body::Chunked { left: 0, done } => {
+                    let Some(i) = raw.iter().position(|b| *b == b'\n') else { return Ok(false) };
+                    let line: Vec<u8> = raw.drain(..=i).collect();
+                    let line = String::from_utf8_lossy(&line);
+                    let line = line.trim();
+                    // (The empty line that ends the chunk before.)
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let size = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16).with_context(|| format!("bad chunk size {line:?}"))?;
+                    *done = size == 0;
+                    self.body = Body::Chunked { left: size, done: *done };
+                }
+                Body::Chunked { left, .. } => {
+                    if raw.is_empty() {
+                        return Ok(false);
+                    }
+                    let k = raw.len().min(*left);
+                    self.buf.0.extend(raw.drain(..k));
+                    *left -= k;
+                }
+            }
+        }
+    }
+
+    /// The next whole event's data (its `data:` lines joined).
+    fn event(&mut self) -> Option<String> {
+        while let Some(i) = self.buf.0.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.buf.0.drain(..=i).collect();
+            let line = String::from_utf8_lossy(&line);
+            let line = line.trim_end_matches(['\n', '\r']);
+            if line.is_empty() {
+                if !self.data.is_empty() {
+                    return Some(std::mem::take(&mut self.data));
+                }
+            } else if let Some(d) = line.strip_prefix("data:") {
+                if !self.data.is_empty() {
+                    self.data.push('\n');
+                }
+                self.data.push_str(d.strip_prefix(' ').unwrap_or(d));
+            }
+        }
+        None
+    }
 }
 
 impl Sse {
-    /// The next event's data (its `data:` lines joined), or None when the stream ends.
+    /// The next event's data, or None when the stream ends. Cancel safe.
     pub async fn next(&mut self) -> anyhow::Result<Option<String>> {
         loop {
-            while let Some(i) = self.buf.iter().position(|&b| b == b'\n') {
-                let line: Vec<u8> = self.buf.drain(..=i).collect();
-                let line = String::from_utf8_lossy(&line);
-                let line = line.trim_end_matches(['\n', '\r']);
-                if line.is_empty() {
-                    if !self.data.is_empty() {
-                        return Ok(Some(std::mem::take(&mut self.data)));
-                    }
-                } else if let Some(d) = line.strip_prefix("data:") {
-                    if !self.data.is_empty() {
-                        self.data.push('\n');
-                    }
-                    self.data.push_str(d.strip_prefix(' ').unwrap_or(d));
+            let end = self.at.body()?;
+            if let Some(e) = self.at.event() {
+                return Ok(Some(e));
+            }
+            if end {
+                return Ok(None);
+            }
+            self.at.raw.0.reserve(32 * 1024);
+            if self.stream.read_buf(&mut self.at.raw.0).await? == 0 {
+                match self.at.body {
+                    Body::Eof => return Ok(None),
+                    _ => bail!("connection closed in the event stream"),
                 }
             }
-            match self.c.piece().await? {
-                Some(p) => self.buf.extend_from_slice(&p),
-                None => return Ok(None),
-            }
         }
+    }
+
+    pub fn hold(self) -> anyhow::Result<HeldSse> {
+        Ok(HeldSse { stream: Fd::put(self.stream.into_std()?.into()), at: self.at })
+    }
+
+    pub fn adopt(h: HeldSse) -> anyhow::Result<Sse> {
+        let s = std::net::TcpStream::from(h.stream.take()?);
+        s.set_nonblocking(true)?;
+        Ok(Sse { stream: TcpStream::from_std(s)?, at: h.at })
     }
 }
 
@@ -250,6 +338,38 @@ mod tests {
         assert_eq!(s.next().await.unwrap().as_deref(), Some("{\"type\":\"a\"}"));
         assert_eq!(s.next().await.unwrap().as_deref(), Some("{\"type\":\"b\"}"));
         assert_eq!(s.next().await.unwrap(), None);
+    }
+
+    /// Any cut of the bytes gives the same events, put down and taken up in between.
+    #[tokio::test]
+    async fn an_event_stream_in_pieces_and_put_down() {
+        let all = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1b\r\ndata: {\"type\":\"a\"}\n\ndata: {\r\nd\r\n\"type\":\"b\"}\n\n\r\n8\r\ndata: c\n\r\n1\r\n\n\r\n0\r\n\r\n";
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let _ = s.read(&mut buf).await;
+            for b in all.iter() {
+                s.write_all(&[*b]).await.unwrap();
+                s.flush().await.unwrap();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+        let mut s = sse(&addr, "/e", "Basic x").await.unwrap();
+        let mut got = vec![];
+        loop {
+            match tokio::time::timeout(Duration::from_millis(3), s.next()).await {
+                Ok(Ok(Some(e))) => got.push(e),
+                Ok(Ok(None)) => break,
+                Ok(Err(e)) => panic!("{e:#}"),
+                Err(_) => {
+                    let h = serde_json::to_string(&s.hold().unwrap()).unwrap();
+                    s = Sse::adopt(serde_json::from_str(&h).unwrap()).unwrap();
+                }
+            }
+        }
+        assert_eq!(got, ["{\"type\":\"a\"}", "{\"type\":\"b\"}", "c"]);
     }
 
     #[test]

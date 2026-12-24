@@ -3,6 +3,7 @@
 use crate::config::Config;
 use crate::db::{Db, ThreadRow};
 use crate::drivers::{Agents, DriverOut, Session, StartOpts};
+use crate::handover::{HeldThread, ago};
 use crate::machine::agent_bin;
 use crate::outbox::Outbox;
 use crate::util::now_ms;
@@ -10,7 +11,7 @@ use agentum_proto::machine::{LiveThread, ModelInfo, QueuedAction};
 use agentum_proto::{AgentKind, EventKind, GoalCommand, Input, Job, Ms, RateLimit, SendMode, StopReason, ThreadSpec, ThreadState};
 use anyhow::{Context, bail};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -34,6 +35,8 @@ enum Cmd {
     Sleep { reply: Reply },
     Ready { reply: Reply },
     Queued { seq: u64, action: QueuedAction, reply: Reply },
+    /// Put the agent down for the next agentd; the thread does nothing more here.
+    Hold { reply: oneshot::Sender<Option<HeldThread>> },
 }
 
 /// What the rest of agentd can see of a thread without asking its actor.
@@ -81,10 +84,20 @@ impl Threads {
         })
     }
 
-    /// At startup: restore every thread's unacked events; threads that were mid-turn are interrupted.
-    pub async fn restore(self: &Arc<Self>) -> anyhow::Result<()> {
+    /// At startup: restore every thread's unacked events and take up the agents the last agentd
+    /// put down; other threads that were mid-turn are interrupted.
+    pub async fn restore(self: &Arc<Self>, mut held: BTreeMap<String, HeldThread>) -> anyhow::Result<()> {
         for (row, events) in self.db.load_threads().await? {
             self.outbox.restore(&row.id, row.last_seq, row.acked, events);
+            if let Some(h) = held.remove(&row.id) {
+                match self.take_up(&row, h).await {
+                    Ok(up) => {
+                        self.spawn_actor(&mut self.handles.lock().unwrap(), row, Some(up));
+                        continue;
+                    }
+                    Err(e) => tracing::warn!("thread {}: its agent couldn't be taken up: {e:#}", row.id),
+                }
+            }
             let needs_actor = row.state.busy() || row.retry_at.is_some();
             let id = row.id.clone();
             self.rows.lock().unwrap().insert(id.clone(), row);
@@ -96,6 +109,47 @@ impl Threads {
         Ok(())
     }
 
+    /// The agent of a thread another agentd put down, running again.
+    async fn take_up(&self, row: &ThreadRow, mut h: HeldThread) -> anyhow::Result<TakenUp> {
+        let (tx, drv) = mpsc::unbounded_channel();
+        // What it said before comes first.
+        for o in h.unhandled.drain(..) {
+            let _ = tx.send(o);
+        }
+        let session = match h.session.take() {
+            Some(s) => Some(self.agents.get(row.agent).adopt(s, tx).await?),
+            None => None,
+        };
+        Ok(TakenUp { session, drv, h })
+    }
+
+    /// Put every running agent down for the next agentd. One whose thread doesn't answer in
+    /// time is left out (it ends with us).
+    pub async fn hold(&self) -> BTreeMap<String, HeldThread> {
+        let asked: Vec<_> = self
+            .handles
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(id, h)| {
+                let (reply, rx) = oneshot::channel();
+                h.tx.send(Cmd::Hold { reply }).ok().map(|_| (id.clone(), rx))
+            })
+            .collect();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let mut held = BTreeMap::new();
+        for (id, rx) in asked {
+            match tokio::time::timeout_at(deadline, rx).await {
+                Ok(Ok(Some(h))) => {
+                    held.insert(id, h);
+                }
+                Ok(_) => {}
+                Err(_) => tracing::warn!("thread {id}: it is in the middle of something; its agent ends with this agentd"),
+            }
+        }
+        held
+    }
+
     /// The actor of `id`, spawning it from its row if needed.
     fn handle(self: &Arc<Self>, id: &str) -> Option<mpsc::UnboundedSender<Cmd>> {
         let mut handles = self.handles.lock().unwrap();
@@ -103,15 +157,19 @@ impl Threads {
             return Some(h.tx.clone());
         }
         let row = self.rows.lock().unwrap().remove(id)?;
-        Some(self.spawn_actor(&mut handles, row))
+        Some(self.spawn_actor(&mut handles, row, None))
     }
 
-    fn spawn_actor(self: &Arc<Self>, handles: &mut HashMap<String, Handle>, row: ThreadRow) -> mpsc::UnboundedSender<Cmd> {
+    fn spawn_actor(self: &Arc<Self>, handles: &mut HashMap<String, Handle>, row: ThreadRow, up: Option<TakenUp>) -> mpsc::UnboundedSender<Cmd> {
         let (tx, rx) = mpsc::unbounded_channel();
         let snap = Arc::new(Mutex::new(Snapshot { state: row.state, live: false, cwd: row.spec.cwd.clone(), jobs: vec![] }));
         handles.insert(row.id.clone(), Handle { tx: tx.clone(), snap: snap.clone() });
-        let actor = Actor::new(self.clone(), row, snap);
-        tokio::spawn(actor.run(rx));
+        let mut actor = Actor::new(self.clone(), row, snap);
+        let taken_up = up.is_some();
+        if let Some(up) = up {
+            actor.take_up(up);
+        }
+        tokio::spawn(actor.run(rx, taken_up));
         tx
     }
 
@@ -149,7 +207,7 @@ impl Threads {
                 let mut handles = self.handles.lock().unwrap();
                 match handles.get(&id) {
                     Some(h) => h.tx.clone(),
-                    None => self.spawn_actor(&mut handles, row),
+                    None => self.spawn_actor(&mut handles, row, None),
                 }
             }
         };
@@ -250,6 +308,13 @@ impl Threads {
     }
 }
 
+/// A thread's agent, taken up from the agentd before us.
+struct TakenUp {
+    session: Option<Box<dyn Session>>,
+    drv: mpsc::UnboundedReceiver<DriverOut>,
+    h: HeldThread,
+}
+
 struct Actor {
     threads: Arc<Threads>,
     row: ThreadRow,
@@ -333,8 +398,74 @@ impl Actor {
         }
     }
 
-    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>) {
-        if self.row.state.busy() {
+    /// Go on from where the last agentd stopped.
+    fn take_up(&mut self, up: TakenUp) {
+        let h = up.h;
+        self.set_live(up.session.is_some());
+        self.session = up.session;
+        self.drv = Some(up.drv);
+        self.set_jobs(h.jobs);
+        self.queue = h.queue.into();
+        self.asks = h.asks.into_iter().collect();
+        self.limits = h.limits;
+        self.quota_blocked = h.quota_blocked;
+        self.last_active = ago::since(h.idle_ms);
+        self.stopping = h.stopping_ms.map(ago::since);
+        self.sleep_after = h.sleep_after;
+        self.restart = h.restart;
+    }
+
+    /// Put the agent down. None: nothing goes on here (the thread is then as after any other
+    /// restart).
+    async fn hold(&mut self) -> Option<HeldThread> {
+        let held = match self.session.take() {
+            Some(mut s) => Some(s.hold().await),
+            // (A message can be waiting for the usage limit to reset, without a process.)
+            None if self.queue.is_empty() => return None,
+            None => None,
+        };
+        let mut unhandled = vec![];
+        while let Some(o) = self.drv.as_mut().and_then(|d| d.try_recv().ok()) {
+            unhandled.push(o);
+        }
+        let session = match held {
+            Some(Ok(s)) => Some(s),
+            None => None,
+            // Mostly it has just ended, and is about to say so. The thread goes on from there.
+            Some(Err(e)) => {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                while !matches!(unhandled.last(), Some(DriverOut::Exited(_))) {
+                    let next = match self.drv.as_mut() {
+                        Some(d) => tokio::time::timeout_at(deadline, d.recv()).await.ok().flatten(),
+                        None => None,
+                    };
+                    unhandled.push(next.unwrap_or_else(|| {
+                        tracing::warn!("thread {}: its agent can't be kept: {e:#}", self.row.id);
+                        DriverOut::Exited(Some(format!("The agent couldn't be kept running while agentd was updated: {e:#}")))
+                    }));
+                }
+                None
+            }
+        };
+        self.save();
+        let ms = |t: Instant| t.elapsed().as_millis() as u64;
+        Some(HeldThread {
+            session,
+            unhandled,
+            queue: self.queue.drain(..).collect(),
+            asks: self.asks.drain().collect(),
+            jobs: std::mem::take(&mut self.jobs),
+            limits: std::mem::take(&mut self.limits),
+            quota_blocked: self.quota_blocked,
+            idle_ms: ms(self.last_active),
+            stopping_ms: self.stopping.map(ms),
+            sleep_after: self.sleep_after,
+            restart: self.restart,
+        })
+    }
+
+    async fn run(mut self, mut rx: mpsc::UnboundedReceiver<Cmd>, taken_up: bool) {
+        if self.row.state.busy() && !taken_up {
             // agentd restarted mid-turn.
             self.emit(EventKind::Notice { text: "agentd restarted: the turn was cut short. The next message resumes the session.".into() });
             self.emit(EventKind::TurnDone { turn: self.row.turn, stop: StopReason::Interrupted, usage: None, cost_usd: None, duration_ms: 0 });
@@ -359,6 +490,11 @@ impl Actor {
             };
             tokio::select! {
                 cmd = rx.recv() => match cmd {
+                    Some(Cmd::Hold { reply }) => {
+                        let _ = reply.send(self.hold().await);
+                        // The next agentd goes on from here.
+                        return std::future::pending().await;
+                    }
                     Some(c) => self.command(c).await,
                     None => break,
                 },
@@ -521,6 +657,8 @@ impl Actor {
                 let r = self.queued(seq, action).await;
                 let _ = reply.send(r);
             }
+            // (`run` handles it.)
+            Cmd::Hold { .. } => {}
             Cmd::Sleep { reply } => {
                 self.cancel_retry();
                 if self.row.state.busy() {

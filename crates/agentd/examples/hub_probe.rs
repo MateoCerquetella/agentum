@@ -83,7 +83,7 @@ async fn main() -> anyhow::Result<()> {
     let data = std::env::temp_dir().join(format!("agentd-probe-{}", std::process::id()));
     let cfg = Config { hub: format!("ws://127.0.0.1:{port}/agentd"), token: "probe".into(), name: "probe".into(), data: Some(data.to_string_lossy().into()), idle_minutes: 10, ..Default::default() };
     let t0 = Instant::now();
-    let app = agentd::App::new(cfg).await?;
+    let app = agentd::App::new(cfg, None, None).await?;
     println!("agentd up in {:?} (scanned agents and projects)", t0.elapsed());
     tokio::spawn(agentd::hub::run(app.clone()));
 

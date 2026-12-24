@@ -1,9 +1,10 @@
 //! Claude Code: `claude -p` speaking stream-json on stdio, permission prompts over the control
 //! protocol (`--permission-prompt-tool stdio`).
-use super::{Agent, DriverOut, Proc, Session, StartOpts, Tx, permission_options, tool_kind, tool_title, unified_from_hunks};
+use super::{Agent, DriverOut, HeldProc, Output, Proc, Session, StartOpts, Tx, permission_options, tool_kind, tool_title, unified_from_hunks};
 use agentum_proto::machine::{AgentAccount, ModelInfo};
 use agentum_proto::{AgentKind, AskKind, AskOption, EventKind, FileDiff, Input, Job, Permission, PlanEntry, RateLimit, StopReason, Usage};
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -23,13 +24,13 @@ pub enum Act {
     Control(String, bool, Value),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct ToolUse {
     name: String,
     input: Value,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingAsk {
     tool: String,
     input: Value,
@@ -38,7 +39,8 @@ struct PendingAsk {
 }
 
 /// Claude's stream-json → thread events.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Translator {
     cwd: String,
     pub session_id: Option<String>,
@@ -770,14 +772,12 @@ fn command(opts: &StartOpts) -> Command {
     c
 }
 
-async fn spawn(opts: &StartOpts, out: Tx) -> anyhow::Result<(Live, Value)> {
-    let (proc, child, stdout) = Proc::spawn(command(opts), "claude")?;
-    let tr = Arc::new(Mutex::new(Translator::new(&opts.cwd.to_string_lossy(), opts.permission)));
+/// What Claude says, to its thread (and what we answer it ourselves).
+fn listen(proc: &Proc, output: Output, tr: Arc<Mutex<Translator>>, out: Tx) -> Waiters {
     let waiters: Waiters = Arc::new(Mutex::new(HashMap::new()));
-    let (t2, w2, o2) = (tr.clone(), super::FailOnExit(waiters.clone()), out.clone());
-    let writer = proc.writer.clone();
-    super::read_lines(stdout, child, proc.stderr.clone(), out.clone(), move |v| {
-        let acts = t2.lock().unwrap().line(&v);
+    let (w2, o2, writer) = (super::FailOnExit(waiters.clone()), out.clone(), proc.writer.clone());
+    super::read_lines(output, out, move |v| {
+        let acts = tr.lock().unwrap().line(&v);
         for a in acts {
             match a {
                 Act::Ev(e) => {
@@ -797,6 +797,21 @@ async fn spawn(opts: &StartOpts, out: Tx) -> anyhow::Result<(Live, Value)> {
             }
         }
     });
+    waiters
+}
+
+#[derive(Serialize, Deserialize)]
+struct Held {
+    proc: HeldProc,
+    tr: Translator,
+    next: u64,
+    effort: Option<String>,
+}
+
+async fn spawn(opts: &StartOpts, out: Tx) -> anyhow::Result<(Live, Value)> {
+    let (proc, output) = Proc::spawn(command(opts), "claude")?;
+    let tr = Arc::new(Mutex::new(Translator::new(&opts.cwd.to_string_lossy(), opts.permission)));
+    let waiters = listen(&proc, output, tr.clone(), out.clone());
     let mut live = Live { proc, tr, waiters, out, next: 0, effort: opts.effort.clone() };
     let rx = live.control(json!({"subtype": "initialize"}))?;
     let tail = live.proc.stderr.clone();
@@ -827,6 +842,14 @@ impl Agent for ClaudeAgent {
     async fn start(&self, opts: StartOpts, out: Tx) -> anyhow::Result<Box<dyn Session>> {
         let (live, _init) = spawn(&opts, out).await?;
         Ok(Box::new(live))
+    }
+
+    async fn adopt(&self, held: Value, out: Tx) -> anyhow::Result<Box<dyn Session>> {
+        let h: Held = serde_json::from_value(held)?;
+        let (proc, output) = Proc::adopt(h.proc, "claude")?;
+        let tr = Arc::new(Mutex::new(h.tr));
+        let waiters = listen(&proc, output, tr.clone(), out.clone());
+        Ok(Box::new(Live { proc, tr, waiters, out, next: h.next, effort: h.effort }))
     }
 
     async fn models(&self, bin: PathBuf, cwd: PathBuf) -> anyhow::Result<Vec<ModelInfo>> {
@@ -903,6 +926,12 @@ impl Session for Live {
 
     async fn close(&mut self) {
         self.proc.kill();
+    }
+
+    async fn hold(&mut self) -> anyhow::Result<Value> {
+        let proc = self.proc.hold().await?;
+        let tr = std::mem::take(&mut *self.tr.lock().unwrap());
+        Ok(json!(Held { proc, tr, next: self.next, effort: self.effort.clone() }))
     }
 }
 
