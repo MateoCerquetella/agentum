@@ -3,8 +3,10 @@ use crate::util::{Out, run};
 use agentum_proto::machine::GitReq;
 use anyhow::bail;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::process::Command;
 
 async fn git(cwd: &Path, args: &[&str], timeout: u64) -> anyhow::Result<Out> {
@@ -25,6 +27,24 @@ async fn git_ok(cwd: &Path, args: &[&str], timeout: u64) -> anyhow::Result<Strin
 fn first_lines(a: &str, b: &str) -> String {
     let t = if a.trim().is_empty() { b } else { a };
     t.trim().lines().take(8).collect::<Vec<_>>().join("\n")
+}
+
+/// How old what we know of a remote may be when a thread's worktree is made from it.
+const FRESH: Duration = Duration::from_secs(60);
+
+/// Fetch origin, unless one begun less than `max_age` ago has it. One at a time for a repo: a
+/// second caller waits for the first, and finds it done. (Offline: what is here will do.)
+async fn fetch(repo: &Path, max_age: Duration) {
+    static LAST: Mutex<BTreeMap<PathBuf, Arc<tokio::sync::Mutex<Option<Instant>>>>> = Mutex::new(BTreeMap::new());
+    let last = LAST.lock().unwrap().entry(repo.to_path_buf()).or_default().clone();
+    let mut last = last.lock().await;
+    if last.is_some_and(|t| t.elapsed() < max_age) {
+        return;
+    }
+    let began = Instant::now();
+    if git(repo, &["fetch", "--quiet", "origin"], 120).await.is_ok_and(|o| o.ok) {
+        *last = Some(began);
+    }
 }
 
 /// Parse `git status --porcelain=v2 -z --branch`.
@@ -300,7 +320,7 @@ pub async fn handle(req: GitReq, worktrees: &Path) -> anyhow::Result<Value> {
                 let base = match base {
                     Some(b) => b,
                     None => {
-                        let _ = git(&repo, &["fetch", "--quiet", "origin"], 120).await;
+                        fetch(&repo, FRESH).await;
                         let remote = git(&repo, &["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"], 10).await.map(|o| o.ok).unwrap_or(false);
                         if remote { "origin/HEAD".into() } else { "HEAD".into() }
                     }
@@ -315,6 +335,10 @@ pub async fn handle(req: GitReq, worktrees: &Path) -> anyhow::Result<Value> {
         }
         GitReq::StartPoints { repo } => {
             let repo = PathBuf::from(repo);
+            // Someone is about to start a thread: ask the remote now, so making its worktree
+            // doesn't wait for it (most of a second, or several).
+            let r = repo.clone();
+            tokio::spawn(async move { fetch(&r, Duration::from_secs(5)).await });
             let refs = |pat: &'static str| {
                 let repo = repo.clone();
                 async move { git_ok(&repo, &["for-each-ref", "--sort=-committerdate", "--count=200", "--format=%(refname:short)%1f%(symref)", pat], 30).await.unwrap_or_default() }
@@ -550,6 +574,32 @@ mod tests {
         let r = handle(GitReq::WorktreeRemove { path: w2["path"].as_str().unwrap().into() }, &wt).await.unwrap();
         assert_eq!(r["removed"], w2["path"]);
         assert!(!Path::new(w2["path"].as_str().unwrap()).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// The page of a new thread has the remote asked as it opens; the worktree doesn't ask again.
+    #[tokio::test]
+    async fn a_new_thread_does_not_wait_for_the_remote() {
+        let (d, repo) = repos("ahead");
+        let wt = d.join("worktrees");
+        let other = d.join("other");
+        sh(&d, &["clone", "-q", "origin.git", "other"]);
+        let push = |m: &str| {
+            sh(&other, &["-c", "user.name=O", "-c", "user.email=o@example.com", "commit", "-q", "--allow-empty", "-m", m]);
+            sh(&other, &["push", "-q", "origin", "main"]);
+        };
+        let add = async |b: &str| {
+            let w = handle(GitReq::WorktreeAdd { repo: cwd(&repo), branch: b.into(), base: None }, &wt).await.unwrap();
+            handle(GitReq::Log { cwd: w["path"].as_str().unwrap().into(), limit: Some(1), path: None }, &wt).await.unwrap()[0]["subject"].clone()
+        };
+        push("newer");
+        handle(GitReq::StartPoints { repo: cwd(&repo) }, &wt).await.unwrap();
+        // Still being fetched or not: this waits for it.
+        assert_eq!(add("one").await, "newer");
+        push("newest");
+        assert_eq!(add("two").await, "newer", "asked just now");
+        fetch(&repo, Duration::ZERO).await;
+        assert_eq!(add("three").await, "newest");
         let _ = std::fs::remove_dir_all(&d);
     }
 
