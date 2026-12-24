@@ -1,0 +1,85 @@
+/* Paperlike's paper (its colours are in agentum-themes.css): the Calendar's month and the Dashboard's
+   small one are ring-bound sheets, a note is a ruled pad, senders are stamps and the open mail a letter.
+   One paper thing per page; the rest stays ink on white. Every size of screen, light and dark. */
+html[data-look="paper"] {
+  --edge: rgb(255 255 255 / .09); --leaf: #1d1d20; --leaf-edge: #37373c; --note: #453d1f; --rule: #29292d; --margin: #5a3438;
+  --sheet: 0 0 0 1px var(--edge), 0 4px 0 -1px var(--leaf), 0 4px 0 0 var(--leaf-edge), 0 8px 0 -3px var(--leaf), 0 8px 0 -2px var(--leaf-edge), 0 26px 38px -12px rgb(0 0 0 / .5);
+}
+html[data-look="paper"][data-scheme="light"] {
+  --edge: rgb(18 18 20 / .07); --leaf: #f3f3f4; --leaf-edge: #d9d9dc; --note: #fff7cf; --rule: #ececef; --margin: #f6c9c9;
+  --sheet: 0 0 0 1px var(--edge), 0 1px 2px rgb(0 0 0 / .04), 0 4px 0 -1px var(--leaf), 0 4px 0 0 var(--leaf-edge), 0 8px 0 -3px var(--leaf), 0 8px 0 -2px var(--leaf-edge), 0 26px 38px -12px rgb(0 0 0 / .13);
+}
+
+/* A sheet, and the rings along its top. */
+html[data-look="paper"] :is(.mv-sheet, .dw-cal, .notes .ne-body) { position: relative; background: var(--widget); border-radius: 22px; box-shadow: var(--sheet); }
+html[data-look="paper"] :is(.mv-sheet, .dw-cal, .notes .ne-body)::before {
+  content: ""; position: absolute; top: -8px; left: 28px; right: 28px; height: 21px; pointer-events: none;
+  background: var(--wire) 0 0 / 26px 21px round no-repeat; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .18));
+}
+
+/* Black and white are the accent: a link needs its line, a picked row its grey. */
+html[data-look="paper"] .md a { text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--border-strong); }
+html[data-look="paper"] .pick-switch.on i, html[data-look="paper"] .gu-toggle input:checked + .gu-switch::after { background: var(--on-primary); }
+html[data-look="paper"] :is(.mr.sel, .mr.focus, .an-row[aria-selected="true"]) { background: var(--hl); }
+
+/* Section names in plain sentence case. */
+html[data-look="paper"] :is(.td-kicker, .td-by, .td-by2, .td-sub3, .td-part, .ctd-h, .mv-dow, .bw-next .lbl, .bw-foot, .an-sec) { font-size: 12.5px; letter-spacing: 0; text-transform: none; }
+
+/* Calendar: the month. The day's list is under the sheet. */
+html[data-look="paper"] .cal-view:has(> .mv) { padding: 26px 26px 34px; }
+html[data-look="paper"] .cal-main:has(> .cal-view > .mv) { border-top: 0; }
+html[data-look="paper"] .mv { flex: 1 0 auto; min-height: 0; }
+html[data-look="paper"] .mv-sheet { flex: 1 0 auto; display: flex; flex-direction: column; padding: 22px 16px 14px; }
+html[data-look="paper"] .cal-daylist { margin-top: 22px; border-top: 0; }
+html[data-look="paper"] .mv-dow { padding-bottom: 8px; }
+html[data-look="paper"] .mv-grid { grid-template-rows: none !important; grid-auto-rows: minmax(122px, 1fr); border-top: 0; }
+html[data-look="paper"] .mv-day { border: 0; border-radius: 12px; padding: 5px 6px; gap: 3px; }
+html[data-look="paper"] .mv-n { min-width: 28px; height: 28px; padding: 0; border-radius: 50%; font-size: 15px; font-weight: 500; line-height: 28px; text-align: center; font-variant-numeric: tabular-nums; }
+html[data-look="paper"] .mv-ev { padding: 2px 7px; border-left: 0; border-radius: 6px; background: color-mix(in srgb, var(--kc) 16%, var(--widget)); font-size: 11.5px; font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / .10); }
+html[data-look="paper"] .mv-ev.sel { box-shadow: 0 0 0 1.5px var(--hi); }
+html[data-look="paper"] .mv-ev.mv-td { background: var(--note); }
+html[data-look="paper"] .mv-day:nth-child(2n) .mv-ev { rotate: -.9deg; }
+html[data-look="paper"] .mv-day:nth-child(3n) .mv-ev { rotate: .8deg; }
+
+/* Dashboard: the small calendar. */
+html[data-look="paper"] .dw-cal { margin: 12px 4px 18px; padding: 24px 14px 12px; }
+html[data-look="paper"] .dw-day.today { border-radius: 10px; }
+
+/* Notes: the page you write on, 32px a line, with its red margin. */
+html[data-look="paper"] .notes .ne-scroll { padding-top: 26px; }
+html[data-look="paper"] .notes .ne-date { margin-bottom: 22px; }
+html[data-look="paper"] .notes .ne-body { --line: 32px; padding: 32px 40px 40px 78px;
+  background: linear-gradient(90deg, transparent 55px, var(--margin) 55px 56px, transparent 56px), repeating-linear-gradient(transparent 0 calc(var(--line) - 1px), var(--rule) 0 var(--line)) 0 32px no-repeat, var(--widget); }
+html[data-look="paper"] .notes .ProseMirror { line-height: var(--line); }
+html[data-look="paper"] .notes .ProseMirror :is(p, ul, ol, li, h1, h2, h3, blockquote) { margin-block: 0; line-height: var(--line); }
+html[data-look="paper"] .notes .ProseMirror ul[data-type="taskList"], html[data-look="paper"] .notes .ProseMirror ul[data-type="taskList"] li + li { margin-block: 0; }
+html[data-look="paper"] .notes .ProseMirror ul[data-type="taskList"] li > label { display: flex; align-items: center; height: var(--line); margin: 0; }
+
+/* Mail: a stamp for each sender. Its holes are cut from ::before, so the account's dot stays whole. */
+html[data-look="paper"] .mr-av { width: 28px; height: 30px; border-radius: 0; background: none; isolation: isolate; }
+html[data-look="paper"] .mr-av::before { content: ""; position: absolute; inset: -1px; z-index: -1; background: color-mix(in oklab, hsl(var(--h) 65% 55%) 26%, var(--bg));
+  -webkit-mask: radial-gradient(circle, #0000 1.5px, #000 1.9px) -2.5px -2.67px / 5px 5.33px, linear-gradient(#000 0 0) center / calc(100% - 5px) calc(100% - 5px) no-repeat;
+  mask: radial-gradient(circle, #0000 1.5px, #000 1.9px) -2.5px -2.67px / 5px 5.33px, linear-gradient(#000 0 0) center / calc(100% - 5px) calc(100% - 5px) no-repeat; }
+html[data-look="paper"] .ml-rows { background: none; }
+html[data-look="paper"] .mr-tag { border-color: transparent; border-radius: 99px; background: var(--hl); color: var(--base); padding-inline: 8px; }
+html[data-look="paper"] .mr:is(:hover, .sel, .focus) .mr-tag { background: var(--widget); }
+html[data-look="paper"] .ml-letter { position: relative; flex: 1 0 auto; display: flex; flex-direction: column; margin: 14px 12px 26px; padding: 30px 32px; border-radius: 6px; background: var(--bg); box-shadow: var(--sheet); }
+html[data-look="paper"] .ml-letter .ml-frame { border: 0; }
+html[data-look="paper"] .ml-letter .ml-meta { padding-right: 130px; }
+/* The postmark. */
+html[data-look="paper"] .ml-letter::after { content: ""; position: absolute; top: 20px; right: 26px; width: 118px; height: 58px; opacity: .3; rotate: -7deg; pointer-events: none; background: var(--hi);
+  --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 118 58' fill='none' stroke='%23000' stroke-width='1.4'%3E%3Ccircle cx='29' cy='29' r='26'/%3E%3Ccircle cx='29' cy='29' r='18.5'/%3E%3Cpath d='M60 15q7-5 14 0t14 0 14 0 14 0M61 24q7-5 14 0t14 0 14 0 14 0M61 33q7-5 14 0t14 0 14 0 14 0M60 42q7-5 14 0t14 0 14 0 14 0'/%3E%3C/svg%3E");
+  -webkit-mask: var(--mark) center / contain no-repeat; mask: var(--mark) center / contain no-repeat; }
+
+/* Phones: the same paper with less around it. */
+@media (max-width: 800px) {
+  html[data-look="paper"] .cal-view:has(> .mv) { padding: 18px 10px 24px; }
+  html[data-look="paper"] .mv-sheet { flex: none; padding: 20px 8px 10px; }
+  html[data-look="paper"] .cal-daylist { margin-top: 14px; padding-inline: 6px; }
+  html[data-look="paper"] .notes .ne-body { padding: 32px 16px 32px 42px;
+    background: linear-gradient(90deg, transparent 29px, var(--margin) 29px 30px, transparent 30px), repeating-linear-gradient(transparent 0 calc(var(--line) - 1px), var(--rule) 0 var(--line)) 0 32px no-repeat, var(--widget); }
+  html[data-look="paper"] .ml-letter { margin: 10px 2px 22px; padding: 20px 16px; }
+  html[data-look="paper"] .ml-letter .ml-meta { padding-right: 0; }
+  html[data-look="paper"] .ml-letter::after { display: none; }
+}
+@container (max-width: 560px) { html[data-look="paper"] .mv-grid { grid-auto-rows: 52px; } }

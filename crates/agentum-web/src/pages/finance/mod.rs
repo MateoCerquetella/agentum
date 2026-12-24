@@ -12,6 +12,7 @@ mod side;
 mod charts;
 mod logo;
 mod manage;
+mod month;
 mod planning;
 mod reports;
 mod services;

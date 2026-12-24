@@ -159,6 +159,8 @@ async fn monthly_payments_are_found_with_whats_due_and_can_be_dismissed() {
     let next = ago(1).checked_add_months(chrono::Months::new(1)).unwrap();
     assert_eq!((nf["every"].as_str(), nf["amount_e4"].as_i64(), nf["count"].as_i64()), (Some("month"), Some(99_900), Some(3)));
     assert_eq!((nf["next"].as_str(), nf["days"].as_i64(), nf["status"].as_str()), (Some(next.to_string().as_str()), Some((next - today).num_days()), Some("due")));
+    // Each charge with its day, for the calendar's past months.
+    assert_eq!(nf["charges"], json!([{"date": ago(3).to_string(), "amount_e4": 99_900}, {"date": ago(2).to_string(), "amount_e4": 99_900}, {"date": ago(1).to_string(), "amount_e4": 109_900}]));
     assert_eq!((nf["account"].as_str(), nf["last"].as_str()), (Some("Checking"), Some(ago(1).to_string().as_str())));
     assert_eq!((r["due_30_e4"].as_i64(), r["monthly_out_e4"].as_i64(), r["monthly_in_e4"].as_i64()), (Some(99_900), Some(99_900), Some(20_000_000)));
     k.post("/api/finance/recurring/dismiss", json!({"key": nf["key"]})).await;
@@ -216,6 +218,7 @@ async fn recurring_payments_in_pesos_are_counted_in_the_base_currency() {
     // The page shows every amount and total in the base currency.
     let r = k.get("/api/finance/recurring").await;
     assert_eq!(find(&r["items"], "name", "Club")["amount_e4"], 200_000);
+    assert_eq!(find(&r["items"], "name", "Club")["charges"][0]["amount_e4"], 200_000);
     assert_eq!(find(&r["items"], "name", "Netflix")["amount_e4"], 99_900);
     assert_eq!((r["due_30_e4"].as_i64(), r["monthly_out_e4"].as_i64()), (Some(299_900), Some(299_900)));
 }

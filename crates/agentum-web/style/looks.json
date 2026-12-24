@@ -95,5 +95,21 @@
       "hi": "#f5f5f7", "text": "#e3e3e6", "base": "#a1a1a6", "subdue": "#7c7c81",
       "primary": "#f0be00", "primary-hover": "#ffd60a", "on-primary": "#1d1d1f", "positive": "#30d158", "negative": "#ff6961", "warm": "#ff9f0a"
     }
+  },
+  "paper": {
+    "name": "Paperlike",
+    "font": "'Inter', ui-sans-serif, system-ui, sans-serif",
+    "mono": "'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    "radius": "11px",
+    "light": {
+      "bg": "#ffffff", "sidebar": "#f3f3f4", "widget": "#ffffff", "popover": "#ffffff", "hl": "#f1f1f3", "border": "#ececee", "border-strong": "#dcdce0",
+      "hi": "#121214", "text": "#26262a", "base": "#6d6d75", "subdue": "#8a8a92",
+      "primary": "#121214", "primary-hover": "#3a3a40", "on-primary": "#ffffff", "positive": "#1a8a4a", "negative": "#d93036", "warm": "#a8720a"
+    },
+    "dark": {
+      "bg": "#19191b", "sidebar": "#111113", "widget": "#212124", "popover": "#212124", "hl": "#2a2a2e", "border": "#2c2c30", "border-strong": "#404046",
+      "hi": "#f3f3f5", "text": "#dddde1", "base": "#a4a4ac", "subdue": "#7c7c84",
+      "primary": "#f3f3f5", "primary-hover": "#cfcfd5", "on-primary": "#121214", "positive": "#4cc38a", "negative": "#ff6b70", "warm": "#e9b44c"
+    }
   }
 }

@@ -63,6 +63,8 @@
 .ne-body .ProseMirror ul[data-type="taskList"] li > div { flex: 1; min-width: 0; }
 .ne-body .ProseMirror ul[data-type="taskList"] input[type="checkbox"] { appearance: none; -webkit-appearance: none; width: 19px; height: 19px; margin: 0; border-radius: 50%; border: 1.5px solid var(--base); background: transparent; cursor: pointer; }
 .ne-body .ProseMirror ul[data-type="taskList"] input[type="checkbox"]:checked { background-color: var(--primary); border-color: var(--primary); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7'/%3E%3C/svg%3E"); background-size: 13px 13px; background-position: center; background-repeat: no-repeat; }
+/* Paperlike in dark ticks on white. */
+:is([data-look="paper"], [data-theme="paper"])[data-scheme="dark"] .ne-body .ProseMirror ul[data-type="taskList"] input[type="checkbox"]:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23121214' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12.5 4.5 4.5L19 7'/%3E%3C/svg%3E"); }
 /* Only the item's own text: a ticked parent leaves a nested checklist alone. */
 .ne-body .ProseMirror ul[data-type="taskList"] li[data-checked="true"] > div > p { color: var(--base); text-decoration: line-through; }
 /* Tables. */

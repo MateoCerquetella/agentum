@@ -124,9 +124,12 @@ pub fn MonthView(cx: Cx, days: Vec<String>) -> impl IntoView {
     let list = Memo::new(move |_| cx.events.with(|l| on_day(l.as_deref().unwrap_or(&[]), &date.get())));
     view! {
         <div class="mv">
-            <div class="mv-dow">{dow.into_iter().map(|d| view! { <span>{d}</span> }).collect_view()}</div>
-            <div class="mv-grid" style=format!("grid-template-rows:repeat({rows}, minmax(88px, 1fr))")>
-                {days.into_iter().map(cell).collect_view()}
+            // The month alone: a box of its own only in a look that draws a sheet.
+            <div class="mv-sheet">
+                <div class="mv-dow">{dow.into_iter().map(|d| view! { <span>{d}</span> }).collect_view()}</div>
+                <div class="mv-grid" style=format!("grid-template-rows:repeat({rows}, minmax(88px, 1fr))")>
+                    {days.into_iter().map(cell).collect_view()}
+                </div>
             </div>
             <div class="cal-daylist">
                 <div class="row">

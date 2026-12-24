@@ -97,7 +97,10 @@ pub fn scheme() -> &'static str {
 pub fn apply_saved() {
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else { return };
     let Some(el) = doc.document_element() else { return };
-    let _ = el.set_attribute("data-theme", &theme());
+    // Paperlike is Studio's shell in its own colours, with paper on some pages.
+    let look = theme();
+    let _ = if look == "paper" { el.set_attribute("data-look", &look) } else { el.remove_attribute("data-look") };
+    let _ = el.set_attribute("data-theme", if look == "paper" { "studio" } else { &look });
     let _ = el.set_attribute("data-scheme", scheme());
     let _ = match font() {
         f if f.is_empty() => el.remove_attribute("data-font"),

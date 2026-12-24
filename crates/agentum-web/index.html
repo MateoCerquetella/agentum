@@ -39,7 +39,8 @@
       // The look before the app loads, so the first paint has the right colours.
       try { var t = localStorage.getItem('agentum.theme') || 'studio', m = localStorage.getItem('agentum.mode') || 'system';
         var d = m === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : m;
-        document.documentElement.dataset.theme = ['factory', 'monokai', 'glass'].includes(t) ? 'studio' : t; document.documentElement.dataset.scheme = d;
+        if (t === 'paper') document.documentElement.dataset.look = t;
+        document.documentElement.dataset.theme = ['factory', 'monokai', 'glass', 'paper'].includes(t) ? 'studio' : t; document.documentElement.dataset.scheme = d;
         var f = localStorage.getItem('agentum.font'); if (f) document.documentElement.dataset.font = f; } catch (e) {}
     </script>
     <script>

@@ -126,7 +126,7 @@ test("the floating note wears any of the looks, picked from its own actions", as
   await until(() => rows().length);
   pick("Change Theme");
   await until(() => rows().some((li) => li.textContent.includes("Forest")));
-  expect(rows().map((li) => li.querySelector(".label").textContent)).toEqual(["Glance", "Studio", "Lavender", "Ember", "Forest", "Notes", "System", "Light", "Dark", "Look’s own", "Geist", "Inter", "System", "JetBrains Mono", "Geist Mono"]);
+  expect(rows().map((li) => li.querySelector(".label").textContent)).toEqual(["Glance", "Studio", "Lavender", "Ember", "Forest", "Notes", "Paperlike", "System", "Light", "Dark", "Look’s own", "Geist", "Inter", "System", "JetBrains Mono", "Geist Mono"]);
   // The list has the keys, and keeps them (the note's editor takes focus a frame later).
   await new Promise((resolve) => setTimeout(resolve, 60));
   expect(root.activeElement?.id).toBe("palette-input");

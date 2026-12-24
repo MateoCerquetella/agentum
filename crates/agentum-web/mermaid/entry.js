@@ -25,7 +25,7 @@ function solid(value, fallback) {
 
 function tokens() {
   const root = document.documentElement;
-  const name = root.dataset.theme || "studio";
+  const name = root.dataset.look || root.dataset.theme || "studio";
   const scheme = root.dataset.scheme === "light" ? "light" : "dark";
   const look = LOOKS[name];
   if (look) {

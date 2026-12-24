@@ -257,6 +257,8 @@ pub fn Reader(r: Reading, on_close: Callback<()>) -> impl IntoView {
                 let color = c.color(&account);
                 let f2 = full.clone();
                 view! {
+                    // The letter: a box of its own only in a look that draws one.
+                    <div class="ml-letter">
                     <div class="ml-meta">
                         <div><b class="hi">{full.from_name.clone()}</b>" <"{full.from_address.clone()}"> "<span class="subdue" title=full.date.clone()>{long_when(&full.date)}</span></div>
                         <div class="subdue">
@@ -300,6 +302,7 @@ pub fn Reader(r: Reading, on_close: Callback<()>) -> impl IntoView {
                     {move || look().map(|(doc, style)| view! {
                         <iframe class="ml-frame" title="Email" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" srcdoc=doc style=style/>
                     })}
+                    </div>
                 }.into_any()
             }}
         </div>

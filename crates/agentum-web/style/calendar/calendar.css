@@ -112,6 +112,7 @@ section[data-sec="late"] .ctd-due { color: var(--negative); }
 
 /* Month */
 .mv { display: flex; flex-direction: column; min-height: 100%; }
+.mv-sheet { display: contents; }
 .mv-dow { display: grid; grid-template-columns: repeat(7, 1fr); font-size: 11px; color: var(--subdue); text-transform: uppercase; letter-spacing: .06em; padding: 6px 0 4px; text-align: center; }
 .mv-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); border-top: 1px solid var(--border); flex: 1; }
 .mv-day { border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 3px 4px; min-width: 0; cursor: pointer; display: flex; flex-direction: column; gap: 2px; }

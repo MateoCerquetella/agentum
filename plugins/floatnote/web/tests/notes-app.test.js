@@ -166,7 +166,7 @@ test("the theme menu offers every look and font, and changes them and the mode",
   expect(chosen[1]).toEqual(["studio", "dark", ""]);
   expect(button.title).toBe("Theme: Studio · Dark");
   button.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
-  expect([...menu.querySelectorAll("[data-look]")].map((b) => b.textContent)).toEqual(["Glance", "Studio", "Lavender", "Ember", "Forest", "Notes"]);
+  expect([...menu.querySelectorAll("[data-look]")].map((b) => b.textContent)).toEqual(["Glance", "Studio", "Lavender", "Ember", "Forest", "Notes", "Paperlike"]);
   menu.querySelector('[data-look="ember"]').dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
   await until(() => chosen.length === 3, "Ember");
   expect(chosen[2]).toEqual(["ember", "dark", ""]);

@@ -26,11 +26,75 @@ const LOGOS: [(&str, &str); 20] = [
     ("wise", "wise"),
 ];
 
+/// A payee's words → its mark in logos/apps (drawn from Simple Icons, CC0).
+const APPS: [(&str, &str); 45] = [
+    ("1password", "1password"),
+    ("apple music", "applemusic"),
+    ("apple tv", "appletv"),
+    ("icloud", "icloud"),
+    ("apple", "apple"),
+    ("audible", "audible"),
+    ("bitwarden", "bitwarden"),
+    ("anthropic", "claude"),
+    ("claude", "claude"),
+    ("cloudflare", "cloudflare"),
+    ("crunchyroll", "crunchyroll"),
+    ("cursor", "cursor"),
+    ("digitalocean", "digitalocean"),
+    ("dropbox", "dropbox"),
+    ("duolingo", "duolingo"),
+    ("figma", "figma"),
+    ("github", "github"),
+    ("google one", "googleone"),
+    ("google storage", "googleone"),
+    ("hbo", "hbomax"),
+    ("hbo max", "hbomax"),
+    ("hbomax", "hbomax"),
+    ("hetzner", "hetzner"),
+    ("jetbrains", "jetbrains"),
+    ("linear", "linear"),
+    ("mubi", "mubi"),
+    ("netflix", "netflix"),
+    ("nordvpn", "nordvpn"),
+    ("notion", "notion"),
+    ("patreon", "patreon"),
+    ("perplexity", "perplexity"),
+    ("playstation", "playstation"),
+    ("proton", "proton"),
+    ("spotify", "spotify"),
+    ("steam", "steam"),
+    ("steamgames", "steam"),
+    ("strava", "strava"),
+    ("tailscale", "tailscale"),
+    ("telegram", "telegram"),
+    ("twitter", "x"),
+    ("uber", "uber"),
+    ("vercel", "vercel"),
+    ("x premium", "x"),
+    ("youtube", "youtube"),
+    ("youtubepremium", "youtube"),
+];
+
+/// Whole words: "Violeta" isn't IOL.
+fn find(list: &[(&str, &'static str)], name: &str) -> Option<&'static str> {
+    let words = format!(" {} ", name.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" "));
+    list.iter().find(|(w, _)| words.contains(&format!(" {w} "))).map(|x| x.1)
+}
 fn logo(name: &str) -> Option<&'static str> {
-    let name = name.to_lowercase();
-    // Whole words: "Violeta" isn't IOL.
-    let words = format!(" {} ", name.split(|c: char| !c.is_alphanumeric()).collect::<Vec<_>>().join(" "));
-    LOGOS.iter().find(|(w, _)| words.contains(&format!(" {w} "))).map(|x| x.1)
+    find(&LOGOS, name)
+}
+
+/// A payee as an app's icon: its own mark, its bank's, else its first letter.
+pub fn tile(name: &str) -> AnyView {
+    if let Some(l) = find(&APPS, name) {
+        return view! { <span class="pc-tile"><img src=format!("/logos/apps/{l}.svg") alt=""/></span> }.into_any();
+    }
+    if let Some(l) = logo(name) {
+        return view! { <span class="pc-tile bank"><img src=format!("/logos/{l}.png") alt=""/></span> }.into_any();
+    }
+    let hue = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32)) % 360;
+    let first = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+    view! { <span class="pc-tile letter" style=format!("--h:{hue}")>{first}</span> }.into_any()
 }
 
 fn drawing(name: &str, kind: &str) -> &'static str {
@@ -67,6 +131,11 @@ mod tests {
         assert_eq!((drawing("Car", "Vehicle"), drawing("Cash", "Depository"), drawing("Savings", "Depository")), ("car", "money", "landmark"));
         for (_, l) in LOGOS {
             assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../agentum/public/logos/{l}.png")).exists(), "{l}");
+        }
+        let v: Vec<_> = ["GOOGLE *GOOGLE ONE", "NETFLIX.COM", "DLO*Spotify AB", "Apple Music", "Linearity"].into_iter().map(|n| find(&APPS, n)).collect();
+        assert_eq!(v, [Some("googleone"), Some("netflix"), Some("spotify"), Some("applemusic"), None]);
+        for (_, l) in APPS {
+            assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../agentum/public/logos/apps/{l}.svg")).exists(), "{l}");
         }
     }
 }

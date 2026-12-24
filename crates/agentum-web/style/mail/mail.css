@@ -156,6 +156,7 @@ button.mr-code:hover { border-color: var(--primary); color: var(--primary); }
 .ml-pbar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .ml-rsubj { min-width: 120px; }
 .ml-ractions { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; }
+.ml-letter { display: contents; }
 .ml-meta { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; font-size: 12px; color: var(--base); overflow-wrap: anywhere; }
 .ml-acct { display: inline-block; border: 1px solid var(--acct); color: var(--acct); border-radius: 99px; padding: 0 7px; font-size: 11px; margin-right: 4px; }
 .ml-atts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }

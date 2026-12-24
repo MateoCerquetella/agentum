@@ -217,10 +217,12 @@ mod tests {
             css[open..open + css[open..].find('}').unwrap()].to_string()
         };
         let ids: Vec<&String> = LOOKS.as_object().unwrap().iter().filter(|(k, v)| v.is_object() && !["glance", "studio"].contains(&k.as_str())).map(|(k, _)| k).collect();
-        assert_eq!(ids.len(), 4, "{ids:?}");
+        assert_eq!(ids.len(), 5, "{ids:?}");
         for id in ids {
             let look = &LOOKS[id.as_str()];
-            for (scheme, start) in [("dark", format!("html[data-theme=\"{id}\"] {{")), ("light", format!("html[data-theme=\"{id}\"][data-scheme=\"light\"] {{"))] {
+            // Paperlike is drawn on Studio, so its rules go by data-look.
+            let html = format!("html[data-{}=\"{id}\"]", if id == "paper" { "look" } else { "theme" });
+            for (scheme, start) in [("dark", format!("{html} {{")), ("light", format!("{html}[data-scheme=\"light\"] {{"))] {
                 let b = block(&start);
                 for (k, v) in look[scheme].as_object().unwrap() {
                     if k == "popover" {
@@ -230,7 +232,7 @@ mod tests {
                 }
                 assert!(block(&format!(".sw-{id}-{scheme} {{")).contains(look[scheme]["bg"].as_str().unwrap()), "{id} {scheme} swatch");
             }
-            let b = block(&format!("html[data-theme=\"{id}\"] {{"));
+            let b = block(&format!("{html} {{"));
             assert!(b.contains(&format!("--font: {};", look["font"].as_str().unwrap())), "{id} --font");
             assert!(b.contains(&format!("--radius: {};", look["radius"].as_str().unwrap())), "{id} --radius");
         }
