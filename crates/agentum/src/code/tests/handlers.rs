@@ -6,6 +6,8 @@ use agentum_proto::machine::{AgentAccount, FsReq, GitReq, Reply, Req, UsageReply
 use agentum_proto::{AgentKind, Input, Permission, RateLimit, SendMode, ThreadState};
 use axum::http::StatusCode;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn start_input(r: &Req) -> (&str, &Input, Option<&String>) {
@@ -702,6 +704,83 @@ async fn usage_is_asked_of_the_machines_that_can_tell() {
     // Kept in the usage plugin's storage, so a restart has them.
     let saved = crate::plugins::kv_get(&k.app, "usage", "limits").await.unwrap();
     assert_eq!(saved["claude-code\torg-1"]["limits"][0]["used_percent"], 42.0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_regular_usage_check_asks_only_where_there_is_news() {
+    let k = kit().await;
+    let m = k.machine("jupiter", &["usage"]).await;
+    let codex_ok = Arc::new(AtomicBool::new(true));
+    let ok2 = codex_ok.clone();
+    m.on(move |r| match r {
+        Req::Usage { agent: AgentKind::ClaudeCode } => usage_reply(Some(("org-1", "Ada's org")), 42.0),
+        Req::Usage { agent: AgentKind::Codex } if ok2.load(Ordering::Relaxed) => usage_reply(Some(("ada", "Ada")), 7.0),
+        _ => Reply::Err("signed out".into()),
+    });
+    // How many times Claude and Codex are asked by one check.
+    let check = async |all: bool| {
+        let before = m.reqs().len();
+        code::usage_refresh(&k.app, all).await;
+        let new = m.reqs().split_off(before);
+        let n = |a: AgentKind| new.iter().filter(|r| matches!(r, Req::Usage { agent } if *agent == a)).count();
+        (n(AgentKind::ClaudeCode), n(AgentKind::Codex))
+    };
+    let codex = |state: ThreadState, updated_at: i64| {
+        let mut t = thread("t_codex00001", "jupiter");
+        (t.agent, t.state, t.updated_at) = (AgentKind::Codex, state, updated_at);
+        k.app.code.threads.write().unwrap().insert(t.id.clone(), t);
+    };
+    let now = chrono::Utc::now().timestamp_millis();
+    assert_eq!(check(false).await, (1, 1), "nothing is known yet");
+    // Nobody worked with Codex since: its program isn't started again; Claude's is one request.
+    assert_eq!(check(false).await, (1, 0));
+    // The person's own refresh asks all.
+    assert_eq!(check(true).await, (1, 1));
+    codex(ThreadState::Running, 1_000);
+    assert_eq!(check(false).await, (1, 1), "Codex is at work");
+    codex(ThreadState::Idle, now + 60_000);
+    assert_eq!(check(false).await, (1, 1), "a turn ended since the last answer");
+    codex(ThreadState::Idle, 1_000);
+    assert_eq!(check(false).await, (1, 0));
+    // An hour old: asked again.
+    k.app.code.limits.write().unwrap().iter_mut().for_each(|l| l.at -= 60 * 60_000);
+    assert_eq!(check(false).await, (1, 1));
+
+    // Signed out: a second failure, and it rests.
+    codex_ok.store(false, Ordering::Relaxed);
+    let failed = |n: u32, ago: i64| *k.app.code.conn("jupiter").unwrap().usage_failed.lock().unwrap().get_mut(&AgentKind::Codex).unwrap() = (n, chrono::Utc::now().timestamp_millis() - ago);
+    let old = || k.app.code.limits.write().unwrap().iter_mut().for_each(|l| l.at -= 60 * 60_000);
+    old();
+    assert_eq!(check(false).await, (1, 1));
+    failed(1, 5 * 60_000);
+    assert_eq!(check(false).await, (1, 1), "one failure may be the network's");
+    assert_eq!(k.app.code.conn("jupiter").unwrap().usage_failed.lock().unwrap()[&AgentKind::Codex].0, 2);
+    failed(2, 5 * 60_000);
+    assert_eq!(check(false).await, (1, 0));
+    // The refresh asks all the same, and doesn't make it rest longer.
+    assert_eq!(check(true).await, (1, 1));
+    assert_eq!(k.app.code.conn("jupiter").unwrap().usage_failed.lock().unwrap()[&AgentKind::Codex].0, 2);
+    // Signed in again: known by the work done with it, and it is a machine like any other.
+    codex_ok.store(true, Ordering::Relaxed);
+    codex(ThreadState::Running, 1_000);
+    assert_eq!(check(false).await, (1, 1));
+    assert!(!k.app.code.conn("jupiter").unwrap().usage_failed.lock().unwrap().contains_key(&AgentKind::Codex));
+}
+
+/// One account on two machines, signed out on the one whose turn it is: the other is asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_signed_out_machine_does_not_keep_its_accounts_turn() {
+    let k = kit().await;
+    let good = k.machine("jupiter", &["usage"]).await;
+    good.on(|r| if matches!(r, Req::Usage { agent: AgentKind::ClaudeCode }) { usage_reply(Some(("org-1", "Ada's org")), 42.0) } else { Reply::Err("no".into()) });
+    let out = k.machine("mars", &["usage"]).await;
+    out.on(|_| Reply::Err("signed out".into()));
+    let l = AgentLimits { agent: AgentKind::ClaudeCode, machine: "jupiter".into(), limits: vec![RateLimit { window: "5h".into(), used_percent: 10.0, resets_at: None }], at: 1, plan: None, account: Some("org-1".into()), account_label: None, machines: vec!["jupiter".into(), "mars".into()] };
+    k.app.code.limits.write().unwrap().push(l);
+    let pct = || k.app.code.limits.read().unwrap()[0].limits[0].used_percent;
+    code::usage_refresh(&k.app, false).await;
+    code::usage_refresh(&k.app, false).await;
+    assert_eq!(pct(), 42.0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
