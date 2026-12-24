@@ -16,7 +16,7 @@ impl WebPlugin for Plugin {
             ("ember", "Ember", "Warm charcoal and copper, cream paper in light, Geist"),
             ("forest", "Forest", "Deep evergreen and mint, sage in light, JetBrains Mono"),
             ("notes", "Notes", "Like macOS Notes: San Francisco, white paper, yellow"),
-            ("paper", "Paperlike", "A binder: index tabs, folders, sticky notes, a ring calendar"),
+            ("paper", "Paperlike", "White sheets, black ink, sticky notes, a ruled pad, a ring calendar"),
         ]
     }
 }
