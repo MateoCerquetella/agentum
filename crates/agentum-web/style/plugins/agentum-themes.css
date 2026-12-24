@@ -77,7 +77,7 @@ html[data-theme="notes"][data-scheme="light"] {
 
 /* ── Paperlike: white sheets on a pale desk, black ink, soft shadows; charcoal paper in dark. Drawn on
    Studio's shell: the page wears data-theme="studio" and data-look="paper" (theme.rs), so these are
-   Studio's own tokens too. What's made of paper is agentum-paper.css. ── */
+   Studio's own tokens too. What's made of paper is zz-paper.css. ── */
 html[data-look="paper"] {
   --bg: #19191b; --sidebar: #111113; --widget: #212124; --hl: #2a2a2e; --border: #2c2c30; --border-strong: #404046;
   --hi: #f3f3f5; --text: #dddde1; --base: #a4a4ac; --subdue: #7c7c84;

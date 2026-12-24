@@ -158,6 +158,7 @@ async fn the_brief_and_the_chat_read_the_pages() {
     assert_eq!(page("You")["circle"], "me");
     let p = k.ok(&format!("/api/wiki/{ANA}")).await;
     assert!(p.get("open").is_none());
+    assert_eq!(p["circle"], "work");
     assert_eq!(p["chats"].as_array().unwrap().iter().find(|c| c["name"] == "Ana Gómez").unwrap()["kind"], "person");
     let t = crate::wiki::text(&k.app, "ana").await.unwrap();
     assert!(t.contains(&format!("Open (found in WhatsApp, not marked done):\n- the user promised: Send her the quote (by {due})")), "{t}");

@@ -1,0 +1,150 @@
+/* Paperlike's paper (its colours are in agentum-themes.css): the Calendar's month and the Dashboard's
+   small one are ring-bound sheets, a note is a ruled pad, senders are stamps and the open mail a letter.
+   What you ask in Chat is a sticky note, a WhatsApp message a slip, a meeting's notes a legal pad and a
+   person in Wiki a folder. Around the pages: zz-paper-shell.css. */
+html[data-look="paper"] {
+  --edge: rgb(255 255 255 / .09); --leaf: #1d1d20; --leaf-edge: #37373c; --note: #453d1f; --rule: #29292d; --margin: #5a3438;
+  --sheet: 0 0 0 1px var(--edge), 0 4px 0 -1px var(--leaf), 0 4px 0 0 var(--leaf-edge), 0 8px 0 -3px var(--leaf), 0 8px 0 -2px var(--leaf-edge), 0 26px 38px -12px rgb(0 0 0 / .5);
+}
+html[data-look="paper"][data-scheme="light"] {
+  --edge: rgb(18 18 20 / .07); --leaf: #f3f3f4; --leaf-edge: #d9d9dc; --note: #fff7cf; --rule: #ececef; --margin: #f6c9c9;
+  --sheet: 0 0 0 1px var(--edge), 0 1px 2px rgb(0 0 0 / .04), 0 4px 0 -1px var(--leaf), 0 4px 0 0 var(--leaf-edge), 0 8px 0 -3px var(--leaf), 0 8px 0 -2px var(--leaf-edge), 0 26px 38px -12px rgb(0 0 0 / .13);
+}
+
+html[data-look="paper"] { --desk: #161618; --slip: #2b2b2f; --mine: #22392d; --tape: #5a5030; --pad: #3a351f; --pad-rule: #4a4530; --pad-band: #57451c; --folder: #4b412b; --folder-edge: #6a5d3f; --cast: rgb(0 0 0 / .55); }
+html[data-look="paper"][data-scheme="light"] { --desk: #f5f5f6; --slip: #ffffff; --mine: #e2f3e6; --tape: #f4e3a4; --pad: #fff9d8; --pad-rule: #e6e3c8; --pad-band: #c9793b; --folder: #f1e1ba; --folder-edge: #dcc795; --cast: rgb(0 0 0 / .20); }
+
+/* A sheet, and the rings along its top. */
+html[data-look="paper"] :is(.mv-sheet, .dw-cal, .notes .ne-body) { position: relative; background: var(--widget); border-radius: 22px; box-shadow: var(--sheet); }
+html[data-look="paper"] :is(.mv-sheet, .dw-cal, .notes .ne-body)::before {
+  content: ""; position: absolute; top: -8px; left: 28px; right: 28px; height: 21px; pointer-events: none;
+  background: var(--wire) 0 0 / 26px 21px round no-repeat; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .18));
+}
+
+/* Black and white are the accent: a link needs its line, a picked row its grey. */
+html[data-look="paper"] .md a { text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--border-strong); }
+html[data-look="paper"] .pick-switch.on i, html[data-look="paper"] .gu-toggle input:checked + .gu-switch::after { background: var(--on-primary); }
+
+/* Section names in plain sentence case. */
+html[data-look="paper"] :is(.td-kicker, .td-by, .td-by2, .td-sub3, .td-part, .ctd-h, .mv-dow, .bw-next .lbl, .bw-foot, .an-sec) { font-size: 12.5px; letter-spacing: 0; text-transform: none; }
+
+/* Calendar: the month. The day's list is under the sheet. */
+html[data-look="paper"] .cal-view:has(> .mv) { padding: 26px 26px 34px; }
+html[data-look="paper"] .cal-main:has(> .cal-view > .mv) { border-top: 0; }
+html[data-look="paper"] .mv { flex: 1 0 auto; min-height: 0; }
+html[data-look="paper"] .mv-sheet { flex: 1 0 auto; display: flex; flex-direction: column; padding: 22px 16px 14px; }
+html[data-look="paper"] .cal-daylist { margin-top: 22px; border-top: 0; }
+html[data-look="paper"] .mv-dow { padding-bottom: 8px; }
+html[data-look="paper"] .mv-grid { grid-template-rows: none !important; grid-auto-rows: minmax(122px, 1fr); border-top: 0; }
+html[data-look="paper"] .mv-day { border: 0; border-radius: 12px; padding: 5px 6px; gap: 3px; }
+html[data-look="paper"] .mv-n { min-width: 28px; height: 28px; padding: 0; border-radius: 50%; font-size: 15px; font-weight: 500; line-height: 28px; text-align: center; font-variant-numeric: tabular-nums; }
+html[data-look="paper"] .mv-ev { padding: 2px 7px; border-left: 0; border-radius: 6px; background: color-mix(in srgb, var(--kc) 16%, var(--widget)); font-size: 11.5px; font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / .10); }
+html[data-look="paper"] .mv-ev.sel { box-shadow: 0 0 0 1.5px var(--hi); }
+html[data-look="paper"] .mv-ev.mv-td { background: var(--note); }
+html[data-look="paper"] .mv-day:nth-child(2n) .mv-ev { rotate: -.9deg; }
+html[data-look="paper"] .mv-day:nth-child(3n) .mv-ev { rotate: .8deg; }
+
+/* Dashboard: the small calendar. */
+html[data-look="paper"] .dw-cal { margin: 12px 4px 18px; padding: 24px 14px 12px; }
+html[data-look="paper"] .dw-day.today { border-radius: 10px; }
+
+/* Notes: the page you write on, 32px a line, with its red margin. */
+html[data-look="paper"] .notes .ne-scroll { padding-top: 26px; }
+html[data-look="paper"] .notes .ne-date { margin-bottom: 22px; }
+html[data-look="paper"] .notes .ne-body { --line: 32px; padding: 32px 40px 40px 78px;
+  background: linear-gradient(90deg, transparent 55px, var(--margin) 55px 56px, transparent 56px), repeating-linear-gradient(transparent 0 calc(var(--line) - 1px), var(--rule) 0 var(--line)) 0 32px no-repeat, var(--widget); }
+html[data-look="paper"] .notes .ProseMirror { line-height: var(--line); }
+html[data-look="paper"] .notes .ProseMirror :is(p, ul, ol, li, h1, h2, h3, blockquote) { margin-block: 0; line-height: var(--line); }
+html[data-look="paper"] .notes .ProseMirror ul[data-type="taskList"], html[data-look="paper"] .notes .ProseMirror ul[data-type="taskList"] li + li { margin-block: 0; }
+html[data-look="paper"] .notes .ProseMirror ul[data-type="taskList"] li > label { display: flex; align-items: center; height: var(--line); margin: 0; }
+
+/* Mail: a stamp for each sender. Its holes are cut from ::before, so the account's dot stays whole. */
+html[data-look="paper"] .mr-av { width: 28px; height: 30px; border-radius: 0; background: none; isolation: isolate; }
+html[data-look="paper"] .mr-av::before { content: ""; position: absolute; inset: -1px; z-index: -1; background: color-mix(in oklab, hsl(var(--h) 65% 55%) 26%, var(--bg));
+  -webkit-mask: radial-gradient(circle, #0000 1.5px, #000 1.9px) -2.5px -2.67px / 5px 5.33px, linear-gradient(#000 0 0) center / calc(100% - 5px) calc(100% - 5px) no-repeat;
+  mask: radial-gradient(circle, #0000 1.5px, #000 1.9px) -2.5px -2.67px / 5px 5.33px, linear-gradient(#000 0 0) center / calc(100% - 5px) calc(100% - 5px) no-repeat; }
+html[data-look="paper"] .ml-rows { background: none; }
+html[data-look="paper"] .mr-tag { border-color: transparent; border-radius: 99px; background: var(--hl); color: var(--base); padding-inline: 8px; }
+html[data-look="paper"] .mr:is(:hover, .sel, .focus) .mr-tag { background: var(--widget); }
+html[data-look="paper"] .ml-letter { position: relative; flex: 1 0 auto; display: flex; flex-direction: column; margin: 14px 12px 26px; padding: 30px 32px; border-radius: 6px; background: var(--bg); box-shadow: var(--sheet); }
+html[data-look="paper"] .ml-letter .ml-frame { border: 0; }
+html[data-look="paper"] .ml-letter .ml-meta { padding-right: 130px; }
+/* The postmark. */
+html[data-look="paper"] .ml-letter::after { content: ""; position: absolute; top: 20px; right: 26px; width: 118px; height: 58px; opacity: .3; rotate: -7deg; pointer-events: none; background: var(--hi);
+  --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 118 58' fill='none' stroke='%23000' stroke-width='1.4'%3E%3Ccircle cx='29' cy='29' r='26'/%3E%3Ccircle cx='29' cy='29' r='18.5'/%3E%3Cpath d='M60 15q7-5 14 0t14 0 14 0 14 0M61 24q7-5 14 0t14 0 14 0 14 0M61 33q7-5 14 0t14 0 14 0 14 0M60 42q7-5 14 0t14 0 14 0 14 0'/%3E%3C/svg%3E");
+  -webkit-mask: var(--mark) center / contain no-repeat; mask: var(--mark) center / contain no-repeat; }
+
+/* Chat: what you ask is a sticky note, torn off the pad you write on. */
+html[data-look="paper"][data-scheme] .chat .msg.user .bubble { padding: 15px 17px 16px; border-radius: 2px 2px 34px 3px / 2px 2px 7px 3px; rotate: -.7deg; color: var(--hi);
+  background: linear-gradient(rgb(0 0 0 / .045) 0 9px, transparent 9px) , linear-gradient(172deg, var(--note) 70%, color-mix(in srgb, var(--note) 96%, #000)); box-shadow: 0 1px 1px rgb(0 0 0 / .08), 0 12px 14px -9px var(--cast); }
+html[data-look="paper"] .msg.user:nth-of-type(4n+3) .bubble { rotate: .6deg; }
+html[data-look="paper"] .chat-scroll { gap: 22px; }
+html[data-look="paper"] form.composer.composer { border: 0; border-radius: 3px 3px 5px 5px; background: linear-gradient(rgb(0 0 0 / .045) 0 9px, transparent 9px), var(--note); padding-top: 12px;
+  box-shadow: 0 1px 1px rgb(0 0 0 / .07), 0 4px 0 -1px color-mix(in srgb, var(--note) 95%, #000), 0 5px 0 -1px color-mix(in srgb, var(--note) 78%, #000), 0 8px 0 -2px color-mix(in srgb, var(--note) 95%, #000), 0 9px 0 -2px color-mix(in srgb, var(--note) 78%, #000), 0 24px 26px -12px var(--cast); margin-bottom: 30px; }
+html[data-look="paper"] form.composer.composer:focus-within { border: 0; }
+html[data-look="paper"] .composer :is(.chat-mode, .chat-option) { background: transparent; border-color: transparent; }
+html[data-look="paper"] .composer :is(.chat-mode button[aria-pressed="true"], .chat-option[aria-pressed="true"]) { background: color-mix(in srgb, var(--hi) 9%, transparent); box-shadow: none; }
+
+/* WhatsApp: slips of paper passed across the desk, a corner turned; the day is on a strip of tape. */
+html[data-look="paper"] :is(.wa-list, .wa-chat-head, .wa-compose, .wa-info) { background: var(--bg); }
+html[data-look="paper"] .wa-thread { background: var(--desk); }
+html[data-look="paper"] .wa-b { padding: 8px 12px 9px; border-radius: 3px; background: var(--slip); box-shadow: 0 0 0 1px var(--edge), 0 1px 1px rgb(0 0 0 / .05), 0 7px 10px -7px var(--cast); }
+html[data-look="paper"] .wa-b-row { margin-top: 5px; } html[data-look="paper"] .wa-b-row.first { margin-top: 13px; }
+html[data-look="paper"] .wa-b-row.mine .wa-b { background: var(--mine); }
+html[data-look="paper"] .wa-b-row.first .wa-b, html[data-look="paper"] .wa-b-row.mine.first .wa-b { border-radius: 3px; }
+html[data-look="paper"] .wa-b-row.first .wa-b:not(.sticker)::before { top: -1px; left: -1px; width: 13px; height: 13px; clip-path: none; background: linear-gradient(135deg, var(--desk) 50%, color-mix(in srgb, var(--slip) 88%, #000) 50%); border-radius: 0 0 3px 0; box-shadow: 1px 1px 2px rgb(0 0 0 / .10); }
+html[data-look="paper"] .wa-b-row.mine.first .wa-b:not(.sticker)::before { left: auto; right: -1px; background: linear-gradient(225deg, var(--desk) 50%, color-mix(in srgb, var(--mine) 86%, #000) 50%); border-radius: 0 0 0 3px; box-shadow: -1px 1px 2px rgb(0 0 0 / .10); }
+html[data-look="paper"] .wa-b-quote { border-radius: 2px; background: color-mix(in srgb, var(--hi) 5%, transparent); }
+html[data-look="paper"] .wa-day { margin: 18px 0 8px; }
+html[data-look="paper"] .wa-day span { padding: 5px 20px; border-radius: 0; background: var(--tape); color: var(--text); font-weight: 500; box-shadow: none; rotate: -1.4deg; opacity: .94;
+  clip-path: polygon(0 0, 100% 0, calc(100% - 3px) 12.5%, 100% 25%, calc(100% - 3px) 37.5%, 100% 50%, calc(100% - 3px) 62.5%, 100% 75%, calc(100% - 3px) 87.5%, 100% 100%, 0 100%, 3px 87.5%, 0 75%, 3px 62.5%, 0 50%, 3px 37.5%, 0 25%, 3px 12.5%); }
+html[data-look="paper"] :is(.wa-unread-line, .wa-thread-note) { background: none; }
+/* Their photo is a small print; beside the chat, a big one taped up. */
+html[data-look="paper"] .wa-av { border-radius: 3px; } html[data-look="paper"] .wa-row .wa-av { box-shadow: 0 0 0 2.5px var(--slip), 0 0 0 3.5px var(--edge), 0 5px 8px -2px var(--cast); }
+html[data-look="paper"] .wa-info-who .wa-av { width: 116px !important; height: 116px !important; overflow: visible; margin: 26px 0 40px; font-size: 34px !important; border-radius: 1px; box-shadow: 0 0 0 9px var(--slip), 0 24px 0 9px var(--slip), 0 24px 0 10px var(--edge), 0 0 0 10px var(--edge), 0 40px 28px -14px var(--cast); rotate: -2.2deg; }
+html[data-look="paper"] .wa-info-who .wa-av::after { content: ""; position: absolute; top: -21px; left: 50%; width: 62px; height: 22px; margin-left: -31px; rotate: 3deg; background: var(--tape); opacity: .9; clip-path: polygon(0 0, 100% 0, calc(100% - 3px) 25%, 100% 50%, calc(100% - 3px) 75%, 100% 100%, 0 100%, 3px 75%, 0 50%, 3px 25%); }
+
+/* Meetings: your notes are a yellow legal pad; the summary beside it is plain ink. */
+html[data-look="paper"] .md-note-in { flex: 1 0 auto; position: relative; margin: 16px 22px 34px; padding: 50px 26px 24px 64px; gap: 8px; overflow: visible; border-radius: 5px 5px 14px 14px;
+  background: linear-gradient(var(--pad-band) 0 24px, color-mix(in srgb, var(--pad-band) 60%, #000) 24px 25px, transparent 25px), linear-gradient(90deg, transparent 46px, var(--margin) 46px 47px, transparent 47px 49px, var(--margin) 49px 50px, transparent 50px), var(--pad);
+  box-shadow: 0 0 0 1px var(--edge), 0 4px 0 -1px var(--pad), 0 5px 0 -1px var(--pad-rule), 0 8px 0 -2px var(--pad), 0 9px 0 -2px var(--pad-rule), 0 26px 32px -14px var(--cast); }
+html[data-look="paper"] .md-note-in::before { content: ""; position: absolute; top: 30px; left: 6px; right: 6px; height: 0; border-top: 2px dotted color-mix(in srgb, var(--pad) 72%, #000); }
+html[data-look="paper"] .md-note { overflow-y: auto; }
+html[data-look="paper"] .md-meta { border-bottom: 0; padding-bottom: 6px; }
+html[data-look="paper"] .mtg textarea.md-notes { line-height: 32px; font-size: 15.5px; background: repeating-linear-gradient(transparent 0 31px, var(--pad-rule) 31px 32px) local; margin-inline: -64px -26px; padding: 0 26px 0 64px; width: calc(100% + 90px); border-radius: 0; }
+html[data-look="paper"] .mtg { gap: 0; } html[data-look="paper"] :is(.md-side, .md-main) { border-color: transparent; }
+/* The list: ruled index cards. */
+html[data-look="paper"] .md-card { min-height: 164px; padding: 13px 18px 14px; gap: 12px; border: 0; border-radius: 4px; background: linear-gradient(transparent 38px, var(--margin) 38px 39px, transparent 39px), var(--widget); box-shadow: 0 0 0 1px var(--edge), 0 1px 1px rgb(0 0 0 / .05), 0 14px 18px -12px var(--cast); }
+html[data-look="paper"] .md-card-t { margin-top: 5px; } html[data-look="paper"] .md-card-p { margin-top: -6px; }
+html[data-look="paper"] .md-cards { gap: 24px; }
+
+/* Wiki: a person's folder, their photo clipped to the page. */
+html[data-look="paper"] .wiki { gap: 0; } html[data-look="paper"] .wiki-side { border-color: transparent; }
+html[data-look="paper"] .wiki-main { position: relative; border: 0; border-radius: 0; background: none; padding: 0 22px 30px; }
+html[data-look="paper"] .wiki-page { position: relative; margin: 46px auto 0; min-height: calc(100% - 66px); padding: 34px 40px 56px; border-radius: 3px; background: var(--widget);
+  box-shadow: 0 0 0 1px var(--edge), 0 2px 6px rgb(0 0 0 / .14), 0 0 0 11px var(--folder), 0 0 0 12px var(--folder-edge), 0 34px 38px -6px var(--cast); }
+html[data-look="paper"] .wiki-tab { display: block; position: absolute; top: -42px; left: 18px; height: 34px; padding: 8px 26px 0; border-radius: 11px 11px 0 0; background: var(--folder); box-shadow: 0 0 0 1px var(--folder-edge); color: var(--text); font-size: 13px; font-weight: 550; clip-path: inset(-2px -2px 3px -2px); }
+html[data-look="paper"] .wiki-head { gap: 22px; }
+html[data-look="paper"] .wiki-av { border-radius: 3px; }
+html[data-look="paper"] .wiki-av.big { position: relative; width: 66px; height: 66px; margin: 2px 0 8px 4px; font-size: 20px; border-radius: 1px; rotate: -2.5deg; background: hsl(var(--av-h, 220) 55% 88%); box-shadow: 0 0 0 5px var(--slip), 0 7px 0 5px var(--slip), 0 7px 0 6px var(--edge), 0 0 0 6px var(--edge), 0 18px 16px -8px var(--cast); }
+html[data-look="paper"][data-scheme="dark"] .wiki-av.big { background: hsl(var(--av-h, 220) 28% 32%); }
+html[data-look="paper"] .wiki-av.big::before { content: ""; position: absolute; top: -25px; left: 9px; width: 15px; height: 40px; rotate: 6deg; filter: drop-shadow(0 1px 1px rgb(0 0 0 / .25));
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 40' fill='none' stroke='%238d8d93' stroke-width='1.9' stroke-linecap='round'%3E%3Cpath d='M10.300 12v17a3 3 0 0 1-6 0V8a5 5 0 0 1 9.700 0v22.500a6.500 6.500 0 0 1-13 0V12' transform='translate(.4 .6) scale(.95)'/%3E%3C/svg%3E") center / contain no-repeat; }
+html[data-look="paper"] .wiki-tell { border-radius: 99px; } html[data-look="paper"] .wiki-tell-b { border-radius: 50%; }
+
+/* Phones: the same paper with less around it. */
+@media (max-width: 800px) {
+  html[data-look="paper"] .md-note-in { margin: 12px 8px 26px; padding: 46px 14px 20px 42px; background: linear-gradient(var(--pad-band) 0 24px, color-mix(in srgb, var(--pad-band) 60%, #000) 24px 25px, transparent 25px), linear-gradient(90deg, transparent 28px, var(--margin) 28px 29px, transparent 29px 31px, var(--margin) 31px 32px, transparent 32px), var(--pad); }
+  html[data-look="paper"] .mtg textarea.md-notes { margin-left: -42px; margin-right: -14px; padding: 0 14px 0 42px; width: calc(100% + 56px); }
+  html[data-look="paper"] .wiki-back-btn { margin-bottom: 34px; } html[data-look="paper"] .mtg input.md-title { font-size: 22px; }
+  html[data-look="paper"] .wiki-main { padding: 0 13px 24px; } html[data-look="paper"] .wiki-page { padding: 22px 18px 40px; }
+  html[data-look="paper"] .cal-view:has(> .mv) { padding: 18px 10px 24px; }
+  html[data-look="paper"] .mv-sheet { flex: none; padding: 20px 8px 10px; }
+  html[data-look="paper"] .cal-daylist { margin-top: 14px; padding-inline: 6px; }
+  html[data-look="paper"] .notes .ne-body { padding: 32px 16px 32px 42px;
+    background: linear-gradient(90deg, transparent 29px, var(--margin) 29px 30px, transparent 30px), repeating-linear-gradient(transparent 0 calc(var(--line) - 1px), var(--rule) 0 var(--line)) 0 32px no-repeat, var(--widget); }
+  html[data-look="paper"] .ml-letter { margin: 10px 2px 22px; padding: 20px 16px; }
+  html[data-look="paper"] .ml-letter .ml-meta { padding-right: 0; }
+  html[data-look="paper"] .ml-letter::after { display: none; }
+}
+@container (max-width: 560px) { html[data-look="paper"] .mv-grid { grid-auto-rows: 52px; } }

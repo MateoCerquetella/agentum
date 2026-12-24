@@ -1,5 +1,5 @@
 /* ---- Phones and the installed app (PWA) ----
-   Last in the bundle: it adjusts the pages for a narrow touch screen. The safe areas are the notch,
+   Last in the bundle, but for Paperlike (zz-paper*.css): it adjusts the pages for a narrow touch screen. The safe areas are the notch,
    the status bar and the home bar (index.html sets viewport-fit=cover, so the app draws under them). */
 :root {
   --sat: env(safe-area-inset-top, 0px);
