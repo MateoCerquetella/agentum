@@ -746,7 +746,9 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
     let events = RwSignal::new(Vec::<EventView>::new());
     let partial = RwSignal::new(BTreeMap::<String, Partial>::new());
     let more_before = RwSignal::new(false);
+    let older = RwSignal::new(timeline::Older::Idle);
     let loaded = RwSignal::new(false);
+    let scroller = NodeRef::<leptos::html::Div>::new();
     // What the hub said with the last load: the first and latest message sent, and when the
     // latest turn started (they can be further back than the loaded events).
     let asked = RwSignal::new(Vec::<EventView>::new());
@@ -762,16 +764,25 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
         move || {
             let id = id.clone();
             spawn_local(async move {
-                // The latest 150 events draw quickly; "Earlier" brings the rest. A search hit (?at=) may
-                // be further back, so then the usual 400.
+                // The latest 150 events draw quickly; scrolling up brings the rest. A search hit (?at=)
+                // may be further back, so then the usual 400.
                 let limit = if at_seq.get_untracked().is_some() { 400 } else { 150 };
                 match api_get::<ThreadDetail>(&format!("/code/threads/{id}?limit={limit}")).await {
                     Ok(d) => {
-                        more_before.set(d.more_before);
                         partial.set(d.partial.into_iter().map(|p| (p.item.clone(), p)).collect());
                         asked.set(d.asked);
                         turn_at.set(d.turn_at);
-                        events.set(d.events);
+                        // Connected again: what was read further back stays loaded, unless there is a gap.
+                        let from = d.events.first().map(|e| e.event.seq).unwrap_or(0);
+                        let mut all = events.try_get_untracked().unwrap_or_default();
+                        if all.last().is_none_or(|e| e.event.seq < from) || all.first().is_none_or(|e| e.event.seq >= from) {
+                            all.clear();
+                            more_before.set(d.more_before);
+                        }
+                        all.retain(|e| e.event.seq < from);
+                        all.extend(d.events);
+                        older.set(timeline::Older::Idle);
+                        events.set(all);
                         loaded.set(true);
                     }
                     Err(e) => {
@@ -826,29 +837,41 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
         let id = id.clone();
         Callback::new(move |to: Option<u64>| {
             let id = id.clone();
+            older.set(timeline::Older::Loading);
             spawn_local(async move {
                 let first = || events.try_with_untracked(|e| e.first().map(|e| e.event.seq).unwrap_or(0)).unwrap_or(0);
                 loop {
                     let from = first();
-                    let limit = if to.is_some() { 2000 } else { 150 };
+                    let limit = if to.is_some() { 2000 } else { 300 };
                     let d = match api_get::<ThreadDetail>(&format!("/code/threads/{id}?before={from}&limit={limit}")).await {
                         Ok(d) => d,
-                        Err(e) => return toast_bad(e.message),
+                        Err(e) => {
+                            let _ = older.try_set(timeline::Older::Failed);
+                            return toast_bad(e.message);
+                        }
                     };
-                    // Another press brought these meanwhile (or the thread was closed).
-                    if first() != from || d.events.is_empty() {
-                        return;
+                    // Others brought these meanwhile (or the thread was closed).
+                    if first() != from {
+                        break;
                     }
                     more_before.set(d.more_before);
-                    events.update(|e| {
+                    if d.events.is_empty() {
+                        break;
+                    }
+                    let add = move || events.update(|e| {
                         let mut old = d.events;
                         old.append(e);
                         *e = old;
                     });
+                    match scroller.get_untracked() {
+                        Some(el) => agentum_ui::follow::prepend(&el, ".tl-more", add),
+                        None => add(),
+                    }
                     if to.is_none_or(|to| first() <= to) {
-                        return;
+                        break;
                     }
                 }
+                let _ = older.try_set(timeline::Older::Idle);
             });
         })
     };
@@ -949,7 +972,7 @@ fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> imp
         <div class="code-thread">
             <div class="code-main">
                 <div class="thread-strip">{crate::plugins::thread_header(cx.clone())}</div>
-                <timeline::Timeline events=events partial=partial more_before=more_before loaded=loaded summary=summary asked=asked turn_at=turn_at at=at_seq job=job_param on_older=load_older/>
+                <timeline::Timeline scroller=scroller events=events partial=partial more_before=more_before older=older loaded=loaded summary=summary asked=asked turn_at=turn_at at=at_seq job=job_param on_older=load_older/>
                 <mobile_nav::ThreadDots pager=pager/>
                 <Composer id=id.clone() summary=summary/>
             </div>

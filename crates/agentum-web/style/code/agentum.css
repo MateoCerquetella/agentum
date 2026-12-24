@@ -9,6 +9,8 @@
    out of it. They lie over it, so they push nothing; a jump to a message leaves their room free. */
 .tl { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .timeline > * { scroll-margin-top: 76px; }
+/* Clear of those lines, which are always there while something is further back. */
+.tl-more { display: block; margin: 64px auto 8px; }
 .pins { position: absolute; z-index: 5; inset: 0 0 auto; padding: 2px 16px; border-bottom: 1px solid var(--border); background: var(--bg); }
 .pins-in { max-width: 868px; margin: 0 auto; }
 .pin-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -25,8 +27,10 @@
 .pin-full { max-height: min(46vh, 420px); overflow-y: auto; margin: -26px 34px 8px 98px; padding-right: 60px; color: var(--hi); overflow-wrap: anywhere; }
 /* Nothing in a long thread shrinks: cards that clip (tools) would be squeezed to their border. */
 .code-thread .timeline > * { flex-shrink: 0; }
-/* Off-screen rows skip layout and paint (a long thread drew all of them on open). */
-.timeline > * { content-visibility: auto; contain-intrinsic-size: auto 80px; }
+/* Off-screen rows skip layout and paint (a long thread takes 3 to 20 times longer with all of them), once
+   drawn: before that their height is a guess (code/timeline.rs marks them). */
+.timeline > * { contain-intrinsic-size: auto 80px; }
+.timeline > [data-drawn] { content-visibility: auto; }
 .timeline .msg { max-width: 860px; width: 100%; margin: 0 auto; }
 .timeline .msg.user { display: flex; flex-direction: column; align-items: flex-end; }
 .timeline .msg.user .md { background: var(--hl); color: var(--hi); padding: 8px 12px; border-radius: 12px 12px 2px 12px; max-width: 85%; overflow-wrap: anywhere; }
