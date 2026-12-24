@@ -1,89 +1,28 @@
-/* Paperlike around the pages: Agentum is a binder. Your pages are its index tabs and the open one is
-   the sheet's own; a project is a folder, a thread a slip in it; what's picked is marked with a
-   highlighter; menus are slips and a message is a sticky note. Last in the bundle: Studio's rules are
-   as specific as these. */
+/* Paperlike around the pages: what's picked is marked with a highlighter, menus are slips and a message
+   is a sticky note. The sidebar stays Studio's own, plain: tabs and folders there were too much. Last in
+   the bundle: Studio's rules are as specific as these. */
 html[data-look="paper"] {
-  --t1: #4d4527; --t2: #52392a; --t3: #50303a; --t4: #3f3757; --t5: #2c3e57; --t6: #28473a;
-  --marker: rgb(222 184 56 / .34); --pen: #ff7a76; --card: 0 0 0 1px var(--edge), 0 1px 1px rgb(0 0 0 / .2), 0 12px 16px -11px var(--cast);
+  --marker: rgb(222 184 56 / .34); --lift: 0 0 0 1px var(--edge), 0 1px 1px rgb(0 0 0 / .2), 0 12px 16px -11px var(--cast);
   --swipe: linear-gradient(100deg, transparent 5px, var(--marker) 7px calc(100% - 8px), transparent calc(100% - 5px));
 }
 html[data-look="paper"][data-scheme="light"] {
-  --t1: #fdeba6; --t2: #fcd7b8; --t3: #f9ced6; --t4: #ddd3f5; --t5: #cbdff7; --t6: #cbe9d5;
-  --marker: #ffec8b; --pen: #d8383c; --card: 0 0 0 1px var(--edge), 0 1px 1px rgb(0 0 0 / .05), 0 12px 16px -11px var(--cast);
+  --marker: #ffec8b; --lift: 0 0 0 1px var(--edge), 0 1px 1px rgb(0 0 0 / .05), 0 12px 16px -11px var(--cast);
 }
 
 /* The open sheet, with the ones under it. */
 html[data-look="paper"] .main { padding-bottom: 17px; }
-html[data-look="paper"] .pane { border-radius: 4px 16px 16px 4px; box-shadow: 0 0 0 1px var(--edge), 0 4px 0 -1px var(--leaf), 0 4px 0 0 var(--leaf-edge), 0 8px 0 -3px var(--leaf), 0 8px 0 -2px var(--leaf-edge), 0 12px 0 -5px var(--leaf), 0 12px 0 -4px var(--leaf-edge); }
+html[data-look="paper"] .pane { box-shadow: 0 0 0 1px var(--edge), 0 4px 0 -1px var(--leaf), 0 4px 0 0 var(--leaf-edge), 0 8px 0 -3px var(--leaf), 0 8px 0 -2px var(--leaf-edge), 0 12px 0 -5px var(--leaf), 0 12px 0 -4px var(--leaf-edge); }
 html[data-look="paper"] .pane-head { border-bottom: 1px solid var(--margin); }
-
-/* The binder's front: a stamp, a slip to search on, a pad of sticky notes, a ticket with two halves. */
-html[data-look="paper"] .sidebar .brand img { width: 30px; height: 30px; padding: 4px; border-radius: 0; rotate: -4deg; background: var(--slip);
-  -webkit-mask: radial-gradient(circle, #0000 1.6px, #000 2px) -2.5px -2.5px / 5px 5px, linear-gradient(#000 0 0) center / calc(100% - 5px) calc(100% - 5px) no-repeat;
-  mask: radial-gradient(circle, #0000 1.6px, #000 2px) -2.5px -2.5px / 5px 5px, linear-gradient(#000 0 0) center / calc(100% - 5px) calc(100% - 5px) no-repeat; }
-html[data-look="paper"][data-scheme] .sidebar .side-find .nav-search { border-radius: 3px; color: var(--base); background: linear-gradient(var(--margin) 0 0) 0 calc(100% - 6px) / 100% 1px no-repeat, var(--slip); box-shadow: var(--card); }
-html[data-look="paper"][data-scheme] .side-new { border-radius: 2px 2px 12px 2px / 2px 2px 5px 2px; rotate: 3deg; color: var(--hi); background: linear-gradient(rgb(0 0 0 / .06) 0 6px, transparent 6px), var(--note); box-shadow: var(--card); }
-html[data-look="paper"][data-scheme] .side-switch { position: relative; overflow: visible; margin: 10px 0 8px; padding: 0; gap: 0; border-radius: 3px; background: var(--slip); box-shadow: var(--card); }
-html[data-look="paper"][data-scheme] .side-switch button { height: 34px; border-radius: 0; background: none; box-shadow: none; }
-html[data-look="paper"][data-scheme] .side-switch button + button { border-left: 1.5px dashed var(--border-strong); }
-html[data-look="paper"][data-scheme] .side-switch button[aria-checked="true"] { color: var(--hi); font-weight: 600; background: var(--swipe) center / calc(100% - 22px) 20px no-repeat; }
-html[data-look="paper"] .side-switch::before, html[data-look="paper"] .side-switch::after { content: ""; position: absolute; z-index: 1; left: calc(50% - 5px); top: -6px; width: 11px; height: 11px; border-radius: 50%; background: var(--sidebar); }
-html[data-look="paper"] .side-switch::after { top: auto; bottom: -6px; }
-
-/* Your pages: index tabs, tucked under the open sheet. */
-html[data-look="paper"][data-scheme] .sidebar > .nav { --t: var(--t1); width: auto; margin: 0 -8px 0 12px; padding-block: 8px; border-radius: 9px 0 0 9px; color: var(--text); font-weight: 500; transition: margin-left .18s cubic-bezier(.3, 1.4, .5, 1), background-color .15s;
-  background: linear-gradient(90deg, transparent calc(100% - 12px), rgb(0 0 0 / .11)), var(--t); box-shadow: inset 0 1px 0 rgb(255 255 255 / .28), inset 0 -1px 0 rgb(0 0 0 / .06); }
-html[data-look="paper"][data-scheme] .sidebar > .nav:nth-of-type(6n + 2) { --t: var(--t2); }
-html[data-look="paper"][data-scheme] .sidebar > .nav:nth-of-type(6n + 3) { --t: var(--t3); }
-html[data-look="paper"][data-scheme] .sidebar > .nav:nth-of-type(6n + 4) { --t: var(--t4); }
-html[data-look="paper"][data-scheme] .sidebar > .nav:nth-of-type(6n + 5) { --t: var(--t5); }
-html[data-look="paper"][data-scheme] .sidebar > .nav:nth-of-type(6n) { --t: var(--t6); }
-html[data-look="paper"][data-scheme] .sidebar > .nav:not(.on):hover { margin-left: 6px; color: var(--hi); }
-html[data-look="paper"][data-scheme] .sidebar > .nav.on { margin-left: 2px; color: var(--hi); font-weight: 600; background: linear-gradient(90deg, var(--t) 5px, transparent 5px), var(--bg); box-shadow: -1px 0 0 0 var(--edge), 0 -1px 0 0 var(--edge), 0 1px 0 0 var(--edge), -3px 3px 7px -3px var(--cast); }
-html[data-look="paper"][data-scheme] .sidebar > .nav.drop-before { box-shadow: 0 -2px 0 var(--hi); }
-html[data-look="paper"][data-scheme] .sidebar > .nav.drop-after { box-shadow: 0 2px 0 var(--hi); }
-html[data-look="paper"][data-scheme][data-theme] :is(.shell, .dialog, .pick-pop) button:focus-visible { outline: 2px solid var(--hi); outline-offset: -2px; }
-@media (prefers-reduced-motion: reduce) { html[data-look="paper"][data-scheme] .sidebar > .nav { transition: none; } }
-/* A number: ringed in red pencil. */
-html[data-look="paper"][data-scheme] .nav .count { min-width: 22px; height: 21px; padding: 0 5px; border: 1.5px solid var(--pen); border-radius: 47% 53% 56% 44% / 56% 47% 53% 44%; rotate: -5deg; background: none; color: var(--pen); font-weight: 600; }
-html[data-look="paper"][data-scheme] .side-mail .nav .count { border-color: transparent; rotate: none; color: var(--base); }
-/* Mail's folders and your chats are on the open tab. */
-html[data-look="paper"][data-scheme] .sidebar > :is(.side-mail, .side-bot-tools, .ag-side-chats) { margin: -3px -8px 0 2px; padding: 4px 10px 8px 10px; background: linear-gradient(90deg, var(--edge) 1px, transparent 1px), var(--bg); }
-html[data-look="paper"][data-scheme] .sidebar > :is(.side-mail, .ag-side-chats) { margin-bottom: 4px; border-radius: 0 0 0 9px; box-shadow: 0 1px 0 0 var(--edge), -3px 5px 8px -3px var(--cast); }
-html[data-look="paper"][data-scheme] .sidebar > .nav.on:has(+ :is(.side-mail, .side-bot-tools)) { border-radius: 9px 0 0 0; box-shadow: -1px 0 0 0 var(--edge), 0 -1px 0 0 var(--edge); }
-html[data-look="paper"][data-scheme] .side-mail .nav.side-mbox { padding-left: 18px; border-radius: 0; }
-html[data-look="paper"] .dock-foot { padding-top: 12px; background: radial-gradient(circle, var(--border-strong) 1px, transparent 1.4px) 0 2px / 6px 3px repeat-x, var(--sidebar); }
-
-/* Narrow: only the tabs' ends. */
-html[data-look="paper"][data-scheme] .sidebar.collapsed > .nav { align-self: stretch; width: auto; height: 34px; margin: 1px -8px 1px 0; padding: 0; }
-html[data-look="paper"][data-scheme] .sidebar.collapsed > .nav.on { margin-left: -4px; }
-html[data-look="paper"][data-scheme] .sidebar.collapsed .side-switch button + button { border-left: 0; border-top: 1.5px dashed var(--border-strong); }
-html[data-look="paper"][data-scheme] .sidebar.collapsed .side-switch button[aria-checked="true"] { background-size: calc(100% + 2px) 20px; }
-html[data-look="paper"] .sidebar.collapsed .side-switch:is(::before, ::after), html[data-look="paper"] .sidebar.collapsed .side-switch::before, html[data-look="paper"] .sidebar.collapsed .side-switch::after { display: none; }
-html[data-look="paper"] .sidebar.collapsed .side-badge { top: -5px; right: -5px; }
-
-/* Agents: a project is a folder, its threads the slips in it; the open one is pulled out to the page. */
-html[data-look="paper"] .dk-scroll { margin-right: -8px; padding-top: 8px !important; }
-html[data-look="paper"][data-scheme] .dk-proj { margin: 16px 8px 0 0; padding: 2px 6px 8px; border-radius: 0 9px 9px 9px; background: var(--folder); box-shadow: 0 0 0 1px var(--folder-edge), 0 10px 14px -11px var(--cast); }
-html[data-look="paper"][data-scheme] .dk-proj:first-child { margin-top: 2px; }
-html[data-look="paper"] .dk-proj-h { position: relative; padding-left: 4px; }
-html[data-look="paper"] .dk-proj-h::before { content: ""; position: absolute; top: -10px; left: -7px; width: 44%; height: 9px; border: 1px solid var(--folder-edge); border-bottom: 0; border-radius: 7px 9px 0 0; background: var(--folder); }
-html[data-look="paper"][data-scheme] :is(.dk-proj-h, .dk-proj-btn):hover { background: none; }
-html[data-look="paper"][data-scheme] .dk-card { border-radius: 3px; background: color-mix(in srgb, var(--slip) 62%, transparent); box-shadow: 0 0 0 1px var(--edge); }
-html[data-look="paper"][data-scheme] .dk-list { gap: 4px; }
-html[data-look="paper"][data-scheme] .dk-card:not(.on):hover { background: var(--slip); }
-html[data-look="paper"][data-scheme] .dk-card .dk-title { color: var(--text); }
-html[data-look="paper"][data-scheme] .dk-card.on { margin-right: -14px; border-radius: 3px 0 0 3px; background: var(--bg); box-shadow: -1px 0 0 0 var(--edge), 0 -1px 0 0 var(--edge), 0 1px 0 0 var(--edge), -3px 4px 8px -3px var(--cast); }
-html[data-look="paper"][data-scheme] :is(.dk-l2, .dk-status, .dk-count) { color: color-mix(in srgb, var(--text) 72%, transparent); }
 
 /* Picked: a swipe of the highlighter. */
 html[data-look="paper"][data-scheme][data-theme] :is(.ml-tabs, .ml-seg, .cal-seg, .jr-tabs, .chat-mode, .seg, .mode-switch.labels, .dash-views, .git-seg, .fin-side-tabs, .fin-ranges, .pl-tabs) { background: none; border: 0; box-shadow: none; }
-html[data-look="paper"][data-scheme][data-theme] :is(.ml-tabs button.on, .ml-seg button[aria-pressed="true"], .cal-seg button.on, .jr-tabs button.on, .chat-mode button[aria-pressed="true"], .seg > button[aria-selected="true"], .seg > button[aria-pressed="true"], .mode-switch.labels button[aria-checked="true"], .dash-views button:is(.on, [aria-pressed="true"]), .fin-side-tabs button.on, .fin-ranges button.on, .pl-tabs button:is(.on, [aria-pressed="true"], [aria-selected="true"]), .set-nav .nav.on, .side-mbox.on, .dialog .nav.on, .md-nav.on, .md-tabs [role="tab"].on, .rail-tab.on, .ml-nav button.on, .files-row.on, .hist-row.on) {
+html[data-look="paper"][data-scheme][data-theme] :is(.ml-tabs button.on, .ml-seg button[aria-pressed="true"], .cal-seg button.on, .jr-tabs button.on, .chat-mode button[aria-pressed="true"], .seg > button[aria-selected="true"], .seg > button[aria-pressed="true"], .mode-switch.labels button[aria-checked="true"], .dash-views button:is(.on, [aria-pressed="true"]), .fin-side-tabs button.on, .fin-ranges button.on, .pl-tabs button:is(.on, [aria-pressed="true"], [aria-selected="true"]), .set-nav .nav.on, .dialog .nav.on, .md-nav.on, .md-tabs [role="tab"].on, .rail-tab.on, .ml-nav button.on, .files-row.on, .hist-row.on) {
   color: var(--hi); border-color: transparent; border-radius: 0; box-shadow: none; background: var(--swipe) center / 100% min(100% - 6px, 24px) no-repeat; }
 html[data-look="paper"][data-scheme] :is(.fin-tabs, .dash-tabs) button.on { box-shadow: none; border-color: transparent; background: var(--swipe) center / 100% 24px no-repeat; }
-html[data-look="paper"][data-scheme][data-theme] :is(.dock-row.on, .an-row[aria-selected="true"], .mr:is(.sel, .focus), .wa-row.on, .wiki-person.on) { border-radius: 0; box-shadow: none; background: linear-gradient(100deg, transparent 5px, color-mix(in srgb, var(--marker) 62%, transparent) 7px calc(100% - 8px), transparent calc(100% - 5px)); }
+html[data-look="paper"][data-scheme][data-theme] :is(.an-row[aria-selected="true"], .mr:is(.sel, .focus), .wa-row.on, .wiki-person.on) { border-radius: 0; box-shadow: none; background: linear-gradient(100deg, transparent 5px, color-mix(in srgb, var(--marker) 62%, transparent) 7px calc(100% - 8px), transparent calc(100% - 5px)); }
 html[data-look="paper"] .fin-tabs { gap: 2px; margin-left: -8px; } html[data-look="paper"] .fin-tabs button { padding-inline: 10px; }
 html[data-look="paper"][data-scheme][data-theme] form.composer.composer .chat-mode button[aria-pressed="true"] { background: color-mix(in srgb, var(--hi) 9%, transparent); border-radius: 5px; }
+html[data-look="paper"][data-scheme][data-theme] :is(.shell, .dialog, .pick-pop) button:focus-visible { outline: 2px solid var(--hi); outline-offset: -2px; }
 html[data-look="paper"] ::selection { background: var(--marker); color: var(--hi); }
 
 /* Menus are slips, the search a ruled card, a message a sticky note. */
@@ -102,30 +41,30 @@ html[data-look="paper"][data-scheme] .timeline .msg.user .md { padding: 17px 17p
 html[data-look="paper"][data-scheme] .cbox { margin-bottom: 9px; border: 0; border-radius: 3px 3px 5px 5px; padding-top: 18px; background: linear-gradient(rgb(0 0 0 / .045) 0 9px, transparent 9px), var(--note);
   box-shadow: 0 1px 1px rgb(0 0 0 / .07), 0 4px 0 -1px color-mix(in srgb, var(--note) 95%, #000), 0 5px 0 -1px color-mix(in srgb, var(--note) 78%, #000), 0 8px 0 -2px color-mix(in srgb, var(--note) 95%, #000), 0 9px 0 -2px color-mix(in srgb, var(--note) 78%, #000), 0 24px 26px -12px var(--cast); }
 html[data-look="paper"] .cbox-icon:hover { background: color-mix(in srgb, var(--hi) 7%, transparent); }
-html[data-look="paper"][data-scheme] .timeline .gu-card, html[data-look="paper"][data-scheme] .md :is(pre, .mermaid-diagram) { border: 0; border-radius: 3px; box-shadow: var(--card); }
+html[data-look="paper"][data-scheme] .timeline .gu-card, html[data-look="paper"][data-scheme] .md :is(pre, .mermaid-diagram) { border: 0; border-radius: 3px; box-shadow: var(--lift); }
 html[data-look="paper"] .rail-tabs { border-bottom-color: var(--margin); }
 
 /* Settings and Plugins: ruled lines, and an index card for each plugin. */
 html[data-look="paper"] .set-row { border-color: var(--rule); }
-html[data-look="paper"][data-scheme] .pl-card { gap: 9px; border: 0; border-radius: 4px; box-shadow: var(--card); }
+html[data-look="paper"][data-scheme] .pl-card { gap: 9px; border: 0; border-radius: 4px; box-shadow: var(--lift); }
 html[data-look="paper"] .pl-card-head { margin: 0 -10px; padding: 0 10px 9px; border-bottom: 1px solid var(--margin); }
 html[data-look="paper"] .pl-grid { gap: 18px; }
 html[data-look="paper"] .pl-card:not(.on) { opacity: .62; }
 
 /* Finance: the chart is on graph paper, the rest on slips. */
-html[data-look="paper"][data-scheme] :is(.nw, .bs, .finx .card, .card-tile) { border: 0; border-radius: 5px; box-shadow: var(--card); }
+html[data-look="paper"][data-scheme] :is(.nw, .bs, .finx .card, .card-tile) { border: 0; border-radius: 5px; box-shadow: var(--lift); }
 html[data-look="paper"] .nw-plot { background: linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 100% 16px, linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 16px 100%; }
 html[data-look="paper"] { --grid: rgb(120 170 230 / .09); } html[data-look="paper"][data-scheme="light"] { --grid: rgb(60 130 220 / .11); }
 
 /* Today: the days are a strip of tickets and each card a sheet. */
-html[data-look="paper"][data-scheme] .td-card { border: 0; border-radius: 5px; box-shadow: var(--card); }
-html[data-look="paper"][data-scheme] .td-strip { border: 0; border-radius: 4px; box-shadow: var(--card); }
+html[data-look="paper"][data-scheme] .td-card { border: 0; border-radius: 5px; box-shadow: var(--lift); }
+html[data-look="paper"][data-scheme] .td-strip { border: 0; border-radius: 4px; box-shadow: var(--lift); }
 html[data-look="paper"][data-scheme] .td-dc { border-radius: 3px; }
 html[data-look="paper"] .td-dc + .td-dc { border-left: 1.5px dashed var(--border); }
 html[data-look="paper"][data-scheme] .td-chip { border-radius: 0; background: var(--swipe); color: var(--hi); }
 
 /* A to-do list is the yellow pad, on the Dashboard and beside the calendar. */
-html[data-look="paper"] .dwt-todo .dw-body { margin: 4px 4px 22px; padding: 34px 16px 14px 46px; border-radius: 4px 4px 12px 12px; box-shadow: var(--card);
+html[data-look="paper"] .dwt-todo .dw-body { margin: 4px 4px 22px; padding: 34px 16px 14px 46px; border-radius: 4px 4px 12px 12px; box-shadow: var(--lift);
   background: linear-gradient(var(--pad-band) 0 18px, color-mix(in srgb, var(--pad-band) 60%, #000) 18px 19px, transparent 19px), linear-gradient(90deg, transparent 34px, var(--margin) 34px 35px, transparent 35px 37px, var(--margin) 37px 38px, transparent 38px), var(--pad); }
 html[data-look="paper"] .dw-todos { gap: 0; margin-top: 4px; } html[data-look="paper"] .dw-todos li { min-height: 32px; box-shadow: 0 1px 0 var(--pad-rule); }
 html[data-look="paper"][data-scheme] .dwt-todo .dw-search input { border: 0; border-radius: 0; background: none; box-shadow: 0 1px 0 var(--pad-rule); }
@@ -141,7 +80,7 @@ html[data-look="paper"] .tg { margin-top: 15px; border-radius: 0 0 18px 18px; } 
 html[data-look="paper"] .tg-ev { border-radius: 3px; box-shadow: 0 1px 2px rgb(0 0 0 / .10); }
 
 /* Pictures are prints. */
-html[data-look="paper"] .dash-pics .news-pic { border: 5px solid var(--slip); border-radius: 2px; box-shadow: var(--card); }
+html[data-look="paper"] .dash-pics .news-pic { border: 5px solid var(--slip); border-radius: 2px; box-shadow: var(--lift); }
 
 /* Sign in: a card taped to the desk. */
 html[data-look="paper"] .login { background: var(--desk); }
@@ -149,13 +88,8 @@ html[data-look="paper"][data-scheme] .login-card { position: relative; border-ra
 html[data-look="paper"] .login-card::before { content: ""; position: absolute; top: -13px; left: 50%; width: 96px; height: 27px; margin-left: -48px; rotate: -2deg; background: var(--tape); opacity: .92;
   clip-path: polygon(0 0, 100% 0, calc(100% - 3px) 12.5%, 100% 25%, calc(100% - 3px) 37.5%, 100% 50%, calc(100% - 3px) 62.5%, 100% 75%, calc(100% - 3px) 87.5%, 100% 100%, 0 100%, 3px 87.5%, 0 75%, 3px 62.5%, 0 50%, 3px 37.5%, 0 25%, 3px 12.5%); }
 
-/* Phones: the list is the desk and the page one sheet; tabs are as tall as a thumb. */
+/* Phones: the page is one sheet. */
 @media (max-width: 760px) {
   html[data-look="paper"] .main { padding: 0; }
   html[data-look="paper"] .pane { border-radius: 0; box-shadow: none; }
-  html[data-look="paper"][data-scheme] .shell > .sidebar { background: var(--sidebar); }
-  html[data-look="paper"][data-scheme] .sidebar > .nav { padding-block: 12px; font-size: 16px; }
-  html[data-look="paper"][data-scheme] .side-mail .nav.side-mbox { padding-block: 10px; }
-  html[data-look="paper"] .shell > .sidebar > .dock-foot { margin-inline: -8px; padding-inline: 8px; }
-  html[data-look="paper"][data-scheme] .side-top .side-find .nav-search { background: var(--slip); }
 }
