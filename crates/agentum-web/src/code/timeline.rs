@@ -7,6 +7,7 @@ use agentum_ui::prelude::*;
 use crate::code::rich::{rich_of, Rich};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use wasm_bindgen::JsCast;
 
 /// A queued message: `steer` it into the running turn, or `drop` it.
 fn queued_action(thread: &str, seq: u64, action: &'static str) {
@@ -549,7 +550,9 @@ fn WorkGroup(item: It, lines: Growing, thread: String, partial: RwSignal<BTreeMa
         })
     };
     let cards = move || tools.with(|t| cards_of(t));
-    let by_hand = move || opened.with(|o| o.contains(&seq));
+    // By any of its events: loading what is before can show that it began further back.
+    let last = move || tools.with(|t| t.last().map(|t| t.seq()).unwrap_or(seq).max(seq));
+    let by_hand = move || opened.with(|o| o.range(seq..=last()).next().is_some());
     let open = move || running.get() || by_hand();
     // Folded between two tools of a run, it opens again in a moment: its steps stay there, unseen, for
     // a while. (They were all drawn anew for every tool.)
@@ -571,8 +574,10 @@ fn WorkGroup(item: It, lines: Growing, thread: String, partial: RwSignal<BTreeMa
     // Open because it runs, not by you: only the newest steps.
     let hidden = move || if by_hand() { 0 } else { tools.with(|t| t.len().saturating_sub(TAIL)) };
     let toggle = move |_| {
+        let (was, last) = (untrack(by_hand), untrack(last));
         opened.update(|o| {
-            if !o.remove(&seq) {
+            o.retain(|s| !(seq..=last).contains(s));
+            if !was {
                 o.insert(seq);
             }
         })
@@ -899,11 +904,23 @@ fn JobFocus(job: String, items: Memo<Vec<It>>, summary: Signal<Option<ThreadSumm
     }
 }
 
+/// The page of events before the loaded ones.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Older {
+    Idle,
+    Loading,
+    /// It didn't come: asked for again with the button, not by itself.
+    Failed,
+}
+
 #[component]
 pub fn Timeline(
+    /// The list, for what adds to its top.
+    scroller: NodeRef<leptos::html::Div>,
     events: RwSignal<Vec<EventView>>,
     partial: RwSignal<BTreeMap<String, Partial>>,
     more_before: RwSignal<bool>,
+    older: RwSignal<Older>,
     loaded: RwSignal<bool>,
     summary: Signal<Option<ThreadSummary>>,
     /// The first and latest message sent, and the latest turn's start, wherever they are.
@@ -938,7 +955,6 @@ pub fn Timeline(
     let thread = move || summary.with(|s| s.as_ref().map(|s| s.id.clone()).unwrap_or_default());
     // The tool groups opened by hand (by their first event), kept while the timeline redraws.
     let opened = RwSignal::new(BTreeSet::<u64>::new());
-    let scroller = NodeRef::<leptos::html::Div>::new();
     // Keep to the bottom while new things arrive, unless scrolled up (never under a finger).
     let follow = agentum_ui::follow::Follow::new();
     scroller.on_load(move |el| follow.watch(&el));
@@ -948,6 +964,40 @@ pub fn Timeline(
         if let Some(el) = scroller.get_untracked() {
             follow.bottom(el.into());
         }
+    });
+    // Each row is laid out in full once: out of sight it is skipped from then on, at the height it had.
+    // (The browser guessed it, and the list jumped about while scrolling back.)
+    Effect::new(move |_| {
+        items.track();
+        request_animation_frame(move || {
+            let Some(Some(el)) = scroller.try_get_untracked() else { return };
+            let Ok(new) = el.query_selector_all(":scope > :not([data-drawn])") else { return };
+            request_animation_frame(move || {
+                for row in (0..new.length()).filter_map(|i| new.item(i)?.dyn_into::<web_sys::Element>().ok()) {
+                    let _ = row.set_attribute("data-drawn", "");
+                }
+            });
+        });
+    });
+    // What is before comes by itself as the reader nears the top, so scrolling back never stops at the
+    // loaded part. Also when that part is short (a long turn is one line) and there's nothing to scroll.
+    let near_top = move |scrolled: bool| {
+        if more_before.try_get_untracked() != Some(true) || older.try_get_untracked() != Some(Older::Idle) {
+            return;
+        }
+        let Some(Some(el)) = scroller.try_get_untracked() else { return };
+        let view = el.client_height();
+        // (Just loaded, a followed list is on its way to its bottom.)
+        let above = if follow.on() && !scrolled { el.scroll_height() - view } else { el.scroll_top() };
+        if view > 0 && above < 2 * view {
+            on_older.run(None);
+        }
+    };
+    Effect::new(move |_| {
+        loaded.track();
+        older.track();
+        // Once what came is drawn and in its place.
+        request_animation_frame(move || request_animation_frame(move || near_top(false)));
     });
     // The message to go to: a pinned one, or ?at=<seq> (from search). It scrolls there once it is
     // loaded, with what is before the loaded part fetched first if it is in there.
@@ -991,9 +1041,11 @@ pub fn Timeline(
         })}
         <div class="tl" style:display=move || if job.get().is_some() { "none" } else { "" }>
         <super::pins::Pins asked=asked events=events scroller=scroller on_go=go/>
-        <div class="timeline" node_ref=scroller style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
+        <div class="timeline" node_ref=scroller on:scroll=move |_| near_top(true) style="flex:1;min-height:0;overflow-y:auto;padding:12px 16px">
             <Show when=move || more_before.get()>
-                <button class="btn small" style="margin:0 auto 8px;display:block" on:click=move |_| on_older.run(None)>"Earlier"</button>
+                <button class="btn small tl-more" disabled=move || older.get() == Older::Loading on:click=move |_| on_older.run(None)>
+                    {move || if older.get() == Older::Loading { "Loading earlier messages…" } else { "Earlier" }}
+                </button>
             </Show>
             <Show when=move || !loaded.get() && items.with(|i| i.is_empty()) && partial.with(|p| p.is_empty())>{skel::talk()}</Show>
             <Show when=move || loaded.get() && items.with(|i| i.is_empty()) && partial.with(|p| p.is_empty())>

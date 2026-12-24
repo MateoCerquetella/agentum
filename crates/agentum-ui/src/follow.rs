@@ -16,7 +16,7 @@ const STILL: f64 = 1000.0;
 const FRAMES: u8 = 12;
 
 /// Keeps a scroller at its bottom while new things arrive, as long as the reader is there. A
-/// scroll up (by finger, wheel, trackpad or keys) stops it; back at the bottom, it follows again.
+/// scroll up (by finger, wheel, trackpad, scrollbar or keys) stops it; back at the bottom, it follows again.
 /// It never moves the list while a finger or a wheel moves it. It used to, on every streamed word,
 /// and a phone could not scroll up while an agent wrote: a finger moves a few pixels a frame, never
 /// out of reach before the next word pulled the list back (and iOS drops the drag and its momentum
@@ -120,6 +120,18 @@ impl Follow {
         listen("touchmove", Box::new(move |_| hand(None)));
         listen("touchend", Box::new(move |_| hand(Some(false))));
         listen("touchcancel", Box::new(move |_| hand(Some(false))));
+        // The mouse held down is a finger too: on the scrollbar, or selecting text past the edge. Its
+        // mouseup can be lost (let go outside, or on a scrollbar).
+        listen("mousedown", Box::new(move |_| hand(Some(true))));
+        listen("mouseup", Box::new(move |_| hand(Some(false))));
+        listen(
+            "mousemove",
+            Box::new(move |e| {
+                if self.touching.try_get_value().unwrap_or(false) && e.dyn_ref::<web_sys::MouseEvent>().is_some_and(|e| e.buttons() == 0) {
+                    let _ = self.touching.try_set_value(false);
+                }
+            }),
+        );
         listen("wheel", Box::new(move |_| hand(None)));
         listen("keydown", Box::new(move |_| hand(None)));
         listen(
@@ -136,4 +148,30 @@ impl Follow {
             }),
         );
     }
+}
+
+/// Puts more above what is on screen (`change`), which stays where it is. Browsers do that by
+/// themselves, but not for a list at its very top, and Safari only since lately. `skip`: a child
+/// that stays at the top (a "Loading…" line), so not one to go by.
+pub fn prepend(el: &web_sys::Element, skip: &str, change: impl FnOnce()) {
+    // From the list's own start: the reader may scroll on before the next frame.
+    let at = |el: &web_sys::Element, kid: &web_sys::Element| kid.get_bounding_client_rect().top() + f64::from(el.scroll_top());
+    let top = el.get_bounding_client_rect().top();
+    let kids = el.children();
+    // All from the first in sight on: some are drawn anew (a tool group that began further back).
+    let was: Vec<_> = (0..kids.length())
+        .filter_map(|i| kids.item(i))
+        .filter(|k| k.get_bounding_client_rect().bottom() > top && !k.matches(skip).unwrap_or(false))
+        .map(|k| (at(el, &k), k))
+        .collect();
+    let style = el.dyn_ref::<web_sys::HtmlElement>().map(|e| e.style());
+    let _ = style.as_ref().map(|s| s.set_property("overflow-anchor", "none"));
+    change();
+    let el = el.clone();
+    request_animation_frame(move || {
+        if let Some((y, kid)) = was.iter().find(|(_, k)| k.is_connected()) {
+            el.set_scroll_top(el.scroll_top() + (at(&el, kid) - y).round() as i32);
+        }
+        let _ = style.map(|s| s.remove_property("overflow-anchor"));
+    });
 }
