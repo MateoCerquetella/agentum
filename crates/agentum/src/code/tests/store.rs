@@ -179,6 +179,50 @@ async fn an_older_agentd_s_images_are_read_where_the_hub_runs() {
     assert_eq!(serde_json::from_slice::<Value>(&b).unwrap()["error"], "../etc.png: no such image here (is agentd on jupiter up to date?)");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_keeps_its_images_when_the_machine_loses_them() {
+    let k = kit().await;
+    let m = k.machine("jupiter", &["image"]).await;
+    k.put(&thread("t_kept000001", "jupiter"), true).await;
+    m.on(|r| match r {
+        Req::Fs(FsReq::Image { path, .. }) if !path.contains("never") => ok(json!({"type": "image/png", "data": base64::engine::general_purpose::STANDARD.encode(path)})),
+        Req::Fs(_) => Reply::Err("not found".into()),
+        _ => ok(json!({})),
+    });
+    m.ingest("t_kept000001", vec![msg(1, "![a](/tmp/a.png) ![gone](/tmp/never.png)\n\n```ui\nCard(\"Shots\", [Image(\"shots/b.png\", alt: \"B\")])\n```")]).await;
+    let dir = std::path::Path::new(&k.app.cfg.data_dir).join("thread-images/t_kept000001");
+    // Copied as the message arrives: nobody has opened the thread yet.
+    eventually("both images are kept", || std::fs::read_dir(&dir).is_ok_and(|d| d.count() == 2)).await;
+
+    // A restart emptied /tmp, and the worktree was removed.
+    m.on(|_| Reply::Err("not found".into()));
+    let url = |p: &str| format!("/api/code/threads/t_kept000001/image?path={p}");
+    let (s, h, body) = image(&k, &url("%2Ftmp%2Fa.png")).await;
+    assert_eq!((s, h["content-type"].to_str().unwrap(), body.as_slice()), (StatusCode::OK, "image/png", b"/tmp/a.png".as_slice()));
+    assert_eq!(image(&k, &url("shots%2Fb.png")).await.2, b"shots/b.png");
+    assert_eq!(image(&k, &url("%2Ftmp%2Fnever.png")).await.0, StatusCode::NOT_FOUND);
+    // Another thread's copies aren't this one's.
+    k.put(&thread("t_kept000002", "jupiter"), true).await;
+    assert_eq!(image(&k, "/api/code/threads/t_kept000002/image?path=shots%2Fb.png").await.0, StatusCode::NOT_FOUND);
+    // Taken again under the same name: the new one shows, and is the one kept.
+    m.on(|_| ok(json!({"type": "image/png", "data": "bmV3"})));
+    assert_eq!(image(&k, &url("%2Ftmp%2Fa.png")).await.2, b"new");
+    m.close();
+    eventually("jupiter is offline", || k.app.code.conn("jupiter").is_none()).await;
+    assert_eq!(image(&k, &url("file:%2F%2F%2Ftmp%2Fa.png")).await.2, b"new");
+
+    assert_eq!(k.delete("/api/code/threads/t_kept000001").await.0, StatusCode::OK);
+    assert!(!dir.exists());
+}
+
+#[test]
+fn a_message_s_own_images_are_found() {
+    let md = "![a](shots/a.png) ![again](workspace:shots/a.png) ![web](https://x.dev/w.png) ![d](data:image/png;base64,AA) ![h](/api/x.png) ![t](notes.txt) `![no](code.png)`\n\n\
+        ```ui\nshots = ['c.jpg', \"/tmp/d d.webp\"]\nImage(\"file:///tmp/e.png\", alt: \"see e.png it's here\")\nImage(\"https://x.dev/f.png\")\n```\n\n```js\nconst x = \"g.png\"\n```";
+    assert_eq!(render::local_images(md), ["shots/a.png", "c.jpg", "/tmp/d d.webp", "/tmp/e.png"]);
+    assert!(render::local_images("plain").is_empty());
+}
+
 /// A model server that answers every chat with `answer`, keeping what it was asked; the titles' worker runs.
 async fn model(k: &Kit, answer: &'static str) -> Arc<Mutex<Vec<Value>>> {
     let asked: Arc<Mutex<Vec<Value>>> = Arc::default();

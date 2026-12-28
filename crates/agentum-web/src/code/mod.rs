@@ -752,6 +752,7 @@ fn NewThreadPage() -> impl IntoView {
 
 #[component]
 fn ThreadPage(id: String, active: Signal<bool>, pager: mobile_nav::Pager) -> impl IntoView {
+    provide_context(agentum_ui::nav::ThreadHere(id.clone()));
     {
         let id = id.clone();
         Effect::new(move |_| {
