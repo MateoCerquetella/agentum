@@ -659,6 +659,9 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
             for e in fresh {
                 let v = view_of(app, thread, e.clone());
                 app.code.publish(&ch, &WsOut::Event { thread: thread.to_string(), event: v });
+                if let EventKind::Message { text, .. } = &e.kind {
+                    image::keep_shown(app, &t, text);
+                }
                 crate::plugins::on_event(app, &t, &e);
             }
         }
@@ -1044,6 +1047,7 @@ async fn remove(State(app): State<App>, Path(id): Path<String>) -> R<Json<Value>
     let id2 = id.clone();
     app.db.call(move |c| db::delete_thread(c, &id2)).await?;
     app.code.threads.write().unwrap().remove(&id);
+    image::forget(&app, &id).await;
     app.code.publish("threads", &WsOut::ThreadGone { id });
     Ok(Json(json!({"ok": true})))
 }

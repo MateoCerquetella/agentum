@@ -25,6 +25,7 @@ pub struct Kit {
     pub app: App,
     pub router: Router,
     pub addr: SocketAddr,
+    _dir: tempfile::TempDir,
 }
 
 /// A hub with an empty in-memory database, every plugin off and no model, serving the Code routes.
@@ -35,8 +36,9 @@ pub async fn kit() -> Kit {
 /// [`kit`] with its database at `path`.
 pub async fn kit_at(path: &str) -> Kit {
     let _ = rustls::crypto::ring::default_provider().install_default();
+    let dir = tempfile::tempdir().unwrap();
     let app = App {
-        cfg: Arc::new(Config { data_dir: std::env::temp_dir().display().to_string(), bind: String::new(), searxng: String::new() }),
+        cfg: Arc::new(Config { data_dir: dir.path().display().to_string(), bind: String::new(), searxng: String::new() }),
         db: Db::open(path).unwrap(),
         http: reqwest::Client::new(),
         cache: Default::default(),
@@ -59,7 +61,7 @@ pub async fn kit_at(path: &str) -> Kit {
     let addr = listener.local_addr().unwrap();
     let r2 = router.clone();
     tokio::spawn(async move { axum::serve(listener, r2).await.unwrap() });
-    Kit { app, router, addr }
+    Kit { app, router, addr, _dir: dir }
 }
 
 impl Kit {
