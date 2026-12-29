@@ -290,7 +290,7 @@ fn GitTab(cx: ThreadCx) -> impl IntoView {
         <div class="git-tab">
             <div class="git-bar">
                 <Icon name="branch" size=14/>
-                <b class="truncate">{move || st("branch").as_str().map(str::to_string).unwrap_or_else(|| if loaded.get() { "(detached)".into() } else { String::new() })}</b>
+                <b class="truncate">{move || match st("branch").as_str() { Some(b) => b.to_string().into_any(), None if loaded.get() => "(detached)".into_any(), None => skel::word(9.0) }}</b>
                 {move || st("upstream").as_str().map(|u| view! { <span class="small subdue truncate" title="Upstream">{format!("→ {u}")}</span> })}
                 {move || (ahead() > 0).then(|| view! { <span class="git-ab" title="Commits to push">{format!("↑{}", ahead())}</span> })}
                 {move || (behind() > 0).then(|| view! { <span class="git-ab" title="Commits to pull">{format!("↓{}", behind())}</span> })}
@@ -317,6 +317,7 @@ fn GitTab(cx: ThreadCx) -> impl IntoView {
             <div class="git-body">
                 {move || err.get().map(|e| view! { <div class="git-err small">{e}</div> })}
                 {move || (loaded.get() && files.with(|f| f.is_empty()) && err.with(|e| e.is_none())).then(|| view! { <div class="empty small">{empty_text}</div> })}
+                <Show when=move || !loaded.get() && err.with(|e| e.is_none())>{skel::diff(3)}</Show>
                 <DiffView files=files split=split on_open=open_file/>
             </div>
             <Show when=show_commit>

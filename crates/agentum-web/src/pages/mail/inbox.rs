@@ -260,7 +260,7 @@ pub fn Inbox(msgs: List, f: RwSignal<Filter>, set_f: Callback<Filter>, with_nav:
                     return view! { <div class="empty err">{error.get()}</div> }.into_any();
                 }
                 if msgs.with(Option::is_none) {
-                    return skel::people(9);
+                    return coming(11);
                 }
                 if all.with(Vec::is_empty) {
                     return view! { <div class="empty">"Nothing here."</div> }.into_any();
@@ -296,6 +296,19 @@ pub fn Inbox(msgs: List, f: RwSignal<Filter>, set_f: Callback<Filter>, with_nav:
             }}
         </div>
     }
+}
+
+/// The rows on their way.
+pub fn coming(n: usize) -> AnyView {
+    skel::of("ml-rows", (0..n).map(|i| view! {
+        <div class="mr">
+            <span class="mr-pick"/><span class="mr-av sk-b"/>
+            <span class="mr-who"><span class="mr-from">{skel::words(i, 7.5)}</span></span>
+            <span class="mr-line">{skel::words(i + 2, 15.0)}" "{skel::words(i + 4, 20.0)}</span>
+            <span class="mr-tags">{(i % 3 == 0).then(|| view! { <span class="mr-lab">{skel::word(5.0)}</span> })}</span>
+            <span class="mr-time">{skel::word(3.0)}</span>
+        </div>
+    }).collect_view())
 }
 
 fn avatar(t: &Thread, color: String) -> impl IntoView + use<> {

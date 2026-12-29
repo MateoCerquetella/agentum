@@ -356,6 +356,13 @@ fn tool_icon(k: ToolKind) -> &'static str {
     }
 }
 
+/// A thread on its way: what was asked on the right, the answers in full below it.
+fn coming() -> AnyView {
+    let asked = |em: f32| view! { <div class="msg user"><div class="md">{skel::word(em)}</div></div> };
+    let said = |ps: &'static [usize]| view! { <div class="msg agent"><div class="md">{ps.iter().map(|n| view! { <p>{skel::para(*n)}</p> }).collect_view()}</div></div> };
+    skel::of("tl-coming", view! { {asked(22.0)}{said(&[3, 2])}{asked(13.0)}{said(&[2, 4, 1])}{asked(28.0)}{said(&[3, 3])} })
+}
+
 /// A unified diff, lines coloured.
 #[component]
 pub fn DiffView(diff: String) -> impl IntoView {
@@ -1047,7 +1054,7 @@ pub fn Timeline(
                     {move || if older.get() == Older::Loading { "Loading earlier messages…" } else { "Earlier" }}
                 </button>
             </Show>
-            <Show when=move || !loaded.get() && items.with(|i| i.is_empty()) && partial.with(|p| p.is_empty())>{skel::talk()}</Show>
+            <Show when=move || !loaded.get() && items.with(|i| i.is_empty()) && partial.with(|p| p.is_empty())>{coming()}</Show>
             <Show when=move || loaded.get() && items.with(|i| i.is_empty()) && partial.with(|p| p.is_empty())>
                 <div class="empty">"Nothing here yet."</div>
             </Show>

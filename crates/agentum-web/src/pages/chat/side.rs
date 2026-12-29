@@ -168,7 +168,9 @@ pub fn PersonalChats() -> impl IntoView {
             {move || {
                 let v = shown();
                 if all.with(|a| a.is_none()) {
-                    return skel::items(4);
+                    return skel::of("", (0..5).map(|i| view! {
+                        <div class="dock-row"><span class="dock-row-1"><span class="dock-title">{skel::words(i, 9.0)}</span><span class="dock-time">{skel::word(2.0)}</span></span><span class="dock-row-2"><span class="dock-meta">{skel::words(i + 2, 6.0)}</span></span></div>
+                    }).collect_view());
                 }
                 if v.is_empty() {
                     let msg = if !find.get().trim().is_empty() { "Nothing matches." } else { "No chats yet. Start one with +." };

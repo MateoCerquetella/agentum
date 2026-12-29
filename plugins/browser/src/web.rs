@@ -27,7 +27,10 @@ fn rail(cx: ThreadCx) -> AnyView {
     let summary = cx.summary;
     let place = Memo::new(move |_| summary.with(|s| s.as_ref().map(|s| (s.machine.clone(), s.project.clone()))));
     view! {
-        {move || place.get().map(|(machine, project)| view! { <ProjectBrowser machine project/> })}
+        {move || match place.get() {
+            Some((machine, project)) => view! { <ProjectBrowser machine project/> }.into_any(),
+            None => view! { <div class="brw compact">{coming()}</div> }.into_any(),
+        }}
     }
     .into_any()
 }
@@ -50,6 +53,11 @@ fn on_change(machine: Option<String>, f: impl Fn() + 'static) {
             }
         }
     });
+}
+
+/// A viewer on its way.
+fn coming() -> AnyView {
+    skel::of("brw-view", view! { <div class="brw-bar row"><span class="brw-dot"/><span class="small grow">{skel::word(11.0)}</span></div>{skel::block()} })
 }
 
 /// The thread's project's browser, or a button to start it.
@@ -109,7 +117,7 @@ fn ProjectBrowser(machine: String, project: String) -> impl IntoView {
             {move || {
                 let (m, p) = (m2.clone(), p2.clone());
                 match (loaded.get(), surf.get(), busy.get()) {
-                    (false, _, _) => view! { <div class="brw-empty small subdue">"…"</div> }.into_any(),
+                    (false, _, _) => coming(),
                     (_, _, Some(what)) => view! {
                         <div class="brw-empty">
                             <Icon name="refresh" size=20 class="spin muted"/>
@@ -264,6 +272,11 @@ fn BrowsersPage() -> impl IntoView {
                 <Show when=move || loaded.get() && surfs.with(Vec::is_empty)>
                     <p class="small subdue brw-none">"No project has a browser yet. Start one below, or from a thread's Browser tab."</p>
                 </Show>
+                <Show when=move || !loaded.get()>
+                    {skel::of("", (0..4).map(|i| view! {
+                        <div class="brw-item row"><span class="brw-dot"/><div class="brw-name grow"><b>{skel::words(i, 7.0)}</b><span class="small subdue">{skel::words(i + 2, 11.0)}</span></div></div>
+                    }).collect_view())}
+                </Show>
                 {move || surfs.get().into_iter().map(|(m, s)| {
                     let running = s.state == "running";
                     let (m1, p1, m2, p2, m3, id3) = (m.clone(), s.project.clone(), m.clone(), s.project.clone(), m.clone(), s.id.clone());
@@ -299,6 +312,7 @@ fn BrowsersPage() -> impl IntoView {
             </div>
             {move || match shown.get() {
                 Some((m, s)) => view! { <div class="brw-view"><Viewer machine=m surf=s/></div> }.into_any(),
+                None if !loaded.get() => skel::of("brw-view", skel::block()),
                 None => view! { <div class="brw-view brw-empty small subdue">"Pick a running browser to watch it."</div> }.into_any(),
             }}
         </div>

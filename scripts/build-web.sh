@@ -54,8 +54,13 @@ MERMAID_TMP="$DIST/mermaid.js"
 bun build "$WEB/mermaid/entry.js" --minify --format=iife --outfile "$MERMAID_TMP" > /dev/null
 MERMAID=mermaid-$(hash "$MERMAID_TMP").js
 mv "$MERMAID_TMP" "$DIST/assets/$MERMAID"
+# The loading screen: index.html runs it, and it runs itself as its worker.
+WARP_TMP="$DIST/warp.js"
+bun build "$WEB/warp.js" --minify --format=iife --outfile "$WARP_TMP" > /dev/null
+WARP=warp-$(hash "$WARP_TMP").js
+mv "$WARP_TMP" "$DIST/assets/$WARP"
 sed -e "s/{{JS}}/$JS/g" -e "s/{{WASM}}/$WASM/g" -e "s/{{CSS}}/$CSS/g" \
-    -e "s/{{FLOATNOTE}}/$PANEL/g" -e "s/{{MERMAID}}/$MERMAID/g" "$WEB/index.html" > "$DIST/index.html"
+    -e "s/{{FLOATNOTE}}/$PANEL/g" -e "s/{{MERMAID}}/$MERMAID/g" -e "s/{{WARP}}/$WARP/g" "$WEB/index.html" > "$DIST/index.html"
 # Precompressed copies: the hub sends them as they are (no compressing on every request).
 for f in "$DIST"/assets/*; do brotli -q 11 -f -k -o "$f.br" "$f"; done
 ls -la "$DIST/assets"

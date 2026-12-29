@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 
 const OPEN_KEY: &str = "agentum.mail.side.open";
 const FOLD_KEY: &str = "agentum.mail.side.folded";
+/// How many accounts there were the last time, so their rows have their place from the start.
+const COUNT_KEY: &str = "agentum.mail.side.accounts";
 
 /// The folders are folded away under Mail's row (this device); a click on the row while Mail is
 /// open, in either sidebar, folds or unfolds them.
@@ -69,7 +71,11 @@ pub fn Folders() -> impl IntoView {
         <div class="side-mail" role="group" aria-label="Mail folders">
             {BOXES.iter().map(|b| mailbox(String::new(), *b, match b.0 { "inbox" => Some(total), "junk" => Some(junk_total), _ => None })).collect_view()}
             {move || {
-                let accounts = sh.meta.with(|m| m.as_ref().map(|m| m.accounts.clone()).unwrap_or_default());
+                let Some(accounts) = sh.meta.with(|m| m.as_ref().map(|m| m.accounts.clone())) else {
+                    let n = store::get(COUNT_KEY).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0).min(12);
+                    return (n > 1).then(|| skel::of("side-mail-coming", (0..n).map(|i| view! { <div class="side-mail-acct"><i class="ml-dot"/><span>{skel::words(i, 6.0)}</span></div> }).collect_view()));
+                };
+                store::set(COUNT_KEY, &accounts.len().to_string());
                 // One account: the mailboxes above are already its own.
                 (accounts.len() > 1).then(|| accounts.into_iter().map(|a| {
                     let (id2, id3, id4, id5) = (a.id.clone(), a.id.clone(), a.id.clone(), a.id.clone());
@@ -95,7 +101,7 @@ pub fn Folders() -> impl IntoView {
                             }).collect_view()}
                         </Show>
                     }
-                }).collect_view())
+                }).collect_view().into_any())
             }}
             <button type="button" class="side-mail-acct" aria-expanded=move || open.with(|o| o.contains("labels")).to_string() on:click=move |_| toggle("labels".into())>
                 <Icon name="chevron" size=12 class=Signal::derive(move || if open.with(|o| o.contains("labels")) { "open".to_string() } else { String::new() })/>

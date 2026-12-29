@@ -39,11 +39,23 @@ pub fn all() -> &'static [&'static dyn WebPlugin] {
 
 thread_local! {
     /// Plugin ids turned off (from /api/plugins).
-    // Until /api/plugins answers, the plugins that are off by default are off.
-    static OFF: RwSignal<Vec<String>> = agentum_ui::global(agentum_plugin::APPS.iter().chain(ALL.iter().map(|p| p.manifest())).filter(|m| !m.default_on).map(|m| m.id.to_string()).collect());
+    // Until /api/plugins answers: as they were here the last time, else the ones off by default.
+    static OFF: RwSignal<Vec<String>> = agentum_ui::global(remembered().unwrap_or_else(|| agentum_plugin::APPS.iter().chain(ALL.iter().map(|p| p.manifest())).filter(|m| !m.default_on).map(|m| m.id.to_string()).collect()));
     /// id → `{enabled, settings}` as /api/plugins has them (None until it answers).
     static DATA: RwSignal<Option<BTreeMap<String, Value>>> = agentum_ui::global(None);
     static LOADED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+const KEPT: &str = "agentum.plugins.off";
+fn remembered() -> Option<Vec<String>> {
+    agentum_ui::store::get(KEPT).map(|v| v.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect())
+}
+/// Keep it for the next time the app opens.
+pub fn remember() {
+    OFF.with(|o| o.with_untracked(|o| agentum_ui::store::set(KEPT, &o.join(","))));
+}
+/// Do we know which apps are on, from the hub or from the last time?
+pub fn known() -> bool {
+    data().with(Option::is_some) || agentum_ui::store::get(KEPT).is_some()
 }
 fn load() {
     if LOADED.with(|l| l.replace(true)) {
@@ -53,6 +65,7 @@ fn load() {
     spawn_local(async move {
         if let Ok(v) = api_get::<Vec<Value>>("/plugins").await {
             off.set(v.iter().filter(|p| p["enabled"] == false).filter_map(|p| p["id"].as_str().map(str::to_string)).collect());
+            remember();
             data.set(Some(v.into_iter().filter_map(|p| Some((p["id"].as_str()?.to_string(), p))).collect()));
         }
     });

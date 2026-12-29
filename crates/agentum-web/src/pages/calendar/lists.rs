@@ -42,6 +42,13 @@ pub fn EventRow(cx: Cx, o: Occ, day: String) -> impl IntoView {
     }
 }
 
+/// Events on their way, as a list has them.
+fn coming(n: usize) -> AnyView {
+    skel::of("", (0..n).map(|i| view! {
+        <div class="cal-row"><span class="t small">{skel::word(5.5)}</span><span class="grow"><span class="ti">{skel::words(i, 12.0)}</span><span class="small" style="display:block">{skel::words(i + 3, 8.0)}</span></span></div>
+    }).collect_view())
+}
+
 #[component]
 pub fn MonthView(cx: Cx, days: Vec<String>) -> impl IntoView {
     let today = today_str();
@@ -79,6 +86,7 @@ pub fn MonthView(cx: Cx, days: Vec<String>) -> impl IntoView {
                 on:drop=move |e| { over.set(String::new()); let id = todo_data(&e); if !id.is_empty() { e.prevent_default(); cx.drop_todo(&id, &d5, None) } }>
                 <span class=move || if holiday() { "mv-n neg" } else { "mv-n" }>{num}</span>
                 <div class="mv-evs">
+                    {move || cx.events.with(Option::is_none).then(|| skel::of("", (0..[2, 1, 3, 0, 2, 1, 0][num as usize * 3 % 7]).map(|_| view! { <div class="mv-ev sk-b">"\u{a0}"</div> }).collect_view()))}
                     <For each=move || evs.get().into_iter().take(3) key=okey let:o>
                         {
                             let (o1, o2, o3, o4) = (o.clone(), o.clone(), o.clone(), o.clone());
@@ -136,7 +144,7 @@ pub fn MonthView(cx: Cx, days: Vec<String>) -> impl IntoView {
                     <span class="hi grow">{move || fmt_day(&date.get(), &[("weekday", "long"), ("day", "numeric"), ("month", "long")])}</span>
                     <button class="btn ghost" on:click=move |_| cx.new_at(&date.get_untracked(), None, None)>"+ New event"</button>
                 </div>
-                <Show when=move || list.with(|l| !l.is_empty()) fallback=|| view! { <div class="small subdue">"Nothing on this day."</div> }>
+                <Show when=move || list.with(|l| !l.is_empty()) fallback=move || if cx.events.with(Option::is_none) { coming(3) } else { view! { <div class="small subdue">"Nothing on this day."</div> }.into_any() }>
                     <For each=move || list.get() key=move |o| format!("{}|{}", okey(o), date.get_untracked()) let:o>
                         <EventRow cx=cx o=o day=date.get_untracked()/>
                     </For>
@@ -150,9 +158,17 @@ pub fn MonthView(cx: Cx, days: Vec<String>) -> impl IntoView {
 pub fn AgendaView(cx: Cx, days: Vec<String>) -> impl IntoView {
     let today = today_str();
     let n = days.len();
+    let first: Vec<String> = days.iter().take(4).cloned().collect();
     let groups = Memo::new(move |_| cx.events.with(|l| days.iter().map(|d| (d.clone(), on_day(l.as_deref().unwrap_or(&[]), d))).filter(|(_, l)| !l.is_empty()).collect::<Vec<_>>()));
     move || {
         let g = groups.get();
+        if cx.events.with(Option::is_none) {
+            return view! {
+                <div class="ag-list">{first.iter().zip([3, 2, 4, 2]).map(|(d, n)| view! {
+                    <section><h4>{fmt_day(d, &[("weekday", "long"), ("day", "numeric"), ("month", "long")])}</h4>{coming(n)}</section>
+                }).collect_view()}</div>
+            }.into_any();
+        }
         if g.is_empty() {
             return view! { <div class="empty">{format!("Nothing in the next {n} days.")}</div> }.into_any();
         }

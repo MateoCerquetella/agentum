@@ -174,6 +174,7 @@ fn TerminalTab(cx: ThreadCx) -> impl IntoView {
             {move || err.get().map(|e| view! { <div class="err small" style="padding:10px">{e}</div> })}
             {move || match (place.get(), list.get().1) {
                 (Some((m, c)), Some(t)) => view! { <Term machine=m cwd=c id=t/> }.into_any(),
+                _ if err.with(Option::is_none) => view! { <div class="tx-term"><div class="tx-coming">{skel::code(9)}</div></div> }.into_any(),
                 _ => ().into_any(),
             }}
         </div>
@@ -464,6 +465,8 @@ fn Term(machine: String, cwd: String, id: String) -> impl IntoView {
         <div class="tx-term" class:focused=move || focused.get() on:mouseup=focus_input on:wheel=on_wheel>
             <span class="tx-probe" node_ref=probe aria-hidden="true">"MMMMMMMMMM"</span>
             <div class="tx-screen" node_ref=screen></div>
+            // Until the first rows are drawn (style.css hides it then).
+            <div class="tx-coming">{skel::code(9)}</div>
             <textarea class="tx-input" node_ref=input autocapitalize="off" autocomplete="off" spellcheck="false" aria-label="Terminal input"
                 on:keydown=on_key on:paste=on_paste on:compositionend=on_compose
                 on:input=move |e| { if let Some(i) = input.get_untracked() { if !e.dyn_ref::<web_sys::InputEvent>().is_some_and(|x| x.is_composing()) { i.set_value("") } } }

@@ -455,7 +455,9 @@ fn Cards(q: RwSignal<String>) -> impl IntoView {
             </div>
             {move || p_t.get().is_some().then(|| view! { <div class="small muted md-trash-note">"Meetings in the Trash stay until you delete them for good."</div> })}
             {move || match ctx.list.get() {
-                None => view! { <div class="md-cards">{(0..6).map(|_| view! { <div class="md-card skel">{skel::items(2)}</div> }).collect_view()}</div> }.into_any(),
+                None => view! { <div class="md-cards">{(0..6).map(|i| skel::of("md-card", view! {
+                    <span class="md-card-d">{skel::word(9.0)}</span><span class="md-card-t">{skel::words(i, 11.0)}</span><span class="md-card-p">{skel::para(3)}</span><span class="md-card-f">{skel::word(5.0)}{skel::word(4.0)}</span>
+                })).collect_view()}</div> }.into_any(),
                 Some(v) if v.is_empty() && empty_all() => view! {
                     <div class="md-empty">
                         <Icon name="mic" size=28/>
@@ -610,7 +612,25 @@ fn Meeting(id: String, on_back: Callback<()>) -> impl IntoView {
         agentum_ui::store::set("agentum.meetings.panel.open", if open { "1" } else { "0" });
     };
 
-    move || m.with(Option::is_none).then(skel::text).or_else(|| m.get().map(|v| {
+    move || m.with(Option::is_none).then(|| view! {
+        <div class="md-meeting" class:panel=move || panel_open.get()>
+            <div class="md-note">
+                <div class="md-bar"><button class="btn ghost small" on:click=move |_| on_back.run(())><Icon name="chevron-left" size=14/>"Meetings"</button></div>
+                {skel::of("md-note-in", view! {
+                    <div class="md-title-coming">{skel::word(13.0)}</div>
+                    <div class="md-meta">{(0..4).map(|i| view! { <span class="md-chip">{skel::words(i, 8.0)}</span> }).collect_view()}</div>
+                    <div class="md-audio"><i class="sk-plot" style="height:44px"/></div>
+                    <div class="md-notes-coming">{skel::para(4)}</div>
+                })}
+            </div>
+            <Show when=move || panel_open.get()>
+                {skel::of("md-panel", view! {
+                    <div class="md-tabs">{["Summary", "Transcript", "Chat"].map(|l| view! { <span class="btn small sk-b">{l}</span> })}</div>
+                    <div class="md-pane"><div class="md-sum md">{[2, 4, 3].map(|n| view! { <h3>{skel::word(8.0)}</h3><p>{skel::para(n)}</p> })}</div></div>
+                })}
+            </Show>
+        </div>
+    }.into_any()).or_else(|| m.get().map(|v| {
         let id = id_s.get_value();
         let title = str_of(&v, "title");
         let at = v["started_at"].as_i64().unwrap_or(0);

@@ -118,8 +118,10 @@ pub fn Categories() -> impl IntoView {
                 })}
             </div>
             <Show when=move || adding.get()>{move || form(None)}</Show>
-            {move || data.with(Option::is_none).then(|| skel::rows(9))}
             <div class="fin-group">
+                {move || data.with(Option::is_none).then(|| skel::of("", (0..10).map(|i| view! {
+                    <div class="cat-row"><div class="cat-line"><i class="fin-dot-c"/><span class="grow">{skel::words(i, 8.0)}</span><span class="small">{skel::word(6.5)}</span></div></div>
+                }).collect_view()))}
                 {move || cats().into_iter().map(|c| {
                     let id = c["id"].as_str().unwrap_or("").to_string();
                     let count = c["count"].as_i64().unwrap_or(0);
@@ -314,7 +316,11 @@ pub fn Rules(meta: RwSignal<Option<Value>>) -> impl IntoView {
             {editor}
             <div class="fin-group">
                 {move || {
-                    let Some(rs) = rules.get() else { return skel::items(6) };
+                    let Some(rs) = rules.get() else {
+                        return skel::of("", (0..6).map(|i| view! {
+                            <div class="rule-row"><span class="rule-text"><span class="rule-when">{skel::words(i, 16.0)}</span><span class="rule-then">{skel::words(i + 2, 10.0)}</span></span><span class="btn small sk-b">"Apply"</span><i class="sk-knob"/></div>
+                        }).collect_view());
+                    };
                     if rs.is_empty() {
                         return view! { <div class="fin-empty small subdue">"No rules yet."</div> }.into_any();
                     }

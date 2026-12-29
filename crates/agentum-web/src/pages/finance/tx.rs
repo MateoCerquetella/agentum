@@ -490,7 +490,15 @@ pub fn Transactions(meta: RwSignal<Option<Value>>, reload_meta: Callback<()>, #[
             {form}
             <div class="fin-list">
                 {list}
-                {move || (!got.get()).then(|| skel::items(8))}
+                {move || (!got.get()).then(|| skel::of("", [3, 2, 4, 3].into_iter().enumerate().map(|(g, n)| view! {
+                    <div class="fin-day">{skel::words(g, 7.0)}</div>
+                    {(0..n).map(|i| view! {
+                        <div class="fin-tx-row"><span class="fin-pick"/><span class="fin-tx">
+                            <span class="fin-tx-main"><span class="fin-tx-name">{skel::words(g * 3 + i, 11.0)}</span><span class="fin-tx-sub">{skel::words(g + i, 15.0)}</span></span>
+                            <span class="fin-amt">{skel::words(g + i + 1, 4.4)}</span>
+                        </span></div>
+                    }).collect_view()}
+                }).collect_view()))}
                 <Show when=move || got.get() && rows.with(|r| r.is_empty())>
                     <div class="fin-empty small subdue">"Nothing matches."</div>
                 </Show>

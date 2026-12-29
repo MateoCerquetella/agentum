@@ -14,6 +14,9 @@
   position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--t-bg); color: var(--t-fg); cursor: text;
 }
 .tx-screen { position: absolute; inset: 0; padding: 4px 6px; font: 12.5px/17px var(--mono, ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace); white-space: pre; overflow: hidden; font-variant-ligatures: none; }
+.tx-coming { position: absolute; inset: 0; pointer-events: none; }
+.tx-coming .sk { --sk: rgb(255 255 255 / .1); padding: 4px 6px; font: 12.5px/17px var(--mono, ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace); }
+.tx-screen:not(:empty) ~ .tx-coming { display: none; }
 .tx-probe { position: absolute; display: inline-block; visibility: hidden; font: 12.5px/17px var(--mono, ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace); white-space: pre; font-variant-ligatures: none; }
 .t-row { height: 17px; }
 .t-b { font-weight: 700; }

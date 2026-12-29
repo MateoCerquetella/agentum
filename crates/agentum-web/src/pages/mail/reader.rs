@@ -249,7 +249,12 @@ pub fn Reader(r: Reading, on_close: Callback<()>) -> impl IntoView {
                 if !err.get().is_empty() {
                     return view! { <div class="empty err">"Could not open: "{err.get()}</div> }.into_any();
                 }
-                let Some(full) = m.get() else { return skel::text() };
+                let Some(full) = m.get() else {
+                    return skel::of("ml-letter", view! {
+                        <div class="ml-meta"><div>{skel::word(24.0)}</div><div>{skel::word(17.0)}</div></div>
+                        <div class="ml-coming">{[2, 4, 3, 1].map(|n| view! { <p>{skel::para(n)}</p> })}</div>
+                    });
+                };
                 // Pictures already inside the email (cid:) aren't listed again.
                 let atts: Vec<Att> = full.attachments.iter().filter(|a| !a.embedded).cloned().collect();
                 let pics: Vec<Att> = atts.iter().filter(|a| PICS.contains(&a.content_type.to_lowercase().as_str())).cloned().collect();

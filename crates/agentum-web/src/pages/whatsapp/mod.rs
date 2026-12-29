@@ -406,7 +406,12 @@ fn WhatsAppPage() -> impl IntoView {
     };
     let found = move |id: &str| review.with(|r| r.iter().filter(|i| i["chat"] == id).count());
     let list = move || {
-        let Some(v) = chats.get() else { return skel::people(9) };
+        let Some(v) = chats.get() else {
+            return skel::of("", (0..12).map(|i| view! {
+                <div class="wa-row"><span class="wa-av sk-b" style="width:40px;height:40px"/>
+                    <span class="wa-row-body"><span class="wa-row-top"><b>{skel::words(i, 7.5)}</b><small class="wa-row-time">{skel::word(3.0)}</small></span><span class="wa-row-bottom"><span class="wa-row-text">{skel::words(i + 3, 14.0)}</span></span></span></div>
+            }).collect_view());
+        };
         if v.is_empty() {
             return view! {
                 <div class="wa-pad col" style="gap:8px">
@@ -557,7 +562,24 @@ fn Recap(day: String, tick: RwSignal<u32>, review: RwSignal<Vec<Value>>, filter:
     let is_today = day == today();
     let (prev, next) = (shift(&day, -1), shift(&day, 1));
     let body = move || {
-        let Some(v) = r.get() else { return skel::text() };
+        let Some(v) = r.get() else {
+            let group = |n: usize, small: bool| skel::of("card wa-card wa-sect", view! {
+                <div class="wa-h">{skel::word(8.0)}</div>
+                <div class="wa-people">{(0..n).map(|i| view! {
+                    <div class=if small { "wa-person small" } else { "wa-person" }><span class="wa-av sk-b" style=if small { "width:24px;height:24px" } else { "width:32px;height:32px" }/>
+                        <span class="wa-person-body"><span class="wa-row-top"><b>{skel::words(i, 7.0)}</b></span><span class="wa-line">{skel::words(i + 2, 24.0)}</span></span></div>
+                }).collect_view()}</div>
+            });
+            return view! {
+                {skel::of("card wa-card wa-today", view! {
+                    <div class="wa-stats">{(0..4).map(|i| view! { <div class="wa-stat"><b>{skel::word(1.6)}</b><span>{skel::words(i, 5.0)}</span></div> }).collect_view()}</div>
+                    <div class="wa-hours">{(0..24).map(|h| view! { <span class="wa-hour"><i style=format!("height:{}%", [0, 0, 0, 0, 0, 6, 12, 26, 44, 60, 72, 58, 46, 64, 80, 66, 52, 70, 88, 74, 56, 38, 20, 8][h])/></span> }).collect_view()}</div>
+                    <div class="wa-hours-axis"><span>"00"</span><span>"06"</span><span>"12"</span><span>"18"</span><span>"24"</span></div>
+                })}
+                {group(3, false)}
+                {group(5, true)}
+            }.into_any();
+        };
         let people = v["people"].as_array().cloned().unwrap_or_default();
         if people.is_empty() {
             return view! { <div class="muted small">"No WhatsApp this day."</div> }.into_any();

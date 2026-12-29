@@ -61,10 +61,14 @@ impl PageDef {
     pub fn render(&self, pane: Pane) -> AnyView {
         let d = *self;
         let id = d.id;
-        // Rebuilt only when the app is turned on or off.
+        // Rebuilt only when the app is turned on or off. (Off by default, it may well be on: the
+        // first time on a device, its page waits for the hub to say.)
         let off = Memo::new(move |_| crate::plugins::app_off(id));
         (move || {
             if off.get() {
+                if !crate::plugins::known() {
+                    return skel::text();
+                }
                 return view! {
                     <div class="empty col" style="gap:10px;align-items:center">
                         <span>{format!("{} is off.", d.title)}</span>

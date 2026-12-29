@@ -130,7 +130,13 @@ pub fn Cards() -> impl IntoView {
                 }).collect_view()}</div>
             })}
             {move || match cards.get() {
-                None => skel::tiles(2),
+                None => (0..2).map(|_| skel::of("card-tile", view! {
+                    <div class="card-face sk-b"/>
+                    <div class="card-body">
+                        <div class="st-row"><div class="bud-line"><b>{skel::word(9.0)}</b><span class="grow"/><span>{skel::word(5.0)}</span></div><div class="bud-bar"/><div class="bud-meta small">{skel::word(16.0)}</div></div>
+                        <div class="card-next small"><span>{skel::word(20.0)}</span><span class="grow"/><span class="btn small sk-b">"Statements (4)"</span></div>
+                    </div>
+                })).collect_view().into_any(),
                 Some(cs) if cs.is_empty() => view! { <div class="fin-empty small subdue">"No credit cards. Add one as a new debt of the kind Credit card."</div> }.into_any(),
                 Some(cs) => cs.into_iter().map(|c| {
                     let cur = c["currency"].as_str().unwrap_or("USD").to_string();
