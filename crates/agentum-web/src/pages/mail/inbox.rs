@@ -190,7 +190,7 @@ pub fn coming(n: usize) -> AnyView {
             <span class="mr-top"><span class="mr-from">{skel::words(i, 7.5)}</span><span class="grow"/><span class="mr-time">{skel::word(3.6)}</span></span>
             <span class="mr-line"><span class="mr-subj">{skel::words(i + 2, 13.0)}</span></span>
             <span class="mr-snip truncate">{skel::words(i + 4, 20.0)}</span>
-            <span class="mr-acct">{skel::word(4.0)}{(i % 3 != 0).then(|| skel::words(i, 5.5))}</span>
+            <span class="mr-acct"><span>{skel::word(4.0)}</span>{(i % 3 != 0).then(|| view! { <span>{skel::words(i, 5.5)}</span> })}</span>
         </div>
     }).collect_view())
 }
