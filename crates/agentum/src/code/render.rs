@@ -39,12 +39,38 @@ fn image_src(dest: &str, thread: &str) -> String {
     if d.starts_with("https://") || d.starts_with("data:image/") || d.starts_with("/api/") {
         return d.to_string();
     }
-    let path = d.strip_prefix("workspace:").or_else(|| d.strip_prefix("file://")).unwrap_or(d);
-    if path.is_empty() || path.contains("://") || path.starts_with("data:") || thread.is_empty() {
-        return String::new();
-    }
+    let Some(path) = local_path(d).filter(|_| !thread.is_empty()) else { return String::new() };
     let q: String = url::form_urlencoded::byte_serialize(path.as_bytes()).collect();
     format!("/api/code/threads/{thread}/image?path={q}")
+}
+
+/// The path on the thread's machine an image's address names; None for a web or data image.
+pub fn local_path(dest: &str) -> Option<&str> {
+    let d = dest.trim();
+    let path = d.strip_prefix("workspace:").or_else(|| d.strip_prefix("file://")).unwrap_or(d);
+    (!path.is_empty() && !path.contains("://") && !path.starts_with("data:") && !path.starts_with("/api/")).then_some(path)
+}
+
+/// The images on the thread's machine a message shows: markdown's, and the ones a ```ui block names.
+pub fn local_images(src: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut in_ui = false;
+    let mut add = |dest: &str| {
+        if let Some(p) = local_path(dest).filter(|p| super::image::image_type(p.as_ref()).is_some() && !out.iter().any(|o| o == p)) {
+            out.push(p.to_string());
+        }
+    };
+    for ev in Parser::new(src) {
+        match ev {
+            Event::Start(Tag::Image { dest_url, .. }) => add(&dest_url),
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(l))) => in_ui = l.split_whitespace().next() == Some("ui"),
+            Event::End(TagEnd::CodeBlock) => in_ui = false,
+            // Every string in the block that ends like an image: its `Image(…)`s, or a list of them.
+            Event::Text(t) if in_ui => t.split(['"', '\'', '`']).for_each(&mut add),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Markdown of a message in `thread` (its local images are served from there).

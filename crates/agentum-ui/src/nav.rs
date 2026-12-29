@@ -290,6 +290,11 @@ pub fn query(m: &BTreeMap<String, String>) -> String {
     if s.is_empty() { s } else { format!("?{s}") }
 }
 
+/// The coding thread a view is part of, given by its page as context. Not the URL's: opened threads
+/// stay mounted and keep drawing what arrives while another one is on screen or in the other pane.
+#[derive(Clone)]
+pub struct ThreadHere(pub String);
+
 /// Where a ```ui block's Send goes, for a page that isn't a coding thread: the Secretary's chat
 /// provides it (as context) so its blocks' buttons and forms post into that chat.
 #[derive(Clone, Copy)]

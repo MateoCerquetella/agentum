@@ -28,6 +28,8 @@ struct G {
     state: RwSignal<State>,
     /// Where Send goes when the block isn't in a coding thread (the Secretary's chat).
     send: Option<Callback<String>>,
+    /// The coding thread the block is in: its Send goes there and its images come from there.
+    thread: StoredValue<Option<String>>,
 }
 
 type NodeSig = Signal<Option<Arc<Node>>>;
@@ -41,7 +43,8 @@ fn GenUi(src: String) -> impl IntoView {
     let tree = Memo::new(move |_| state.with(|s| p2.roots(s)));
     let shape = Memo::new(move |_| tree.with(|t| lang::shape(t)));
     let send = use_context::<agentum_ui::nav::SendHere>().map(|s| s.0);
-    let g = G { tree, state, send };
+    let thread = StoredValue::new(use_context::<agentum_ui::nav::ThreadHere>().map(|t| t.0));
+    let g = G { tree, state, send, thread };
     let show_src = RwSignal::new(false);
     view! {
         <div class="gu-root">
@@ -383,7 +386,7 @@ fn send_text(g: G, text: String) {
     if let Some(send) = g.send {
         return send.run(text);
     }
-    let Some(thread) = agentum_ui::nav::read().get("thread").cloned().filter(|t| !t.is_empty()) else {
+    let Some(thread) = g.thread.get_value() else {
         toast_bad("Open the thread to send this.");
         return;
     };
@@ -429,7 +432,7 @@ fn run(g: G, actions: &Val) {
 }
 
 /// A local path in the thread's workspace becomes the hub's authenticated image URL.
-fn image_src(raw: &str) -> Option<String> {
+fn image_src(g: G, raw: &str) -> Option<String> {
     let src = raw.trim();
     if src.is_empty() {
         return None;
@@ -438,7 +441,7 @@ fn image_src(raw: &str) -> Option<String> {
         return Some(src.to_string());
     }
     let src = src.strip_prefix("workspace:").unwrap_or(src);
-    let thread = agentum_ui::nav::read().get("thread").cloned().filter(|t| !t.is_empty())?;
+    let thread = g.thread.get_value()?;
     let path = js_sys::encode_uri_component(src).as_string().unwrap_or_default();
     Some(format!("/api/code/threads/{thread}/image?path={path}"))
 }
@@ -624,7 +627,7 @@ fn leaf(g: G, n: &Node) -> AnyView {
         }
         "Image" => {
             let raw = n.str(0, "src");
-            let src = image_src(&raw);
+            let src = image_src(g, &raw);
             match src {
                 Some(src) => {
                     let alt = n.str(1, "alt");
