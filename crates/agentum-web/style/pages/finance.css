@@ -542,7 +542,6 @@ button.trip:hover { transform: translateY(-2px); }
 .pc-more > span { flex-basis: 100%; } .pc-more button { color: var(--ink); font-weight: 500; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
 .pc-more button:hover { text-decoration-color: currentColor; }
 .pc-none { margin: 0; padding: 14px 0; font-size: 14px; color: var(--subdue); }
-.pc.sk-nums .pc-label, .pc.sk-nums .pc-total { opacity: .25; }
 /* A digit with nothing before it, or after it. */
 .pc-roll i:first-child { position: absolute; inset: 0; text-align: center; }
 @media (prefers-reduced-motion: reduce) { .pc *, .pc *::before { animation: none !important; } .pc-roll i:first-child, .pc-label .old { display: none; } }

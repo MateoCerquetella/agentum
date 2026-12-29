@@ -1,5 +1,5 @@
 //! Mail › Reply Zero, Clean, Cold email and Analytics tabs.
-use super::inbox::{AccountSelect, Confirm, Row};
+use super::inbox::{coming, AccountSelect, Confirm, Row};
 use super::lib::*;
 use super::{use_mail, List};
 use agentum_ui::prelude::*;
@@ -7,9 +7,6 @@ use std::collections::{BTreeSet, HashSet};
 
 fn err_view(e: String) -> AnyView {
     view! { <div class="empty err">{e}</div> }.into_any()
-}
-fn loading() -> AnyView {
-    skel::people(7)
 }
 
 // ---------------------------------------------------------- Reply Zero ----
@@ -81,7 +78,14 @@ pub fn ReplyZero() -> impl IntoView {
             if !err.get().is_empty() && to_reply.with(Option::is_none) {
                 return err_view(err.get());
             }
-            let (Some(tr), Some(aw)) = (to_reply.get(), awaiting.get()) else { return loading() };
+            let (Some(tr), Some(aw)) = (to_reply.get(), awaiting.get()) else {
+                return view! {
+                    <div class="ml-cols">
+                        <section><h3>"To reply"</h3><p class="subdue small">"People who wrote to you directly and haven't had an answer."</p>{coming(6)}</section>
+                        <section><h3>"Awaiting reply"</h3><p class="subdue small">"Mail you sent that hasn't been answered."</p>{coming(4)}</section>
+                    </div>
+                }.into_any();
+            };
             let n = tr.len();
             let tr2 = tr.clone();
             view! {
@@ -251,7 +255,8 @@ pub fn Clean() -> impl IntoView {
                 if !err.get().is_empty() && senders.with(Option::is_none) {
                     return err_view(err.get());
                 }
-                let Some(list) = senders.get() else { return loading() };
+                let waiting = senders.with(Option::is_none);
+                let list = senders.get().unwrap_or_default();
                 view! {
                     <div class="ml-tablewrap">
                         <table class="ml-table">
@@ -277,6 +282,14 @@ pub fn Clean() -> impl IntoView {
                                         </tr>
                                     }
                                 }).collect_view()}
+                                {waiting.then(|| (0..9).map(|i| view! {
+                                    <tr class="sk">
+                                        <td>{skel::words(i, 9.0)}<br/><small>{skel::words(i + 3, 14.0)}</small></td>
+                                        <td>{skel::word(1.6)}</td><td>{skel::word(2.2)}</td><td>{skel::word(3.0)}</td>
+                                        <td><span class="ml-pill sk-b">"Updates"</span></td>
+                                        <td class="ml-rowacts"><span class="btn sk-b">"Archive all"</span><span class="btn sk-b">"Block"</span></td>
+                                    </tr>
+                                }).collect_view())}
                             </tbody>
                         </table>
                     </div>
@@ -342,7 +355,7 @@ pub fn Cold() -> impl IntoView {
             </div>
             <p class="subdue small">"Cold email = an unknown sender (you've never written to them) with a sales-style pitch. Mark a sender \"Not cold\" and they're trusted from then on."</p>
             {move || match ms.get() {
-                None => loading(),
+                None => coming(6),
                 Some(list) if list.is_empty() => view! { <ul class="ml-rows"><li class="empty">"No cold email found."</li></ul> }.into_any(),
                 Some(list) => view! { <ul class="ml-rows">{list.iter().map(|m| {
                     let m2 = m.clone();
@@ -415,7 +428,18 @@ pub fn Analytics() -> impl IntoView {
         if !err.get().is_empty() && a.with(Option::is_none) {
             return err_view(err.get());
         }
-        let Some(a) = a.get() else { return loading() };
+        let Some(a) = a.get() else {
+            let bars = |k: usize| (0..6).map(|i| view! { <div class="ml-hbar"><span>{skel::words(i + k, 6.0)}</span><i style=format!("width:{}%", 92 - i * 14)/><b>{skel::word(1.4)}</b></div> }).collect_view();
+            return skel::of("", view! {
+                <div class="ml-kpis">{["in inbox", "unread", "received · 30d", "sent · 30d", "your median reply time"].map(|l| view! { <div><b>{skel::word(2.4)}</b><span>{l}</span></div> })}</div>
+                <h3>"Last 30 days"</h3>
+                <figure class="ml-chart"><i class="sk-plot" style="height:160px"/></figure>
+                <div class="ml-cols">
+                    <section><h3>"What lands in your inbox"</h3>{bars(0)}</section>
+                    <section><h3>"Top sending domains"</h3>{bars(3)}</section>
+                </div>
+            });
+        };
         let days = a["days"].as_array().cloned().unwrap_or_default();
         let sum = |k: &str| days.iter().map(|d| d[k].as_u64().unwrap_or(0)).sum::<u64>();
         let cats: Vec<(String, u64)> = a["categories"].as_array().into_iter().flatten().map(|x| (cat(x["category"].as_str().unwrap_or("")), x["n"].as_u64().unwrap_or(0))).collect();

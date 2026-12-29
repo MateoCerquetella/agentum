@@ -122,6 +122,11 @@ fn HistoryTab(cx: ThreadCx) -> impl IntoView {
                     <div class="hx-list">
                         {move || err.get().map(|e| view! { <div class="err small" style="padding:10px">{e}</div> })}
                         {move || (loaded.get() && commits.with(|c| c.is_empty()) && err.with(|e| e.is_none())).then(|| view! { <div class="empty small">"No commits yet."</div> })}
+                        <Show when=move || !loaded.get()>
+                            {skel::of("", (0..12).map(|i| view! {
+                                <div class="hx-row"><span class="hx-dot sk-b"/><div class="col grow" style="gap:0"><span class="hx-subject">{skel::words(i, 19.0)}</span><span class="small subdue">{skel::words(i + 3, 12.0)}</span></div></div>
+                            }).collect_view())}
+                        </Show>
                         {move || {
                             let n = ahead.get();
                             commits.get().into_iter().enumerate().map(|(i, c)| {
@@ -183,14 +188,14 @@ fn CommitView(cx: ThreadCx, sha: String, place: Memo<Option<(String, String)>>, 
         <div class="hx-bar">
             <button class="icon-btn" title="Back to the commits" on:click=move |_| back.run(None)><Icon name="chevron-left" size=15/></button>
             <span class="hx-sha" title=sha.clone()>{short}</span>
-            <span class="small subdue truncate">{move || { let ts = info.with(|i| i.as_ref().and_then(|i| i["ts"].as_i64()).unwrap_or(0)); format!("{} · {}", field("author"), ago_ms(ts)) }}</span>
+            <span class="small subdue truncate">{move || match info.with(|i| i.as_ref().map(|i| i["ts"].as_i64().unwrap_or(0))) { Some(ts) => format!("{} · {}", field("author"), ago_ms(ts)).into_any(), None => skel::word(9.0) }}</span>
             <span class="grow"></span>
             <span class="small subdue">{move || { let f = files.get(); let (a, d) = totals(&f); if f.is_empty() { String::new() } else { format!("{} files · +{a} −{d}", f.len()) } }}</span>
             <button class="icon-btn" class:on=move || split.get() title="Side by side" on:click=move |_| { let s = !split.get_untracked(); agentum_ui::store::set("agentum.git.split", if s { "1" } else { "" }); split.set(s) }><Icon name="sidebar" size=14/></button>
         </div>
         <div class="hx-body">
             {move || err.get().map(|e| view! { <div class="err small">{e}</div> })}
-            {move || info.get().is_none().then(|| err.with(|e| e.is_none()).then(|| skel::items(6)))}
+            {move || info.get().is_none().then(|| err.with(|e| e.is_none()).then(|| view! { {skel::of("hx-msg", view! { <b>{skel::word(18.0)}</b> })}{skel::diff(3)} }))}
             {move || info.get().map(|_| view! {
                 <div class="hx-msg">
                     <b>{field("subject")}</b>

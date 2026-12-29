@@ -555,7 +555,12 @@ fn Shell() -> impl IntoView {
                     <Show when=move || ctx.renaming.get() && ctx.rename.with(Option::is_some) fallback=move || view! {
                         <span class="title truncate" class:can-rename=move || ctx.rename.with(Option::is_some) title=move || ctx.rename.with(|r| r.as_ref().map(|_| "Double-click to rename"))
                             on:dblclick=move |_| if ctx.rename.with_untracked(Option::is_some) { ctx.renaming.set(true) }>
-                            {move || ctx.title.get().filter(|t| !t.is_empty()).unwrap_or_else(|| def().map(|d| d.title).unwrap_or("").to_string())}
+                            {move || match ctx.title.get().filter(|t| !t.is_empty()) {
+                                Some(t) => t.into_any(),
+                                // A thread whose name isn't in yet isn't called "Code".
+                                None if id.with(|i| i == "code") && crate::code::store::overview().with(Option::is_none) => skel::word(11.0),
+                                None => def().map(|d| d.title).unwrap_or("").into_any(),
+                            }}
                         </span>
                     }>
                         {

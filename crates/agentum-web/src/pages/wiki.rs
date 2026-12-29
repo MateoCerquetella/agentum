@@ -100,7 +100,10 @@ fn Wiki() -> impl IntoView {
                 </div>
                 {move || {
                     if list.with(Option::is_none) {
-                        return skel::people(8);
+                        return [1, 3, 4].into_iter().enumerate().map(|(g, n)| skel::of("", view! {
+                            <div class="md-sec">{skel::words(g, 6.0)}</div>
+                            <div class="wiki-people">{(0..n).map(|i| view! { <div class="wiki-person"><span class="wiki-av sk-b"/><span class="wiki-person-b"><span class="wiki-person-n">{skel::words(g + i, 7.0)}</span><span class="wiki-person-s">{skel::words(g + i + 2, 11.0)}</span></span></div> }).collect_view()}</div>
+                        })).collect_view().into_any();
                     }
                     let b = building();
                     let all = people();
@@ -140,7 +143,7 @@ fn Wiki() -> impl IntoView {
             </aside>
             <main class="wiki-main">
                 {move || match (page.get(), p.get()) {
-                    (None, _) if asking.get() => skel::text(),
+                    (None, _) if asking.get() => coming(),
                     (_, None) if search.get().is_some() => view! { <Results q=search.get().unwrap_or_default()/> }.into_any(),
                     (Some(v), _) => view! { <Article v=v/> }.into_any(),
                     (None, Some(chat)) => {
@@ -175,6 +178,26 @@ fn Wiki() -> impl IntoView {
             </main>
         </div></div>
     }
+}
+
+/// A page before it's in: who it is, the lead, what's going on, and what's beside it.
+fn coming() -> AnyView {
+    let lines = |n: usize| view! { <ul class="wiki-lines">{(0..n).map(|i| view! { <li class="wiki-coming">{skel::words(i, 26.0)}</li> }).collect_view()}</ul> };
+    skel::of("wiki-page", view! {
+        <button class="wiki-back-btn" on:click=move |_| set_param("p", None)><Icon name="chevron-left" size=15/>"Wiki"</button>
+        <header class="wiki-head"><span class="wiki-av big sk-b"/><div class="wiki-head-t"><h1>{skel::word(7.0)}</h1><div class="wiki-sub">{skel::word(18.0)}</div></div></header>
+        <div class="wiki-body">
+            <div class="wiki-lead-w"><p class="wiki-lead">{skel::para(3)}</p></div>
+            <aside class="wiki-aside">
+                <section class="wiki-sec"><h2>{skel::word(9.0)}</h2>{lines(2)}</section>
+                <section class="wiki-sec"><h2>{skel::word(7.0)}</h2><ul class="wiki-rel">{(0..3).map(|i| view! { <li><span class="wiki-av sk-b"/><span class="wiki-rel-b"><span>{skel::words(i, 6.0)}</span><span class="wiki-rel-w">{skel::words(i + 2, 9.0)}</span></span></li> }).collect_view()}</ul></section>
+            </aside>
+            <div class="wiki-col">
+                <section class="wiki-sec"><h2>{skel::word(5.0)}</h2>{lines(4)}</section>
+                <section class="wiki-sec"><h2>{skel::word(4.0)}</h2>{lines(5)}</section>
+            </div>
+        </div>
+    })
 }
 
 /// A page's initials on a colored disc (the color comes from the name): you get the user icon.
@@ -626,7 +649,7 @@ fn Results(q: String) -> impl IntoView {
             <button class="wiki-back-btn" on:click=move |_| set_param("q", None)><Icon name="chevron-left" size=15/>"Wiki"</button>
             <h1>{format!("“{q}”")}</h1>
             {move || match res.get() {
-                None => view! { <div class="wiki-meta"><span>"Searching…"</span></div> }.into_any(),
+                None => view! { <div class="wiki-meta"><span>"Searching…"</span></div>{skel::items(6)} }.into_any(),
                 Some(v) => {
                     let hits = v["results"].as_array().cloned().unwrap_or_default();
                     let st = &v["stats"];

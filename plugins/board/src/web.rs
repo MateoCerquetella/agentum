@@ -486,7 +486,7 @@ fn Board() -> impl IntoView {
                 <header class="bd-head">
                     <span class="bd-glyph" aria-hidden="true">{(col == Column::Working).then(|| view! { <Icon name="loading" size=13/> })}</span>
                     <span class="bd-name">{col.title()}</span>
-                    <span class="bd-count">{move || count(col)}</span>
+                    <span class="bd-count">{move || ready().then(|| count(col))}</span>
                     <span class="grow"/>
                     {(col == Column::Ideas).then(|| view! {
                         <button class="icon-btn" title="New idea" aria-label="New idea" on:click=move |_| adding.set(true)><Icon name="plus" size=14/></button>
@@ -494,6 +494,11 @@ fn Board() -> impl IntoView {
                 </header>
                 <div class="bd-cards">
                     {cards}
+                    <Show when=move || !ready()>
+                        {skel::of("bd-coming", (0..[2, 1, 2, 3, 2][col as usize % 5]).map(|i| view! {
+                            <div class="bd-card"><div class="bd-open"><span class="bd-title">{skel::words(i + col as usize, 10.0)}</span><span class="bd-note">{skel::para(2)}</span><span class="bd-meta"><i class="sk-ico"/><span class="bd-where">{skel::word(8.0)}</span></span></div></div>
+                        }).collect_view())}
+                    </Show>
                     <Show when=move || ready() && count(col) == 0 && !(col == Column::Ideas && adding.get())>
                         <p class="bd-empty">{empty_text(col)}</p>
                     </Show>

@@ -29,7 +29,7 @@ pub fn panel() -> AnyView {
     let note = use_param("note");
     // A plain attribute name: on a custom element Leptos writes `attr:note` literally.
     view! { <agentum-floatnote-panel note=move || note.get().unwrap_or_default()>
-        <p role="status">"Loading the quick note…"</p>
+        {skel::text()}
     </agentum-floatnote-panel> }.into_any()
 }
 
@@ -165,7 +165,7 @@ fn Sync() -> impl IntoView {
                     }.into_any()
                 }
                 None if failed.get() => view! { <div class="small subdue">"Couldn't read the sync key. Reload this page and try again."</div> }.into_any(),
-                None => view! { <div class="small subdue">"Loading the sync key…"</div> }.into_any(),
+                None => skel::of("fn-config", view! { <pre>{skel::para(2)}</pre> }),
             }}
         </div>
     }

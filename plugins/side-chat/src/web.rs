@@ -92,6 +92,11 @@ fn side_chats(cx: ThreadCx) -> AnyView {
                 <span class="sc-hint">"Ask about this thread without disturbing it."</span>
             </div>
             <div class="sc-list">{move || open_ones().into_iter().map(row).collect_view()}</div>
+            <Show when=move || !loaded.get()>
+                {skel::of("sc-list", (0..3).map(|i| view! {
+                    <div class="sc-row"><span class="code-dot sk-b"/><span class="sc-main"><span class="sc-said">{skel::words(i, 16.0)}</span><span class="sc-sub">{skel::word(7.0)}</span></span></div>
+                }).collect_view())}
+            </Show>
             <Show when=move || loaded.get() && open_ones().is_empty()>
                 <p class="sc-empty">"No side chats yet. One starts with this thread's conversation, in the same folder, and doesn't change files unless you ask."</p>
             </Show>

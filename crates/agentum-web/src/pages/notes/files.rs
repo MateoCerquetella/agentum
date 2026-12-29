@@ -640,7 +640,10 @@ pub fn Files() -> impl IntoView {
             <div class="an-rows" role="listbox" aria-label="Notes">
                 {move || {
                     if notes.with(Option::is_none) {
-                        return err.get().is_empty().then(|| skel::items(8)).into_any();
+                        return err.get().is_empty().then(|| skel::of("", view! {
+                            <h3 class="an-sec">{skel::word(5.0)}</h3>
+                            {(0..9).map(|i| view! { <div class="an-row"><span class="an-row-title">{skel::words(i, 11.0)}</span><span class="an-row-sub"><span class="an-row-date">{skel::word(3.0)}</span><span class="an-row-preview">{skel::words(i + 2, 9.0)}</span></span></div> }).collect_view()}
+                        })).into_any();
                     }
                     let list = rows.get();
                     if list.is_empty() {
@@ -767,6 +770,15 @@ pub fn Files() -> impl IntoView {
                 }.into_any(),
                 None => view! { <div class="an-blank">"Pick a note to see it, or recover it."</div> }.into_any(),
             })}
+            <Show when=move || view_key.get() != TRASH && notes.with(Option::is_none) && err.with(String::is_empty)>
+                {skel::of("an-coming", view! {
+                    <div class="an-coming-bar">{(0..9).map(|_| view! { <i class="sk-ico"/> }).collect_view()}</div>
+                    <p class="an-coming-at">{skel::word(14.0)}</p>
+                    <h1>{skel::word(8.0)}</h1>
+                    <p>{skel::para(3)}</p>
+                    <p>{skel::para(2)}</p>
+                })}
+            </Show>
             <Show when=move || view_key.get() != TRASH && selected.get().is_none() && notes.with(Option::is_some)>
                 <div class="an-blank">
                     <p>{move || if notes.with(|n| n.as_ref().is_some_and(|v| v.iter().any(has_text))) { "No note selected" } else { "No notes yet" }}</p>

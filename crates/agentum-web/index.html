@@ -256,6 +256,8 @@
         boot.hidden = false; if (localStorage.getItem('agentum.sidebar') === 'collapsed') side.classList.add('collapsed'); else if (sideW > 0) side.style.setProperty('--side-w', sideW + 'px');
         if (localStorage.getItem('agentum.sidebar.hidden')) boot.firstElementChild.classList.add('side-hidden'); } } catch (e) {}
     </script>
+    <!-- The loading screen over it, until the page is drawn. -->
+    <script src="/assets/{{WARP}}"></script>
     <script type="module" src="/assets/{{FLOATNOTE}}"></script>
     <script type="module">import init from '/assets/{{JS}}'; init({ module_or_path: '/assets/{{WASM}}' });</script>
   </body>

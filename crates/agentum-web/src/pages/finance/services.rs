@@ -294,7 +294,12 @@ pub fn Services(meta: RwSignal<Option<Value>>, currency: Signal<String>) -> impl
                 <span class="grow"/>
                 <button class="btn small primary" on:click=move |_| edit(None)><Icon name="plus" size=12/>"Service"</button>
             </div>
-            {move || data.with(Option::is_none).then(|| skel::rows(7))}
+            {move || data.with(Option::is_none).then(|| skel::of("rep", view! {
+                <div class="rep-sum">{["Left to pay", "Paid", "Done"].map(|l| view! { <div><div class="fin-label">{l}</div><div class="fin-mid">{skel::word(4.6)}</div></div> })}</div>
+                <div class="fin-group">{(0..7).map(|i| view! {
+                    <div class="rec-row svc"><span class="td-ring sk-b"/><span class="rec-main"><span class="fin-tx-name">{skel::words(i, 8.0)}</span><span class="fin-tx-sub">{skel::words(i + 2, 11.0)}</span></span><span class="svc-amt">{skel::word(4.4)}</span></div>
+                }).collect_view()}</div>
+            }))}
             <Show when=move || !items().is_empty()>
                 <div class="rep-sum">
                     <div><div class="fin-label">"Left to pay"</div><div class="fin-mid">{move || money(num("left_e4"), &currency.get())}</div></div>

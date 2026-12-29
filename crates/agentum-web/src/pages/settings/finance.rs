@@ -27,7 +27,7 @@ pub fn FinanceMail() -> impl IntoView {
     };
     let scanning = RwSignal::new(false);
     view! {
-        <div class="col" style="gap:14px">
+        <div class="col" class:sk-form=move || s.with(Option::is_none) style="gap:14px">
             {move || s.get().filter(|v| v["model"] == false).map(|_| view! {
                 <div class="card small" style="padding:12px">"Reading mail needs your model: set it up in Your model first."</div>
             })}

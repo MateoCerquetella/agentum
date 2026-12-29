@@ -81,7 +81,12 @@ pub fn Accounts() -> impl IntoView {
         .into_any()
     };
     move || {
-        let Some(d) = d.get() else { return skel::rows(4) };
+        let Some(d) = d.get() else {
+            return skel::of("", (0..3).map(|i| view! {
+                <div class="set-row"><div class="set-label"><div>{skel::words(i, 6.0)}</div><div class="small">{skel::words(i + 2, 11.0)}</div></div>
+                    <div class="set-ctl col" style="gap:4px"><div class="small">{skel::words(i, 16.0)}</div><div class="small">{skel::words(i + 1, 14.0)}</div></div></div>
+            }).collect_view());
+        };
         let ready = d["google_ready"] == true;
         let accounts = d["accounts"].as_array().cloned().unwrap_or_default();
         view! {

@@ -1130,7 +1130,7 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                 <button class="icon-btn wa-back" title="Back to the chats" on:click=move |_| set_param("chat", None)><Icon name="chevron-left"/></button>
                 <button type="button" class="wa-chat-who" title="Info" on:click=move |_| panel.update(|p| *p = !*p)>
                     {let id = id.clone(); move || view! { <Avatar chat=id.clone() name=name() size=38 group=is_group || head.with(|h| h.as_ref().is_some_and(|h| h["group"] == true))/> }}
-                    <span class="col"><b class="truncate">{name}</b><small class="truncate">{sub}</small></span>
+                    <span class="col"><b class="truncate">{move || match name() { n if n.is_empty() => skel::word(8.0), n => n.into_any() }}</b><small class="truncate">{move || if name().is_empty() { skel::word(6.0) } else { sub().into_any() }}</small></span>
                 </button>
                 <span class="grow"></span>
                 {move || phone().map(|p| view! { <a class="icon-btn" href=format!("https://wa.me/{p}") target="_blank" rel="noopener" title="Open in WhatsApp"><Icon name="link" size=16/></a> })}
@@ -1382,7 +1382,12 @@ fn Info(id: String, head: RwSignal<Option<Value>>, tick: RwSignal<u32>, review: 
     };
     let id3 = id.clone();
     let body = move || {
-        let Some(v) = head.get() else { return skel::rows(5) };
+        let Some(v) = head.get() else {
+            return skel::of("", view! {
+                <div class="wa-info-who"><span class="wa-av sk-b" style="width:72px;height:72px"/><b>{skel::word(8.0)}</b><small>{skel::word(9.0)}</small></div>
+                <section class="wa-info-sec"><div class="wa-h">"Lately"</div><p class="wa-say">{skel::para(4)}</p></section>
+            });
+        };
         let rc = v["recap"].clone();
         let business = v["business"] == true;
         let id4 = id3.clone();

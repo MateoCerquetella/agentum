@@ -52,7 +52,7 @@ pub fn AccountsPanel(data: RwSignal<Option<Value>>, on_new: Callback<bool>) -> i
     view! {
         <aside class=move || if open.get() { "fin-side open" } else { "fin-side" } aria-label="Accounts">
             <button class="fin-side-toggle" aria-expanded=move || open.get().to_string() on:click=move |_| open.update(|o| *o = !*o)>
-                <Icon name="layers" size=14/><span class="grow">"Accounts"</span><span class="fin-side-amt">{move || money(net(), &cur())}</span>
+                <Icon name="layers" size=14/><span class="grow">"Accounts"</span><span class="fin-side-amt">{move || if data.with(Option::is_none) { skel::word(5.0) } else { money(net(), &cur()).into_any() }}</span>
                 <Icon name="chevron-right" size=13 class="fin-side-chev"/>
             </button>
             <div class="fin-side-tabs" role="tablist">
@@ -70,6 +70,12 @@ pub fn AccountsPanel(data: RwSignal<Option<Value>>, on_new: Callback<bool>) -> i
                 }}
             </div>
             <div class="fin-side-list">
+                {move || data.with(Option::is_none).then(|| skel::of("", [2, 3, 1, 2].into_iter().enumerate().map(|(g, n)| view! {
+                    <div class="fin-side-group">
+                        <div class="fin-side-gh"><span class="grow">{skel::words(g, 6.0)}</span><span class="fin-side-amt">{skel::words(g + 2, 4.6)}</span></div>
+                        {(0..n).map(|i| view! { <div class="fin-side-row"><span class="fin-side-init sk-b"/><span class="grow">{skel::words(g * 2 + i, 7.0)}</span><span class="fin-side-amt">{skel::words(g + i, 4.4)}</span></div> }).collect_view()}
+                    </div>
+                }).collect_view()))}
                 {move || groups().into_iter().map(|(g, owed, items)| {
                     // Group totals in the base currency (accounts in pesos converted); rows in their own.
                     let total: i64 = items.iter().map(|a| a["base_e4"].as_i64().unwrap_or(0)).sum();

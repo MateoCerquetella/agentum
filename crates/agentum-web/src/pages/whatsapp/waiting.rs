@@ -23,7 +23,12 @@ pub(super) fn Waiting(tick: RwSignal<u32>, filter: RwSignal<&'static str>) -> im
         });
     });
     let body = move || {
-        let Some(v) = list.get() else { return skel::people(4) };
+        let Some(v) = list.get() else {
+            return skel::of("wa-w-group", view! {
+                <h2 class="wa-w-h">{skel::word(9.0)}</h2>
+                {(0..4).map(|i| view! { <div class="wa-w-card"><div class="wa-w-who"><span class="wa-av sk-b" style="width:36px;height:36px"/><b class="grow">{skel::words(i, 7.0)}</b></div><div class="wa-w-msgs"><div class="wa-w-msg">{skel::words(i + 1, 18.0)}</div></div></div> }).collect_view()}
+            });
+        };
         if v.is_empty() {
             return view! {
                 <section class="card wa-card wa-w-empty">

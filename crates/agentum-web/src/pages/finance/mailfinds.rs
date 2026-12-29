@@ -85,7 +85,10 @@ pub fn MailFinds(meta: RwSignal<Option<Value>>) -> impl IntoView {
             </div>
             {move || {
                 if data.with(Option::is_none) {
-                    return skel::items(5);
+                    return (0..4).map(|i| skel::of("mf-row", view! {
+                        <div class="bud-line"><span class="st-chip sk-b">"Needs a look"</span><b class="grow">{skel::words(i, 16.0)}</b><span class="bud-spent">{skel::word(4.6)}</span></div>
+                        <div class="small mf-meta">{skel::words(i + 2, 28.0)}</div>
+                    })).collect_view().into_any();
                 }
                 let finds = data.get().and_then(|d| d["finds"].as_array().cloned()).unwrap_or_default();
                 if finds.is_empty() {

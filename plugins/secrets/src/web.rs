@@ -105,7 +105,7 @@ fn SecretsTab(cx: ThreadCx) -> impl IntoView {
         <div class="sec">
             <div class="sec-bar">
                 <b>"Secrets"</b>
-                <span class="small subdue truncate" title=move || format!("{}/.env", dir.get())>{move || format!("{}/.env", dir.get().rsplit('/').next().unwrap_or(""))}</span>
+                <span class="small subdue truncate" title=move || format!("{}/.env", dir.get())>{move || match dir.get() { d if d.is_empty() => skel::word(8.0), d => format!("{}/.env", d.rsplit('/').next().unwrap_or("")).into_any() }}</span>
                 <span class="grow"></span>
                 <button class="icon-btn" title="Read .env again" on:click=move |_| load()>
                     <Icon name="refresh" size=14 class=Signal::derive(move || if busy.get() { "spin".to_string() } else { String::new() })/>
@@ -127,7 +127,9 @@ fn SecretsTab(cx: ThreadCx) -> impl IntoView {
                     {move || {
                         let ks = keys.get();
                         if data.with(|d| d.is_none()) {
-                            return (err.with(|e| e.is_none())).then(|| view! { <div class="empty small">"Reading .env…"</div> }.into_any());
+                            return (err.with(|e| e.is_none())).then(|| skel::of("", (0..4).map(|i| view! {
+                                <div class="sec-row" style="min-height:35px"><code class="sec-key">{skel::words(i, 13.0)}</code><span class="sec-dots">{skel::word(4.0)}</span></div>
+                            }).collect_view()));
                         }
                         if ks.is_empty() {
                             return Some(view! { <div class="empty small">"No keys in .env yet."</div> }.into_any());

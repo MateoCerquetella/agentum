@@ -259,7 +259,7 @@ fn ModelChip(machine: Signal<String>, agent: RwSignal<AgentKind>, model: RwSigna
                             let a_on = tab.get() == agent.get();
                             let cur = if a_on { model.get() } else { None };
                             if models.get().is_none() {
-                                return skel::rows(4);
+                                return skel::of("", (0..5).map(|i| view! { <div class="pk-item"><span class="pk-label">{skel::words(i, 8.0)}</span></div> }).collect_view());
                             }
                             let all = rows.get();
                             let searching = !q.get().is_empty();
@@ -638,6 +638,8 @@ fn NewThreadPage() -> impl IntoView {
             }
         });
     };
+    // Nothing known yet: the machines, their projects and the threads come together.
+    let coming = move || ov.with(Option::is_none);
     let recent = move || {
         let seen = store::visited();
         ov.with(|o| {
@@ -680,7 +682,7 @@ fn NewThreadPage() -> impl IntoView {
                             <input class="pk-search" placeholder="New project: its full path on this machine, ⏎" prop:value=adding on:input=move |e| adding.set(event_target_value(&e))
                                 on:keydown=move |e| if e.key() == "Enter" { e.prevent_default(); e.stop_propagation(); add_project() }/>
                         })>
-                        <Icon name=Signal::derive(move || if bare.get() { "server".to_string() } else { "folder".to_string() }) size=13/><span>{move || { let n = project_label(); if n.is_empty() { "Pick a project".to_string() } else { n } }}</span>
+                        <Icon name=Signal::derive(move || if bare.get() { "server".to_string() } else { "folder".to_string() }) size=13/><span>{move || match project_label() { n if !n.is_empty() => n.into_any(), _ if coming() => skel::word(6.0), _ => "Pick a project".into_any() }}</span>
                     </Picker>
                     <Picker up=phone items=env_items planets=true class="pk-quiet" title="Where it works: the machine, and the project's checkout or a worktree"
                         on_pick=Callback::new(move |id: String| if let Some((kind, m)) = id.split_once(':') {
@@ -696,6 +698,7 @@ fn NewThreadPage() -> impl IntoView {
                             let (icon, label) = env_label();
                             // The machine's planet; an alert while it's offline, a server when there is none.
                             let planet = machine.get();
+                            let label = if planet.is_empty() && coming() { skel::word(9.0) } else { label.into_any() };
                             let mark = if planet.is_empty() || icon == "alert" { view! { <Icon name=icon size=13/> }.into_any() } else { view! { <agentum_ui::planets::Planet machine=planet/> }.into_any() };
                             view! { {mark}<span>{label}</span> }
                         }}
@@ -718,7 +721,7 @@ fn NewThreadPage() -> impl IntoView {
                             </Picker>
                         }.into_any()
                     } else {
-                        view! { <span class="pk-chip pk-quiet pk-static" title="Works in the project's checkout, on its current branch"><Icon name="branch" size=13/><span>{checkout_label}</span></span> }.into_any()
+                        view! { <span class="pk-chip pk-quiet pk-static" title="Works in the project's checkout, on its current branch"><Icon name="branch" size=13/><span>{move || if coming() { skel::word(7.0) } else { checkout_label().into_any() }}</span></span> }.into_any()
                     }}
                     <span class="grow"/>
                     <Picker up=phone items=perm_items class="pk-quiet" title="What the agent may do without asking"
@@ -726,6 +729,14 @@ fn NewThreadPage() -> impl IntoView {
                         <Icon name="shield" size=13/><span>{move || perm_label(permission.get())}</span>
                     </Picker>
                 </div>
+                <Show when=coming>
+                    <div class="home-recent">
+                        <div class="home-recent-h">"Recent"</div>
+                        {skel::of("home-recent-coming", (0..5).map(|i| view! {
+                            <div class="home-recent-row"><i class="sk-ico agent-mark"/><span class="grow">{skel::words(i, 17.0)}</span><span class="pk-dim home-recent-at">{skel::word(6.0)}</span><span class="pk-dim">{skel::word(1.6)}</span></div>
+                        }).collect_view())}
+                    </div>
+                </Show>
                 <Show when=move || !recent().is_empty()>
                     <div class="home-recent">
                         <div class="home-recent-h">"Recent"</div>
