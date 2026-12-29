@@ -1,13 +1,11 @@
-//! Rules (conditions → actions), the cold-email blocker, single actions on
+//! Rules (conditions → actions), single actions on
 //! messages with their log and undo, and batch actions over many messages.
 use super::{account::{self, Account}, cache::{self, args, Msg}, imap::{self, Session}, state};
 use crate::{llm, state::App, util::now_ts};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
 
 pub const ACTIONS: [&str; 7] = ["archive", "delete", "label", "mark_read", "move", "spam", "star"];
-pub const COLD_MODES: [&str; 4] = ["off", "list", "label", "archive_label"];
 const FLAG_ACTS: [&str; 4] = ["mark_read", "mark_unread", "star", "unstar"];
 const MOVES: [&str; 4] = ["archive", "move", "spam", "delete"];
 
@@ -240,9 +238,9 @@ pub async fn undo(app: &App, id: &str) -> Value {
     }
 }
 
-/// Apply enabled rules (and the cold-email blocker) to INBOX mail that
-/// arrived since the last run, on the sync's own connection. The first run
-/// only sets the cursor: rules never touch old mail.
+/// Apply enabled rules to INBOX mail that arrived since the last run, on the
+/// sync's own connection. The first run only sets the cursor: rules never
+/// touch old mail.
 pub async fn run_rules(app: &App, s: &mut Session, a: &Account) -> anyhow::Result<Vec<Value>> {
     let st = state::get(app).await;
     let Some(&cursor) = st.cursor.get(&a.id) else {
@@ -256,10 +254,6 @@ pub async fn run_rules(app: &App, s: &mut Session, a: &Account) -> anyhow::Resul
     let mut done = vec![];
     for m in &rows {
         let mut plan: Vec<(String, Action)> = vec![];
-        if (st.cold.mode == "label" || st.cold.mode == "archive_label") && m.category == "cold_email" && !st.cold.allow.contains(&m.from_addr) {
-            plan.push(("Cold email blocker".into(), Action { kind: "label".into(), label: Some("Cold email".into()), folder: None }));
-            if st.cold.mode == "archive_label" { plan.push(("Cold email blocker".into(), Action { kind: "archive".into(), ..Default::default() })); }
-        }
         for r in &rules {
             if rule_matches(app, r, m, true).await { plan.extend(r.actions.iter().map(|x| (r.name.clone(), x.clone()))); }
         }
@@ -391,11 +385,6 @@ pub async fn batch_action(app: &App, items: &[Value], act: &str, extra: &Action,
 /// For the UI: rules with the vocabularies.
 pub fn rules_json(rules: &[Rule]) -> Value {
     json!({"rules": rules, "categories": super::categorize::CATEGORIES, "actions": ACTIONS})
-}
-
-/// Senders an enabled rule names exactly, for the senders table.
-pub fn blocked(rules: &[Rule]) -> HashSet<String> {
-    rules.iter().filter(|r| r.enabled).flat_map(|r| alts(&r.conditions.from)).collect()
 }
 
 #[cfg(test)]
@@ -602,9 +591,8 @@ mod tests {
     }
 
     #[test]
-    fn vocabularies_and_blocked_senders() {
+    fn vocabularies() {
         let rules = vec![clean_rule(&json!({"enabled": true, "conditions": {"from": "a@x.example | B@y.example"}})), clean_rule(&json!({"enabled": false, "conditions": {"from": "c@z.example"}}))];
-        assert_eq!(blocked(&rules), HashSet::from(["a@x.example".to_string(), "b@y.example".to_string()]));
         let j = rules_json(&rules);
         assert_eq!(j["rules"].as_array().unwrap().len(), 2);
         assert_eq!(j["actions"].as_array().unwrap().len(), 7);

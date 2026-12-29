@@ -353,7 +353,7 @@ mod tests {
         assert_eq!(what_locks(&all, &del, "/api/todos/abc"), None); // too everyday
         assert_eq!(what_locks(&all, &del, "/api/code/machines/m1"), Some(json!({})));
         assert_eq!(what_locks(&all, &Method::PUT, "/api/plugins/x"), Some(json!({})));
-        assert_eq!(what_locks(&all, &w, "/api/mail/bulk/archive-old"), Some(json!({})));
+        assert_eq!(what_locks(&all, &w, "/api/mail/bulk/unsubscribe"), Some(json!({})));
         assert_eq!(what_locks(&all, &w, "/api/finance/entries"), Some(json!({})));
         assert_eq!(what_locks(&all, &g, "/api/finance/entries"), None); // reading isn't a change
         assert_eq!(what_locks(&all, &w, "/api/whatsapp/unsend"), Some(json!({})));

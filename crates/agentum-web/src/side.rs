@@ -76,8 +76,6 @@ pub fn PhonePages(prefs: RwSignal<Value>, counts: RwSignal<BTreeMap<String, u64>
 pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collapsed: RwSignal<bool>, hidden: RwSignal<bool>, counts: RwSignal<BTreeMap<String, u64>>, prefs: RwSignal<Value>) -> impl IntoView {
     let order = Memo::new(move |_| prefs.with(|p| pages_in_order(p)));
     let dragging = RwSignal::new(None::<&'static str>);
-    let folded = crate::pages::mail::side::folded();
-    let folders_here = move || !collapsed.get() && !hidden.get() && (left.get() == "mail" || right.get().as_deref() == Some("mail"));
     let chats_folded = crate::pages::chat::side::folded();
     let chats_here = move || !collapsed.get() && !hidden.get() && (left.get() == "chat" || right.get().as_deref() == Some("chat"));
     // The row under the pointer, and whether the drop goes below it (its lower half).
@@ -137,10 +135,6 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
                         }
                     }
                     on:click=move |e| {
-                        // Mail open: its row folds or unfolds the folders under it.
-                        if id == "mail" && folders_here() && !e.alt_key() && !e.meta_key() {
-                            return crate::pages::mail::side::toggle_folded();
-                        }
                         // Chat open: its row folds or unfolds your chats under it.
                         if id == "chat" && chats_here() && !e.alt_key() && !e.meta_key() {
                             return crate::pages::chat::side::toggle_folded();
@@ -152,25 +146,13 @@ pub fn Personal(left: RwSignal<String>, right: RwSignal<Option<String>>, collaps
                     <Show when=move || { !collapsed.get() && counts.with(|c| c.get(id).copied().unwrap_or(0)) > 0 }>
                         <span class="count">{move || counts.with(|c| c.get(id).copied().unwrap_or(0))}</span>
                     </Show>
-                    {(id == "mail").then(|| view! {
-                        <Show when=folders_here>
-                            <Icon name="chevron" size=12 class=Signal::derive(move || if folded.get() { "side-chev".to_string() } else { "side-chev open".to_string() })/>
-                        </Show>
-                    })}
                     {(id == "chat").then(|| view! {
                         <Show when=chats_here>
                             <Icon name="chevron" size=12 class=Signal::derive(move || if chats_folded.get() { "side-chev".to_string() } else { "side-chev open".to_string() })/>
                         </Show>
                     })}
                 </button>
-                // Mail's folders, under it while it's open and unfolded (Mail has no sidebar of its
-                // own; with them folded, or the sidebar narrow or hidden, Mail shows its pickers).
-                {(id == "mail").then(|| view! {
-                    <Show when=move || folders_here() && !folded.get()>
-                        <crate::pages::mail::side::Folders/>
-                    </Show>
-                })}
-                // Your chats with the Secretary, the same way under Chat.
+                // Your chats with the Secretary, under Chat while it's open and unfolded.
                 {(id == "chat").then(|| view! {
                     <Show when=move || chats_here() && !chats_folded.get()>
                         <crate::pages::chat::side::PersonalChats/>

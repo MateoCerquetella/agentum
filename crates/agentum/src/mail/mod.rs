@@ -7,6 +7,7 @@ pub mod bulk;
 mod cache;
 mod categorize;
 pub(crate) mod enrich;
+mod folders;
 mod imap;
 pub(crate) mod message;
 mod rules;

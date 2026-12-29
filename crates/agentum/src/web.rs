@@ -38,6 +38,8 @@ pub async fn static_handler(uri: Uri, headers: axum::http::HeaderMap) -> Respons
         let mime = mime_guess::from_path(path).first_or_octet_stream();
         let cache = if path.starts_with("assets/") { "public, max-age=31536000, immutable" } else { "no-cache" };
         let mut r = ([(header::CONTENT_TYPE, mime.as_ref().to_string()), (header::CACHE_CONTROL, cache.to_string())], f.data).into_response();
+        // An email is drawn in a frame of no origin, which may only fetch a font that says so.
+        if path.ends_with(".woff2") { r.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, axum::http::HeaderValue::from_static("*")); }
         // The old worker lived under /static/ but controlled the whole site.
         if path == "static/homelab-sw.js" { r.headers_mut().insert("service-worker-allowed", axum::http::HeaderValue::from_static("/")); }
         return r;
@@ -69,6 +71,16 @@ fn notes_html(index: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn fonts_open_in_the_email_frame() {
+        let any = |r: &Response| r.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).cloned();
+        let font = static_handler("/fonts/InterVariable.woff2".parse().unwrap(), Default::default()).await;
+        let page = static_handler("/mail".parse().unwrap(), Default::default()).await;
+        // Without a built web app (a plain `cargo test`) there's no font to send.
+        assert_eq!(any(&font).is_some(), Assets::get("fonts/InterVariable.woff2").is_some());
+        assert_eq!(any(&page), None);
+    }
 
     #[test]
     fn notes_page_has_its_own_manifest() {

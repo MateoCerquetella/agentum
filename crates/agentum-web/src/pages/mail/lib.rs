@@ -34,10 +34,8 @@ pub struct Msg {
     pub to: String,
     pub thrid: Option<String>,
     pub extra: Option<Extra>,
-    /// The tags on this message, from Gmail labels or IMAP keywords.
-    pub labels: Vec<String>,
-    /// Awaiting reply: days since you wrote.
-    pub days: Option<i64>,
+    /// A row of Drafts: the draft itself.
+    pub draft: Option<Value>,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extra {
@@ -68,8 +66,7 @@ impl Msg {
             to,
             thrid: v["thrid"].as_str().filter(|x| !x.is_empty()).map(str::to_string),
             extra,
-            labels: v["labels"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
-            days: v["days"].as_i64(),
+            draft: v["draft"].is_object().then(|| v["draft"].clone()),
         }
     }
     pub fn list(v: &Value) -> Vec<Msg> {
@@ -99,7 +96,8 @@ impl Thread {
     }
     /// For keyed lists: changes whenever what the row shows changes.
     pub fn rev(&self) -> String {
-        format!("{}|{}|{}|{}|{}|{}", self.key, self.m.unread, self.m.starred, self.all.len(), self.m.from_name, self.m.labels.join(","))
+        let m = &self.m;
+        format!("{}|{}|{}|{}|{}|{}|{}|{}", self.key, m.unread, m.starred, self.all.len(), m.from_name, m.subject, m.ts, m.extra.as_ref().map(|x| x.snippet.as_str()).unwrap_or(""))
     }
 }
 pub fn single(m: &Msg) -> Thread {
@@ -130,19 +128,60 @@ pub struct Account {
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Counts {
-    pub unread: BTreeMap<String, u64>,
+    /// Unread in every inbox (the app sidebar's number).
     pub total: u64,
-    /// Everything in each account's Junk, and in all of them.
-    pub junk: BTreeMap<String, u64>,
-    pub junk_total: u64,
+    /// By folder, then account: unread for the inbox, everything for junk, starred and drafts.
+    folders: BTreeMap<&'static str, BTreeMap<String, u64>>,
+    /// Unread in the inbox's tabs, by account.
+    tabs: BTreeMap<String, BTreeMap<String, u64>>,
+}
+fn numbers(v: &Value) -> BTreeMap<String, u64> {
+    v.as_object().map(|o| o.iter().map(|(k, n)| (k.clone(), n.as_u64().unwrap_or(0))).collect()).unwrap_or_default()
+}
+/// One account's number, or everyone's (`""`).
+fn of_account(m: &BTreeMap<String, u64>, account: &str) -> u64 {
+    if account.is_empty() { m.values().sum() } else { m.get(account).copied().unwrap_or(0) }
 }
 impl Counts {
     pub fn of(v: &Value) -> Counts {
-        let per = |k: &str| v[k].as_object().map(|o| o.iter().map(|(k, n)| (k.clone(), n.as_u64().unwrap_or(0))).collect()).unwrap_or_default();
-        Counts { unread: per("unread"), total: v["total"].as_u64().unwrap_or(0), junk: per("junk"), junk_total: v["junk_total"].as_u64().unwrap_or(0) }
+        Counts {
+            total: v["total"].as_u64().unwrap_or(0),
+            folders: [("inbox", "unread"), ("junk", "junk"), ("starred", "starred"), ("drafts", "drafts")].into_iter().map(|(f, k)| (f, numbers(&v[k]))).collect(),
+            tabs: v["tabs"].as_object().map(|o| o.iter().map(|(a, t)| (a.clone(), numbers(t))).collect()).unwrap_or_default(),
+        }
     }
-    pub fn of_account(&self, a: &str) -> u64 {
-        if a.is_empty() { self.total } else { self.unread.get(a).copied().unwrap_or(0) }
+    /// What a mailbox shows beside its name, for one account or all (`""`).
+    pub fn folder(&self, folder: &str, account: &str) -> u64 {
+        self.folders.get(folder).map(|m| of_account(m, account)).unwrap_or(0)
+    }
+    pub fn tab(&self, tab: &str, account: &str) -> u64 {
+        self.tabs.iter().filter(|(a, _)| account.is_empty() || *a == account).filter_map(|(_, t)| t.get(tab)).sum()
+    }
+}
+
+/// A saved search in the sidebar: a kind of mail, words, or both.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Smart {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub q: String,
+}
+/// GET /api/mail/side
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SideData {
+    pub smart: Vec<Smart>,
+    pub vips: Vec<String>,
+}
+impl SideData {
+    pub fn of(v: &Value) -> SideData {
+        SideData {
+            smart: v["smart"].as_array().into_iter().flatten().map(|x| Smart { id: s(x, "id"), name: s(x, "name"), category: s(x, "category"), q: s(x, "q") }).collect(),
+            vips: v["vips"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect(),
+        }
+    }
+    pub fn vip(&self, addr: &str) -> bool {
+        self.vips.iter().any(|v| v.eq_ignore_ascii_case(addr.trim()))
     }
 }
 
@@ -172,7 +211,10 @@ pub struct Full {
     pub message_id: String,
     pub references: String,
     pub attachments: Vec<Att>,
-    pub labels: Vec<String>,
+    pub category: String,
+    /// It says how to unsubscribe (a List-Unsubscribe header).
+    pub unsubscribe: bool,
+    pub starred: bool,
 }
 impl Full {
     pub fn of(v: &Value, it: &Item) -> Full {
@@ -198,8 +240,15 @@ impl Full {
                         .collect()
                 })
                 .unwrap_or_default(),
-            labels: v["labels"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+            category: s(v, "category"),
+            unsubscribe: b(v, "unsubscribe"),
+            starred: b(v, "starred"),
         }
+    }
+    /// What a saved reply needs of the email it answers (its headers and text, not its HTML).
+    pub fn json(&self) -> Value {
+        json!({"account": self.account, "folder": self.folder, "uid": self.uid, "subject": self.subject, "from_name": self.from_name, "from_address": self.from_address,
+            "date": self.date, "to": self.to, "cc": self.cc, "body": self.body, "message_id": self.message_id, "references": self.references})
     }
     pub fn att_url(&self, i: u32) -> String {
         format!("/api/mail/attachment?account={}&folder={}&uid={}&index={i}", enc(&self.account), enc(&self.folder), self.uid)
@@ -218,6 +267,20 @@ pub const CAT: [(&str, &str); 8] = [
 ];
 pub fn cat(k: &str) -> String {
     CAT.iter().find(|(x, _)| *x == k).map(|(_, l)| l.to_string()).unwrap_or_else(|| k.to_string())
+}
+/// The label an email gets on its own, from what kind of mail it is: its name and colour (a hue).
+/// Mail from people has none. (category, name, hue)
+pub const AI_LABELS: [(&str, &str, u32); 7] = [
+    ("receipt", "Finance", 150),
+    ("otp", "Security", 5),
+    ("calendar", "Calendar", 215),
+    ("notification", "Notification", 185),
+    ("newsletter", "Newsletter", 265),
+    ("marketing", "Promotion", 30),
+    ("cold_email", "Cold email", 335),
+];
+pub fn ai_label(category: &str) -> Option<(&'static str, &'static str, u32)> {
+    AI_LABELS.iter().find(|l| l.0 == category).copied()
 }
 pub fn action_label(a: &str) -> &str {
     match a {
@@ -238,20 +301,6 @@ pub const RULE_ACTIONS: [&str; 7] = ["archive", "label", "move", "mark_read", "s
 pub fn gone(a: &str) -> bool {
     matches!(a, "archive" | "spam" | "delete" | "move")
 }
-/// Labels on inbox rows: [text, css suffix].
-pub fn label(c: &str) -> Option<(&'static str, &'static str)> {
-    Some(match c {
-        "receipt" => ("Finance", "fin"),
-        "otp" => ("Security", "sec"),
-        "notification" => ("Notification", "note"),
-        "calendar" => ("Calendar", "cal"),
-        "newsletter" => ("Newsletter", "news"),
-        "marketing" => ("Promotion", "news"),
-        "cold_email" => ("Cold email", "cold"),
-        _ => return None,
-    })
-}
-
 pub fn key_of(account: &str, folder: &str, uid: u32) -> String {
     format!("{account}|{folder}|{uid}")
 }
@@ -269,24 +318,87 @@ fn utf16_hash(s: &str, m: u32) -> u32 {
     }
     h
 }
-/// One colour per account, the same everywhere; hues fixed by account name.
-pub fn color_of_name(name: &str) -> String {
+/// One hue per account (and label), the same everywhere; the usual providers keep their own.
+pub fn hue_of_name(name: &str) -> u32 {
     let n = name.to_lowercase();
-    let h = match n.as_str() {
+    match n.as_str() {
         "gmail" => 4,
         "icloud" => 205,
         "outlook" => 270,
         _ => utf16_hash(&n, 360),
-    };
-    format!("hsl({h} 70% 72%)")
-}
-pub fn avatar_hue(s: &str) -> u32 {
-    let mut h: u32 = 0;
-    for c in s.to_lowercase().chars() {
-        let mut b = [0u16; 2];
-        h = (h * 31 + c.encode_utf16(&mut b)[0] as u32) % 360;
     }
-    h
+}
+/// The colours a sender's picture can have: hue, and its top and bottom.
+const AVATARS: [(u32, &str, &str); 9] = [
+    (135, "#5fd37d", "#2aa650"),
+    (243, "#7c80ef", "#4f4dcb"),
+    (215, "#58a0f8", "#2070e0"),
+    (32, "#f9b650", "#ea8a1c"),
+    (190, "#5bcbe2", "#2b9fc4"),
+    (272, "#bd82f0", "#8f48d8"),
+    (347, "#f77f98", "#e03f66"),
+    (165, "#4bcbad", "#189a80"),
+    (8, "#f98d74", "#e0512f"),
+];
+/// A sender's picture, as style variables; the same person is the same colour everywhere.
+pub fn avatar_style(s: &str) -> String {
+    let (h, a, b) = AVATARS[utf16_hash(&s.to_lowercase(), 7919) as usize % AVATARS.len()];
+    format!("--h:{h};--a:{a};--b:{b}")
+}
+/// Two letters for an avatar: the first and last word's ("Daniel Reyes" is DR, "Stripe" is S).
+pub fn initials(name: &str) -> String {
+    let w: Vec<char> = name.split(|c: char| c.is_whitespace() || matches!(c, '@' | '.' | '_' | '-' | '+')).filter_map(|w| w.chars().find(|c| c.is_alphanumeric())).collect();
+    // An address: only what's before the @.
+    let w = if name.contains('@') { &w[..w.len().min(1)] } else { &w[..] };
+    match w {
+        [] => "?".into(),
+        [a] => a.to_uppercase().collect(),
+        [a, .., b] => a.to_uppercase().chain(b.to_uppercase()).collect(),
+    }
+}
+/// "Me, Ana Ruiz": who an email went to, your own addresses as Me.
+pub fn to_line(to: &str, mine: &[String]) -> String {
+    let mut out: Vec<String> = vec![];
+    for x in addrs(to) {
+        let a = bare(&x);
+        let who = if mine.iter().any(|m| m.eq_ignore_ascii_case(&a)) { "Me".to_string() } else { x.split('<').next().map(|n| n.trim().trim_matches('"').to_string()).filter(|n| !n.is_empty()).unwrap_or(a) };
+        if !out.contains(&who) {
+            out.push(who);
+        }
+    }
+    if out.is_empty() { "Me".into() } else { out.join(", ") }
+}
+
+/// The email without its tracking pictures (1×1, hidden, or from a known tracker), and how many
+/// there were. They stay out even when you load the email's other pictures.
+pub fn strip_trackers(html: &str) -> (String, usize) {
+    static IMG: OnceLock<Regex> = OnceLock::new();
+    static SRC: OnceLock<Regex> = OnceLock::new();
+    static SIZE: OnceLock<Regex> = OnceLock::new();
+    static HIDDEN: OnceLock<Regex> = OnceLock::new();
+    static KNOWN: OnceLock<Regex> = OnceLock::new();
+    let img = re(&IMG, r"(?i)<img\b[^>]*>");
+    let src = re(&SRC, r#"(?i)\bsrc\s*=\s*["']?\s*(https?:)?//([^"'\s>]+)"#);
+    // Its sizes, from attributes and styles: a tracker's are all 0 or 1 (a 1×20 spacer isn't one).
+    let size = re(&SIZE, r#"(?i)[\s;"'](?:max-)?(?:width|height)\s*[=:]\s*["']?\s*(\d+)"#);
+    let hidden = re(&HIDDEN, r#"(?i)display\s*:\s*none|visibility\s*:\s*hidden|opacity\s*:\s*0\s*[;"']"#);
+    let tiny = |tag: &str| {
+        let mut px = size.captures_iter(tag).map(|c| c[1].parse::<u32>().unwrap_or(9)).peekable();
+        px.peek().is_some() && px.all(|n| n <= 1)
+    };
+    let known = re(&KNOWN, r"(?i)^[^/]*(mailtrack|mltrk|sendgrid\.net/wf|list-manage\.com/track|google-analytics|doubleclick|hubspotemail|yesware|bananatag|streak\.com|getnotify|mixpanel|segment\.io|customeriomail|litmus|emltrk|exct\.net/open)|/(wf/open|track/open|open\.(aspx|php|gif)|e/o/|o/open|pixel\.(gif|png)|beacon)|/(open|pixel|trk|spacer)\.gif");
+    let mut n = 0;
+    let out = img.replace_all(html, |c: &regex_lite::Captures| {
+        let tag = &c[0];
+        match src.captures(tag) {
+            Some(u) if tiny(tag) || hidden.is_match(tag) || known.is_match(&u[2]) => {
+                n += 1;
+                String::new()
+            }
+            _ => tag.to_string(),
+        }
+    });
+    (out.into_owned(), n)
 }
 
 /// `Intl.DateTimeFormat(locale, opts).format(date)`; "hour12": "false" is a boolean.
@@ -418,47 +530,6 @@ pub fn apply_local(ms: &mut Vec<Msg>, items: &[Item], act: &str) {
     }
 }
 
-/// One tag and how many messages carry it.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct TagCount {
-    pub name: String,
-    pub count: u64,
-}
-impl TagCount {
-    pub fn list(v: &Value) -> Vec<TagCount> {
-        v.as_array()
-            .map(|a| a.iter().filter_map(|x| x["name"].as_str().map(|n| TagCount { name: n.to_string(), count: x["count"].as_u64().unwrap_or(0) })).collect())
-            .unwrap_or_default()
-    }
-}
-
-/// The list after a tag changes: the same messages, with the tag on or off.
-pub fn apply_tag(ms: &mut Vec<Msg>, items: &[Item], tag: &str, on: bool) {
-    let ks: HashSet<String> = items.iter().map(Item::key).collect();
-    for m in ms.iter_mut().filter(|m| ks.contains(&m.key())) {
-        m.labels.retain(|l| !l.eq_ignore_ascii_case(tag));
-        if on {
-            m.labels.push(tag.to_string());
-        }
-    }
-}
-
-/// The server's answer to a tag change: the tag as stored, and every tag count.
-pub struct TagDone {
-    pub name: String,
-    pub tags: Vec<TagCount>,
-}
-
-/// POST a tag change: the canonical tag (the server may reuse another spelling)
-/// and the whole tag list, for the sidebar.
-pub async fn post_tag(items: &[Item], tag: &str, on: bool) -> Result<TagDone, String> {
-    let r: Value = api_post("/mail/tag", &json!({"items": items.iter().map(Item::json).collect::<Vec<_>>(), "tag": tag, "on": on})).await.map_err(|e| e.message)?;
-    Ok(TagDone {
-        name: r["tag"].as_str().filter(|x| !x.is_empty()).unwrap_or(tag).to_string(),
-        tags: TagCount::list(&r["tags"]),
-    })
-}
-
 pub struct Done {
     pub done: u64,
     pub skipped: u64,
@@ -528,14 +599,36 @@ pub fn describe(r: &Value) -> String {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Draft {
     pub id: u64,
+    /// Its id in Drafts, once saved.
+    pub saved: Option<String>,
     pub account: String,
     pub to: String,
     pub cc: String,
+    pub bcc: String,
     pub subject: String,
     pub body: String,
     pub reply_to: Option<Full>,
     pub forward_of: Option<Full>,
+    /// Write the reply with your model as it opens, from what you asked for (`hint`).
     pub ai_draft: bool,
+    pub hint: String,
+}
+impl Draft {
+    /// One from Drafts.
+    pub fn of(v: &Value) -> Draft {
+        let rp = &v["reply_to"];
+        Draft {
+            saved: Some(s(v, "id")),
+            account: s(v, "account"),
+            to: s(v, "to"),
+            cc: s(v, "cc"),
+            bcc: s(v, "bcc"),
+            subject: s(v, "subject"),
+            body: s(v, "body"),
+            reply_to: rp.is_object().then(|| Full::of(rp, &Item { account: s(rp, "account"), folder: s(rp, "folder"), uid: rp["uid"].as_u64().unwrap_or(0) as u32 })),
+            ..Default::default()
+        }
+    }
 }
 pub fn quote(m: &Full) -> String {
     let text = m.body.replace('\r', "");
@@ -680,6 +773,15 @@ pub struct Theme {
     pub bg: String,
     pub fg: String,
     pub link: String,
+    /// The page's font-family.
+    pub font: String,
+}
+/// The @font-face rules of the font a page is in, with whole addresses: an email's frame has none of
+/// the page's styles.
+pub fn font_faces(family: &str, origin: &str) -> String {
+    let first = family.split(',').next().unwrap_or("").trim().trim_matches(['"', '\'']);
+    let name = format!("font-family: '{first}';");
+    include_str!("../../../style/fonts.css").lines().filter(|l| l.starts_with("@font-face") && l.contains(&name)).map(|l| l.replace("url(/", &format!("url({origin}/"))).collect()
 }
 pub struct Look {
     pub scheme: &'static str,
@@ -687,15 +789,17 @@ pub struct Look {
     pub css: String,
 }
 pub fn mail_look(m: &Full, dark: bool, t: &Theme) -> Look {
-    let base = "body{font:14px/1.5 system-ui,sans-serif;margin:12px;word-wrap:break-word}img{max-width:100%;height:auto}";
+    // An email that names no font gets Agentum's.
+    let base = format!("body{{font:14px/1.5 {};margin:12px;word-wrap:break-word}}img{{max-width:100%;height:auto}}", t.font);
+    // Only text: the page's own colours (a white sheet when you ask for light on a dark page).
+    if m.body_html.is_empty() && (dark || lum(rgb(&t.bg)) >= 0.5) {
+        return Look { scheme: if dark { "dark" } else { "light" }, frame_bg: t.bg.clone(), css: format!("{base}html,body{{background:{};color:{}}}a{{color:{}}}", t.bg, t.fg, t.link) };
+    }
     if !dark {
         return Look { scheme: "light", frame_bg: "#fff".into(), css: format!("{base}body{{color:#222;background:#fff}}") };
     }
-    if m.body_html.is_empty() {
-        return Look { scheme: "dark", frame_bg: t.bg.clone(), css: format!("{base}html,body{{background:{};color:{}}}a{{color:{}}}", t.bg, t.fg, t.link) };
-    }
     if let Some(own) = email_background(&m.body_html).filter(|o| lum(*o) < 0.4) {
-        return Look { scheme: "light", frame_bg: format!("rgb({},{},{})", own[0], own[1], own[2]), css: base.into() };
+        return Look { scheme: "light", frame_bg: format!("rgb({},{},{})", own[0], own[1], own[2]), css: base };
     }
     let flip = "filter:invert(1) hue-rotate(180deg)";
     Look {
@@ -807,4 +911,88 @@ pub async fn lang2() -> String {
     };
     L2.with(|x| *x.borrow_mut() = Some(l.clone()));
     l
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_come_from_the_kind_of_mail() {
+        assert_eq!(ai_label("receipt").map(|l| l.1), Some("Finance"));
+        assert_eq!((ai_label("personal"), ai_label("to_reply"), ai_label("")), (None, None, None));
+    }
+
+    #[test]
+    fn an_email_is_read_in_the_pages_font() {
+        let geist = font_faces("\"Geist Variable\", ui-sans-serif, system-ui", "https://hub.example");
+        assert_eq!(geist.matches("@font-face").count(), 2, "latin, and its accents");
+        assert!(geist.contains("url(https://hub.example/fonts/geist-latin-wght-normal.woff2)") && !geist.contains("url(/"));
+        assert!(font_faces("'JetBrains Mono', monospace", "").contains("/JetBrainsMono-Regular.woff2"));
+        assert_eq!(font_faces("system-ui, sans-serif", ""), "", "the computer's own needs no file");
+        let t = Theme { bg: "rgb(255,255,255)".into(), fg: "rgb(0,0,0)".into(), link: "rgb(0,0,255)".into(), font: "Geist".into() };
+        for m in [Full { body: "hi".into(), ..Default::default() }, Full { body_html: "<p>hi</p>".into(), ..Default::default() }] {
+            assert!([false, true].map(|dark| mail_look(&m, dark, &t).css).iter().all(|c| c.contains("font:14px/1.5 Geist;")));
+        }
+    }
+
+    #[test]
+    fn avatars_and_recipients() {
+        for (name, want) in [("Daniel Reyes", "DR"), ("Stripe", "S"), ("lena.fischer@example.org", "L"), ("App Store Connect", "AC"), ("\"Ana\" Ruiz", "AR"), ("", "?")] {
+            assert_eq!(initials(name), want);
+        }
+        let mine = vec!["me@x.com".to_string()];
+        assert_eq!(to_line("Alex <ME@x.com>", &mine), "Me");
+        assert_eq!(to_line("\"Ruiz, Ana\" <ana@y.com>, me@x.com, bob@z.com", &mine), "Ruiz, Ana, Me, bob@z.com");
+        assert_eq!(to_line("", &mine), "Me");
+    }
+
+    #[test]
+    fn trackers_go_and_pictures_stay() {
+        let keep = [
+            r#"<img src="https://cdn.shop.com/hero.png" width="600" height="100">"#,
+            r#"<img src="https://cdn.shop.com/a.png" width="100%" style="max-width:100px;height:auto">"#,
+            r#"<img src="cid:logo" width="1" height="1">"#,
+            r#"<img src="https://cdn.shop.com/line.gif" width="600" height="1">"#,
+            r#"<img src="data:image/gif;base64,R0lGOD" width=1>"#,
+            r#"<img src="https://cdn.shop.com/b.png" width="10" style="line-height:1;opacity:0.9">"#,
+        ];
+        for k in keep {
+            assert_eq!(strip_trackers(k), (k.to_string(), 0), "{k}");
+        }
+        let gone = [
+            r#"<img src="https://t.shop.com/x" width="1" height="1" alt="">"#,
+            r#"<IMG SRC='http://t.shop.com/x' HEIGHT=0>"#,
+            r#"<img src="//t.shop.com/x" style="width:1px;height:1px">"#,
+            r#"<img src="https://t.shop.com/x" style="display: none">"#,
+            r#"<img src="https://u1.ct.sendgrid.net/wf/open?upn=abc" alt="">"#,
+            r#"<img src="https://shop.us1.list-manage.com/track/open.php?u=1">"#,
+        ];
+        for g in gone {
+            assert_eq!(strip_trackers(&format!("<p>a</p>{g}<p>b</p>")), ("<p>a</p><p>b</p>".to_string(), 1), "{g}");
+        }
+        assert_eq!(strip_trackers(&(gone.concat() + keep[0])), (keep[0].to_string(), gone.len()));
+    }
+
+    #[test]
+    fn counts_per_account_or_all() {
+        let c = Counts::of(&json!({"total": 3, "unread": {"a": 2, "b": 1}, "junk": {"a": 4}, "starred": {}, "drafts": {"": 1, "a": 1}, "tabs": {"a": {"primary": 2}, "b": {"primary": 1, "social": 5}}}));
+        assert_eq!((c.total, c.folder("inbox", ""), c.folder("inbox", "b"), c.folder("junk", "b"), c.folder("sent", "")), (3, 3, 1, 0, 0));
+        assert_eq!((c.folder("drafts", ""), c.folder("drafts", "a")), (2, 1));
+        assert_eq!((c.tab("primary", ""), c.tab("primary", "b"), c.tab("social", "a")), (3, 1, 0));
+    }
+
+    #[test]
+    fn a_draft_comes_back_as_it_was() {
+        let it = Item { account: "a".into(), folder: "INBOX".into(), uid: 7 };
+        let m = Full::of(&json!({"subject": "Hi", "from_name": "Ana", "from_address": "ana@x.com", "date": "d", "to": "me@x.com", "body": "Lunch?", "body_html": "<p>Lunch?</p>", "message_id": "<1@x>", "references": "<0@x>"}), &it);
+        let d = reply_draft(&m, "reply", &[]);
+        let back = Draft::of(&json!({"id": "d1", "account": d.account, "to": d.to, "cc": "", "bcc": "c@x.com", "subject": d.subject, "body": d.body, "reply_to": m.json()}));
+        assert_eq!((back.saved.as_deref(), back.to.as_str(), back.bcc.as_str(), back.subject.as_str()), (Some("d1"), "ana@x.com", "c@x.com", "Re: Hi"));
+        let r = back.reply_to.unwrap();
+        // The quote still matches what's under the text, so Writing tools leave it alone.
+        assert!(back.body.ends_with(&quote(&r)));
+        assert_eq!((r.uid, r.folder.as_str(), r.message_id.as_str(), r.references.as_str()), (7, "INBOX", "<1@x>", "<0@x>"));
+        assert_eq!(Draft::of(&json!({"id": "d2", "subject": "New"})).reply_to, None);
+    }
 }

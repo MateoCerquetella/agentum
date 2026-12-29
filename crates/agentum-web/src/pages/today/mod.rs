@@ -246,7 +246,7 @@ fn Today() -> impl IntoView {
     let hero = move || {
         view! {
             <hero::Hero b=b.into() c=c
-                before=move || view! { <button on:click=move |_| navigate("mail", Where::Right, &[("tab", "reply")]) title=move || c.t("Open Mail") aria-label=move || c.t("Open Mail")><Icon name="mail" size=15/></button> }
+                before=move || view! { <button on:click=move |_| navigate("mail", Where::Right, &[]) title=move || c.t("Open Mail") aria-label=move || c.t("Open Mail")><Icon name="mail" size=15/></button> }
                 after=move || view! { <button on:click=refresh disabled=move || busy.get() title=move || c.t("Write it again") aria-label=move || c.t("Write it again")><Icon name="refresh" size=15 class=Signal::derive(move || if busy.get() { "spin".to_string() } else { String::new() })/></button> }/>
         }
     };

@@ -769,7 +769,7 @@ fn Shelf(label: &'static str, items: Vec<ThreadSummary>, on: Signal<Vec<String>>
 
 /// The Coding side of the sidebar.
 #[component]
-pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>) -> impl IntoView {
+pub fn Dockside(collapsed: RwSignal<bool>) -> impl IntoView {
     store::start();
     let live = overview();
     // Sub-agent rows under a thread: on until you hide them (this device).
@@ -869,7 +869,6 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
             resting.set_value(on.map(|id| (id.clone(), gloo_timers::callback::Timeout::new(70, move || crate::code::prepare(&id)))));
         }
     };
-    let mail_folded = crate::pages::mail::side::folded();
     let dock_on = move || crate::plugins::is_on("dockside");
     let list = move || {
         let (q, searching) = (String::new(), false);
@@ -904,16 +903,6 @@ pub fn Dockside(collapsed: RwSignal<bool>, #[prop(into)] mail_open: Signal<bool>
         // (New thread and Go to…: the sidebar's top row, app.rs.)
         <Show when=move || !collapsed.get()>
             <div class="dk">
-                // Mail open beside a thread: its folders here too (one sidebar, whichever side).
-                <Show when=move || mail_open.get()>
-                    <div class="dk-mail">
-                        <button class="nav on" title="Mail · show or hide its folders" aria-expanded=move || (!mail_folded.get()).to_string() on:click=move |_| crate::pages::mail::side::toggle_folded()>
-                            <Icon name="mail"/><span>"Mail"</span>
-                            <Icon name="chevron" size=12 class=Signal::derive(move || if mail_folded.get() { "side-chev".to_string() } else { "side-chev open".to_string() })/>
-                        </button>
-                        <Show when=move || !mail_folded.get()><crate::pages::mail::side::Folders/></Show>
-                    </div>
-                </Show>
                 <div class="dk-head"><span>{move || if dock_on() { "Projects" } else { "Threads" }}</span>
                     <span class="dk-count">{move || ov.with(|o| o.as_ref().map(|o| group(o, now.get(), "").projects.len()))}</span>
                     <span class="grow"/>

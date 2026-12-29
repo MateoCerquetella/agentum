@@ -301,7 +301,7 @@ pub fn WaitingW() -> impl IntoView {
                                 <button class="hd-row more" on:click=move |_| open.update(|o| *o = !*o)>{move || if open.get() { "Show less".to_string() } else { format!("{hidden} more") }}</button>
                             })}
                             {(mail_more > 0).then(|| view! {
-                                <button class="hd-row more" on:click=move |_| navigate("mail", Where::Replace, &[("tab", "reply")])>{format!("{} more in Mail →", plural(mail_more as usize, "email", "emails"))}</button>
+                                <button class="hd-row more" on:click=move |_| navigate("mail", Where::Replace, &[])>{format!("{} more in Mail →", plural(mail_more as usize, "email", "emails"))}</button>
                             })}
                         </div>
                     }.into_any()

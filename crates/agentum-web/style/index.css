@@ -1,4 +1,3 @@
-@font-face { font-family: 'JetBrains Mono'; src: url('/JetBrainsMono-Regular.woff2') format('woff2'); font-display: swap; }
 :root {
   --bg: #232638; --sidebar: #1e2131; --widget: #25283c; --hl: #2d3148; --border: #31354e; --border-strong: #3b405e;
   --hi: #eff0f5; --text: #d8dae7; --base: #a0a4c3; --subdue: #6a719c;
@@ -408,33 +407,32 @@ html[data-theme="studio"] .nav-label-link:hover, html[data-theme="studio"] .nav-
    Segmented controls and tab bars: `inline-flex rounded-xl bg-muted p-0.5 text-sm`, items
    `rounded-[10px] px-3 py-1 font-medium text-muted-foreground`, the picked one `bg-background
    text-foreground shadow-raised`. */
-html[data-theme="studio"] :is(.ml-tabs, .ml-seg, .cal-seg, .jr-tabs, .chat-mode, .seg, .mode-switch.labels) {
+html[data-theme="studio"] :is(.cal-seg, .jr-tabs, .chat-mode, .seg, .mode-switch.labels) {
   display: inline-flex; flex-wrap: nowrap; width: fit-content; max-width: 100%; gap: 0; padding: 2px; border: 0; border-radius: 12px;
   background: var(--muted); box-shadow: none; overflow-x: auto; scrollbar-width: none; }
-html[data-theme="studio"] :is(.ml-tabs, .ml-seg, .cal-seg, .jr-tabs, .chat-mode, .seg, .mode-switch.labels) > button {
+html[data-theme="studio"] :is(.cal-seg, .jr-tabs, .chat-mode, .seg, .mode-switch.labels) > button {
   flex: none; width: auto; height: auto; min-height: 28px; margin: 0; padding: 4px 12px; border: 0; border-radius: 10px; background: transparent; box-shadow: none;
   color: var(--muted-foreground); font-size: 14px; font-weight: 500; line-height: 20px; letter-spacing: inherit; text-transform: none; transition: color .15s, background-color .15s, box-shadow .15s; }
-html[data-theme="studio"] :is(.ml-tabs, .ml-seg, .cal-seg, .jr-tabs, .chat-mode, .seg, .mode-switch.labels) > button:hover { color: var(--foreground); background: transparent; }
-html[data-theme="studio"] :is(.ml-tabs button.on, .ml-seg button[aria-pressed="true"], .cal-seg button.on, .jr-tabs button.on, .chat-mode button[aria-pressed="true"], .seg > button[aria-selected="true"], .seg > button[aria-pressed="true"], .mode-switch.labels button[aria-checked="true"]) {
+html[data-theme="studio"] :is(.cal-seg, .jr-tabs, .chat-mode, .seg, .mode-switch.labels) > button:hover { color: var(--foreground); background: transparent; }
+html[data-theme="studio"] :is(.cal-seg button.on, .jr-tabs button.on, .chat-mode button[aria-pressed="true"], .seg > button[aria-selected="true"], .seg > button[aria-pressed="true"], .mode-switch.labels button[aria-checked="true"]) {
   background: var(--background); color: var(--foreground); box-shadow: var(--elevation-raised); }
-html[data-theme="studio"] .ml-tabs { margin: 8px 12px 4px; }
-html[data-theme="studio"] :is(.ml-seg, .cal-seg, .chat-mode) > button { font-size: 13px; padding: 3px 10px; min-height: 26px; }
+html[data-theme="studio"] :is(.cal-seg, .chat-mode) > button { font-size: 13px; padding: 3px 10px; min-height: 26px; }
 html[data-theme="studio"] .chat-list .chat-mode { width: 100%; }
 html[data-theme="studio"] .chat-list .chat-mode > button { flex: 1; }
 html[data-theme="studio"] .code-tabs { border-bottom: 1px solid var(--hairline); padding-top: 8px; padding-bottom: 8px; }
 
 /* Section labels: `text-[11px] font-medium tracking-wide text-muted-foreground uppercase`. */
-html[data-theme="studio"] :is(.ml h3, .ml-sec, .jr-h, .su-h, .gu-h, .td-kicker, .td-card h2, .td-mth, .td-by, .td-by2, .td-mny div, .td-sub3, .td-part, .ctd-h, .mv-dow, .ag-list h4, .ach h3, .floor-body h3, .bw-next .lbl, .bw-foot, .code-group, .usage-head) {
+html[data-theme="studio"] :is(.ml h3, .jr-h, .su-h, .gu-h, .td-kicker, .td-card h2, .td-mth, .td-by, .td-by2, .td-mny div, .td-sub3, .td-part, .ctd-h, .mv-dow, .ag-list h4, .ach h3, .floor-body h3, .bw-next .lbl, .bw-foot, .code-group, .usage-head) {
   font-size: 11px; font-weight: 500; letter-spacing: .025em; text-transform: uppercase; color: var(--muted-foreground); }
 html[data-theme="studio"] .bw-next .lbl { color: var(--primary); }
 /* The day strip's weekday: the label's type, the chip's own colour (today red, the picked day on the accent). */
 html[data-theme="studio"] .td-dc small { font-size: 10px; font-weight: 500; letter-spacing: .025em; }
 
 /* A picked row in a list: raised on the page, no coloured bar (the sidebar's rule). */
-html[data-theme="studio"] :is(.ml-nav button, .code-item, .chat-item, .set-nav .nav, .files-row, .hist-row) { border-radius: 12px; }
-html[data-theme="studio"] :is(.ml-nav button.on, .code-item.on, .chat-item.on, .files-row.on, .hist-row.on) {
+html[data-theme="studio"] :is(.code-item, .chat-item, .set-nav .nav, .files-row, .hist-row) { border-radius: 12px; }
+html[data-theme="studio"] :is(.code-item.on, .chat-item.on, .files-row.on, .hist-row.on) {
   background: var(--background); color: var(--foreground); box-shadow: var(--elevation-raised); }
-html[data-theme="studio"] :is(.ml-nav button, .code-item, .chat-item, .files-row, .hist-row):not(.on):hover { background: color-mix(in oklch, var(--foreground) 5%, transparent); }
+html[data-theme="studio"] :is(.code-item, .chat-item, .files-row, .hist-row):not(.on):hover { background: color-mix(in oklch, var(--foreground) 5%, transparent); }
 
 /* A search box is one field: the icon sits inside it, the input has no border of its own. */
 html[data-theme="studio"] .td-addbox { border: 1px solid var(--input); border-radius: calc(var(--radius) * 1.4); background: var(--background); padding: 0 10px; color: var(--muted-foreground); }

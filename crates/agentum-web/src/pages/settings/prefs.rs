@@ -37,7 +37,7 @@ pub fn Appearance() -> impl IntoView {
             <div class="col" style="gap:8px;margin-top:8px">
                 <span class="hi">"Font"</span>
                 <theme::FontPicker/>
-                <div class="small subdue">"Code keeps a monospaced font."</div>
+                <div class="small subdue">"Your emails are read in it too. Code keeps a monospaced font."</div>
             </div>
             <Computers/>
             <div class="set-row">
@@ -399,7 +399,7 @@ const CHANGES: &[(&str, &[(&str, &str, &str, &str)])] = &[
     ]),
     ("Your data", &[
         ("finance_edit", "money", "Changing Finance", "Entries, accounts, budgets, rules and imports"),
-        ("mail_bulk", "broom", "Mail clean-ups", "Archive old, unsubscribe, block, applying rules"),
+        ("mail_bulk", "broom", "Mail clean-ups", "Unsubscribing, applying rules"),
         ("delete", "trash", "Deleting", "Notes, events, meetings, memories, chats and finance data (not to-dos)"),
     ]),
 ];

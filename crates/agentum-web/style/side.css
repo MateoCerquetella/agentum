@@ -157,26 +157,10 @@ html[data-theme="studio"] .ucard-bar { background: var(--muted); }
 .dock-meter { gap: 5px; }
 .dock-meter-bar { width: 22px; }
 
-/* Mail's row folds its folders: a chevron at the end, pointing down while they show. */
+/* Chat's row folds your chats: a chevron at the end, pointing down while they show. */
 .nav > .side-chev { flex: none; margin-left: auto; color: var(--subdue); opacity: .8; transform: rotate(-90deg); transition: transform .15s; }
 .nav > .side-chev.open { transform: none; }
 .nav > .count ~ .side-chev { margin-left: 2px; }
-/* Mail's folders under Mail while it's open (pages/mail/side.rs): one sidebar, not two. */
-.side-mail { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 8px 17px; padding-left: 6px; border-left: 1px solid var(--border); }
-.side-mail .nav.side-mbox { gap: 8px; padding-top: 4px; padding-bottom: 4px; font-size: 13px; }
-.side-mail .nav.side-mbox.sub { padding-left: 24px; }
-.side-mail .nav.side-mbox svg.fill { fill: currentColor; }
-/* Junk: a count to know about, not to act on. */
-.side-mail .nav .count.quiet, html[data-theme] .side-mail .nav .count.quiet { background: transparent; color: var(--subdue); opacity: .7; font-weight: 400; }
-.side-mail-acct { display: flex; align-items: center; gap: 6px; width: 100%; margin-top: 6px; padding: 4px 10px 2px 8px; border: 0; border-radius: var(--radius); background: transparent; box-shadow: none; text-align: left; font: inherit; font-size: 12px; font-weight: 500; color: var(--subdue); cursor: pointer; }
-.side-mail-acct:hover, .side-mail-acct.here { color: var(--hi); }
-.side-mail-acct > svg { flex: none; transform: rotate(-90deg); transition: transform .15s; }
-.side-mail-acct > svg.open { transform: none; }
-.side-mail-acct .count { margin-left: auto; display: inline-flex; align-items: center; justify-content: center; height: 20px; min-width: 20px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 6px; border-radius: 99px; background: color-mix(in srgb, var(--hi) 7%, transparent); font-size: 11px; font-weight: 500; color: var(--subdue); }
-.side-mail-sub { padding: 8px 10px 2px 8px; font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--subdue); }
-html[data-theme="studio"] .side-mail-acct { color: var(--muted-foreground); }
-html[data-theme="studio"] .side-mail-acct:hover, html[data-theme="studio"] .side-mail-acct.here { color: var(--foreground); }
-.dk-mail { margin: 4px 0 6px; }
 /* Option C: one meter per agent; a badge on the mark when it has several accounts (click: the next). */
 .dock-mark { position: relative; display: inline-flex; }
 .dock-acc { position: absolute; top: -6px; right: -7px; min-width: 12px; height: 12px; padding: 0 3px; border-radius: 6px; background: var(--hi); color: var(--bg); font: 700 8.5px/12px system-ui, sans-serif; text-align: center; cursor: pointer; }
@@ -269,21 +253,7 @@ html[data-theme="studio"] .side-bot-text span { font-size: 13px; line-height: 19
 /* The footer: no rule above it. */
 html[data-theme="studio"] .dock-foot { padding-top: 10px; border-top: 0; }
 
-/* Mail's folders under Mail (pages/mail/side.rs), as the factory's rows: no tree line, the rows'
-   own height and type, one step in from Mail; an account is a sentence-case label with its dot. */
-html[data-theme="studio"] .side-mail { gap: 2px; margin: 2px 0 8px; padding: 0; border-left: 0; }
-html[data-theme="studio"] .side-mail .nav.side-mbox { gap: 10px; padding: 6px 10px 6px 26px; font-size: 14px; line-height: 20px; font-weight: 400; }
-html[data-theme="studio"] .side-mail .nav.side-mbox.sub { padding-left: 42px; }
-html[data-theme="studio"] .side-mail .nav.side-mbox svg { width: 16px; height: 16px; }
-html[data-theme="studio"] .side-mail .nav.side-mbox.on { font-weight: 500; }
-html[data-theme="studio"] .side-mail-acct { gap: 8px; margin-top: 8px; padding: 4px 10px 4px 26px; border-radius: 12px; font-size: 13px; line-height: 19.5px; font-weight: 500; }
-html[data-theme="studio"] .side-mail-acct:hover { background: color-mix(in oklch, var(--foreground) 5%, transparent); }
-html[data-theme="studio"] .side-mail-acct > svg { order: 9; margin-left: 4px; color: var(--muted-foreground); }
-html[data-theme="studio"] .side-mail-acct .count { order: 8; background: color-mix(in oklch, var(--foreground) 8%, transparent); color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
-html[data-theme="studio"] .side-mail-acct .truncate { flex: 1; min-width: 0; }
-html[data-theme="studio"] .side-mail .ml-dot { width: 8px; height: 8px; }
-html[data-theme="studio"] .dk-mail { margin: 0 0 8px; }
-/* A tall sidebar (Mail's folders open, many pages) scrolls; its rows never squeeze. Only the Agents
+/* A tall sidebar (many pages) scrolls; its rows never squeeze. Only the Agents
    thread list gives up height, and it scrolls on its own. */
 .sidebar > :not(.dk):not(.grow) { flex-shrink: 0; }
 
