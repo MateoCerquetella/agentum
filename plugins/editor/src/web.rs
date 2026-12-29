@@ -468,7 +468,7 @@ fn Editor(doc: Doc, cwd: Memo<String>) -> impl IntoView {
             {
                 let d = doc.clone();
                 move || match d.load.get() {
-                    Load::Loading => Some(view! { <div class="empty small">"Opening…"</div> }.into_any()),
+                    Load::Loading => Some(skel::of("ed-scroll", skel::code(30))),
                     Load::Failed(e) => Some(view! { <div class="ed-err small">{e}</div> }.into_any()),
                     Load::Ready => None,
                 }

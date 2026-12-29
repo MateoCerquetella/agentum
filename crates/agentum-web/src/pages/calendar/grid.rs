@@ -491,7 +491,7 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
             </div>
             <div class="tg-grid" style=format!("height:{}px", px(1440))>
                 <div class="tg-gut tg-hours">{(1..24).map(|i| view! { <span style=format!("top:{}px", px(i * 60))>{clock_mark(i * 60)}</span> }).collect_view()}</div>
-                {days.into_iter().zip(cols).map(|(d, items)| {
+                {days.into_iter().zip(cols).enumerate().map(|(nth, (d, items))| {
                     let is_today = d == today;
                     let (d2, d3, d4, d5, d6) = (d.clone(), d.clone(), d.clone(), d.clone(), d.clone());
                     view! {
@@ -506,6 +506,11 @@ pub fn TimeGrid(cx: Cx, days: Vec<String>) -> impl IntoView {
                             }
                             on:dragleave=move |e| { if left_for_good(&e) { ghost.set(None) } }
                             on:drop=move |e| td_drop(&e, &d4, true)>
+                            // Before they're in: grey ones through the day, whatever hour it opens at.
+                            {move || cx.events.with(Option::is_none).then(|| skel::of("tg-coming", (0..8).map(|k| {
+                                let (s, long) = (40 + k * 175 + (nth as i32 * 65 + k * 30) % 90, [60, 45, 90, 30][(k as usize + nth) % 4]);
+                                view! { <i style=format!("top:{}px;height:{}px", px(s), px(long))/> }
+                            }).collect_view()))}
                             <For each=move || items.get() key=|(s, e, lane, lanes, span, it)| match it {
                                 Item::Ev(o) => format!("e|{}|{s}|{e}|{lane}|{lanes}|{span}", okey(o)),
                                 Item::Td(t) => format!("t|{}|{s}|{e}|{lane}|{lanes}|{span}", tkey(t)),

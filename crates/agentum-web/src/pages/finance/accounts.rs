@@ -271,8 +271,8 @@ pub fn AccountPage(id: String, meta: RwSignal<Option<Value>>) -> impl IntoView {
             <button class="btn small acct-back" on:click=move |_| set_param("account", None)><Icon name="chevron-left" size=14/>"Accounts"</button>
             <div class="fin-top">
                 <div class="fin-net">
-                    <div class="fin-label">{move || format!("{}{}", get("group").as_str().unwrap_or(""), get("institution").as_str().map(|i| format!(" · {i}")).unwrap_or_default())}</div>
-                    <div class="acct-name">{move || view! { <super::logo::AccountIcon name=get("name").as_str().unwrap_or("") kind=get("kind").as_str().unwrap_or("")/> }}{move || get("name").as_str().unwrap_or("").to_string()}
+                    <div class="fin-label">{move || data.with(Option::is_none).then(|| skel::word(8.0))}{move || format!("{}{}", get("group").as_str().unwrap_or(""), get("institution").as_str().map(|i| format!(" · {i}")).unwrap_or_default())}</div>
+                    <div class="acct-name">{move || if data.with(Option::is_none) { skel::of("acct-name", view! { <span class="fin-side-init sk-b"/>{skel::word(8.0)} }) } else { view! { <super::logo::AccountIcon name=get("name").as_str().unwrap_or("") kind=get("kind").as_str().unwrap_or("")/>{get("name").as_str().unwrap_or("").to_string()} }.into_any() }}
                         {move || archived().then(|| view! { <span class="fin-chip small">"Archived"</span> })}</div>
                     <div class="fin-big">{move || money(get("balance_e4").as_i64().unwrap_or(0), &cur.get())}</div>
                     <div class="small subdue">{move || if get("liability") == true { "owed" } else { "" }}</div>

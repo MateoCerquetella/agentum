@@ -170,12 +170,15 @@ pub struct Smart {
 /// GET /api/mail/side
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SideData {
+    /// The hub has answered: no smart folders means there are none.
+    pub known: bool,
     pub smart: Vec<Smart>,
     pub vips: Vec<String>,
 }
 impl SideData {
     pub fn of(v: &Value) -> SideData {
         SideData {
+            known: true,
             smart: v["smart"].as_array().into_iter().flatten().map(|x| Smart { id: s(x, "id"), name: s(x, "name"), category: s(x, "category"), q: s(x, "q") }).collect(),
             vips: v["vips"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect(),
         }

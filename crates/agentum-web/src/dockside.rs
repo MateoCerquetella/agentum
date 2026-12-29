@@ -437,6 +437,27 @@ fn start_rename(id: &str) {
     RENAMING.with(|r| r.set(Some(id.to_string())));
 }
 
+/// The list on its way: projects and their threads (`grouped`), or just the threads.
+fn coming(grouped: bool) -> AnyView {
+    let list = |n: usize| view! {
+        <ul class="dk-list">{(0..n).map(|i| view! {
+            <li class="dk-li"><div class="dk-card">
+                <div class="dk-body"><div class="dk-l1"><span class="dk-title">{skel::words(i + n, 11.0)}</span></div><div class="dk-l2">{skel::words(i, 7.0)}</div></div>
+                <div class="dk-right"><div class="dk-r1"><span class="dk-status">{skel::word(1.6)}</span></div></div>
+            </div></li>
+        }).collect_view()}</ul>
+    };
+    if !grouped {
+        return skel::of("", list(8));
+    }
+    skel::of("", [3, 2, 4].map(|n| view! {
+        <section class="dk-proj">
+            <div class="dk-proj-h"><span class="dk-init sk-b"/><div class="dk-proj-btn"><span class="dk-proj-name">{skel::words(n, 7.0)}</span></div></div>
+            {list(n)}
+        </section>
+    }).into_iter().collect_view())
+}
+
 /// A row's name, or the field to change it (its menu's Rename, or a double-click on the row).
 #[component]
 fn RowTitle(t: ThreadSummary) -> impl IntoView {
@@ -873,7 +894,7 @@ pub fn Dockside(collapsed: RwSignal<bool>) -> impl IntoView {
     let list = move || {
         let (q, searching) = (String::new(), false);
         ov.with(|o| {
-            let Some(o) = o else { return skel::items(7) };
+            let Some(o) = o else { return coming(dock_on()) };
             if !dock_on() {
                 // The plain list: pinned, then everything open by latest activity.
                 let ql = q.to_lowercase();

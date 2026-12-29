@@ -82,7 +82,15 @@ pub fn Rules() -> impl IntoView {
             if !err.get().is_empty() && rules.with(Option::is_none) {
                 return view! { <div class="empty err">{err.get()}</div> }.into_any();
             }
-            let Some(list) = rules.get() else { return skel::items(6) };
+            let Some(list) = rules.get() else {
+                return skel::of("ml-rules", view! {
+                    <div class="ml-bar"><span class="btn sk-b">"New rule"</span><span class="small grow">{skel::word(38.0)}</span></div>
+                    <div class="ml-bar">{presets().into_iter().map(|(n, _)| view! { <span class="btn sk-b">{n}</span> }).collect_view()}</div>
+                    <div class="ml-rulelist">{(0..5).map(|i| view! { <li><span class="ml-switch"><span class="sk-b"/></span><span>{skel::words(i, 9.0)}</span><span class="grow">{skel::words(i + 2, 24.0)}</span><span class="btn sk-b">"Edit"</span></li> }).collect_view()}</div>
+                    <h3>"Activity"</h3>
+                    <div class="ml-log">{(0..5).map(|i| view! { <li><span>{skel::word(3.0)}</span><b>{skel::words(i, 7.0)}</b><span class="grow">{skel::words(i + 1, 20.0)}</span></li> }).collect_view()}</div>
+                });
+            };
             let interval = c.meta.with(|m| m.as_ref().map(|m| m.interval).filter(|i| *i > 0).unwrap_or(300));
             view! {
                 <div class="ml-rules">
@@ -319,7 +327,7 @@ fn Editor(r: Value, on_close: Callback<bool>) -> impl IntoView {
             </form>
             {move || match preview.get() {
                 None => ().into_any(),
-                Some(Err(e)) if e.is_empty() => view! { <div class="empty">"Checking recent mail…"</div> }.into_any(),
+                Some(Err(e)) if e.is_empty() => view! { <p class="subdue small">"Checking recent mail…"</p>{super::inbox::coming(4)} }.into_any(),
                 Some(Err(e)) => view! { <div class="empty err">{e}</div> }.into_any(),
                 Some(Ok((ms, scanned))) => view! {
                     <p class="subdue small">{format!("{} of the last {scanned} emails match. Nothing was changed.", ms.len())}</p>

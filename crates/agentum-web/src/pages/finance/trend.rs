@@ -201,6 +201,7 @@ fn x_ticks(p: &[Point]) -> Vec<(f64, String)> {
 /// The range is remembered for every Finance chart.
 #[component]
 pub fn NetChart(data: RwSignal<Option<Value>>, range: RwSignal<i32>, #[prop(optional, into)] title: Option<String>, #[prop(optional)] children: Option<Children>) -> impl IntoView {
+    let untitled = title.is_none();
     let points = Memo::new(move |_| {
         let cut = since(range.get());
         let p = data.with(|d| {
@@ -362,7 +363,8 @@ pub fn NetChart(data: RwSignal<Option<Value>>, range: RwSignal<i32>, #[prop(opti
                     <i class="nw-dot nw-now" style=format!("left:{:.2}%;top:{:.2}%", pct(*x, W), pct(*y, H))/>
                 })))}
                 {readout}
-                <Show when=move || points.with(|p| p.len() < 2)>
+                {move || data.with(Option::is_none).then(|| skel::of("nw-coming", view! { <i/> }))}
+                <Show when=move || data.with(Option::is_some) && points.with(|p| p.len() < 2)>
                     <div class="nw-empty">"Not enough history to draw yet: it fills in day by day."</div>
                 </Show>
             </div>
@@ -373,6 +375,7 @@ pub fn NetChart(data: RwSignal<Option<Value>>, range: RwSignal<i32>, #[prop(opti
                     view! { <span class=class style=format!("left:{at:.2}%")>{text}</span> }
                 }).collect_view()}
             </div>
+            {move || (data.with(Option::is_none) && untitled).then(|| skel::of("nw-legend", (0..3).map(|i| view! { <span class="nw-key">{skel::words(i, 8.0)}</span> }).collect_view()))}
             <Show when=sheet>
                 <div class="nw-legend">
                     <span class="nw-key net"><i class="nw-sw net"/>"Net worth"</span>

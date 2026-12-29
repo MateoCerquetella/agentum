@@ -139,7 +139,9 @@ pub fn Trips(#[prop(into)] currency: Signal<String>) -> impl IntoView {
                         <span class="grow"/>
                         <button class="btn small primary" on:click=move |_| adding.set(Some(Draft::default()))><Icon name="plus" size=12/>"Trip"</button>
                     </div>
-                    {move || data.with(Option::is_none).then(|| skel::tiles(3))}
+                    {move || data.with(Option::is_none).then(|| skel::of("trips", (0..4).map(|i| view! {
+                        <div class="trip sk-cover"><span class="trip-in"><b>{skel::words(i, 7.0)}</b><span>{skel::words(i + 2, 11.0)}</span><span class="trip-sum">{skel::word(5.0)}</span></span></div>
+                    }).collect_view()))}
                     {move || adding.get().map(|d| view! { <Form draft=d on_done=Callback::new(move |id: Option<String>| {
                         adding.set(None);
                         if let Some(id) = id { set_param("trip", Some(&id)); }
@@ -354,6 +356,7 @@ fn Trip(id: String, currency: Signal<String>) -> impl IntoView {
     let has_photo = Memo::new(move |_| data.with(|d| d.as_ref().is_some_and(|d| d["photo"].is_i64())));
     view! {
         <button class="btn small acct-back" on:click=move |_| set_param("trip", None)><Icon name="chevron-left" size=14/>"Trips"</button>
+        {move || data.with(Option::is_none).then(|| skel::of("trip big sk-cover", view! { <span class="trip-in"><b>{skel::word(8.0)}</b><span>{skel::word(13.0)}</span><span class="trip-sum">{skel::word(5.0)}</span></span> }))}
         {move || data.get().map(|t| view! {
             <div class="trip big" style=cover(&t)>
                 <span class="trip-in">
@@ -379,15 +382,20 @@ fn Trip(id: String, currency: Signal<String>) -> impl IntoView {
         {move || editing.get().then(|| data.get_untracked()).flatten().map(|t| view! {
             <Form draft=Draft { id: id.get_value(), name: text(&t, "name"), place: text(&t, "place"), start: text(&t, "start"), end: text(&t, "end") } on_done=Callback::new(move |_| editing.set(false))/>
         })}
+        {move || data.with(Option::is_none).then(|| view! {
+            {skel::of("trip-facts", ["Total", "A day there", "Booked apart", "Biggest"].map(|l| view! { <span class="trip-fact"><span>{l}</span><b>{skel::word(4.6)}</b><small>{skel::word(8.0)}</small></span> }))}
+            {skel::of("rep-card", view! { <h3>"What it went on"</h3><i class="sk-plot" style="height:180px"/> })}
+            {skel::of("rep-card", view! { <h3>"Day by day"</h3><i class="sk-plot" style="height:150px"/> })}
+        })}
         <Show when=move || count("entries") != 0>
             <div class="trip-facts">{facts}</div>
             <Show when=move || can.get()>
                 <div class="small subdue">"Tap a price to change between dollars and pesos. Pesos use the average rate of each purchase's month."</div>
             </Show>
         </Show>
-        <section class="rep-card"><h3>"What it went on"</h3>
+        <Show when=move || data.with(Option::is_some)><section class="rep-card"><h3>"What it went on"</h3>
             <Pie parts=parts currency=shown on_open=Callback::new(move |c: String| only.update(|o| *o = if *o == c { String::new() } else { c }))/>
-        </section>
+        </section></Show>
         <Show when=move || count("entries") != 0 && every_day.with(|d| (2..=MAX_BARS).contains(&d.len()))>
             <section class="rep-card"><h3>"Day by day"</h3><Bars labels=every_day series=per_day currency=shown/></section>
         </Show>

@@ -171,7 +171,7 @@ fn FilesTab(cx: ThreadCx) -> impl IntoView {
                 {move || if !query.with(|q| q.trim().is_empty()) {
                     let list = hits.get();
                     if list.is_empty() {
-                        return view! { <div class="empty small">{move || if finding.get() { "Looking…" } else { "No file matches." }}</div> }.into_any();
+                        return view! { <div class="empty small">{move || if finding.get() { coming(8, 0) } else { "No file matches.".into_any() }}</div> }.into_any();
                     }
                     list.into_iter().enumerate().map(|(i, p)| {
                         let (dir, name) = match p.rfind('/') { Some(i) => (p[..=i].to_string(), p[i + 1..].to_string()), None => (String::new(), p.clone()) };
@@ -187,7 +187,7 @@ fn FilesTab(cx: ThreadCx) -> impl IntoView {
                 } else {
                     match place.get() {
                         Some((m, c)) => dir_view(cx.clone(), thread.clone(), m, c, 0),
-                        None => skel::rows(8),
+                        None => coming(14, 0),
                     }
                 }}
             </div>
@@ -199,12 +199,16 @@ fn indent(depth: u32) -> String {
     format!("padding-left:{}px", 8 + depth * 14)
 }
 
+fn coming(n: usize, depth: u32) -> AnyView {
+    skel::of("", (0..n).map(|i| view! { <div class="fx-row" style=indent(depth)><span class="fx-chev"/><i class="sk-ico"/><span class="fx-name">{skel::words(i, 8.0)}</span></div> }).collect_view())
+}
+
 /// A folder's entries (and, inside, the open folders'), listed when first shown.
 fn dir_view(cx: ThreadCx, thread: String, machine: String, path: String, depth: u32) -> AnyView {
     let k = key(&machine, &path);
     view! {
         {move || match lists().with(|l| l.get(&k).cloned()) {
-            None => view! { <div style=indent(depth + 1)>{skel::rows(if depth == 0 { 8 } else { 2 })}</div> }.into_any(),
+            None => if depth == 0 { coming(14, 0) } else { coming(2, depth) },
             Some(Err(e)) => view! { <div class="fx-row err small" style=indent(depth + 1)>{e}</div> }.into_any(),
             Some(Ok(entries)) if entries.is_empty() && depth > 0 => view! { <div class="fx-row subdue small" style=indent(depth + 1)>"Empty"</div> }.into_any(),
             Some(Ok(entries)) => entries

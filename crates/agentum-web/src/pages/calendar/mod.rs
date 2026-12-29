@@ -435,7 +435,6 @@ fn CalendarPage(pane: Pane) -> impl IntoView {
     let range = Memo::new(move |_| range_for(view.get(), &date.get(), sunday.get().unwrap_or(false)));
     let events = RwSignal::new(None::<Vec<Occ>>);
     let done = Memo::new(move |_| events.with(|l| l.iter().flatten().filter(|o| o.done == Some(true)).map(done_key).collect::<HashSet<_>>()));
-    let loaded = Memo::new(move |_| events.with(|e| e.is_some()));
     let cx = Cx {
         date,
         range,
@@ -718,15 +717,8 @@ fn CalendarPage(pane: Pane) -> impl IntoView {
             <div class="cal-main">
                 <div class="cal-view">
                     {move || {
-                        // Only the first load swaps the skeleton for the view: a reload (after a
-                        // drag, a sync) updates the view in place, it doesn't rebuild it.
-                        if !loaded.get() {
-                            return match view.get() {
-                                CalView::Month => skel::month(),
-                                CalView::Agenda => skel::rows(9),
-                                _ => skel::days(range.get().days.len()),
-                            };
-                        }
+                        // The days are known at once: each view draws them, and grey events on them
+                        // until the real ones are in. A reload updates it in place.
                         let r = range.get();
                         match view.get() {
                             CalView::Month => view! { <lists::MonthView cx=cx days=r.days/> }.into_any(),

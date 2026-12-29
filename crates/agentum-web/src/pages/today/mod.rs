@@ -375,35 +375,29 @@ fn Today() -> impl IntoView {
     };
     let main = move || {
         view! {
-            <main class="td-main">
-                <planner::Strip start=start sel=sel.into() today=today.into() marks=marks c=c on_pick=pick
-                    on_drop=Callback::new(move |(id, d): (String, String)| { if let Some(t) = todos.with_untracked(|ts| ts.iter().find(|x| x.id == id).cloned()) { acts.due(&t, &d, None) } })/>
-                <section class="td-card td-sum rise" style="--d:.15s">
-                    {greet}
-                    {move || (is_t.get() && !text.get().is_empty()).then(|| view! { <div class="td-say"><hero::Typed text=text.get()/></div> })}
-                    {matters}
-                    {move || (!is_t.get()).then(|| view! { <button type="button" class="td-chip plain" style="margin-top:6px" on:click=move |_| pick.run(today.get_untracked())>{format!("← {}", c.t("Back to today"))}</button> })}
-                    {move || (!err.get().is_empty()).then(|| view! { <div class="small err" style="margin-top:8px">{format!("{} ({})", c.t("Could not load the brief"), err.get())}</div> })}
-                </section>
-                {move || is_t.get().then(|| view! { <NotifyAsk/> })}
-                {move || is_t.get().then(|| { let day = b.with_untracked(|b| b.as_ref().and_then(|b| b["day"].as_str().map(str::to_string))).unwrap_or_else(|| today.get_untracked()); view! { <cards::AssistCards a=assist.into() day=day c=c/> } })}
-                <div class="td-cols">
-                    {plan}
-                    <div class="td-side">
-                        <planner::Inbox todos=todos today=today.into() c=c acts=acts/>
-                    </div>
+            <section class="td-card td-sum rise" style="--d:.15s">
+                {greet}
+                {move || (is_t.get() && !text.get().is_empty()).then(|| view! { <div class="td-say"><hero::Typed text=text.get()/></div> })}
+                {matters}
+                {move || (!is_t.get()).then(|| view! { <button type="button" class="td-chip plain" style="margin-top:6px" on:click=move |_| pick.run(today.get_untracked())>{format!("← {}", c.t("Back to today"))}</button> })}
+                {move || (!err.get().is_empty()).then(|| view! { <div class="small err" style="margin-top:8px">{format!("{} ({})", c.t("Could not load the brief"), err.get())}</div> })}
+            </section>
+            {move || is_t.get().then(|| view! { <NotifyAsk/> })}
+            {move || is_t.get().then(|| { let day = b.with_untracked(|b| b.as_ref().and_then(|b| b["day"].as_str().map(str::to_string))).unwrap_or_else(|| today.get_untracked()); view! { <cards::AssistCards a=assist.into() day=day c=c/> } })}
+            <div class="td-cols">
+                {plan}
+                <div class="td-side">
+                    <planner::Inbox todos=todos today=today.into() c=c acts=acts/>
                 </div>
-            </main>
+            </div>
         }
     };
     let body = move || {
         if loaded.get() {
             return main().into_any();
         }
-        view! {
-            <main class="td-main"><section class="td-card">{move || { let e = err.get(); if e.is_empty() { skel::items(4) } else { view! { <div class="td-say">{format!("{} ({e}).", c.t("Could not load the brief"))}</div> }.into_any() } }}</section></main>
-        }
-        .into_any()
+        let e = err.get();
+        if e.is_empty() { coming(c) } else { view! { <section class="td-card"><div class="td-say">{format!("{} ({e}).", c.t("Could not load the brief"))}</div></section> }.into_any() }
     };
     // Once the page has risen, later redraws appear in place (no rise again).
     let settled = RwSignal::new(false);
@@ -418,9 +412,34 @@ fn Today() -> impl IntoView {
     view! {
         <div class=move || if settled.get() { "td settled" } else { "td" }>
             {hero}
-            {body}
+            <main class="td-main">
+                <planner::Strip start=start sel=sel.into() today=today.into() marks=marks c=c on_pick=pick
+                    on_drop=Callback::new(move |(id, d): (String, String)| { if let Some(t) = todos.with_untracked(|ts| ts.iter().find(|x| x.id == id).cloned()) { acts.due(&t, &d, None) } })/>
+                {body}
+            </main>
         </div>
     }
+}
+
+/// The day before the brief is in: the sentence, what matters, the plan and the inbox.
+fn coming(c: Tx) -> AnyView {
+    let two = |i: usize, w: f32| view! { {skel::words(i, w)}<small>{skel::words(i + 3, w * 0.7)}</small> };
+    skel::of("td-main-in", view! {
+        <section class="td-card td-sum">
+            <p class="td-greet">{skel::word(26.0)}</p>
+            <ul class="td-mts">{(0..4).map(|i| view! { <li><span class="ic sk-b"/><span class="tx">{two(i, 20.0)}</span></li> }).collect_view()}</ul>
+        </section>
+        <div class="td-cols">
+            <section class="td-card">
+                <h2><span>{c.t("Your day")}</span></h2>
+                {(0..5).map(|i| view! { <div class="td-ev"><span class="t">{skel::word(5.5)}</span><span class="ti">{two(i + 1, 11.0)}</span></div> }).collect_view()}
+            </section>
+            <div class="td-side"><section class="td-card">
+                <h2><span>{c.t("Inbox")}</span></h2>
+                {(0..4).map(|i| view! { <div class="td-ib"><span class="td-ring sk-b"/><span class="ti">{two(i, 9.0)}</span></div> }).collect_view()}
+            </section></div>
+        </div>
+    })
 }
 
 const ASKED: &str = "agentum.notify.asked";

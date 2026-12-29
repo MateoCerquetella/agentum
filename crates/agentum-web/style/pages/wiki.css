@@ -10,6 +10,7 @@
 .wiki .md-nav.on { background: var(--hl); color: var(--hi); }
 .wiki .md-nav.on svg { color: var(--hi); }
 .wiki-side > .grow { min-height: 12px; }
+.wiki-side > .md-search { flex: none; }
 .wiki-people { display: flex; flex-direction: column; gap: 1px; }
 .wiki-person { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 8px; border: 0; border-radius: var(--radius); background: transparent; color: var(--text); text-align: left; cursor: pointer; }
 .wiki-person:hover, .wiki-person.on { background: var(--hl); }

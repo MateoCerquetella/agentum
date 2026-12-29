@@ -11,6 +11,19 @@ use std::collections::BTreeSet;
 
 /// What you folded or unfolded (this device): sections start open, an account's folders folded.
 const TURNED_KEY: &str = "agentum.mail.turned";
+/// How many accounts and smart folders there were the last time (this device), so their rows have
+/// their place from the start.
+const SEEN_KEYS: [&str; 2] = ["agentum.mail.accounts", "agentum.mail.smart"];
+pub fn seen(what: usize) -> usize {
+    store::get(SEEN_KEYS[what]).and_then(|n| n.parse().ok()).unwrap_or(0).min(12)
+}
+pub fn set_seen(what: usize, n: usize) {
+    store::set(SEEN_KEYS[what], &n.to_string());
+}
+/// Rows on their way.
+fn coming(n: usize) -> AnyView {
+    skel::of("", (0..n).map(|i| view! { <div class="ms-row"><span class="ms-go"><i class="sk-ico"/><span>{skel::words(i, 6.0)}</span></span></div> }).collect_view())
+}
 /// A mailbox: folder, its icon, its name for one account and for all of them.
 pub const BOXES: [(&str, &str, &str, &str); 6] = [
     ("inbox", "inbox", "Inbox", "All Inboxes"),
@@ -22,14 +35,14 @@ pub const BOXES: [(&str, &str, &str, &str); 6] = [
 ];
 
 /// The name of what the list shows.
-pub fn title(f: &Filter, accounts: &[Account], side: &SideData) -> String {
+pub fn title(f: &Filter, many: bool, side: &SideData) -> String {
     if let Some((_, l, _)) = ai_label(&f.label) {
         return l.into();
     }
     if !f.smart.is_empty() {
         return side.smart.iter().find(|s| s.id == f.smart).map(|s| s.name.clone()).unwrap_or_else(|| "Smart folder".into());
     }
-    let all = f.account.is_empty() && accounts.len() > 1;
+    let all = f.account.is_empty() && many;
     BOXES.iter().find(|b| b.0 == f.folder).map(|b| if all { b.3 } else { b.2 }).unwrap_or("Mail").to_string()
 }
 
@@ -160,7 +173,8 @@ pub fn Side(
     // Memos: a sync that changes nothing here leaves the rows alone.
     let accounts = Memo::new(move |_| c.accounts());
     let smart = Memo::new(move |_| sh.side.with(|s| s.smart.clone()));
-    let many = Memo::new(move |_| accounts.with(|a| a.len() > 1));
+    let many = Memo::new(move |_| c.many());
+    let (known, known_smart) = (Memo::new(move |_| c.meta.with(Option::is_some)), Memo::new(move |_| sh.side.with(|s| s.known)));
     let editing = RwSignal::new(None::<Smart>);
     let drop_smart = move |id: String, name: String| {
         spawn_local(async move {
@@ -234,6 +248,7 @@ pub fn Side(
 
                 {head("smart", "Smart folders")}
                 <Show when={ let f = is_turned("smart".into()); move || !f.get() }>
+                    {move || (!known_smart.get()).then(|| coming(seen(1)))}
                     {move || smart.get().into_iter().map(|s| {
                         let (i1, i2, s2) = (s.id.clone(), s.id.clone(), s.clone());
                         let on = Signal::derive(move || sh.filter.with(|f| f.smart == i1));
@@ -249,6 +264,7 @@ pub fn Side(
 
                 {head("accounts", "Accounts")}
                 <Show when={ let f = is_turned("accounts".into()); move || !f.get() }>
+                    {move || (!known.get()).then(|| coming(seen(0)))}
                     {move || accounts.get().into_iter().map(|a| {
                         let (i1, i2) = (a.id.clone(), a.id.clone());
                         let k = format!("acct:{}", a.id);

@@ -166,8 +166,7 @@ fn Finance() -> impl IntoView {
     let has = move || data.with(|d| d.as_ref().is_some_and(|d| d["accounts"].as_array().is_some_and(|a| !a.is_empty())));
     view! {
         <div class="finx">
-        {move || coming().then(|| view! { <aside class="fin-side">{skel::rows(9)}</aside> })}
-        <Show when=has>
+        <Show when=move || coming() || has()>
             <side::AccountsPanel data=data on_new=Callback::new(move |debt: bool| adding.set(Some(debt)))/>
         </Show>
         <div class="fin">
@@ -211,11 +210,11 @@ fn Finance() -> impl IntoView {
             <Show when=move || on_budget() && (coming() || has())>
                 <budget::Budget currency=Signal::derive(cur)/>
             </Show>
-            {move || (on_overview() && coming()).then(|| view! { <div class="nw">{skel::figures()}</div> })}
-            <Show when=move || on_overview() && has()>
+            <Show when=move || on_overview() && (coming() || has())>
                 <NetChart data=data range=range>
                     <div class="fin-label">"Net worth"</div>
-                    <div class="fin-big">{move || money(num("net_worth_e4"), &cur())}</div>
+                    <div class="fin-big">{move || if coming() { skel::word(5.5) } else { money(num("net_worth_e4"), &cur()).into_any() }}</div>
+                    {move || coming().then(|| view! { <div class="fin-delta">{skel::word(9.0)}</div> })}
                     {move || {
                         let (from, to) = data.with(|d| {
                             let s = d.as_ref().and_then(|d| d["series"].as_array().cloned()).unwrap_or_default();
@@ -241,6 +240,14 @@ fn Finance() -> impl IntoView {
                 </NetChart>
                 <Rates/>
                 // The balance sheet, as Sure's: each side's mix as one bar, then its groups with their share.
+                {move || coming().then(|| [("Assets", 5), ("Debts", 3)].map(|(title, n)| skel::of("bs", view! {
+                    <div class="bs-h"><b>{title}</b><span class="grow"/><b class="fin-amt">{skel::word(5.0)}</b></div>
+                    <div class="bud-stack"><i style="flex:1"/></div>
+                    <div class="bs-table">
+                        <div class="bs-tr bs-th"><span class="grow">"Name"</span><span>"Weight"</span><span>"Value"</span></div>
+                        {(0..n).map(|i| view! { <div class="bs-tr"><span class="grow">{skel::words(i, 8.0)}</span><span>{skel::word(2.6)}</span><span class="fin-amt">{skel::words(i + 2, 4.6)}</span></div> }).collect_view()}
+                    </div>
+                })))}
                 {move || {
                     let accts: Vec<Value> = data.with(|d| d.as_ref().and_then(|d| d["accounts"].as_array().cloned()).unwrap_or_default()).into_iter().filter(|a| a["archived"] != true).collect();
                     let c = cur();

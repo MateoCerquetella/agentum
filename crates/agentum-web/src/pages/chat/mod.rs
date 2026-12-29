@@ -819,15 +819,15 @@ fn Secretary(pane: Pane) -> impl IntoView {
                     <div class="bot-panel-body">
                         <div class="row" style="gap:8px"><Icon name="lock" size=18/><b class="hi" style="font-size:15px">"Secretary"</b></div>
                         <section><h3>"What it remembers"</h3><p class="muted">
-                            {move || match memories.get() { None => "…".to_string(), Some(0) => "Nothing yet. Tell it “remember …”.".into(), Some(1) => "1 thing about you.".into(), Some(n) => format!("{n} things about you.") }}
+                            {move || match memories.get() { None => return skel::word(9.0), Some(0) => "Nothing yet. Tell it “remember …”.".to_string(), Some(1) => "1 thing about you.".into(), Some(n) => format!("{n} things about you.") }.into_any()}
                             " "<button class="link-btn" on:click=move |_| navigate("settings", Where::Right, &[("tab", "memory")])>"See them"</button>
                         </p></section>
                         <section><h3>"What it can use"</h3><p class="muted">{move || format!("Your mail, calendar, to-dos, notes{} and coding threads, files you attach{}. It asks before it sends or changes anything.", if crate::plugins::app_off("whatsapp") { "" } else { ", WhatsApp" }, if rag_on() { ", and the web" } else { "" })}</p></section>
                         <section><h3>"Its model"</h3><p class="muted">{move || match model_ok.get() {
                             Some(m) if m["configured"] == true => format!("Your own model{} (Settings → Your model). Nothing leaves your machines unless you search the web.", m["model"].as_str().filter(|x| !x.is_empty()).map(|x| format!(", {x}")).unwrap_or_default()),
                             Some(_) => "None set up yet: Settings → Your model.".into(),
-                            None => "…".into(),
-                        }}</p></section>
+                            None => return skel::para(2),
+                        }.into_any()}</p></section>
                     </div>
                 </aside>
             </Show>

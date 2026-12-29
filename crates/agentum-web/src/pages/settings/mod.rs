@@ -39,6 +39,11 @@ const TABS: &[(&str, &str, &str, Option<&str>)] = &[
     ("machines", "Machines", "The computers your coding agents run on. Each runs agentd, which connects to this hub.", None),
 ];
 
+/// Settings on their way: what each is, and its field.
+pub fn coming(n: usize) -> AnyView {
+    skel::of("", (0..n).map(|i| view! { <div class="set-row"><div class="set-label">{skel::words(i, 7.0)}</div><div class="set-ctl"><i class="sk-field" style=format!("width:{}px", [320, 130, 180, 110, 240][i % 5])/></div></div> }).collect_view())
+}
+
 /// A tab shows when its app is on (the core tabs always; until the hub answers, all show).
 fn shown(t: &&(&'static str, &'static str, &'static str, Option<&'static str>)) -> bool {
     t.3.is_none_or(|app| crate::plugins::data().with(|d| d.is_none()) || crate::plugins::is_on(app))
@@ -169,8 +174,9 @@ fn Body() -> impl IntoView {
                 <h2>{move || info().1}</h2>
                 <div class="muted small" style="margin-bottom:14px">{move || info().2}</div>
                 {move || {
-                    if cx.d.with(|d| d.is_none()) && !matches!(tab.get().as_str(), "machines" | "security" | "memory" | "accounts" | "integrations" | "finance") {
-                        return skel::rows(5);
+                    if cx.d.with(|d| d.is_none()) && !matches!(tab.get().as_str(), "machines" | "security" | "memory" | "accounts" | "integrations" | "finance" | "look") {
+                        // About as many as the tab has.
+                        return coming(match tab.get().as_str() { "writing" => 1, "you" | "model" => 2, "calendar" | "mail" => 3, "travel" => 4, _ => 7 });
                     }
                     match tab.get().as_str() {
                         "accounts" => view! { <accounts::Accounts/> }.into_any(),

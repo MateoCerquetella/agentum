@@ -108,7 +108,9 @@ pub fn Machines() -> impl IntoView {
                 <button class="btn primary" disabled=move || adding.get() || name.get().trim().is_empty()><Icon name="plus" size=13/>"Add machine"</button>
             </form>
             {move || match list.get() {
-                None => skel::rows(5),
+                None => skel::of("", (0..3).map(|i| view! {
+                    <div class="set-row ag-machine" style="align-items:center"><span class="ag-dot sk-b"/><div class="grow col" style="gap:2px"><div>{skel::words(i, 9.0)}</div><div class="small">{skel::words(i + 1, 24.0)}</div><div class="small">{skel::words(i + 3, 18.0)}</div></div><span class="btn small sk-b">"Remove"</span></div>
+                }).collect_view()),
                 Some(v) if v.is_empty() => view! { <div class="muted small">"No machines yet. Add one, then run its install command there."</div> }.into_any(),
                 Some(v) => v.into_iter().map(|m| {
                     let (id1, id2, id3) = (m.id.clone(), m.id.clone(), m.name.clone());

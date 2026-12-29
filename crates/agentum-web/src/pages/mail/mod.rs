@@ -154,6 +154,10 @@ impl MailCx {
     pub fn accounts(&self) -> Vec<Account> {
         self.meta.with(|m| m.as_ref().map(|m| m.accounts.clone()).unwrap_or_default())
     }
+    /// More than one account; until the hub says, as it was the last time.
+    pub fn many(&self) -> bool {
+        self.meta.with(|m| m.as_ref().map(|m| m.accounts.len())).unwrap_or_else(|| side::seen(0)) > 1
+    }
     pub fn mine(&self) -> Vec<String> {
         self.meta.with_untracked(|m| m.as_ref().map(|m| m.mine.clone()).unwrap_or_default())
     }
@@ -498,7 +502,7 @@ fn Mail(side: Pane) -> impl IntoView {
             let (a, al) = (api_get::<Value>("/mail/accounts").await, api_get::<Value>("/mail/aliases").await);
             match a {
                 Ok(a) => {
-                    let accounts = a["accounts"]
+                    let accounts: Vec<Account> = a["accounts"]
                         .as_array()
                         .into_iter()
                         .flatten()
@@ -506,12 +510,15 @@ fn Mail(side: Pane) -> impl IntoView {
                         .map(|x| Account { id: x["id"].as_str().unwrap_or("").into(), name: x["name"].as_str().unwrap_or("").into(), from: x["from"].as_str().unwrap_or("").into(), default: x["default"] == true })
                         .collect();
                     let mine = al.ok().and_then(|v| v["mine"].as_array().map(|m| m.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())).unwrap_or_default();
+                    side::set_seen(0, accounts.len());
                     cx.meta.set(Some(Meta { accounts, mine, llm: a["llm"] == true, interval: a["interval"].as_i64().unwrap_or(0), last_run: a["last_run"].as_i64().unwrap_or(0) }));
                 }
                 Err(e) => meta_err.set(e.message),
             }
             if let Ok(v) = api_get::<Value>("/mail/side").await {
-                sh.side.set(SideData::of(&v));
+                let d = SideData::of(&v);
+                side::set_seen(1, d.smart.len());
+                sh.side.set(d);
             }
             if let Ok(s) = api_get::<Value>("/summary").await {
                 let b: Vec<(String, String)> = s["last_run"]["accounts"].as_object().into_iter().flatten().filter(|(_, v)| !v["error"].is_null() && v["error"] != false && v["error"] != "").map(|(k, v)| (k.clone(), v["error"].as_str().map(str::to_string).unwrap_or_else(|| v["error"].to_string()))).collect();
@@ -880,7 +887,7 @@ fn Mail(side: Pane) -> impl IntoView {
         });
         on_cleanup(move || { let _ = p.menu.try_set(vec![]); });
     }
-    let accounts = Memo::new(move |_| cx.accounts());
+    let (accounts, many) = (Memo::new(move |_| cx.accounts()), Memo::new(move |_| cx.many()));
     let strip = move || {
         tools_el.get().map(|el| {
             let mount: web_sys::Element = (*el).clone();
@@ -901,11 +908,12 @@ fn Mail(side: Pane) -> impl IntoView {
                 <leptos::portal::Portal mount=mount>
                     <span class="ml-head">
                         <button type="button" class=move || if side_shown() { "icon-btn on" } else { "icon-btn" } title="Mailboxes" aria-label="Show or hide the mailboxes" aria-expanded=move || side_shown().to_string() on:click=move |_| turn_side()><Icon name=if narrow() { "menu" } else { "sidebar" }/></button>
-                        {move || if accounts.with(|a| a.len() > 1) {
+                        {move || if many.get() {
                             view! {
                                 <span class="ml-accts" role="tablist" aria-label="Accounts">
                                     {tab(String::new(), "All Accounts".into())}
-                                    {accounts.get().into_iter().map(|a| tab(a.id, a.name)).collect_view()}
+                                    {move || accounts.get().into_iter().map(|a| tab(a.id, a.name)).collect_view()}
+                                    {move || cx.meta.with(Option::is_none).then(|| (0..side::seen(0)).map(|i| view! { <button type="button" role="tab" disabled=true>{skel::words(i, 5.5)}</button> }).collect_view())}
                                 </span>
                             }.into_any()
                         } else {

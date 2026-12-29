@@ -208,7 +208,17 @@ fn PrTab(cx: ThreadCx) -> impl IntoView {
             <div class="prx-body">
                 {move || err.get().map(|e| view! { <div class="err small prx-err">{e}</div> })}
                 {move || match (data.get(), pr()) {
-                    (None, _) => (err.with(|e| e.is_none())).then(|| view! { <div class="empty small">"Asking GitHub…"</div> }.into_any()),
+                    (None, _) => (err.with(|e| e.is_none())).then(|| view! {
+                        {skel::of("prx-head", view! {
+                            <div class="row" style="gap:6px;align-items:baseline"><span class="prx-state sk-b">"Open"</span><span class="prx-num">{skel::word(3.0)}</span></div>
+                            <span class="prx-title">{skel::word(18.0)}</span>
+                            <div class="row small subdue">{skel::word(16.0)}</div>
+                        })}
+                        {skel::of("prx-checks", view! {
+                            <div class="row small" style="gap:10px;padding:6px 10px;border-bottom:1px solid var(--border)"><b>"Checks"</b>{skel::word(5.0)}</div>
+                            {(0..5).map(|i| view! { <div class="prx-check"><i class="sk-ico"/><span class="grow">{skel::words(i, 13.0)}</span></div> }).collect_view()}
+                        })}
+                    }.into_any()),
                     (Some(_), None) => Some(view! {
                         <div class="empty small col" style="align-items:center;gap:4px">
                             <span>"No pull request for this branch."</span>

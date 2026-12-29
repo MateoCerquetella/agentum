@@ -127,6 +127,8 @@ fn UsagePage() -> impl IntoView {
     let hours = RwSignal::new(Vec::<Row>::new());
     let total = RwSignal::new(Vec::<Row>::new());
     let loaded = RwSignal::new(false);
+    // The live limits have been asked for too (they're the overview's).
+    let asked = RwSignal::new(false);
     let by_cost = RwSignal::new(false);
     // Usage's own settings: which agents' accounts are shown.
     let settings = RwSignal::new(Value::Null);
@@ -170,6 +172,7 @@ fn UsagePage() -> impl IntoView {
                 }
             });
         }
+        asked.set(true);
     });
     load();
     subscribe(&["plugin:usage", "threads"]);
@@ -251,6 +254,16 @@ fn UsagePage() -> impl IntoView {
                     let mut l = limits.get();
                     settings.with(|st| l.retain(|a| super::agent_shown(st, a.agent.id())));
                     l.sort_by_key(|a| (AgentKind::ALL.iter().position(|x| *x == a.agent), a.account_label.clone().unwrap_or_default().to_lowercase()));
+                    if l.is_empty() && !(loaded.get() && asked.get()) {
+                        return skel::of("usage-limits", (0..3).map(|i| view! {
+                            <div class="usage-limit">
+                                <div class="row usage-limit-head"><i class="sk-ico"/><b>{skel::words(i, 6.0)}</b><span class="small subdue grow">{skel::word(9.0)}</span></div>
+                                {(0..2).map(|w| view! {
+                                    <div class="usage-win"><span class="usage-win-name">{skel::words(w, 4.0)}</span><span class="usage-win-bar"/><span class="usage-win-pct">{skel::word(2.0)}</span><span class="small subdue usage-win-reset">{skel::word(8.0)}</span></div>
+                                }).collect_view()}
+                            </div>
+                        }).collect_view());
+                    }
                     if l.is_empty() {
                         return view! { <p class="small subdue">"No limits to show. Claude Code, Codex and Cursor report theirs (per account) as their turns run or when asked; Usage's settings choose which agents show."</p> }.into_any();
                     }
@@ -284,23 +297,25 @@ fn UsagePage() -> impl IntoView {
                     </div>
                 </div>
                 <div class="usage-metrics">
-                    <div class="usage-metric"><small>"Tokens"</small><b>{move || tokens(sum14.get().tokens())}</b>
-                        <span class="small subdue">{move || { let s = sum14.get(); format!("{} in · {} out · {} cached", tokens(s.input), tokens(s.output), tokens(s.cache_read + s.cache_write)) }}</span></div>
-                    <div class="usage-metric"><small>"Cost"</small><b>{move || money(sum14.get().cost)}</b><span class="small subdue">"as the agents report it"</span></div>
-                    <div class="usage-metric"><small>"Turns"</small><b>{move || sum14.get().turns.to_string()}</b></div>
+                    <div class="usage-metric"><small>"Tokens"</small><b>{move || if loaded.get() { tokens(sum14.get().tokens()).into_any() } else { skel::word(3.4) }}</b>
+                        <span class="small subdue">{move || if loaded.get() { let s = sum14.get(); format!("{} in · {} out · {} cached", tokens(s.input), tokens(s.output), tokens(s.cache_read + s.cache_write)).into_any() } else { skel::word(14.0) }}</span></div>
+                    <div class="usage-metric"><small>"Cost"</small><b>{move || if loaded.get() { money(sum14.get().cost).into_any() } else { skel::word(2.8) }}</b><span class="small subdue">"as the agents report it"</span></div>
+                    <div class="usage-metric"><small>"Turns"</small><b>{move || if loaded.get() { sum14.get().turns.to_string().into_any() } else { skel::word(2.0) }}</b></div>
                 </div>
                 {move || {
                     let d = days.get();
                     let cost = by_cost.get();
                     let val = |s: &Stat| if cost { s.cost } else { s.tokens() as f64 };
                     let max = d.iter().map(|(_, s)| val(s)).fold(0.0f64, f64::max);
+                    // Until the sums are in: the same days, with grey columns.
+                    let coming = !loaded.get();
                     view! {
-                        <div class="usage-bars" role="img" aria-label="Usage per day">
+                        <div class="usage-bars" class:sk=coming role="img" aria-label="Usage per day">
                             {d.into_iter().enumerate().map(|(i, (day, s))| {
                                 let v = val(&s);
-                                let pct = if max > 0.0 { (v / max * 100.0).max(if v > 0.0 { 2.0 } else { 0.0 }) } else { 0.0 };
+                                let pct = if coming { [34.0, 58.0, 46.0, 72.0, 28.0, 18.0, 52.0][i % 7] } else if max > 0.0 { (v / max * 100.0).max(if v > 0.0 { 2.0 } else { 0.0 }) } else { 0.0 };
                                 let dt = date(day);
-                                let title = format!("{} {} {}: {} tokens · {} · {} turns", WEEK[dt.get_day() as usize % 7], MONTHS[dt.get_month() as usize % 12], dt.get_date(), tokens(s.tokens()), money(s.cost), s.turns);
+                                let title = if coming { String::new() } else { format!("{} {} {}: {} tokens · {} · {} turns", WEEK[dt.get_day() as usize % 7], MONTHS[dt.get_month() as usize % 12], dt.get_date(), tokens(s.tokens()), money(s.cost), s.turns) };
                                 let today = i as i64 == DAYS - 1;
                                 view! {
                                     <div class=if today { "usage-day today" } else { "usage-day" } title=title>
@@ -320,8 +335,16 @@ fn UsagePage() -> impl IntoView {
                 <h3 class="usage-head">"By project"</h3>
                 {move || {
                     let p = projects.get();
+                    if p.is_empty() && loaded.get() {
+                        return view! { <p class="small subdue">"No turns yet."</p> }.into_any();
+                    }
                     if p.is_empty() {
-                        return view! { <p class="small subdue">{move || if loaded.get() { "No turns yet." } else { "Adding up…" }}</p> }.into_any();
+                        return skel::of("usage-table", view! { <table>
+                            <thead><tr><th>"Project"</th><th class="num">"Turns"</th><th class="num">"Tokens"</th><th class="num">"Cost"</th><th class="num">"All time"</th></tr></thead>
+                            <tbody>{(0..6).map(|i| view! {
+                                <tr><td>{skel::words(i, 11.0)}</td><td class="num">{skel::word(1.6)}</td><td class="num">{skel::word(2.6)}</td><td class="num">{skel::word(2.8)}</td><td class="num">{skel::word(6.0)}</td></tr>
+                            }).collect_view()}</tbody>
+                        </table> });
                     }
                     view! {
                         <div class="usage-table"><table>

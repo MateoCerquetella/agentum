@@ -69,7 +69,7 @@ pub fn Inbox(msgs: List, loading: RwSignal<bool>, error: RwSignal<String>, searc
     };
     let title = move || {
         let f = f.get();
-        sh.side.with(|s| side::title(&f, &c.accounts(), s))
+        sh.side.with(|s| side::title(&f, c.many(), s))
     };
     // "Updated just now" stays true by itself.
     let tick = RwSignal::new(0u32);
@@ -96,7 +96,7 @@ pub fn Inbox(msgs: List, loading: RwSignal<bool>, error: RwSignal<String>, searc
     };
     let has_sel = move || c.sel.with(|s| !s.is_empty());
     // Whose each row is: only said when the list has more than one account's.
-    let named = Memo::new(move |_| f.with(|x| x.account.is_empty()) && c.accounts().len() > 1);
+    let named = Memo::new(move |_| f.with(|x| x.account.is_empty()) && c.many());
     let empty = move || {
         let f = f.get();
         if !f.q.is_empty() {
@@ -158,13 +158,13 @@ pub fn Inbox(msgs: List, loading: RwSignal<bool>, error: RwSignal<String>, searc
                 }).collect_view()}
             </nav>
         </Show>
-        <div class=move || format!("ml-rows{}{}{}", if loading.get() { " loading" } else { "" }, if has_sel() { " has-sel" } else { "" }, if only_unread() { " all-unread" } else { "" })>
+        <div class=move || format!("ml-rows{}{}{}", if loading.get() && msgs.with(Option::is_some) { " loading" } else { "" }, if has_sel() { " has-sel" } else { "" }, if only_unread() { " all-unread" } else { "" })>
             {move || {
                 if !error.get().is_empty() && msgs.with(Option::is_none) {
                     return view! { <div class="empty err">{error.get()}</div> }.into_any();
                 }
                 if msgs.with(Option::is_none) {
-                    return skel::people(9);
+                    return coming(11);
                 }
                 if all.with(Vec::is_empty) {
                     let (icon, text) = empty();
@@ -180,6 +180,19 @@ pub fn Inbox(msgs: List, loading: RwSignal<bool>, error: RwSignal<String>, searc
 pub fn avatar(name: &str, addr: &str) -> impl IntoView + use<> {
     let who = if name.is_empty() { addr } else { name };
     view! { <span class="mr-av" style=avatar_style(if addr.is_empty() { who } else { addr }) aria-hidden="true">{initials(who)}</span> }
+}
+
+/// The rows on their way.
+pub fn coming(n: usize) -> AnyView {
+    skel::of("", (0..n).map(|i| view! {
+        <div class="mr">
+            <span class="mr-pick"><span class="mr-av sk-b"/></span>
+            <span class="mr-top"><span class="mr-from">{skel::words(i, 7.5)}</span><span class="grow"/><span class="mr-time">{skel::word(3.6)}</span></span>
+            <span class="mr-line"><span class="mr-subj">{skel::words(i + 2, 13.0)}</span></span>
+            <span class="mr-snip truncate">{skel::words(i + 4, 20.0)}</span>
+            <span class="mr-acct">{skel::word(4.0)}{(i % 3 != 0).then(|| skel::words(i, 5.5))}</span>
+        </div>
+    }).collect_view())
 }
 
 /// One conversation: who, when, the subject (after Needs Reply, when it does), how it starts, and

@@ -699,7 +699,7 @@ pub fn Memories() -> impl IntoView {
                 <button class="btn" disabled=move || add.get().trim().is_empty()><Icon name="plus" size=13/>" Add"</button>
             </form>
             {move || match list.get() {
-                None => skel::rows(5),
+                None => skel::of("", (0..5).map(|i| view! { <div class="set-row"><div class="grow">{skel::words(i, 24.0)}</div></div> }).collect_view()),
                 Some(l) if l.is_empty() => view! { <div class="muted small">"Nothing yet. Tell the Secretary “remember that…” and it shows up here."</div> }.into_any(),
                 Some(l) => l.into_iter().map(|m| {
                     let id = m["id"].as_str().map(str::to_string).unwrap_or_else(|| m["id"].to_string());
@@ -760,7 +760,7 @@ pub fn VoiceStatus() -> impl IntoView {
             <div class="set-label">"Status"</div>
             <div class="set-ctl row">
                 {move || match st.get() {
-                    None => view! { <span class="muted small">"Checking…"</span> }.into_any(),
+                    None => view! { <span class="small">{skel::word(18.0)}</span> }.into_any(),
                     Some(s) if s["ok"] == true => view! { <span class="small pos">"The speech server is answering. The mic shows in the Secretary."</span> }.into_any(),
                     Some(s) => view! { <span class="small err">{s["error"].as_str().unwrap_or("It didn't answer.").to_string()}</span> }.into_any(),
                 }}

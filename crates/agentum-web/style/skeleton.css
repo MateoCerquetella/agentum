@@ -1,13 +1,20 @@
 /* A page's shape while its data is on the way (agentum-ui/src/skel.rs). It waits a moment before it
    shows, so a page that answers at once never flashes, and breathes as one. */
-.sk { --sk: color-mix(in oklab, var(--hi) 11%, transparent); pointer-events: none; animation: sk-in .25s .12s both, sk-breathe 1.8s .5s ease-in-out infinite; }
+.sk { --sk: color-mix(in oklab, var(--hi) 11%, transparent); --kc: var(--sk); pointer-events: none; animation: sk-in .25s .12s both, sk-breathe 1.8s .5s ease-in-out infinite; }
 .sk .sk { animation: none; }
 @keyframes sk-in { from { opacity: 0; } }
 @keyframes sk-breathe { 50% { opacity: .55; } }
-@media (prefers-reduced-motion: reduce) { .sk { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .sk, .sk-w, .sk-wait > span, .sk-form :is(input, textarea, select) { animation: none !important; } }
 .sk i { display: block; height: 11px; border-radius: 6px; background: var(--sk); }
 .sk .sk-low { height: 9px; opacity: .7; }
-.sk span { display: grid; gap: 9px; min-width: 0; }
+.sk * { text-overflow: clip !important; }
+/* Words on a line of whatever they're in; and a page's own face, chip or button as a solid block. */
+.sk-w { display: inline-block; height: .72em; max-width: 100%; border-radius: .28em; vertical-align: baseline; background: color-mix(in oklab, var(--hi) 11%, transparent); animation: sk-in .25s .12s both, sk-breathe 1.8s .5s ease-in-out infinite; }
+.sk .sk-w { display: inline-block; height: .72em; border-radius: .28em; animation: none; }
+.sk .sk-b, .sk .sk-b:is(:hover, :disabled) { background: var(--sk) !important; border-color: transparent !important; color: transparent !important; box-shadow: none !important; opacity: 1; }
+.sk .sk-b > * { visibility: hidden; }
+.sk .sk-b::before, .sk .sk-b::after { content: none !important; }
+.sk-people span, .sk .news-tx { display: grid; gap: 9px; min-width: 0; }
 
 .sk-people > div { display: grid; grid-template-columns: 34px minmax(0, 1fr); align-items: center; gap: 12px; padding: 12px var(--sk-pad, 14px); }
 .sk .sk-face { width: 34px; height: 34px; border-radius: 50%; }
@@ -15,28 +22,59 @@
 .sk-comments span { padding-top: 5px; gap: 12px; }
 .sk-items > div { display: grid; gap: 9px; padding: 11px var(--sk-pad, 14px); }
 .sk-rows > div { display: flex; align-items: center; justify-content: space-between; padding: 13px var(--sk-pad, 0); }
+.sk .sk-ico { flex: none; width: 13px; height: 13px; border-radius: 4px; }
+.sk-code { padding: 10px 14px; overflow: hidden; font: 12px/1.6 var(--mono); }
+.sk .sk-knob { flex: none; width: 34px; height: 20px; border-radius: 10px; }
 .sk-text { max-width: 720px; padding: 20px var(--sk-pad, 0); }
 .sk-text p { display: grid; gap: 13px; margin: 26px 0 0; }
 .sk .sk-title { width: 46%; height: 22px; border-radius: 8px; }
 .sk-talk { width: 100%; display: flex; flex-direction: column; gap: 14px; max-width: 820px; margin: 0 auto; padding: 20px 16px; }
 .sk-talk i { border-radius: 14px; }
 .sk-talk i:nth-child(odd) { align-self: flex-end; }
-.sk-figures { display: grid; gap: 12px; padding: 12px 0; }
-.sk .sk-big { width: 220px; height: 34px; border-radius: 9px; }
-.sk .sk-chart { width: 100%; height: 190px; margin: 6px 0 10px; border-radius: 12px; }
 .sk-block { flex: 1; align-self: stretch; }
 .sk-block i { height: 100%; border-radius: 10px; opacity: .6; }
 .sk-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 26px 20px; }
 .sk-tiles > div { display: grid; align-content: start; gap: 10px; }
 .sk .sk-pic { width: 100%; height: auto; aspect-ratio: 1200 / 630; border-radius: 8px; }
-.sk-days { display: flex; height: 100%; min-height: 380px; }
-.sk-days > div { position: relative; flex: 1; min-width: 0; border-left: 1px solid var(--border); }
-.sk-days > div > i { position: absolute; inset-inline: 5px; }
-.sk-days .sk-day { top: 14px; inset-inline: 30%; }
-.sk-days > .sk-hours { display: flex; flex: 0 0 52px; flex-direction: column; justify-content: space-around; padding: 56px 12px 0 14px; border: 0; }
-.sk-days > .sk-hours > i { position: static; height: 8px; opacity: .7; }
-.sk-month { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-auto-rows: 1fr; height: 100%; min-height: 420px; }
-.sk-month > div { display: grid; align-content: start; gap: 9px; padding: 10px; border: solid var(--border); border-width: 0 0 1px 1px; }
+
+/* A switch or a field whose value isn't in yet */
+.sk-wait { pointer-events: none; }
+.sk-wait > span { background: color-mix(in oklab, var(--hi) 11%, transparent) !important; border-color: transparent !important; animation: sk-breathe 1.8s .5s ease-in-out infinite; }
+.sk-wait > span::before, .sk-wait > span::after { visibility: hidden; }
+.sk .sk-field { height: 34px; max-width: 100%; border-radius: var(--radius); }
+.sk-form :is(input, textarea, select) { appearance: none; min-width: 13px; min-height: 13px; border-color: transparent !important; background: color-mix(in oklab, var(--hi) 9%, transparent) !important; color: transparent !important; box-shadow: none !important; pointer-events: none; animation: sk-breathe 1.8s .5s ease-in-out infinite; }
+.sk-form ::placeholder { color: transparent; }
+
+/* Boxes some pages draw themselves around their bones */
+.sk :is(.usage-day .usage-col, .usage-win-bar, .ucard-bar, .wa-hour) > i { background: var(--sk); }
+.sk .usage-day small { color: inherit; font-weight: inherit; }
+.sk-nums .sk .bud-spent { min-width: 0; background: none; animation: none; }
+.tl-coming { display: flex; flex-direction: column; gap: 14px; }
+.home-recent-coming, .bd-coming { display: flex; flex-direction: column; }
+.home-recent-coming { gap: 2px; }
+.bd-coming { gap: 6px; }
+.brw-view.sk > .sk-block { padding: 10px; }
+.nw-coming { position: absolute; inset: 0; }
+.sk.nw-coming > i { height: 100%; border-radius: 0; opacity: .7; clip-path: polygon(0 62%, 9% 57%, 18% 59%, 28% 48%, 39% 50%, 50% 39%, 61% 42%, 72% 30%, 83% 33%, 92% 21%, 100% 17%, 100% 100%, 0 100%); }
+.sk-cover { background: var(--sk) !important; }
+.sk-cover .trip-in { background: none; }
+.sk .wiki-back-btn { pointer-events: auto; }
+.an-coming { flex: 1; min-height: 0; overflow: hidden; font-size: 15px; line-height: 1.6; }
+.an-coming-bar { display: flex; align-items: center; gap: 16px; height: 43px; padding: 0 18px; border-bottom: 1px solid var(--border); }
+.an-coming :is(h1, p) { margin: 0 28px 14px; }
+.an-coming h1 { font-size: 26px; line-height: 1.4; }
+.an-coming .an-coming-at { margin-block: 14px 8px; font-size: 12.5px; text-align: center; }
+.wiki-coming { padding: 7px 0; font-size: 14.5px; line-height: 1.5; }
+.md-title-coming { font-size: 24px; font-weight: 700; }
+.md-notes-coming { padding: 4px 0; line-height: 1.6; }
+.sk .sk-plot { width: 100%; border-radius: 10px; opacity: .6; }
+.ml-coming { padding: 20px 26px; font-size: 14px; line-height: 1.65; }
+.ml-meta > .sk > .mr-av { width: 40px; height: 40px; }
+.ms-go > .sk-ico { width: 17px; height: 17px; border-radius: 5px; }
+.ml-coming p { margin: 0 0 1.1em; }
+.td-main-in { display: grid; gap: 14px; min-width: 0; }
+.tg-coming, .sk.tg-coming > i { position: absolute; inset: 0; }
+.sk.tg-coming > i { inset: auto 3px auto 1px; border-radius: 5px; }
 
 /* Numbers that aren't in yet, where they'll be, instead of a zero. */
 .sk-nums :is(.fin-big, .fin-mid, .finw-big, .bud-spent) { width: fit-content; min-width: 104px; border-radius: 8px; background: color-mix(in oklab, var(--hi) 9%, transparent); color: transparent !important; animation: sk-breathe 1.8s .5s ease-in-out infinite; }

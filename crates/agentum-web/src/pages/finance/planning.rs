@@ -265,6 +265,9 @@ pub fn Recurring(currency: Signal<String>) -> impl IntoView {
             <button class="pc-info" title="About these payments" aria-label="About these payments" aria-expanded=move || about.get().to_string() on:click=move |_| about.update(|a| *a = !*a)><Icon name="info" size=19/></button>
             <div class="pc-sum">
                 <div class="pc-total" aria-label=move || total.get()><span aria-hidden="true">{move || {
+                    if data.with(Option::is_none) {
+                        return skel::word(3.4);
+                    }
                     let new = total.get();
                     let old = was.with_value(|w| w.0.clone());
                     // The first amount is just there: nothing rolls up from zero.

@@ -340,7 +340,14 @@ pub fn UsageW() -> impl IntoView {
     let ov = overview();
     let cards = Memo::new(move |_| ov.with(|o| o.as_ref().map(|o| agents_use(o).into_iter().map(|u| (u.agent, u.key)).collect::<Vec<_>>())));
     move || match cards.get() {
-        None => skel::items(2),
+        None => skel::of("dw-usage", (0..2).map(|_| view! {
+            <div class="ucard-card">
+                <div class="ucard-head"><i class="sk-ico" style="width:18px;height:18px"/><div class="grow"><b>{skel::word(6.0)}</b><div class="subdue">{skel::word(9.0)}</div></div></div>
+                <div class="ucard-grid">{(0..2).map(|i| view! {
+                    <div class="ucard-win"><div class="ucard-row"><span>{skel::words(i, 4.0)}</span><b>{skel::word(2.0)}</b></div><span class="ucard-bar"/><span class="subdue">{skel::word(7.0)}</span></div>
+                }).collect_view()}</div>
+            </div>
+        }).collect_view()),
         Some(a) if a.is_empty() => view! { <div class="dw-empty">"No agent has reported its limits yet. "<button class="btn" on:click=move |_| refresh_usage()>"Ask now"</button></div> }.into_any(),
         Some(a) => view! { <div class="dw-usage">{a.into_iter().map(|(agent, key)| view! { <UsageCard agent=agent account=key/> }).collect_view()}</div> }.into_any(),
     }

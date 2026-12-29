@@ -68,7 +68,7 @@ fn Storage() -> impl IntoView {
                 <span>{move || info.get().map(|v| {
                     let n = v["meetings"].as_u64().unwrap_or(0);
                     format!("{} in {n} meeting{}", size(v["bytes"].as_u64().unwrap_or(0)), if n == 1 { "" } else { "s" })
-                }).unwrap_or_else(|| "…".into())}</span>
+                }.into_any()).unwrap_or_else(|| skel::word(10.0))}</span>
                 <button class="btn small ghost danger" on:click=clear>"Delete the audio of transcribed meetings"</button>
             </div>
         </div>

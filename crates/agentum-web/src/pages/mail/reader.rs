@@ -63,6 +63,7 @@ pub fn Reader(r: Reading, on_close: Callback<()>, narrow: Signal<bool>) -> impl 
     }
 
     let thread = r.thread.clone().unwrap_or_else(|| Thread { key: item.key(), m: Msg { account: item.account.clone(), folder: item.folder.clone(), uid: item.uid, ..Default::default() }, all: vec![Msg { account: item.account.clone(), folder: item.folder.clone(), uid: item.uid, ..Default::default() }] });
+    let known = thread.m.clone();
     let side = c.side;
     let act = {
         let item = item.clone();
@@ -277,7 +278,26 @@ pub fn Reader(r: Reading, on_close: Callback<()>, narrow: Signal<bool>) -> impl 
                 if !err.get().is_empty() {
                     return view! { <div class="empty err">"Could not open: "{err.get()}</div> }.into_any();
                 }
-                let Some(full) = m.get() else { return skel::text() };
+                let Some(full) = m.get() else {
+                    // From the list, who wrote and what about are known already.
+                    let k = known.clone();
+                    let who = k.who().to_string();
+                    return view! {
+                        <div class="ml-letter" role="status" aria-label="Loading">
+                            <h1 class="ml-subject">{if k.subject.is_empty() { skel::word(17.0) } else { k.subject.clone().into_any() }}</h1>
+                            <div class="ml-meta">
+                                {if who.is_empty() { skel::of("", view! { <span class="mr-av sk-b"/> }) } else { avatar(&k.from_name, &k.from_addr).into_any() }}
+                                <div class="grow">
+                                    <div class="ml-from"><b class="truncate">{if who.is_empty() { skel::word(9.0) } else { who.into_any() }}</b></div>
+                                    <div class="ml-addr truncate">{if k.from_addr.is_empty() { skel::word(13.0) } else { k.from_addr.clone().into_any() }}</div>
+                                    <div class="ml-to truncate">{skel::word(11.0)}</div>
+                                </div>
+                                <time>{skel::word(9.0)}</time>
+                            </div>
+                            {skel::of("ml-coming", [2, 4, 3, 1].map(|n| view! { <p>{skel::para(n)}</p> }))}
+                        </div>
+                    }.into_any();
+                };
                 // Pictures already inside the email (cid:) aren't listed again.
                 let atts: Vec<Att> = full.attachments.iter().filter(|a| !a.embedded).cloned().collect();
                 let pics: Vec<Att> = atts.iter().filter(|a| PICS.contains(&a.content_type.to_lowercase().as_str())).cloned().collect();

@@ -185,6 +185,10 @@ pub fn Budget(currency: Signal<String>) -> impl IntoView {
                     <div class="fin-mid">{move || money(num("income_e4"), &currency.get())}</div>
                 </div>
             </div>
+            {move || data.with(Option::is_none).then(|| skel::of("bud-split", view! {
+                <div class="bud-stack"><i style="flex:1"/></div>
+                <div class="bud-legend">{(0..6).map(|i| view! { <span>{skel::words(i, 6.0)}</span> }).collect_view()}</div>
+            }))}
             // Spending by category: one bar, a segment per category, biggest first.
             {move || {
                 let mut parts: Vec<(String, String, i64)> = cats().into_iter().filter_map(|c| Some((c["name"].as_str()?.to_string(), c["color"].as_str().unwrap_or("#888").to_string(), c["spent_e4"].as_i64().filter(|s| *s > 0)?))).collect();
@@ -220,7 +224,9 @@ pub fn Budget(currency: Signal<String>) -> impl IntoView {
                     let mut active: Vec<Value> = cats().into_iter().filter(|c| c["budgeted_e4"].as_i64().unwrap_or(0) > 0 || c["spent_e4"].as_i64().unwrap_or(0) > 0).collect();
                     active.sort_by_key(|c| -(c["spent_e4"].as_i64().unwrap_or(0).max(c["budgeted_e4"].as_i64().unwrap_or(0))));
                     if data.with(Option::is_none) {
-                        return skel::items(7);
+                        return skel::of("", (0..8).map(|i| view! {
+                            <div class="bud-row"><div class="bud-line"><i class="fin-dot-c"/><span class="grow">{skel::words(i, 8.0)}</span><span class="bud-spent">{skel::word(4.4)}</span></div><div class="bud-bar"/><div class="bud-meta small">{skel::words(i + 1, 12.0)}</div></div>
+                        }).collect_view());
                     }
                     if active.is_empty() {
                         return view! { <div class="fin-empty small subdue">"Nothing spent this month yet."</div> }.into_any();

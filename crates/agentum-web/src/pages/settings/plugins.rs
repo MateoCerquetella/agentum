@@ -32,6 +32,7 @@ fn switch(m: &'static Manifest, on: bool) {
             o.push(id.to_string());
         }
     });
+    crate::plugins::remember();
     spawn_local(async move {
         match api_put::<Value>(&format!("/plugins/{id}"), &json!({"enabled": on})).await {
             Ok(_) if on => toast(format!("{} is on.", m.name)),
@@ -85,7 +86,7 @@ pub fn Plugins() -> impl IntoView {
                     {toggle(m)}
                 </div>
                 <div class="pl-desc">{m.description}</div>
-                <div class="pl-meta">{group_label(m.group)}" · "{move || if on() { "On" } else { "Off" }}</div>
+                <div class="pl-meta">{group_label(m.group)}{move || match (crate::plugins::known(), on()) { (false, _) => "", (_, true) => " · On", _ => " · Off" }}</div>
             </div>
         }
     };
@@ -108,7 +109,7 @@ pub fn Plugins() -> impl IntoView {
                 <div class="pl-tabs" role="tablist">
                     <button type="button" role="tab" aria-selected=move || (!installed_tab.get()).to_string() on:click=move |_| installed_tab.set(false)>"All"</button>
                     <button type="button" role="tab" aria-selected=move || installed_tab.get().to_string() on:click=move |_| installed_tab.set(true)>
-                        "On"<span class="pl-count">{count}</span>
+                        "On"<span class="pl-count">{move || if crate::plugins::known() { count().into_any() } else { skel::word(1.0) }}</span>
                     </button>
                 </div>
                 <div class="pl-tools">
@@ -136,7 +137,6 @@ pub fn Plugins() -> impl IntoView {
                     </div>
                 })
             }}
-            <Show when=move || data.with(|d| d.is_none())>{skel::tiles(6)}</Show>
             {move || {
                 let mut any = false;
                 let sections = GROUPS.iter().filter_map(|(g, label)| {
@@ -183,16 +183,16 @@ fn details(m: &'static Manifest) -> bool {
     !m.settings.is_empty() || crate::plugins::has_settings_view(m.id)
 }
 
-/// Is it on, as the hub says (its default until the hub answers)?
+/// Is it on, as the hub says (until it answers: as it was here the last time, else its default)?
 fn enabled(m: &'static Manifest) -> bool {
-    crate::plugins::data().with(|d| d.as_ref().and_then(|d| d.get(m.id)).map(|p| p["enabled"] == true).unwrap_or(m.default_on))
+    crate::plugins::data().with(|d| d.as_ref().and_then(|d| d.get(m.id)).map(|p| p["enabled"] == true)).unwrap_or_else(|| crate::plugins::is_on(m.id))
 }
 
 /// Its on/off switch. A click (or Space) inside it must not also open a card's details.
 #[component]
 fn PluginSwitch(m: &'static Manifest) -> impl IntoView {
     view! {
-        <label class="ag-switch pl-switch" title=move || format!("{}: {}", m.name, if enabled(m) { "on" } else { "off" })
+        <label class="ag-switch pl-switch" class:sk-wait=move || !crate::plugins::known() title=move || format!("{}: {}", m.name, if enabled(m) { "on" } else { "off" })
             on:click=move |e| e.stop_propagation() on:keydown=move |e| e.stop_propagation()>
             <input type="checkbox" role="switch" aria-label=format!("{} on", m.name) prop:checked=move || enabled(m)
                 on:change=move |e| switch(m, event_target_checked(&e))/>

@@ -54,7 +54,9 @@ pub fn WhatsApp() -> impl IntoView {
         })
     };
     let body = move || {
-        let Some(v) = info.get() else { return skel::rows(5) };
+        let Some(v) = info.get() else {
+            return skel::of("", view! { <div class="row" style="gap:8px">{skel::word(14.0)}</div><div class="small" style="margin-top:6px">{skel::word(22.0)}</div> });
+        };
         if v["token_set"] != true {
             return view! { <div class="small muted">"Not installed on the hub yet: the WhatsApp service (agentum-wa) and AGENTUM_WA_TOKEN in the hub's env file."</div> }.into_any();
         }
