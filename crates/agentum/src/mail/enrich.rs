@@ -1,14 +1,12 @@
 //! Body facts for the list (the old mail agent's enrich): a one-line preview, a sign-in
 //! code, an amount, a due date and an invitation's date and time. Read from
-//! the first 120 KB of codes, receipts, people and invites, a few per sync;
-//! stored in msg.extra as JSON. Python's regexes, lookarounds included.
+//! the first 120 KB of recent inbox mail, a few per sync; stored in msg.extra
+//! as JSON. Python's regexes, lookarounds included.
 use chrono::{Datelike, Duration, NaiveDate};
 use fancy_regex::Regex as Fx;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 use std::sync::LazyLock;
-
-pub const ENRICH: [&str; 4] = ["otp", "receipt", "personal", "calendar"];
 
 fn fx(s: &str) -> Fx { Fx::new(s).unwrap() }
 fn rx(s: &str) -> Regex { Regex::new(s).unwrap() }

@@ -58,19 +58,18 @@ html[data-look="paper"] .notes .ProseMirror :is(p, ul, ol, li, h1, h2, h3, block
 html[data-look="paper"] .notes .ProseMirror ul[data-type="taskList"], html[data-look="paper"] .notes .ProseMirror ul[data-type="taskList"] li + li { margin-block: 0; }
 html[data-look="paper"] .notes .ProseMirror ul[data-type="taskList"] li > label { display: flex; align-items: center; height: var(--line); margin: 0; }
 
-/* Mail: a stamp for each sender. Its holes are cut from ::before, so the account's dot stays whole. */
-html[data-look="paper"] .mr-av { width: 28px; height: 30px; border-radius: 0; background: none; isolation: isolate; }
-html[data-look="paper"] .mr-av::before { content: ""; position: absolute; inset: -1px; z-index: -1; background: color-mix(in oklab, hsl(var(--h) 65% 55%) 26%, var(--bg));
-  -webkit-mask: radial-gradient(circle, #0000 1.5px, #000 1.9px) -2.5px -2.67px / 5px 5.33px, linear-gradient(#000 0 0) center / calc(100% - 5px) calc(100% - 5px) no-repeat;
-  mask: radial-gradient(circle, #0000 1.5px, #000 1.9px) -2.5px -2.67px / 5px 5.33px, linear-gradient(#000 0 0) center / calc(100% - 5px) calc(100% - 5px) no-repeat; }
-html[data-look="paper"] .ml-rows { background: none; }
-html[data-look="paper"] .mr-tag { border-color: transparent; border-radius: 99px; background: var(--hl); color: var(--base); padding-inline: 8px; }
-html[data-look="paper"] .mr:is(:hover, .sel, .focus) .mr-tag { background: var(--widget); }
-html[data-look="paper"] .ml-letter { position: relative; flex: 1 0 auto; display: flex; flex-direction: column; margin: 14px 12px 26px; padding: 30px 32px; border-radius: 6px; background: var(--bg); box-shadow: var(--sheet); }
-html[data-look="paper"] .ml-letter .ml-frame { border: 0; }
-html[data-look="paper"] .ml-letter .ml-meta { padding-right: 130px; }
+/* Mail: a stamp for each sender (its holes are cut from ::before), on the page itself: no panels. */
+html[data-look="paper"] .mr-av { border-radius: 0; background: none; isolation: isolate; color: color-mix(in oklab, hsl(var(--h) 70% 40%) 65%, var(--hi)); }
+html[data-look="paper"] .mr-av::before { content: ""; position: absolute; inset: -2px; z-index: -1; background: color-mix(in oklab, hsl(var(--h) 65% 55%) 26%, var(--bg));
+  -webkit-mask: radial-gradient(circle, #0000 1.5px, #000 1.9px) -2.5px -2.5px / 5px 5px, linear-gradient(#000 0 0) center / calc(100% - 5px) calc(100% - 5px) no-repeat;
+  mask: radial-gradient(circle, #0000 1.5px, #000 1.9px) -2.5px -2.5px / 5px 5px, linear-gradient(#000 0 0) center / calc(100% - 5px) calc(100% - 5px) no-repeat; }
+html[data-look="paper"] :is(.ml-list, .ml-read, .ml-pane) { border-color: transparent; border-radius: 0; background: none; box-shadow: none; }
+html[data-look="paper"] .ml-pane { background: var(--bg); }
+html[data-look="paper"] .ml-list { border-right: 1px solid var(--margin); }
+html[data-look="paper"] .ml-letter { position: relative; margin: 14px 12px 12px; padding: 10px 6px 0; border-radius: 6px; background: var(--bg); box-shadow: var(--sheet); }
+html[data-look="paper"] .ml-subject { margin-right: 160px; }
 /* The postmark. */
-html[data-look="paper"] .ml-letter::after { content: ""; position: absolute; top: 20px; right: 26px; width: 118px; height: 58px; opacity: .3; rotate: -7deg; pointer-events: none; background: var(--hi);
+html[data-look="paper"] .ml-letter::after { content: ""; position: absolute; top: 9px; right: 26px; width: 118px; height: 58px; opacity: .3; rotate: -7deg; pointer-events: none; background: var(--hi);
   --mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 118 58' fill='none' stroke='%23000' stroke-width='1.4'%3E%3Ccircle cx='29' cy='29' r='26'/%3E%3Ccircle cx='29' cy='29' r='18.5'/%3E%3Cpath d='M60 15q7-5 14 0t14 0 14 0 14 0M61 24q7-5 14 0t14 0 14 0 14 0M61 33q7-5 14 0t14 0 14 0 14 0M60 42q7-5 14 0t14 0 14 0 14 0'/%3E%3C/svg%3E");
   -webkit-mask: var(--mark) center / contain no-repeat; mask: var(--mark) center / contain no-repeat; }
 
@@ -143,8 +142,8 @@ html[data-look="paper"] .wiki-tell { border-radius: 99px; } html[data-look="pape
   html[data-look="paper"] .cal-daylist { margin-top: 14px; padding-inline: 6px; }
   html[data-look="paper"] .notes .ne-body { padding: 32px 16px 32px 42px;
     background: linear-gradient(90deg, transparent 29px, var(--margin) 29px 30px, transparent 30px), repeating-linear-gradient(transparent 0 calc(var(--line) - 1px), var(--rule) 0 var(--line)) 0 32px no-repeat, var(--widget); }
-  html[data-look="paper"] .ml-letter { margin: 10px 2px 22px; padding: 20px 16px; }
-  html[data-look="paper"] .ml-letter .ml-meta { padding-right: 0; }
+  html[data-look="paper"] .ml-letter { margin: 6px 4px 8px; padding: 0; }
+  html[data-look="paper"] .ml-subject { margin-right: 16px; }
   html[data-look="paper"] .ml-letter::after { display: none; }
 }
 @container (max-width: 560px) { html[data-look="paper"] .mv-grid { grid-auto-rows: 52px; } }

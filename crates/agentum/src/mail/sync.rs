@@ -149,11 +149,12 @@ async fn sync_folder(app: &App, s: &mut Session, a: &Account, folder: &str, know
     Ok(out)
 }
 
-/// Body facts for up to 25 recent codes, receipts, people and invites.
+/// Body facts for up to 25 recent emails: what has facts first (codes, receipts, people, invites),
+/// then the ones that only get their preview line.
 async fn enrich(app: &App, s: &mut Session, a: &Account) -> anyhow::Result<usize> {
     let since = now_ts() - 45 * 86400;
-    let todo = cache::msgs(app, "WHERE account=?1 AND folder='INBOX' AND extra IS NULL AND ts>?2 AND category IN (?3,?4,?5,?6) ORDER BY ts DESC LIMIT 25",
-        args(&[&a.id, &since, &enrich::ENRICH[0], &enrich::ENRICH[1], &enrich::ENRICH[2], &enrich::ENRICH[3]])).await?;
+    let todo = cache::msgs(app, "WHERE account=?1 AND folder='INBOX' AND extra IS NULL AND ts>?2 ORDER BY category IN ('otp','receipt','personal','calendar') DESC, ts DESC LIMIT 25",
+        args(&[&a.id, &since])).await?;
     if todo.is_empty() { return Ok(0); }
     imap::examine(s, "INBOX").await?;
     let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
@@ -381,8 +382,8 @@ mod tests {
         assert_eq!(cats, vec![("ana@gmail.com", "personal"), ("bob@acme.example", "cold_email"), ("no-reply@shop.example", "receipt")]);
         assert!(inbox[2].seen() && !inbox[0].seen());
         assert_eq!(inbox[0].uidvalidity, 7);
-        // Body facts were read for the recent personal mail and the receipt: never fetched again.
-        assert!(inbox.iter().filter(|m| m.category != "cold_email").all(|m| m.extra.is_some()), "{inbox:?}");
+        // Every recent email got its preview line (and its facts): never fetched again.
+        assert!(inbox.iter().all(|m| m.extra.is_some()), "{inbox:?}");
         assert!(inbox[0].extra_json()["snippet"].as_str().unwrap_or("").contains("free on Friday"), "{:?}", inbox[0].extra);
         // The newest inbox mail is fetched ahead.
         let bodies = cache::count(&t, "SELECT count(*) FROM mail_body WHERE account='a' AND folder='INBOX'", vec![]).await.unwrap();
@@ -394,9 +395,9 @@ mod tests {
         assert_eq!(st.runs.len(), 1);
     }
 
-    /// A later sync: new mail goes through the rules and the cold-email
-    /// blocker, flags changed elsewhere are picked up, mail gone from the
-    /// server leaves the cache, a new UIDVALIDITY starts the folder over.
+    /// A later sync: new mail goes through the rules, flags changed elsewhere
+    /// are picked up, mail gone from the server leaves the cache, a new
+    /// UIDVALIDITY starts the folder over.
     #[tokio::test]
     async fn later_syncs_follow_the_server_and_apply_rules() {
         let t = testkit::app().await;
@@ -408,8 +409,8 @@ mod tests {
         run_once(&t).await;
 
         state::update(&t, |s| {
-            s.cold.mode = "archive_label".into();
             s.rules.push(rules::clean_rule(&json!({"name": "Star Ana", "enabled": true, "conditions": {"from": "ana@gmail.com"}, "actions": [{"type": "star"}]})));
+            s.rules.push(rules::clean_rule(&json!({"name": "Pitches", "enabled": true, "conditions": {"category": "cold_email"}, "actions": [{"type": "label", "label": "Cold email"}, {"type": "archive"}]})));
         }).await.unwrap();
         srv.add("INBOX", FakeMsg::new(0, rfc822("Ana <ana@gmail.com>", "me@test.example", "Again", "<i3@test>", "hi again")));
         srv.add("INBOX", FakeMsg::new(0, rfc822("Bob <bob@acme.example>", "me@test.example", "Quick question", "<i4@test>", "a call?")));
@@ -422,17 +423,17 @@ mod tests {
         });
         let res = run_once(&t).await;
         assert_eq!(res["accounts"]["Acct a"]["new"]["inbox"], 2, "{res}");
-        assert_eq!(res["accounts"]["Acct a"]["actions"], 3, "star + cold label + cold archive: {res}");
+        assert_eq!(res["accounts"]["Acct a"]["actions"], 3, "star + label + archive: {res}");
 
         assert_eq!(srv.flags("INBOX", 3), vec!["\\Flagged"]);
-        // The cold email got its keyword and went to Archive.
+        // The pitch got its keyword and went to Archive.
         assert!(!srv.uids("INBOX").contains(&4));
         let archived = srv.msg("Archive", 1).unwrap();
         assert_eq!(archived.flags, vec!["$Cold_email"]);
         let log = cache::json_rows(&t, "SELECT rule, action, status, dst FROM actlog ORDER BY rule, action", vec![]).await.unwrap();
         assert_eq!(log, vec![
-            json!({"rule": "Cold email blocker", "action": "archive", "status": "applied", "dst": "Archive"}),
-            json!({"rule": "Cold email blocker", "action": "label", "status": "applied", "dst": "Cold email"}),
+            json!({"rule": "Pitches", "action": "archive", "status": "applied", "dst": "Archive"}),
+            json!({"rule": "Pitches", "action": "label", "status": "applied", "dst": "Cold email"}),
             json!({"rule": "Star Ana", "action": "star", "status": "applied", "dst": ""}),
         ]);
         let inbox = rows(&t, "INBOX").await;

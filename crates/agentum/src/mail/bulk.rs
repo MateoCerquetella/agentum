@@ -1,26 +1,8 @@
-//! The bulk cleaner: archive everything from a sender, and unsubscribe
-//! (RFC 8058 one-click first, then mailto through your own SMTP).
-use super::{account, cache::{self, args}, imap, message, rules::{self, Action}};
+//! Unsubscribe from a sender: RFC 8058 one-click first, then mailto through your own SMTP.
+use super::{account, cache::{self, args}, message};
 use crate::state::App;
 use serde_json::{json, Value};
 use std::net::{IpAddr, SocketAddr};
-
-pub async fn archive_sender(app: &App, aid: &str, sender: &str) -> anyhow::Result<Value> {
-    let a = account::account(app, aid).await?;
-    let sender = sender.to_lowercase();
-    let targets = cache::msgs(app, "WHERE account=?1 AND folder='INBOX' AND from_addr=?2", args(&[&aid, &sender])).await?;
-    let mut s = imap::connect(app, &a).await?;
-    let act = Action { kind: "archive".into(), ..Default::default() };
-    let mut done = vec![];
-    for m in &targets { done.push(rules::apply_action(app, &mut s, &a, "INBOX", m, &act, "Bulk archive").await); }
-    imap::logout(s).await;
-    let uids: Vec<i64> = targets.iter().map(|m| m.uid).collect();
-    let aid2 = aid.to_string();
-    app.db.call(move |c| { for u in uids { c.execute("DELETE FROM msg WHERE account=?1 AND folder='INBOX' AND uid=?2", rusqlite::params![aid2, u])?; } Ok(()) }).await?;
-    super::changed(app);
-    let errors: Vec<&Value> = done.iter().filter(|d| d["status"] == "error").map(|d| &d["detail"]).take(3).collect();
-    Ok(json!({"ok": true, "archived": done.iter().filter(|d| d["status"] == "applied").count(), "errors": errors}))
-}
 
 /// The links in a List-Unsubscribe header: (https, mailto).
 pub fn unsub_links(header: &str) -> (Vec<String>, Vec<String>) {

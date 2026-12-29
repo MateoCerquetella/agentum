@@ -1,6 +1,6 @@
-//! Mail: the mail client and the Inbox Zero assistant in one pane. Its folders are in the app's
-//! sidebar (side.rs); wide and mid: list | reading pane; narrow (phones, a thin split): one column
-//! with Back (on phones, with the folders as pickers above the list).
+//! Mail, laid out as a mail app: accounts in the pane's header, then its own sidebar (side.rs), the
+//! list (inbox.rs) and the open email (reader.rs) or the one you're writing (composer.rs). The
+//! sidebar is a drawer when the pane is narrower than all three; a phone shows one screen at a time.
 pub mod lib;
 mod composer;
 mod inbox;
@@ -8,7 +8,6 @@ pub mod push;
 mod reader;
 pub mod side;
 mod rules;
-mod tabs;
 pub mod watch;
 
 use super::Pane;
@@ -43,14 +42,38 @@ pub struct Meta {
     pub last_run: i64,
 }
 
+/// What the list shows: a folder (or an AI label, or a smart folder) of one account or all of them.
 #[derive(Clone, Default, PartialEq)]
 pub struct Filter {
     pub folder: String,
     pub account: String,
-    pub cat: String,
-    pub tag: String,
+    /// The inbox's tab: primary, updates, promotions or social.
+    pub tab: String,
+    /// An AI label: the category behind it.
+    pub label: String,
+    /// A smart folder's id.
+    pub smart: String,
     pub unread: bool,
     pub q: String,
+}
+impl Filter {
+    /// The inbox itself, which has tabs (a label, a smart folder or a search looks through all of it).
+    pub fn tabbed(&self) -> bool {
+        self.folder == "inbox" && self.label.is_empty() && self.smart.is_empty() && self.q.is_empty()
+    }
+    fn query(&self) -> String {
+        let mut q = format!("limit=200&folder={}", enc(&self.folder));
+        let tab = if self.tabbed() { &self.tab } else { "" };
+        for (k, v) in [("account", self.account.as_str()), ("tab", tab), ("category", &self.label), ("smart", &self.smart), ("q", &self.q)] {
+            if !v.is_empty() {
+                q += &format!("&{k}={}", enc(v));
+            }
+        }
+        if self.unread && self.folder != "drafts" {
+            q += "&unread=1";
+        }
+        q
+    }
 }
 
 /// An open pane (reader, composer, rule editor, help) for Esc and the shortcuts.
@@ -73,6 +96,8 @@ pub struct MailCx {
     pub focus: RwSignal<Option<String>>,
     pub reading: RwSignal<Option<Reading>>,
     pub draft: RwSignal<Option<Draft>>,
+    /// The id in Drafts of the one being written.
+    pub writing: RwSignal<Option<String>>,
     pub front: RwSignal<&'static str>,
     pub undo: RwSignal<Option<(String, u64)>>,
     undo_fn: StoredValue<Option<SendWrapper<std::rc::Rc<dyn Fn()>>>>,
@@ -82,34 +107,35 @@ pub struct MailCx {
     pub side: Pane,
 }
 
-/// What Mail shares with the app's sidebar, which shows its folders.
+/// What outlives the page: where you were in it, and the counts (also the app sidebar's Mail row).
 #[derive(Clone, Copy)]
 pub struct Shared {
     pub filter: RwSignal<Filter>,
     pub meta: RwSignal<Option<Meta>>,
     pub counts: RwSignal<Counts>,
-    /// Every tag in the mailbox, for the sidebar and the reader's picker.
-    pub tags: RwSignal<Vec<TagCount>>,
-    /// The sidebar shows the folders now (Mail leaves out its own pickers).
-    pub in_side: RwSignal<bool>,
+    /// Smart folders and VIPs.
+    pub side: RwSignal<SideData>,
 }
 /// Mail opens on Unread or All, whichever was last picked in the list's bar (this device).
 pub const UNREAD_KEY: &str = "agentum.mail.unread";
-/// The inbox as one list, newest first ("list"), or grouped by kind ("grouped").
-pub const VIEW_KEY: &str = "agentum.mail.view";
 thread_local! {
     static SHARED: Shared = Shared {
-        filter: agentum_ui::global(Filter { folder: "inbox".into(), unread: agentum_ui::store::flag(UNREAD_KEY), ..Default::default() }),
+        filter: agentum_ui::global(Filter { folder: "inbox".into(), tab: "primary".into(), unread: agentum_ui::store::flag(UNREAD_KEY), ..Default::default() }),
         meta: agentum_ui::global(None),
         counts: agentum_ui::global(Counts::default()),
-        tags: agentum_ui::global(Vec::new()),
-        in_side: agentum_ui::global(false),
+        side: agentum_ui::global(SideData::default()),
     };
 }
 pub fn shared() -> Shared {
     SHARED.with(|s| *s)
 }
 impl Shared {
+    /// Show something else in the list.
+    pub fn go(self, f: impl FnOnce(&mut Filter)) {
+        let mut x = self.filter.get_untracked();
+        f(&mut x);
+        self.filter.set(x);
+    }
     /// Unread per inbox and what's in Junk (also the sidebar's Mail count).
     pub fn refresh_counts(self) {
         spawn_local(async move {
@@ -128,15 +154,15 @@ impl MailCx {
     pub fn accounts(&self) -> Vec<Account> {
         self.meta.with(|m| m.as_ref().map(|m| m.accounts.clone()).unwrap_or_default())
     }
+    /// More than one account; until the hub says, as it was the last time.
+    pub fn many(&self) -> bool {
+        self.meta.with(|m| m.as_ref().map(|m| m.accounts.len())).unwrap_or_else(|| side::seen(0)) > 1
+    }
     pub fn mine(&self) -> Vec<String> {
         self.meta.with_untracked(|m| m.as_ref().map(|m| m.mine.clone()).unwrap_or_default())
     }
     pub fn llm(&self) -> bool {
         self.meta.with(|m| m.as_ref().is_some_and(|m| m.llm))
-    }
-    pub fn color(&self, id: &str) -> String {
-        let name = self.meta.with_untracked(|m| m.as_ref().and_then(|m| m.accounts.iter().find(|a| a.id == id).map(|a| a.name.clone())));
-        color_of_name(&name.unwrap_or_else(|| id.to_string()))
     }
     pub fn toggle_sel(&self, k: &str, on: Option<bool>) {
         self.sel.update(|s| {
@@ -152,15 +178,45 @@ impl MailCx {
         self.reading.set(Some(r));
         self.front.set("reader");
     }
-    /// A new draft (asks before replacing the one being written).
-    pub fn compose(self, mut d: Draft) {
-        spawn_local(async move {
-            if self.draft.get_untracked().is_some() && !confirm("Replace the open draft?", "The email you're writing will be discarded.", "Replace", true).await {
-                return;
+    /// A row, opened: the email (and `then` what to do with it), or the draft to go on with.
+    pub fn open_row(self, t: &Thread, set: List, then: Option<&'static str>) {
+        match &t.m.draft {
+            Some(d) => {
+                self.focus.set(Some(t.key.clone()));
+                // Already open: what's on screen is newer than the list.
+                if self.writing.with_untracked(|w| w.as_ref() == Some(&t.m.msgid)) {
+                    return self.front.set("compose");
+                }
+                self.compose(Draft::of(d));
             }
-            d.id = now_ms() as u64;
-            self.draft.set(Some(d));
-            self.front.set("compose");
+            None => self.open(Reading { item: t.item(), thread: Some(t.clone()), set, then }),
+        }
+    }
+    /// Write an email. One you were writing stays in Drafts.
+    pub fn compose(self, mut d: Draft) {
+        d.id = now_ms() as u64;
+        self.draft.set(Some(d));
+        self.front.set("compose");
+    }
+    /// Nobody owes this one an answer: its Needs Reply goes (and comes back with Undo).
+    pub fn no_reply(self, msgid: String) {
+        let back = msgid.clone();
+        self.reply_ids.update(|r| { r.remove(&msgid); });
+        hush();
+        spawn_local(async move {
+            if let Err(e) = api_post::<Value>("/mail/dismiss", &json!({"msgid": msgid})).await {
+                self.reply_ids.update(|r| { r.insert(msgid); });
+                return toast_bad(e.message);
+            }
+            self.show_undo("No reply needed".into(), move || {
+                let id = back.clone();
+                self.reply_ids.update(|r| { r.insert(id.clone()); });
+                spawn_local(async move {
+                    if let Err(e) = api_post::<Value>("/mail/undismiss", &json!({"msgids": [id]})).await {
+                        toast_bad(e.message);
+                    }
+                });
+            });
         });
     }
     pub fn refresh_counts(self) {
@@ -210,6 +266,23 @@ impl MailCx {
     /// the server agrees.
     pub async fn run(self, ts: Vec<Thread>, act: &'static str, set: List, bulk: bool) -> bool {
         let pick: Vec<Thread> = if bulk && needs(act, &ts.first().cloned().unwrap_or_else(|| single(&Msg::default()))).is_some() { ts.iter().filter(|t| needs(act, t) == Some(true)).cloned().collect() } else { ts.clone() };
+        // Drafts are on the hub, not in a mailbox: they can only be deleted.
+        let ids: Vec<String> = pick.iter().filter(|t| t.m.draft.is_some()).map(|t| t.m.msgid.clone()).collect();
+        if !ids.is_empty() {
+            hush();
+            for id in ids.iter().filter(|_| act == "delete") {
+                if let Err(e) = api_delete::<Value>(&format!("/mail/draft/{}", enc(id))).await {
+                    toast_bad(e.message);
+                    return false;
+                }
+                if self.writing.with_untracked(|w| w.as_ref() == Some(id)) {
+                    self.draft.set(None);
+                }
+                set.update(|ms| if let Some(ms) = ms { ms.retain(|m| &m.msgid != id) });
+            }
+            self.refresh_counts();
+            return act == "delete";
+        }
         if pick.is_empty() {
             if !ts.is_empty() {
                 let w = match act {
@@ -295,14 +368,6 @@ impl MailCx {
     }
 }
 
-const TABS: [(&str, &str); 6] = [("inbox", "Inbox"), ("reply", "Reply Zero"), ("rules", "Rules"), ("clean", "Clean"), ("cold", "Cold email"), ("stats", "Analytics")];
-fn tab_of(t: Option<String>) -> Option<String> {
-    let t = t?;
-    if t == "analytics" {
-        return Some("stats".into());
-    }
-    TABS.iter().any(|(k, _)| *k == t).then_some(t)
-}
 const KEYS: [(&str, &str); 16] = [
     ("j / k", "Next / previous email"),
     ("Enter / o", "Open"),
@@ -318,35 +383,17 @@ const KEYS: [(&str, &str); 16] = [
     ("u", "Read / unread"),
     ("x", "Select"),
     ("/", "Search"),
-    ("g then i / r / c / s / l", "Go to Inbox / Reply Zero / Clean / Analytics / Rules"),
+    ("g then i / s / t / d / l", "Go to Inbox / Starred / Sent / Drafts / Rules"),
     ("?", "This help"),
 ];
-
-#[component]
-fn KeysHelp(on_close: Callback<()>) -> impl IntoView {
-    use_mail().pane("keys", Signal::derive(|| 3), on_close, None);
-    view! {
-        <div class="ml-pane ml-top">
-            <div class="ml-pbar"><button type="button" class="btn ghost" on:click=move |_| on_close.run(())><Icon name="chevronL" size=14/>"Back"</button><span class="hi">"Keyboard shortcuts"</span></div>
-            <table class="ml-table ml-keys"><tbody>
-                {KEYS.iter().map(|(k, l)| view! { <tr><td><span class="kbd">{*k}</span></td><td>{*l}</td></tr> }).collect_view()}
-            </tbody></table>
-            <p class="subdue small">"Shortcuts work while Mail has the focus (click anywhere in it) and you're not typing."</p>
-        </div>
-    }
-}
 
 pub fn page(pane: Pane) -> AnyView {
     view! { <Mail side=pane/> }.into_any()
 }
 
-/// A phone: the sidebar is a drawer there, so Mail keeps its own pickers.
-fn phone() -> bool {
-    web_sys::window().and_then(|w| w.inner_width().ok()).and_then(|x| x.as_f64()).is_some_and(|w| w <= 760.0)
-}
-
-/// The list's width, when the divider was dragged (pixels, from the left).
-const LIST_KEY: &str = "cerq.mail.list";
+/// The list's width, when the divider was dragged (pixels), and whether the sidebar is put away.
+const LIST_KEY: &str = "agentum.mail.list";
+const SIDE_KEY: &str = "agentum.mail.side.hidden";
 
 /// The element's width, live (ResizeObserver).
 fn watch_width(el: NodeRef<leptos::html::Div>, width: RwSignal<f64>) {
@@ -367,19 +414,28 @@ fn watch_width(el: NodeRef<leptos::html::Div>, width: RwSignal<f64>) {
 #[component]
 fn Mail(side: Pane) -> impl IntoView {
     let root = NodeRef::<leptos::html::Div>::new();
-    let main = NodeRef::<leptos::html::Div>::new();
+    let cols = NodeRef::<leptos::html::Div>::new();
     let width = RwSignal::new(1200.0);
     watch_width(root, width);
+    // wide: sidebar, list and email; mid: list and email; narrow: one of them at a time. The
+    // sidebar is a drawer in the last two.
     let layout = Memo::new(move |_| {
         let w = width.get();
-        // A sidebar mail pane is often only ~500 px wide. It still has room for a list and a
-        // narrow reading pane, so the divider stays usable there; below 500 it is one column.
-        if w >= 980.0 { "wide" } else if w >= 500.0 { "mid" } else { "narrow" }
+        if w >= 1000.0 { "wide" } else if w >= 500.0 { "mid" } else { "narrow" }
     });
-    // The list/reader divider: a saved width in px, or the CSS default.
+    let side_on = RwSignal::new(!store::flag(SIDE_KEY));
+    let drawer = RwSignal::new(false);
+    let side_shown = move || if layout.get() == "wide" { side_on.get() } else { drawer.get() };
+    let turn_side = move || {
+        if layout.get_untracked() == "wide" {
+            side_on.update(|s| *s = !*s);
+            store::set(SIDE_KEY, if side_on.get_untracked() { "" } else { "1" });
+        } else {
+            drawer.update(|d| *d = !*d);
+        }
+    };
     let list_w = RwSignal::new(store::get(LIST_KEY).and_then(|v| v.trim().parse::<f64>().ok()).filter(|w| *w >= 180.0));
     let dragging = RwSignal::new(false);
-    let tab = RwSignal::new(tab_of(use_param("tab").get_untracked()).unwrap_or_else(|| "inbox".into()));
     let meta_err = RwSignal::new(String::new());
     let broken = RwSignal::new(Vec::<(String, String)>::new());
     let msgs: List = RwSignal::new(None);
@@ -387,11 +443,12 @@ fn Mail(side: Pane) -> impl IntoView {
     let list_err = RwSignal::new(String::new());
     let sh = shared();
     let filter = sh.filter;
-    let keys = RwSignal::new(false);
+    // Over the page: the rules, or the keyboard shortcuts.
+    let over = RwSignal::new(None::<&'static str>);
+    let searching = RwSignal::new(filter.with_untracked(|f| !f.q.is_empty()));
     let syncing = RwSignal::new(false);
     let push_on = RwSignal::new(false);
     let notify = RwSignal::new(push::notify_on());
-    let tick = RwSignal::new(0u32);
     let cx = MailCx {
         meta: sh.meta,
         counts: sh.counts,
@@ -400,6 +457,7 @@ fn Mail(side: Pane) -> impl IntoView {
         focus: RwSignal::new(None),
         reading: RwSignal::new(None),
         draft: RwSignal::new(None),
+        writing: RwSignal::new(None),
         front: RwSignal::new("reader"),
         undo: RwSignal::new(None),
         undo_fn: StoredValue::new(None),
@@ -411,37 +469,32 @@ fn Mail(side: Pane) -> impl IntoView {
     provide_context(cx);
 
     let pane_open = move || cx.reading.with(Option::is_some) || cx.draft.with(Option::is_some);
-    // The list/reader divider: a saved width in px, or the CSS default. In a mid-width pane the
-    // list takes the full width until an email (or draft) opens, so the sidebar isn't narrowed
-    // for an empty reading pane.
-    let edges = move || if layout.get() == "wide" { (280.0, 340.0) } else { (200.0, 260.0) };
+    // In a mid-width pane the list takes the whole width until an email (or a draft) opens.
+    let split = move || layout.get() == "wide" || (layout.get() == "mid" && pane_open());
+    let edges = move || if layout.get() == "wide" { (260.0, 360.0) } else { (200.0, 260.0) };
     let list_style = move || {
-        if layout.get() == "narrow" || (layout.get() == "mid" && !pane_open()) {
+        if !split() {
             return String::new();
         }
         let (lo, hi) = edges();
         list_w.get().map(|w| format!("--list: clamp({lo:.0}px, {w:.0}px, calc(100% - {hi:.0}px))")).unwrap_or_default()
     };
     let split_at = move |x: f64| {
-        let Some(el) = main.get_untracked() else { return };
+        let Some(el) = cols.get_untracked() else { return };
         let r = el.get_bounding_client_rect();
         let (lo, hi) = edges();
-        let w = (x - r.left()).clamp(lo, (r.width() - hi).max(lo));
-        list_w.set(Some(w));
+        list_w.set(Some((x - r.left()).clamp(lo, (r.width() - hi).max(lo))));
     };
     let split_done = move || {
         dragging.set(false);
-        if let Some(doc) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) {
-            let _ = doc.class_list().remove_1("ml-resizing");
+        if let Some(b) = document().body() {
+            let _ = b.class_list().remove_1("ml-resizing");
         }
         if let Some(w) = list_w.get_untracked() {
             store::set(LIST_KEY, &format!("{w:.0}"));
         }
     };
 
-    let minute = gloo_timers::callback::Interval::new(60_000, move || tick.update(|n| *n += 1));
-    let minute = SendWrapper::new(minute);
-    on_cleanup(move || drop(minute));
     spawn_local(async move { push_on.set(push::push_state().await) });
 
     let load_meta = move || {
@@ -449,7 +502,7 @@ fn Mail(side: Pane) -> impl IntoView {
             let (a, al) = (api_get::<Value>("/mail/accounts").await, api_get::<Value>("/mail/aliases").await);
             match a {
                 Ok(a) => {
-                    let accounts = a["accounts"]
+                    let accounts: Vec<Account> = a["accounts"]
                         .as_array()
                         .into_iter()
                         .flatten()
@@ -457,16 +510,19 @@ fn Mail(side: Pane) -> impl IntoView {
                         .map(|x| Account { id: x["id"].as_str().unwrap_or("").into(), name: x["name"].as_str().unwrap_or("").into(), from: x["from"].as_str().unwrap_or("").into(), default: x["default"] == true })
                         .collect();
                     let mine = al.ok().and_then(|v| v["mine"].as_array().map(|m| m.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())).unwrap_or_default();
+                    side::set_seen(0, accounts.len());
                     cx.meta.set(Some(Meta { accounts, mine, llm: a["llm"] == true, interval: a["interval"].as_i64().unwrap_or(0), last_run: a["last_run"].as_i64().unwrap_or(0) }));
                 }
                 Err(e) => meta_err.set(e.message),
             }
+            if let Ok(v) = api_get::<Value>("/mail/side").await {
+                let d = SideData::of(&v);
+                side::set_seen(1, d.smart.len());
+                sh.side.set(d);
+            }
             if let Ok(s) = api_get::<Value>("/summary").await {
                 let b: Vec<(String, String)> = s["last_run"]["accounts"].as_object().into_iter().flatten().filter(|(_, v)| !v["error"].is_null() && v["error"] != false && v["error"] != "").map(|(k, v)| (k.clone(), v["error"].as_str().map(str::to_string).unwrap_or_else(|| v["error"].to_string()))).collect();
-                broken.set(b);
-            }
-            if let Ok(t) = api_get::<Value>("/mail/tags").await {
-                sh.tags.set(TagCount::list(&t["tags"]));
+                let _ = broken.try_set(b);
             }
         });
     };
@@ -492,34 +548,27 @@ fn Mail(side: Pane) -> impl IntoView {
         }
     });
 
-    // The inbox list (and "Expects a reply" chips at most once a minute).
+    // The list (and who's waiting for an answer, at most once a minute).
     let seq = StoredValue::new(0u32);
     let reply_at = StoredValue::new(0.0f64);
-    Effect::new(move |_| {
-        if tab.get() != "inbox" {
-            return;
-        }
-        let f = filter.get();
+    Effect::new(move |was: Option<Filter>| {
+        let q = filter.with(Filter::query);
+        let place = Filter { q: String::new(), ..filter.get() };
         cx.ver.track();
-        let mut q = format!("limit=200&folder={}", enc(&f.folder));
-        if !f.cat.is_empty() {
-            q += &format!("&category={}", enc(&f.cat));
-        }
-        if !f.account.is_empty() {
-            q += &format!("&account={}", enc(&f.account));
-        }
-        if !f.q.is_empty() {
-            q += &format!("&q={}", enc(&f.q));
-        }
-        if !f.tag.is_empty() {
-            q += &format!("&tag={}", enc(&f.tag));
-        }
-        if f.unread {
-            q += "&unread=1";
-        }
         loading.set(true);
         seq.update_value(|n| *n += 1);
         let me = seq.get_value();
+        // Another mailbox that takes its time: not the last one's emails under the new title.
+        if was.is_some_and(|w| w != place) {
+            set_timeout(
+                move || {
+                    if seq.try_get_value() == Some(me) && loading.try_get_untracked() == Some(true) {
+                        msgs.set(None);
+                    }
+                },
+                std::time::Duration::from_millis(250),
+            );
+        }
         spawn_local(async move {
             let r = api_get::<Value>(&format!("/mail/inbox?{q}")).await;
             if seq.try_get_value() != Some(me) {
@@ -538,48 +587,47 @@ fn Mail(side: Pane) -> impl IntoView {
             reply_at.set_value(js_sys::Date::now());
             spawn_local(async move {
                 if let Ok(rz) = api_get::<Value>("/mail/reply-zero").await {
-                    cx.reply_ids.set(Msg::list(&rz["to_reply"]).into_iter().map(|m| m.msgid).collect());
+                    let _ = cx.reply_ids.try_set(Msg::list(&rz["to_reply"]).into_iter().map(|m| m.msgid).collect());
                 }
             });
         }
         cx.refresh_counts();
+        place
     });
 
-    let set_tab = move |t: &str| {
-        tab.set(t.to_string());
-        cx.sel.set(BTreeSet::new());
-        cx.focus.set(None);
-        cx.reading.set(None);
-        keys.set(false);
-        set_param("tab", if t == "inbox" { None } else { Some(t) });
-    };
-    let change_filter = Callback::new(move |f: Filter| filter.set(f));
-    // From here or the sidebar: a new filter clears the selection and shows the Inbox tab.
-    Effect::new(move |prev: Option<()>| {
-        filter.track();
-        if prev.is_some() {
+    // Another mailbox: nothing stays selected, and a phone goes to its list.
+    Effect::new(move |prev: Option<Filter>| {
+        let f = filter.get();
+        if prev.as_ref().is_some_and(|p| *p != f) {
             cx.sel.set(BTreeSet::new());
-            if tab.get_untracked() != "inbox" {
-                set_tab("inbox");
+            over.set(None);
+            if prev.is_some_and(|p| Filter { q: String::new(), ..p } != Filter { q: String::new(), ..f.clone() }) && layout.get_untracked() == "narrow" {
+                cx.reading.set(None);
+                cx.draft.set(None);
             }
         }
+        f
     });
 
-    // Deep links: ?tab=reply, ?msg=<acct>:<uid>&folder=INBOX[&reply=1]. A message link is consumed
-    // (removed from the address) so the same link works again.
+    // Deep links: ?tab=rules, ?box=starred, ?msg=<acct>:<uid>&folder=INBOX[&reply=1]. They're
+    // taken off the address, so the same link works again.
     let params = use_params();
     Effect::new(move |_| {
         let p = params.get();
-        let t = tab_of(p.get("tab").cloned());
-        if let Some(t) = &t {
-            if *t != tab.get_untracked() {
-                set_tab(t);
+        if let Some(t) = p.get("tab") {
+            if t == "rules" {
+                over.set(Some("rules"));
             }
+            set_param("tab", None);
+        }
+        if let Some(b) = p.get("box") {
+            if side::BOXES.iter().any(|x| x.0 == b) {
+                sh.go(|f| *f = Filter { folder: b.clone(), tab: "primary".into(), unread: f.unread, ..Default::default() });
+            }
+            set_param("box", None);
         }
         if let Some((acct, uid)) = p.get("msg").and_then(|m| m.split_once(':')) {
-            if tab.get_untracked() != "inbox" && t.is_none() {
-                set_tab("inbox");
-            }
+            over.set(None);
             let item = Item { account: acct.to_string(), uid: uid.parse().unwrap_or(0), folder: p.get("folder").cloned().unwrap_or_else(|| "INBOX".into()) };
             let then = (p.get("reply").map(String::as_str) == Some("1")).then_some("ai");
             cx.open(Reading { item, thread: None, set: msgs, then });
@@ -589,21 +637,20 @@ fn Mail(side: Pane) -> impl IntoView {
         }
     });
 
-    let sync_now = move |_| {
+    let sync_now = Callback::new(move |_: ()| {
         syncing.set(true);
         spawn_local(async move {
             match api_post::<Value>("/mail/run", &json!({})).await {
                 Ok(_) => {
                     load_meta();
                     cx.ver.update(|v| *v += 1);
-                    toast("Synced");
                 }
                 Err(e) => toast_bad(e.message),
             }
             syncing.set(false);
         });
-    };
-    let toggle_bell = move |_| {
+    });
+    let toggle_bell = move || {
         spawn_local(async move {
             if push_on.get_untracked() || (notify.get_untracked() && !push::pushable()) {
                 push::disable_push().await;
@@ -620,6 +667,14 @@ fn Mail(side: Pane) -> impl IntoView {
                     toast("Mail notifications on for this device, even with Agentum closed");
                 }
                 Err(e) => toast_bad(format!("{e} New mail still shows here while Agentum is open.")),
+            }
+        });
+    };
+    let search = move || {
+        searching.set(true);
+        request_animation_frame(move || {
+            if let Some(s) = root.get_untracked().and_then(|el| el.query_selector(".ml-search").ok().flatten()).and_then(|s| s.dyn_into::<web_sys::HtmlElement>().ok()) {
+                let _ = s.focus();
             }
         });
     };
@@ -642,7 +697,7 @@ fn Mail(side: Pane) -> impl IntoView {
                 return;
             }
         }
-        let typing = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).is_some_and(|t| t.closest("input, textarea, select, [contenteditable]").ok().flatten().is_some());
+        let typing = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).is_some_and(|t| t.closest("input:not([type=checkbox]), textarea, select, [contenteditable]").ok().flatten().is_some());
         let top = cx.top();
         let k = e.key();
         let done = || {
@@ -650,13 +705,23 @@ fn Mail(side: Pane) -> impl IntoView {
             e.stop_propagation();
         };
         if k == "Escape" {
-            if let Some(t) = &top {
+            if typing && ae.as_ref().is_some_and(|a| a.class_list().contains("ml-search")) {
+                searching.set(false);
+                sh.go(|f| f.q.clear());
+                if let Some(h) = root.get_untracked() {
+                    let _ = h.focus();
+                }
+                done();
+            } else if let Some(t) = &top {
                 t.esc.run(());
                 done();
             } else if typing {
                 if let Some(h) = ae.and_then(|a| a.dyn_into::<web_sys::HtmlElement>().ok()) {
                     let _ = h.blur();
                 }
+            } else if cx.sel.with_untracked(|s| !s.is_empty()) {
+                cx.sel.set(BTreeSet::new());
+                done();
             }
             return;
         }
@@ -666,24 +731,28 @@ fn Mail(side: Pane) -> impl IntoView {
         let now = js_sys::Date::now();
         if g_at.get_value() > 0.0 && now - g_at.get_value() < 1200.0 {
             g_at.set_value(0.0);
-            let t = match k.as_str() {
+            let to = match k.as_str() {
                 "i" => "inbox",
-                "r" => "reply",
-                "c" => "clean",
-                "s" => "stats",
-                "l" => "rules",
-                _ => "",
+                "s" => "starred",
+                "t" => "sent",
+                "d" => "drafts",
+                "l" => {
+                    over.set(Some("rules"));
+                    return done();
+                }
+                _ => return,
             };
-            if !t.is_empty() {
-                set_tab(t);
-                done();
-            }
-            return;
+            sh.go(|f| {
+                f.folder = to.into();
+                f.label.clear();
+                f.smart.clear();
+            });
+            return done();
         }
         match k.as_str() {
             "g" => return g_at.set_value(now),
             "?" => {
-                keys.set(true);
+                over.set(Some("keys"));
                 return done();
             }
             "c" => {
@@ -691,17 +760,14 @@ fn Mail(side: Pane) -> impl IntoView {
                 return done();
             }
             "/" => {
-                if let Some(s) = el.query_selector(".ml-search").ok().flatten().and_then(|s| s.dyn_into::<web_sys::HtmlElement>().ok()) {
-                    let _ = s.focus();
-                    done();
-                }
-                return;
+                search();
+                return done();
             }
             _ => {}
         }
         let nav = matches!(k.as_str(), "j" | "k" | "ArrowDown" | "ArrowUp");
-        // With the reader beside the list, j/k walk the list and the reader follows.
-        let side_reader = top.as_ref().is_some_and(|t| t.kind == "reader") && tab.get_untracked() == "inbox" && layout.get_untracked() != "narrow";
+        // With the email beside the list, j/k walk the list and the email follows.
+        let side_reader = top.as_ref().is_some_and(|t| t.kind == "reader") && layout.get_untracked() != "narrow";
         if let Some(t) = &top {
             if !(nav && side_reader) {
                 if t.keys.is_some_and(|f| f.run(k.clone())) {
@@ -721,7 +787,7 @@ fn Mail(side: Pane) -> impl IntoView {
             let j = (i.map(|i| i as i64).unwrap_or(-1) + d).clamp(0, rows.len() as i64 - 1) as usize;
             let (t, set) = rows[j].clone();
             cx.focus.set(Some(t.key.clone()));
-            if side_reader && Some(&t.key) != focus.as_ref() {
+            if side_reader && Some(&t.key) != focus.as_ref() && t.m.draft.is_none() {
                 cx.open(Reading { item: t.item(), thread: Some(t), set, then: None });
             }
             return done();
@@ -736,7 +802,9 @@ fn Mail(side: Pane) -> impl IntoView {
             _ => None,
         };
         if let Some(a) = act {
-            cx.run_now(vec![cur], a, set);
+            if cur.m.draft.is_none() {
+                cx.run_now(vec![cur], a, set);
+            }
             return done();
         }
         match k.as_str() {
@@ -744,7 +812,7 @@ fn Mail(side: Pane) -> impl IntoView {
                 done();
                 let subj = if cur.m.subject.is_empty() { "(no subject)".to_string() } else { cur.m.subject.clone() };
                 spawn_local(async move {
-                    if confirm("Delete this email?", subj, "Delete", true).await {
+                    if confirm(if cur.m.draft.is_some() { "Delete this draft?" } else { "Delete this email?" }, subj, "Delete", true).await {
                         cx.run(vec![cur], "delete", set, false).await;
                     }
                 });
@@ -754,7 +822,7 @@ fn Mail(side: Pane) -> impl IntoView {
                 done();
             }
             "Enter" | "o" => {
-                cx.open(Reading { item: cur.item(), thread: Some(cur), set, then: None });
+                cx.open_row(&cur, set, None);
                 done();
             }
             "r" | "a" | "f" => {
@@ -763,7 +831,7 @@ fn Mail(side: Pane) -> impl IntoView {
                     "a" => "all",
                     _ => "forward",
                 };
-                cx.open(Reading { item: cur.item(), thread: Some(cur), set, then: Some(then) });
+                cx.open_row(&cur, set, Some(then));
                 done();
             }
             _ => {}
@@ -788,38 +856,72 @@ fn Mail(side: Pane) -> impl IntoView {
         cx.front.set("reader");
         focus_root();
     });
+    let close_over = Callback::new(move |_| {
+        over.set(None);
+        focus_root();
+    });
+    // On a phone the open email is a screen over the list, pulled aside by the finger (its text is
+    // a frame of its own: the finger starts on its header, or on the pane's).
+    let read = NodeRef::<leptos::html::Section>::new();
+    let screen = move || read.get_untracked().map(|e| e.unchecked_into::<web_sys::HtmlElement>());
+    crate::stack::pull(screen, || false, move |on, _| pane_open() && on.closest(".ml-read.pushed, .pane-head").ok().flatten().is_some(), move || {
+        if cx.front.get_untracked() == "compose" && cx.draft.with_untracked(Option::is_some) { close_draft.run(()) } else { close_reader.run(()) }
+    });
 
-    // The New / sync / bell / keys buttons go in the pane's header.
+    // The accounts, the sidebar's button and search go in the pane's header; the rest in its ⋯.
     let tools_el = RwSignal::new(None::<SendWrapper<web_sys::Element>>);
     let id = agentum_ui::nav::tools_id(agentum_ui::nav::slot());
     Effect::new(move |_| {
         tools_el.set(web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)).map(SendWrapper::new));
     });
-    let bell_title = move || {
-        if push_on.get() {
-            "Mail notifications on for this device (even with Agentum closed). Tap to turn off."
-        } else if notify.get() {
-            "New mail shows here while Agentum is open. Tap for notifications on this device."
-        } else {
-            "Turn on mail notifications for this device"
-        }
-    };
-    let tools = move || {
+    if let Some(p) = agentum_ui::nav::pane() {
+        Effect::new(move |_| {
+            use agentum_ui::nav::PaneAction;
+            let on = push_on.get() || notify.get();
+            p.menu.set(vec![
+                PaneAction::new("bolt", "Rules", move || over.set(Some("rules"))),
+                PaneAction::new(if on { "bell-off" } else { "bell" }, if on { "Turn off notifications here" } else { "Notify me on this device" }, toggle_bell),
+                PaneAction::new("keyboard", "Keyboard shortcuts", move || over.set(Some("keys"))),
+                PaneAction::new("settings", "Mail accounts", move || navigate("settings", Where::Replace, &[("section", "accounts")])),
+            ]);
+        });
+        on_cleanup(move || { let _ = p.menu.try_set(vec![]); });
+    }
+    let (accounts, many) = (Memo::new(move |_| cx.accounts()), Memo::new(move |_| cx.many()));
+    let strip = move || {
         tools_el.get().map(|el| {
             let mount: web_sys::Element = (*el).clone();
+            let tab = move |id: String, name: String| {
+                let (i1, i2, i3) = (id.clone(), id.clone(), id.clone());
+                let mark = if id.is_empty() {
+                    view! { <Icon name="monitor" size=15/> }.into_any()
+                } else {
+                    let l = initials(&name).chars().next().unwrap_or('?').to_string();
+                    view! { <b style=format!("--h:{}", hue_of_name(&name))>{l}</b> }.into_any()
+                };
+                view! {
+                    <button type="button" role="tab" aria-selected=move || filter.with(|f| f.account == i1).to_string() class:on=move || filter.with(|f| f.account == i2)
+                        on:click=move |_| { let a = i3.clone(); sh.go(|f| f.account = a) }>{mark}<span>{name}</span></button>
+                }
+            };
             view! {
                 <leptos::portal::Portal mount=mount>
-                    <span class="ml-tools row" style="gap:4px">
-                        <button type="button" class="btn primary" title="New email (c)" on:click=move |_| cx.compose(Draft::default())><Icon name="edit" size=14/>"New"</button>
-                        {move || {
-                            tick.track();
-                            cx.meta.with(|m| m.as_ref().map(|m| m.last_run).filter(|t| *t > 0)).map(|t| view! { <span class="subdue small ml-synced" title="Last sync">{match ago(t).as_str() { "now" => "synced just now".to_string(), x => format!("synced {x} ago") }}</span> })
+                    <span class="ml-head">
+                        <button type="button" class=move || if side_shown() { "icon-btn on" } else { "icon-btn" } title="Mailboxes" aria-label="Show or hide the mailboxes" aria-expanded=move || side_shown().to_string() on:click=move |_| turn_side()><Icon name=if narrow() { "menu" } else { "sidebar" }/></button>
+                        {move || if many.get() {
+                            view! {
+                                <span class="ml-accts" role="tablist" aria-label="Accounts">
+                                    {tab(String::new(), "All Accounts".into())}
+                                    {move || accounts.get().into_iter().map(|a| tab(a.id, a.name)).collect_view()}
+                                    {move || cx.meta.with(Option::is_none).then(|| (0..side::seen(0)).map(|i| view! { <button type="button" role="tab" disabled=true>{skel::words(i, 5.5)}</button> }).collect_view())}
+                                </span>
+                            }.into_any()
+                        } else {
+                            view! { <b class="ml-name">"Mail"</b> }.into_any()
                         }}
-                        <button type="button" class="icon-btn" title="Sync now" aria-label="Sync now" disabled=move || syncing.get() on:click=sync_now>
-                            <Icon name="refresh" class=Signal::derive(move || if syncing.get() { "spin".to_string() } else { String::new() })/>
-                        </button>
-                        <button type="button" class=move || if push_on.get() { "icon-btn on" } else { "icon-btn" } title=bell_title aria-label="Notifications" on:click=toggle_bell><Icon name="bell"/></button>
-                        <button type="button" class="icon-btn kbd-only" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" on:click=move |_| keys.set(true)><Icon name="keyboard"/></button>
+                        <button type="button" class=move || if searching.get() { "icon-btn on" } else { "icon-btn" } title="Search mail (/)" aria-label="Search mail" on:click=move |_| {
+                            if searching.get_untracked() { searching.set(false); if filter.with_untracked(|f| !f.q.is_empty()) { sh.go(|f| f.q.clear()) } } else { search() }
+                        }><Icon name="search"/></button>
                     </span>
                 </leptos::portal::Portal>
             }
@@ -827,15 +929,8 @@ fn Mail(side: Pane) -> impl IntoView {
     };
 
     view! {
-        <div node_ref=root tabindex="-1"
-            class=move || format!("ml ml-{}{}{}", layout.get(), if tab.get() == "inbox" { " ml-in" } else { "" }, if pane_open() { " ml-open" } else { "" })>
-            {tools}
-            <nav class="ml-tabs" role="tablist">
-                {TABS.iter().map(|(k, l)| {
-                    let k = *k;
-                    view! { <button type="button" role="tab" aria-selected=move || (tab.get() == k).to_string() class=move || if tab.get() == k { "on" } else { "" } on:click=move |_| set_tab(k)>{*l}</button> }
-                }).collect_view()}
-            </nav>
+        <div node_ref=root tabindex="-1" class=move || format!("ml ml-{}{}", layout.get(), if pane_open() { " ml-open" } else { "" })>
+            {strip}
             <Show when=move || !broken.with(Vec::is_empty)>
                 <div class="ml-warn" role="status">
                     <Icon name="alert" size=15/>
@@ -849,77 +944,79 @@ fn Mail(side: Pane) -> impl IntoView {
                     <button type="button" class="btn" on:click=move |_| navigate("settings", Where::Replace, &[("section", "accounts")])>"Reconnect"</button>
                 </div>
             </Show>
-            <div class="ml-main" node_ref=main style=list_style>
-                {move || {
-                    if !meta_err.get().is_empty() && cx.meta.with(Option::is_none) {
-                        return view! { <div class="empty err">{meta_err.get()}</div> }.into_any();
-                    }
-                    match tab.get().as_str() {
-                        "inbox" => view! {
-                            <div class="ml-list"><inbox::Inbox msgs=msgs f=filter set_f=change_filter with_nav=Signal::derive(move || sh.in_side.get() && (layout.get() != "narrow" || !phone())) loading=loading error=list_err/></div>
-                            <Show when=move || layout.get() == "wide" && !pane_open()>
-                                <div class="ml-pane ml-empty"><Icon name="mail" size=34/><div>"No email open"</div><div class="subdue">"Pick one from the list, or press c to write one."</div></div>
-                            </Show>
-                        }.into_any(),
-                        t => {
-                            let t = t.to_string();
-                            view! { <div class="ml-body">{match t.as_str() {
-                                "reply" => view! { <tabs::ReplyZero/> }.into_any(),
-                                "rules" => view! { <rules::Rules/> }.into_any(),
-                                "clean" => view! { <tabs::Clean/> }.into_any(),
-                                "cold" => view! { <tabs::Cold/> }.into_any(),
-                                _ => view! { <tabs::Analytics/> }.into_any(),
-                            }}</div> }.into_any()
-                        }
-                    }
-                }}
-                <Show when=move || tab.get() == "inbox" && (layout.get() == "wide" || (layout.get() == "mid" && pane_open()))>
-                    <div class=move || if dragging.get() { "ml-split dragging" } else { "ml-split" }
-                        role="separator" aria-orientation="vertical" aria-label="Resize the mail list" tabindex="0"
-                        title="Drag to resize the list; double-click to reset"
-                        on:pointerdown=move |e| {
-                            e.prevent_default();
-                            if let Some(el) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = el.set_pointer_capture(e.pointer_id()); }
-                            dragging.set(true);
-                            if let Some(doc) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.body()) { let _ = doc.class_list().add_1("ml-resizing"); }
-                            split_at(e.client_x() as f64);
-                        }
-                        on:pointermove=move |e| if dragging.get_untracked() { split_at(e.client_x() as f64) }
-                        on:pointerup=move |e| {
-                            if let Some(el) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = el.release_pointer_capture(e.pointer_id()); }
-                            split_done();
-                        }
-                        on:pointercancel=move |_| split_done()
-                        on:dblclick=move |_| { list_w.set(None); store::remove(LIST_KEY); }
-                        on:keydown=move |e| {
-                            let d = match e.key().as_str() { "ArrowLeft" => -16.0, "ArrowRight" => 16.0, _ => return };
-                            e.prevent_default();
-                            let Some(el) = main.get_untracked() else { return };
-                            let r = el.get_bounding_client_rect();
-                            let (lo, hi) = edges();
-                            let cur = list_w.get_untracked().unwrap_or(r.width() * if layout.get_untracked() == "wide" { 0.38 } else { 0.48 });
-                            let w = (cur + d).clamp(lo, (r.width() - hi).max(lo));
-                            list_w.set(Some(w));
-                            store::set(LIST_KEY, &format!("{w:.0}"));
-                        }></div>
+            <div class="ml-main">
+                <Show when=side_shown>
+                    <Show when=move || layout.get() != "wide"><Scrim on_close=Callback::new(move |_| drawer.set(false))/></Show>
+                    <side::Side on_pick=Callback::new(move |_| drawer.set(false))/>
                 </Show>
-                {move || cx.reading.get().map(|r| {
-                    let key = r.item.key();
+                <div class="ml-cols" node_ref=cols style=list_style>
+                    <section class="ml-list" aria-label="Emails">
+                        {move || if !meta_err.get().is_empty() && cx.meta.with(Option::is_none) {
+                            view! { <div class="empty err">{meta_err.get()}</div> }.into_any()
+                        } else {
+                            view! { <inbox::Inbox msgs=msgs loading=loading error=list_err searching=searching syncing=syncing sync=sync_now/> }.into_any()
+                        }}
+                    </section>
+                    <Show when=split>
+                        <div class=move || if dragging.get() { "ml-split dragging" } else { "ml-split" }
+                            role="separator" aria-orientation="vertical" aria-label="Resize the mail list" tabindex="0"
+                            title="Drag to resize the list; double-click to reset"
+                            on:pointerdown=move |e| {
+                                e.prevent_default();
+                                if let Some(el) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = el.set_pointer_capture(e.pointer_id()); }
+                                dragging.set(true);
+                                if let Some(b) = document().body() { let _ = b.class_list().add_1("ml-resizing"); }
+                            }
+                            on:pointermove=move |e| if dragging.get_untracked() { split_at(e.client_x() as f64) }
+                            on:pointerup=move |e| {
+                                if let Some(el) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) { let _ = el.release_pointer_capture(e.pointer_id()); }
+                                split_done();
+                            }
+                            on:pointercancel=move |_| split_done()
+                            on:dblclick=move |_| { list_w.set(None); store::remove(LIST_KEY); }
+                            on:keydown=move |e| {
+                                let d = match e.key().as_str() { "ArrowLeft" => -16.0, "ArrowRight" => 16.0, _ => return };
+                                e.prevent_default();
+                                let Some(el) = cols.get_untracked() else { return };
+                                let now = el.query_selector(".ml-list").ok().flatten().map(|l| l.get_bounding_client_rect().width()).unwrap_or(320.0);
+                                split_at(el.get_bounding_client_rect().left() + now + d);
+                                split_done();
+                            }></div>
+                    </Show>
+                    <Show when=move || split() || pane_open()>
+                        <section class=move || if layout.get() == "narrow" { "ml-read pushed" } else { "ml-read" } node_ref=read aria-label="Email">
+                            <Show when=move || !pane_open()>
+                                <div class="ml-none"><Icon name="mail" size=34/><b>"No email open"</b><span>"Pick one from the list."</span></div>
+                            </Show>
+                            {move || cx.reading.get().map(|r| {
+                                view! {
+                                    <div class=move || if cx.front.get() == "reader" { "ml-pane ml-front" } else { "ml-pane" }>
+                                        <reader::Reader r=r on_close=close_reader narrow=Signal::derive(move || layout.get() == "narrow")/>
+                                    </div>
+                                }
+                            })}
+                            {move || cx.draft.get().map(|d| {
+                                view! {
+                                    <div class=move || if cx.front.get() == "compose" { "ml-pane ml-front" } else { "ml-pane" }>
+                                        <composer::Composer d=d on_close=close_draft/>
+                                    </div>
+                                }
+                            })}
+                        </section>
+                    </Show>
+                </div>
+                {move || over.get().map(|o| if o == "rules" {
+                    view! { <Over title="Rules" on_close=close_over><rules::Rules/></Over> }.into_any()
+                } else {
                     view! {
-                        <div class=move || if cx.front.get() == "reader" { "ml-pane ml-front" } else { "ml-pane" } data-key=key>
-                            <reader::Reader r=r on_close=close_reader/>
-                        </div>
-                    }
+                        <Over title="Keyboard shortcuts" on_close=close_over>
+                            <table class="ml-table ml-keys"><tbody>
+                                {KEYS.iter().map(|(k, l)| view! { <tr><td><span class="kbd">{*k}</span></td><td>{*l}</td></tr> }).collect_view()}
+                            </tbody></table>
+                            <p class="subdue small">"They work while Mail has the focus (click anywhere in it) and you're not typing."</p>
+                        </Over>
+                    }.into_any()
                 })}
-                {move || cx.draft.with(|d| d.as_ref().map(|d| d.id)).map(|_| {
-                    let d = cx.draft.get_untracked().unwrap_or_default();
-                    view! {
-                        <div class=move || if cx.front.get() == "compose" { "ml-pane ml-front" } else { "ml-pane" }>
-                            <composer::Composer d=d on_close=close_draft/>
-                        </div>
-                    }
-                })}
-                <Show when=move || keys.get()><KeysHelp on_close=Callback::new(move |_| keys.set(false))/></Show>
             </div>
             {move || cx.undo.get().map(|(text, _)| view! {
                 <div class="ml-undo">
@@ -930,6 +1027,25 @@ fn Mail(side: Pane) -> impl IntoView {
                     }><Icon name="undo" size=13/>"Undo"</button>
                 </div>
             })}
+        </div>
+    }
+}
+
+/// What's behind the sidebar while it's a drawer; a press on it, or Esc, puts the drawer away.
+#[component]
+fn Scrim(on_close: Callback<()>) -> impl IntoView {
+    use_mail().pane("side", Signal::derive(|| 4), on_close, None);
+    view! { <div class="ml-scrim" on:click=move |_| on_close.run(())></div> }
+}
+
+/// A page over the mail (the rules, the shortcuts), until Back or Esc.
+#[component]
+fn Over(title: &'static str, on_close: Callback<()>, children: Children) -> impl IntoView {
+    use_mail().pane("over", Signal::derive(|| 3), on_close, None);
+    view! {
+        <div class="ml-over">
+            <div class="ml-pbar"><button type="button" class="btn ghost" on:click=move |_| on_close.run(())><Icon name="chevronL" size=14/>"Mail"</button><h2>{title}</h2></div>
+            {children()}
         </div>
     }
 }

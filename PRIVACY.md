@@ -53,7 +53,7 @@ Cursor, or the provider you set for OpenCode).
 | Your git remote / GitHub | Commits, branches, PR requests | When you push, merge or open a PR |
 | `ghcr.io` and the sites an agent browses | The browser image (once); the browsing itself | The project browser (Surf), on demand |
 | WhatsApp (as a linked device) | What WhatsApp Web sends: history sync (30 days by default), messages you send, receipts, media downloads. Never shows you online | When WhatsApp is linked |
-| From your browser: remote images in HTML mail | Your IP address and when you opened it, to the sender | Only when you press *Load pictures* (or chose *Always from this sender*, kept in that browser) |
+| From your browser: remote images in HTML mail | Your IP address and when you opened it, to the sender | Only when you press *Load them* (or chose *Always from this sender*, kept in that browser) |
 
 Between your own machines (hub ↔ agentd, hub ↔ WhatsApp sidecar, hub ↔ Floatnote) everything goes
 to the hub only.
@@ -73,6 +73,7 @@ files listed after the tables. "Until you delete it" means nothing removes it on
 | `actlog` | What mail rules did: subject, sender, folders | 90 days |
 | `folders` | Each account's folder list | Replaced on each sync |
 | `uploads` | Attachments of a draft (files in `uploads/`) | 1 day |
+| `kv`: `mail.drafts` | The emails you started here and haven't sent: who to, subject, text (not the attachments). They stay on the hub and don't go to your mail server's Drafts | Until you send or delete one; the newest 200 |
 
 ### Calendar
 

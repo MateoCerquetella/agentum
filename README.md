@@ -7,14 +7,15 @@ side: a private **Personal** space with an assistant that runs on your own model
 space where Claude Code, Codex, OpenCode and Cursor work on your machines while you watch and steer.
 It is all Rust: the server, the agent daemon, and the web app (Leptos compiled to WebAssembly).
 
-![Mail in Agentum: folders in the sidebar, the list, and the open email](docs/screenshots/mail.png)
+![Mail in Agentum: its mailboxes, the list, and the open email](docs/screenshots/mail.png)
 
 ## What's inside
 
 **Personal**
-- **Mail** for several accounts (IMAP, Google and Microsoft sign-in): one inbox grouped into what
-  matters, the folders in the app's sidebar, a reading pane that follows light and dark, Reply Zero,
-  rules, bulk cleanup and push notifications.
+- **Mail** for several accounts (IMAP, Google and Microsoft sign-in): one inbox split into Primary,
+  Updates, Promotions and Social, with automatic labels, smart folders and VIPs beside it. Trackers are
+  blocked, drafts are kept as you type, your own model writes the answer you ask for, and there are
+  rules and push notifications.
 - **Calendar** over iCloud, Google and Outlook: month, week, day and list views, recurring events,
   and to-dos beside the grid.
 - **Notes and to-dos**, a **Today** page that plans your day, and a **Dashboard**: the news you
@@ -37,7 +38,7 @@ It is all Rust: the server, the agent daemon, and the web app (Leptos compiled t
   each agent's subscription usage, and ⌘K to search everything that was said.
 
 **All in one**: any page opens in either half of the screen, so Mail can sit beside a coding
-thread, with its folders in the sidebar. Today's Inbox and brief show your agents that need you
+thread. Today's Inbox and brief show your agents that need you
 beside the mail and to-dos that do, and the Secretary can read a thread, answer an agent's question
 or tell it something (you approve what goes to an agent).
 

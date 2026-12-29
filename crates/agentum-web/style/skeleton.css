@@ -68,9 +68,11 @@
 .md-title-coming { font-size: 24px; font-weight: 700; }
 .md-notes-coming { padding: 4px 0; line-height: 1.6; }
 .sk .sk-plot { width: 100%; border-radius: 10px; opacity: .6; }
-.side-mail-coming { display: flex; flex-direction: column; gap: inherit; }
-.ml-coming { font-size: 14px; line-height: 1.65; }
+.ml-coming { padding: 20px 26px; font-size: 14px; line-height: 1.65; }
+.ml-meta > .sk > .mr-av { width: 40px; height: 40px; }
+.ms-go > .sk-ico { width: 17px; height: 17px; border-radius: 5px; }
 .ml-coming p { margin: 0 0 1.1em; }
+@container mread (max-width: 560px) { .ml-coming { padding-inline: 16px; } }
 .td-main-in { display: grid; gap: 14px; min-width: 0; }
 .tg-coming, .sk.tg-coming > i { position: absolute; inset: 0; }
 .sk.tg-coming > i { inset: auto 3px auto 1px; border-radius: 5px; }

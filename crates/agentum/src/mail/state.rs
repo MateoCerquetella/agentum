@@ -1,6 +1,6 @@
 //! The agent's state (the old mail agent's state.json, imported into kv "mail.state"):
-//! rules, cold-email settings, Reply Zero dismissals, the rules' cursor,
-//! recent runs, aliases, Microsoft's rotating refresh tokens and the push mark.
+//! rules, senders you approved, mail that needs no reply, VIPs, smart folders, the rules'
+//! cursor, recent runs, aliases, Microsoft's rotating refresh tokens and the push mark.
 //! Held in memory and written back on every change.
 use super::rules::Rule;
 use crate::state::App;
@@ -11,6 +11,8 @@ use tokio::sync::Mutex;
 
 const KEY: &str = "mail.state";
 
+/// Senders you approved. `mode` belonged to the cold-email blocker, which is gone: it's still
+/// written so an older hub can read this state.
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Cold {
     pub mode: String,
@@ -18,23 +20,37 @@ pub struct Cold {
     pub allow: Vec<String>,
 }
 impl Default for Cold {
-    // "list" just shows them; nothing acts until you choose.
-    fn default() -> Self { Cold { mode: "list".into(), allow: vec![] } }
+    fn default() -> Self { Cold { mode: "off".into(), allow: vec![] } }
 }
 
+/// A smart folder: inbox mail of a kind, or with some words in it, or both.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Smart {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub q: String,
+}
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Chain {
     pub seed: String,
     pub token: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Default)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct State {
     #[serde(default)]
     pub rules: Vec<Rule>,
     #[serde(default)]
     pub cold: Cold,
-    /// Message-ids marked done in Reply Zero (newest 2000).
+    /// Addresses whose mail is in VIPs.
+    #[serde(default)]
+    pub vips: Vec<String>,
+    #[serde(default)]
+    pub smart: Vec<Smart>,
+    /// Message-ids that need no reply (newest 2000).
     #[serde(default)]
     pub dismissed: Vec<String>,
     /// account id → last INBOX uid the rules saw.
@@ -56,6 +72,11 @@ pub struct State {
     /// Anything else the old agent kept, carried along untouched.
     #[serde(flatten)]
     pub other: Map<String, Value>,
+}
+
+impl Default for State {
+    /// What an empty state file reads as.
+    fn default() -> Self { serde_json::from_value(Value::Object(Map::new())).expect("every field has a default") }
 }
 
 static STATE: Mutex<Option<State>> = Mutex::const_new(None);

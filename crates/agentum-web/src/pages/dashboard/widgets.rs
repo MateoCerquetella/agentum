@@ -718,23 +718,22 @@ fn SearchW(o: Value) -> impl IntoView {
 /// The mail numbers; each opens Mail.
 #[component]
 fn MailW() -> impl IntoView {
-    let d = fetch("/summary".into(), Some(60));
+    let d = fetch("/mail/counts".into(), Some(60));
     move || {
         let r = d.get();
         if let Some(v) = loading(&r) {
             return v;
         }
-        let v = r.and_then(|r| r.ok()).unwrap_or_default();
-        let cell = |k: &str, label: &'static str, tab: &'static str| {
-            let x = n(&v, k);
-            view! { <button class="dw-num" on:click=move |_| navigate("mail", Where::Replace, &[("tab", tab)])><b>{x}</b><small>{label}</small></button> }
+        let c = crate::pages::mail::lib::Counts::of(&r.and_then(|r| r.ok()).unwrap_or_default());
+        let cell = |folder: &'static str, label: &'static str| {
+            let x = c.folder(folder, "");
+            view! { <button class="dw-num" on:click=move |_| navigate("mail", Where::Replace, &[("box", folder)])><b>{x}</b><small>{label}</small></button> }
         };
         view! {
             <div class="dw-nums">
-                {cell("to_reply", "To reply", "reply")}
-                {cell("awaiting", "Awaiting", "reply")}
-                {cell("unread", "Unread", "inbox")}
-                {cell("actions_today", "Auto-handled", "stats")}
+                {cell("inbox", "Unread")}
+                {cell("starred", "Starred")}
+                {cell("drafts", "Drafts")}
             </div>
         }
         .into_any()

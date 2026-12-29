@@ -1,11 +1,14 @@
 //! Mail › composer: new mail, replies and forwards, with attachments, the Writing tools (your model
 //! on what you wrote, streamed into a preview you apply or discard), an AI draft for replies, and
-//! the Review sheet that shows exactly what goes out before anything is sent.
+//! the Review sheet that shows exactly what goes out before anything is sent. What you write is kept
+//! in Drafts as you go, until you send it or delete it.
 use super::lib::*;
-use super::use_mail;
+use super::{shared, use_mail, MailCx};
 use agentum_ui::prelude::*;
 use regex_lite::Regex;
 use send_wrapper::SendWrapper;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use std::sync::OnceLock;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
@@ -41,6 +44,90 @@ fn del_upload(t: String) {
     spawn_local(async move {
         let _ = api_delete::<Value>(&format!("/mail/upload/{}", enc(&t))).await;
     });
+}
+
+/// Keeps the email being written in Drafts: one save at a time, the newest text last. Once it's sent
+/// or deleted its draft goes too, even when a save was on its way.
+struct Saver {
+    c: MailCx,
+    on_hub: RwSignal<bool>,
+    reply_to: Option<Value>,
+    id: RefCell<Option<String>>,
+    next: RefCell<Option<Value>>,
+    busy: Cell<bool>,
+    gone: Cell<bool>,
+    failed: Cell<bool>,
+}
+impl Saver {
+    fn save(self: &Rc<Self>, v: Value) {
+        if self.gone.get() {
+            return;
+        }
+        *self.next.borrow_mut() = Some(v);
+        if self.busy.replace(true) {
+            return;
+        }
+        let me = self.clone();
+        spawn_local(async move {
+            loop {
+                let next = me.next.borrow_mut().take();
+                let Some(mut req) = next.filter(|_| !me.gone.get()) else { break };
+                if let Some(id) = &*me.id.borrow() {
+                    req["id"] = json!(id);
+                }
+                if let Some(r) = &me.reply_to {
+                    req["reply_to"] = r.clone();
+                }
+                hush();
+                let r = api_post::<Value>("/mail/draft", &req).await;
+                hush();
+                match r {
+                    Ok(v) => {
+                        let id = v["id"].as_str().map(str::to_string);
+                        *me.id.borrow_mut() = id.clone();
+                        me.failed.set(false);
+                        // (False once the composer is gone: then nothing is being written.)
+                        if me.on_hub.try_set(true).is_none() {
+                            let _ = me.c.writing.try_set(id);
+                        }
+                    }
+                    Err(e) if !me.failed.replace(true) => toast_bad(format!("Not kept in Drafts yet: {}", e.message)),
+                    Err(_) => {}
+                }
+            }
+            me.busy.set(false);
+            if me.gone.get() {
+                me.drop_it();
+            }
+            me.listed();
+        });
+    }
+    /// It was sent, or you deleted it.
+    fn forget(self: &Rc<Self>) {
+        self.gone.set(true);
+        if !self.busy.get() {
+            self.drop_it();
+        }
+    }
+    fn drop_it(self: &Rc<Self>) {
+        let Some(id) = self.id.borrow_mut().take() else { return };
+        let me = self.clone();
+        spawn_local(async move {
+            hush();
+            if let Err(e) = api_delete::<Value>(&format!("/mail/draft/{}", enc(&id))).await {
+                toast_bad(e.message);
+            }
+            hush();
+            me.listed();
+        });
+    }
+    /// The Drafts count, and the list when it's on screen.
+    fn listed(&self) {
+        self.c.refresh_counts();
+        if shared().filter.with_untracked(|f| f.folder == "drafts") {
+            let _ = self.c.ver.try_update(|v| *v += 1);
+        }
+    }
 }
 
 async fn upload(file: web_sys::File) -> Result<Upload, String> {
@@ -139,12 +226,12 @@ pub fn Composer(d: Draft, on_close: Callback<()>) -> impl IntoView {
     let from = RwSignal::new(if d.account.is_empty() { default_acct } else { d.account.clone() });
     let to = RwSignal::new(d.to.clone());
     let cc = RwSignal::new(d.cc.clone());
-    let bcc = RwSignal::new(String::new());
-    let show_cc = RwSignal::new(!d.cc.is_empty());
+    let bcc = RwSignal::new(d.bcc.clone());
+    let show_cc = RwSignal::new(!d.cc.is_empty() || !d.bcc.is_empty());
     let subject = RwSignal::new(d.subject.clone());
     let body = RwSignal::new(d.body.clone());
     let atts = RwSignal::new(Vec::<Upload>::new());
-    let hint = RwSignal::new(String::new());
+    let hint = RwSignal::new(d.hint.clone());
     let drafting = RwSignal::new(false);
     // None closed; Some(true/false) = on the selection / on what you wrote.
     let menu = RwSignal::new(None::<bool>);
@@ -158,7 +245,6 @@ pub fn Composer(d: Draft, on_close: Callback<()>) -> impl IntoView {
     let sheet = NodeRef::<leptos::html::Div>::new();
     let abort = StoredValue::new(None::<SendWrapper<web_sys::AbortController>>);
     let pending_sel = StoredValue::new(None::<(u32, u32)>);
-    let orig_body = StoredValue::new(d.body.clone());
     spawn_local(async move {
         let l = lang2().await;
         let _ = l2.try_set(l);
@@ -200,6 +286,39 @@ pub fn Composer(d: Draft, on_close: Callback<()>) -> impl IntoView {
             let _ = drafting.try_set(false);
         });
     };
+    // ---- Kept in Drafts: a moment after you stop typing, and when you leave (only if you changed it).
+    let on_hub = RwSignal::new(d.saved.is_some());
+    let saver = StoredValue::new_local(Rc::new(Saver { c, on_hub, reply_to: reply.as_ref().map(Full::json), id: RefCell::new(d.saved.clone()), next: RefCell::new(None), busy: Cell::new(false), gone: Cell::new(false), failed: Cell::new(false) }));
+    c.writing.set(d.saved.clone());
+    let now = move || json!({"account": from.get_untracked(), "to": to.get_untracked(), "cc": cc.get_untracked(), "bcc": bcc.get_untracked(), "subject": subject.get_untracked(), "body": body.get_untracked()});
+    // As it opened (a reply's quote, a forward's text): nothing of yours yet.
+    let last = StoredValue::new(now());
+    let save = move || {
+        let v = now();
+        if last.with_value(|l| *l != v) {
+            last.set_value(v.clone());
+            saver.with_value(|s| s.save(v));
+        }
+    };
+    let wait = StoredValue::new_local(None::<gloo_timers::callback::Timeout>);
+    Effect::new(move |first: Option<()>| {
+        for s in [from, to, cc, bcc, subject, body] {
+            s.track();
+        }
+        if first.is_some() {
+            wait.set_value(Some(gloo_timers::callback::Timeout::new(1200, save)));
+        }
+    });
+    on_cleanup(move || {
+        let _ = wait.try_set_value(None);
+        save();
+        let _ = c.writing.try_set(None);
+    });
+    let forget = move || {
+        last.set_value(now());
+        saver.with_value(|s| s.forget());
+    };
+
     // Once per composer: the AI draft, the forwarded attachments, the focus.
     if d.ai_draft {
         ai_draft();
@@ -239,9 +358,25 @@ pub fn Composer(d: Draft, on_close: Callback<()>) -> impl IntoView {
         }
     });
 
-    let discard = move |force: bool| {
-        let b = body.get_untracked();
-        if !force && !b.trim().is_empty() && orig_body.with_value(|o| b != *o) && !armed.get_untracked() {
+    let written = move || last.with_value(|l| *l != now()) || on_hub.get_untracked();
+    let stop = move || {
+        if let Some(a) = abort.get_value() {
+            a.abort();
+        }
+        for u in atts.get_untracked() {
+            del_upload(u.token);
+        }
+    };
+    // Back keeps it in Drafts (its text; attached files would have to stay on the hub for good).
+    let leave = move || {
+        if written() {
+            toast(if atts.with_untracked(Vec::is_empty) { "Kept in Drafts" } else { "Kept in Drafts, without its attachments" });
+        }
+        stop();
+        on_close.run(());
+    };
+    let discard = Callback::new(move |_: ()| {
+        if written() && !armed.get_untracked() {
             armed.set(true);
             gloo_timers::callback::Timeout::new(4000, move || {
                 let _ = armed.try_set(false);
@@ -249,14 +384,10 @@ pub fn Composer(d: Draft, on_close: Callback<()>) -> impl IntoView {
             .forget();
             return;
         }
-        if let Some(a) = abort.get_value() {
-            a.abort();
-        }
-        for u in atts.get_untracked() {
-            del_upload(u.token);
-        }
+        forget();
+        stop();
         on_close.run(());
-    };
+    });
 
     // ---- Writing tools: on the selection, or on your own text (never the quote or the forwarded mail).
     let reply3 = reply.clone();
@@ -408,7 +539,8 @@ pub fn Composer(d: Draft, on_close: Callback<()>) -> impl IntoView {
         spawn_local(async move {
             match api_post::<Value>("/mail/send", &req).await {
                 Ok(_) => {
-                    // A reply only leaves "To reply" once the sync sees it in Sent: sync now.
+                    forget();
+                    // It only stops needing a reply once the sync sees yours in Sent: sync now.
                     spawn_local(async {
                         let _ = api_post::<Value>("/mail/run", &json!({})).await;
                     });
@@ -433,7 +565,7 @@ pub fn Composer(d: Draft, on_close: Callback<()>) -> impl IntoView {
             } else if review.get_untracked() {
                 review.set(false)
             } else {
-                discard(false)
+                leave()
             }
         }),
         None,
@@ -472,8 +604,11 @@ pub fn Composer(d: Draft, on_close: Callback<()>) -> impl IntoView {
             if menu.get_untracked().is_some() && !e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()).is_some_and(|t| t.closest(".ml-wt").ok().flatten().is_some()) { menu.set(None) }
         }>
             <div class="ml-pbar">
-                <button type="button" class=move || if armed.get() { "btn ghost armed" } else { "btn ghost" } on:click=move |_| discard(false)><Icon name="chevronL" size=14/>{move || if armed.get() { "Discard draft?" } else { "Discard" }}</button>
-                <span class="hi grow">{move || if review.get() { "Review before sending" } else { title }}</span>
+                <div class="ml-pill"><button type="button" title="Close (Esc); it stays in Drafts" aria-label="Close" on:click=move |_| leave()><Icon name="chevronL" size=17/></button></div>
+                <h2 class="truncate">{move || if review.get() { "Review before sending" } else { title }}</h2>
+                <span class="subdue small">{move || on_hub.get().then_some("In Drafts")}</span>
+                <span class="grow"/>
+                <div class="ml-pill"><button type="button" class:armed=move || armed.get() title="Delete this draft" aria-label="Delete this draft" on:click=move |_| discard.run(())><Icon name="trash" size=16/>{move || armed.get().then_some("Delete it?")}</button></div>
             </div>
             <Show when=move || review.get()>
                 <div class="ml-review" node_ref=sheet tabindex="-1">

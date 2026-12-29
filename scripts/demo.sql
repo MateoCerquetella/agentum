@@ -166,10 +166,16 @@ Ravi','{}',''),
 
 Alex','{}','');
 
+INSERT INTO m (account, folder, uid, ago, from_name, from_addr, to_addrs, subject, flags, category, thrid, snippet, body, facts, list_unsub) VALUES
+('work','INBOX', 399, 205,'LinkedIn','messages-noreply@linkedin.com','alex@northwind.example','Mia Laurent sent you a message','','notification','',
+ 'Mia: Loved your talk on onboarding. Coffee next time you''re in Lisbon?','Mia Laurent sent you a message:
+
+Loved your talk on onboarding. Coffee next time you''re in Lisbon?','{}','<https://linkedin.example/unsubscribe>');
+
 INSERT INTO msg (account, folder, uid, uidvalidity, msgid, thrid, from_name, from_addr, to_addrs, subject, ts, flags, list_unsub, category, extra)
   SELECT account, folder, uid, 1, '<' || account || '.' || uid || '@demo.example>', nullif(thrid, ''), from_name, from_addr, to_addrs, subject,
          unixepoch() - ago * 60, flags, list_unsub, category, json_patch(json_object('snippet', snippet), facts) FROM m;
--- Tags: the Superhuman-style labels shown as chips on rows and in the reader.
+-- Labels: the sidebar's, and the reader's.
 UPDATE msg SET labels = CASE
   WHEN account = 'work' THEN 'Work'
   WHEN account = 'pebble' THEN 'Pebble'
@@ -189,6 +195,18 @@ INSERT INTO mail_body (account, folder, uid, ts, data)
          'from_name', from_name, 'from_address', from_addr, 'date', strftime('%Y-%m-%dT%H:%M:%SZ', unixepoch() - ago * 60, 'unixepoch'),
          'to', replace(to_addrs, ',', ', '), 'cc', '', 'body', body, 'body_html', '', 'message_id', '<' || account || '.' || uid || '@demo.example>',
          'references', '', 'attachments', json('[]')) FROM m;
+-- A designed newsletter: remote pictures, and three trackers to block.
+UPDATE mail_body SET data = json_set(data, '$.body_html', '<body style="margin:0;background:#fff;font-family:Georgia,serif;color:#222">
+<img src="https://open.fieldnotes.example/o.gif?u=1" width="1" height="1"><img src="https://u7.ct.sendgrid.net/wf/open?upn=demo" alt="">
+<p style="margin:14px 4px;color:#1d6b55;font:700 12px sans-serif;letter-spacing:.12em">FIELDNOTES WEEKLY</p>
+<div style="background:#1f5f4d;color:#fff;padding:34px 30px 40px"><p style="margin:0 0 12px;font:700 12px sans-serif;letter-spacing:.12em;opacity:.8">THIS WEEK</p><h1 style="margin:0 0 12px;font:700 40px/1.1 sans-serif">The quiet joy of small tools</h1><p style="margin:0;font-size:18px;line-height:1.5">Why one sharp thing beats a platform that does everything.</p></div>
+<div style="padding:22px 4px;font-size:17px;line-height:1.6"><p>Good morning! This week we leave space for the work that matters.</p><h2 style="font-size:22px">1. Pick one tool and keep it</h2><p>The best tools get out of the way. They do one thing, they do it today, and they will do it the same way in ten years.</p><h2 style="font-size:22px">2. A field guide to tea</h2><p>For people who think they don&rsquo;t like tea. Start with an oolong, lower the water, and give it a second pour.</p><p><img src="https://fieldnotes.example/tea.jpg" width="480" height="200" alt="A teapot"></p></div>
+<img src="https://stats.fieldnotes.example/p" style="display:none"></body>') WHERE account = 'personal' AND uid = 96;
+-- A VIP and a draft. (enrich_v: the previews above are already right.)
+INSERT INTO kv (k, v) VALUES ('mail.state', '{"enrich_v":3,"vips":["rosa.rivera@example.net"],"smart":[{"id":"cabin","name":"Cabin weekend","q":"cabin"}]}'),
+  ('mail.drafts', json_array(json_object('id', 'demo-draft', 'ts', unixepoch() - 5400, 'account', 'work', 'to', 'jordan.blake@northwind.example', 'cc', '', 'bcc', '', 'subject', 'Onboarding: next steps', 'body', 'Hi Jordan,
+
+Good notes. I''d move the team size question after')));
 
 -- Calendar: this week (Monday to Sunday), local times.
 INSERT INTO calendars (id, name, color, source, read_only) VALUES

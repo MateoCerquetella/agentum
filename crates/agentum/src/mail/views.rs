@@ -1,6 +1,6 @@
-//! Read-only views over the cache: lists, counts, Reply Zero, senders,
-//! analytics, the summary and the brief's mail numbers, mail reminders.
-use super::{account, cache::{self, args, Msg}, categorize::{BULK_SYSTEMS, CATEGORIES, FREEMAIL, NOREPLY}, rules, state, sync};
+//! Read-only views over the cache: lists, counts, who waits for a reply,
+//! the summary and the brief's mail numbers, mail reminders.
+use super::{account, cache::{self, args, Msg}, categorize::{BULK_SYSTEMS, CATEGORIES, FREEMAIL, NOREPLY}, folders, rules, state, sync};
 use crate::{state::App, util::now_ts};
 use regex::Regex;
 use rusqlite::types::Value as Sql;
@@ -15,29 +15,58 @@ pub fn quiet(app: &App) -> Vec<String> {
 }
 fn placeholders(from: usize, n: usize) -> String { (from..from + n).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",") }
 
-pub struct InboxQuery { pub category: String, pub account: String, pub q: String, pub tag: String, pub limit: usize, pub folder: String, pub unread: bool }
+/// Mail from the networks themselves ("Ana mentioned you").
+const SOCIAL: [&str; 18] = ["facebookmail.com", "facebook.com", "instagram.com", "linkedin.com", "twitter.com", "x.com", "threads.net", "tiktok.com", "pinterest.com", "reddit.com",
+    "redditmail.com", "youtube.com", "discord.com", "snapchat.com", "nextdoor.com", "meetup.com", "quora.com", "bsky.app"];
+/// The inbox's tab of a message, in SQL: people, money, codes and dates first; newsletters and
+/// notices in Updates; ads and strangers' pitches in Promotions.
+static TAB: LazyLock<String> = LazyLock::new(|| {
+    let social = SOCIAL.map(|d| format!("from_addr LIKE '%@{d}' OR from_addr LIKE '%.{d}'")).join(" OR ");
+    format!("CASE WHEN category NOT IN ('otp','receipt','calendar') AND ({social}) THEN 'social' WHEN category IN ('marketing','cold_email') THEN 'promotions' WHEN category IN ('newsletter','notification') THEN 'updates' ELSE 'primary' END")
+});
 
-/// A list across every usable account (folder by role; a missing role skips that account).
+#[derive(Default)]
+pub struct InboxQuery { pub category: String, pub account: String, pub q: String, pub tag: String, pub limit: usize, pub folder: String, pub unread: bool, pub tab: String, pub smart: String }
+
+/// A list across every usable account: a folder by role (a missing role skips that account),
+/// "starred" (anywhere but Junk and Trash), "vips" (their mail in the inbox) or "drafts".
 pub async fn inbox(app: &App, iq: &InboxQuery) -> anyhow::Result<Vec<Value>> {
     let names = account::names(app).await;
+    if iq.folder == "drafts" { return folders::draft_rows(app, &iq.account, &iq.q, &names).await; }
+    let st = state::get(app).await;
+    let smart = st.smart.iter().find(|s| s.id == iq.smart).cloned().unwrap_or_default();
+    if !iq.smart.is_empty() && smart.id.is_empty() { return Ok(vec![]); }
     let mut out: Vec<Msg> = vec![];
     for a in account::accounts(app).await?.into_iter().filter(|a| a.usable() && (iq.account.is_empty() || a.id == iq.account)) {
-        let Some(folder) = rules::role(app, &a.id, &iq.folder).await else { continue };
-        let mut sql = "WHERE account=?1 AND folder=?2".to_string();
-        let mut a2: Vec<Sql> = args(&[&a.id, &folder]);
+        let mut sql = "WHERE account=?1".to_string();
+        let mut a2: Vec<Sql> = args(&[&a.id]);
+        // A value for the query: its placeholder.
+        let mut arg = |v: String| { a2.push(v.into()); format!("?{}", a2.len()) };
+        match iq.folder.as_str() {
+            "starred" => {
+                sql += " AND flags LIKE '%Flagged%'";
+                for r in ["junk", "trash"] { if let Some(f) = rules::role(app, &a.id, r).await { sql += &format!(" AND folder!={}", arg(f)); } }
+            }
+            "vips" => {
+                let who: Vec<String> = st.vips.iter().cloned().map(&mut arg).collect();
+                sql += &format!(" AND folder='INBOX' AND from_addr IN ({})", who.join(","));
+            }
+            f => {
+                let Some(folder) = rules::role(app, &a.id, f).await else { continue };
+                sql += &format!(" AND folder={}", arg(folder));
+            }
+        }
         if iq.unread { sql += " AND flags NOT LIKE '%Seen%'"; }
-        if !iq.category.is_empty() { a2.push(iq.category.clone().into()); sql += &format!(" AND category=?{}", a2.len()); }
+        for c in [&iq.category, &smart.category].into_iter().filter(|c| !c.is_empty()) { sql += &format!(" AND category={}", arg(c.clone())); }
+        if !iq.tab.is_empty() { sql += &format!(" AND {}={}", *TAB, arg(iq.tab.clone())); }
         if !iq.tag.is_empty() {
             // A tag is one token, quoted in the cache when it has a space.
             let t = iq.tag.to_lowercase();
-            a2.push(format!(" {} ", t).into());
-            a2.push(format!(" \"{}\" ", t).into());
-            sql += &format!(" AND (instr(' ' || lower(labels) || ' ', ?{}) > 0 OR instr(' ' || lower(labels) || ' ', ?{}) > 0)", a2.len() - 1, a2.len());
+            sql += &format!(" AND (instr(' ' || lower(labels) || ' ', {}) > 0 OR instr(' ' || lower(labels) || ' ', {}) > 0)", arg(format!(" {t} ")), arg(format!(" \"{t}\" ")));
         }
-        if !iq.q.is_empty() {
-            a2.push(format!("%{}%", iq.q).into());
-            let n = a2.len();
-            sql += &format!(" AND (subject LIKE ?{n} OR from_addr LIKE ?{n} OR from_name LIKE ?{n})");
+        for q in [&iq.q, &smart.q].into_iter().filter(|q| !q.is_empty()) {
+            let n = arg(format!("%{q}%"));
+            sql += &format!(" AND (subject LIKE {n} OR from_addr LIKE {n} OR from_name LIKE {n})");
         }
         a2.push((iq.limit as i64).into());
         sql += &format!(" ORDER BY ts DESC LIMIT ?{}", a2.len());
@@ -48,10 +77,11 @@ pub async fn inbox(app: &App, iq: &InboxQuery) -> anyhow::Result<Vec<Value>> {
     Ok(out.iter().map(|m| m.view(&names)).collect())
 }
 
-/// Unread in each inbox, the important ones, and what's in each Junk folder.
+/// Unread in each inbox (and in each of its tabs), the important ones, what's in each Junk folder,
+/// and how many are starred, from VIPs and unread, or drafts.
 pub async fn counts(app: &App) -> anyhow::Result<Value> {
     let accts = account::accounts(app).await?;
-    let (mut unread, mut junk) = (serde_json::Map::new(), serde_json::Map::new());
+    let (mut unread, mut junk, mut starred, mut tabs) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
     let (mut total, mut junk_total) = (0, 0);
     for a in accts.iter().filter(|a| a.usable()) {
         let n = cache::count(app, "SELECT count(*) FROM msg WHERE account=?1 AND folder='INBOX' AND flags NOT LIKE '%Seen%'", args(&[&a.id])).await?;
@@ -62,12 +92,23 @@ pub async fn counts(app: &App) -> anyhow::Result<Value> {
             junk_total += j;
             junk.insert(a.id.clone(), json!(j));
         }
+        let no = |r: Option<String>| r.unwrap_or_default();
+        let (jf, tf) = (no(rules::role(app, &a.id, "junk").await), no(rules::role(app, &a.id, "trash").await));
+        starred.insert(a.id.clone(), json!(cache::count(app, "SELECT count(*) FROM msg WHERE account=?1 AND flags LIKE '%Flagged%' AND folder NOT IN (?2,?3)", args(&[&a.id, &jf, &tf])).await?));
+        let t: serde_json::Map<String, Value> = cache::json_rows(app, &format!("SELECT {} tab, count(*) n FROM msg WHERE account=?1 AND folder='INBOX' AND flags NOT LIKE '%Seen%' GROUP BY 1", *TAB), args(&[&a.id])).await?
+            .into_iter().map(|r| (r["tab"].as_str().unwrap_or("").to_string(), r["n"].clone())).collect();
+        tabs.insert(a.id.clone(), Value::Object(t));
     }
+    let vips = state::get(app).await.vips;
+    let vips = cache::count(app, &format!("SELECT count(*) FROM msg WHERE folder='INBOX' AND flags NOT LIKE '%Seen%' AND from_addr IN ({})", placeholders(1, vips.len())), vips.into_iter().map(Sql::from).collect()).await?;
     let q = quiet(app);
     let important = cache::count(app, &format!("SELECT count(*) FROM msg WHERE folder='INBOX' AND flags NOT LIKE '%Seen%' AND category NOT IN ({})", placeholders(1, q.len())),
         q.into_iter().map(Sql::from).collect()).await?;
     let names: serde_json::Map<String, Value> = accts.into_iter().map(|a| (a.id, json!(a.name))).collect();
-    Ok(json!({"unread": unread, "total": total, "junk": junk, "junk_total": junk_total, "important": important, "names": names}))
+    let mut drafts: HashMap<String, u64> = HashMap::new();
+    for d in folders::drafts(app).await? { *drafts.entry(d["account"].as_str().unwrap_or("").to_string()).or_default() += 1; }
+    Ok(json!({"unread": unread, "total": total, "junk": junk, "junk_total": junk_total, "important": important, "names": names,
+        "starred": starred, "tabs": tabs, "vips": vips, "drafts": drafts}))
 }
 
 /// Unread inbox mail newer than `since` that deserves a notification (≤20).
@@ -177,67 +218,11 @@ pub async fn reply_zero(app: &App, days: i64) -> anyhow::Result<Value> {
     let inbox = cache::msgs(app, "WHERE folder='INBOX' AND ts>?1", args(&[&since])).await?;
     let known = sync::known_senders(app).await?;
     let dismissed: HashSet<String> = st.dismissed.iter().cloned().collect();
-    let people: HashSet<String> = st.cold.allow.iter().cloned().collect();
+    let people: HashSet<String> = st.cold.allow.iter().chain(&st.vips).cloned().collect();
     let (to_reply, awaiting) = reply_zero_of(&sent, &inbox, &Who { mine: &mine, dismissed: &dismissed, known: &known, people: &people }, now_ts());
     Ok(json!({
         "to_reply": to_reply.iter().map(|m| m.view(&names)).collect::<Vec<_>>(),
         "awaiting": awaiting.iter().map(|(m, to, days)| { let mut v = m.view(&names); v["to"] = json!(to); v["days"] = json!(days); v }).collect::<Vec<_>>(),
-    }))
-}
-
-pub async fn senders(app: &App, account: &str, limit: i64) -> anyhow::Result<Vec<Value>> {
-    let mut sql = r"SELECT from_addr, max(from_name) name, count(*) n, sum(CASE WHEN flags NOT LIKE '%\Seen%' THEN 1 ELSE 0 END) unread,
-        max(ts) last, max(list_unsub != '') unsub, max(category) cat, group_concat(DISTINCT account) accts
-        FROM msg WHERE folder='INBOX' AND from_addr != ''".to_string();
-    let mut a: Vec<Sql> = vec![];
-    if !account.is_empty() { a.push(account.to_string().into()); sql += " AND account=?1"; }
-    a.push(limit.into());
-    sql += &format!(" GROUP BY from_addr ORDER BY n DESC LIMIT ?{}", a.len());
-    let mut out = cache::json_rows(app, &sql, a).await?;
-    let blocked = rules::blocked(&state::get(app).await.rules);
-    for o in &mut out {
-        let (n, u) = (o["n"].as_i64().unwrap_or(0), o["unread"].as_i64().unwrap_or(0));
-        o["unread_pct"] = json!((100.0 * u as f64 / n.max(1) as f64).round() as i64);
-        o["blocked"] = json!(blocked.contains(o["from_addr"].as_str().unwrap_or("")));
-    }
-    Ok(out)
-}
-
-pub async fn analytics(app: &App, days: i64) -> anyhow::Result<Value> {
-    let since = now_ts() - days * 86400;
-    let tz = app.tz();
-    let rows = cache::json_rows(app, "SELECT folder, ts FROM msg WHERE ts>?1", args(&[&since])).await?;
-    let mut daily: std::collections::BTreeMap<String, [i64; 3]> = Default::default();
-    for r in rows {
-        let Some(ts) = r["ts"].as_i64() else { continue };
-        let d = chrono::DateTime::from_timestamp(ts, 0).unwrap_or_default().with_timezone(&tz).format("%Y-%m-%d").to_string();
-        let f = r["folder"].as_str().unwrap_or("").to_lowercase();
-        let k = if f.contains("sent") { 1 } else if f.contains("junk") || f.contains("spam") { 2 } else { 0 };
-        daily.entry(d).or_default()[k] += 1;
-    }
-    let cats = cache::json_rows(app, "SELECT category, count(*) n FROM msg WHERE folder='INBOX' AND ts>?1 GROUP BY category ORDER BY n DESC", args(&[&since])).await?;
-    let total = cache::count(app, "SELECT count(*) FROM msg WHERE folder='INBOX'", vec![]).await?;
-    let unread = cache::count(app, r"SELECT coalesce(sum(CASE WHEN flags NOT LIKE '%\Seen%' THEN 1 ELSE 0 END),0) FROM msg WHERE folder='INBOX'", vec![]).await?;
-    let domains = cache::json_rows(app, "SELECT substr(from_addr, instr(from_addr,'@')+1) dom, count(*) n FROM msg WHERE folder='INBOX' AND ts>?1 GROUP BY dom ORDER BY n DESC LIMIT 10", args(&[&since])).await?;
-    // Your reply time: sent replies matched to the message they answer.
-    let waits = app.db.call(|c| {
-        let mut inbox_ts: HashMap<String, i64> = HashMap::new();
-        let mut st = c.prepare("SELECT msgid, ts FROM msg WHERE folder='INBOX' AND msgid != ''")?;
-        let mut rows = st.query([])?;
-        while let Some(r) = rows.next()? { inbox_ts.insert(cache::txt(r, 0), cache::num(r, 1)); }
-        let mut st = c.prepare("SELECT in_reply_to, ts FROM msg WHERE folder LIKE '%sent%' AND in_reply_to != ''")?;
-        let mut rows = st.query([])?;
-        let mut w = vec![];
-        while let Some(r) = rows.next()? {
-            if let Some(t) = inbox_ts.get(&cache::txt(r, 0)) { let ts = cache::num(r, 1); if ts > *t { w.push(ts - t); } }
-        }
-        w.sort_unstable();
-        Ok(w)
-    }).await?;
-    let median = waits.get(waits.len() / 2).map(|w| (*w as f64 / 3600.0 * 10.0).round() / 10.0);
-    Ok(json!({
-        "days": daily.into_iter().map(|(d, [r, s, j])| json!({"day": d, "received": r, "sent": s, "junk": j})).collect::<Vec<_>>(),
-        "categories": cats, "inbox_total": total, "inbox_unread": unread, "top_domains": domains, "median_reply_hours": median,
     }))
 }
 
@@ -324,16 +309,6 @@ pub async fn search(app: &App, q: &str, limit: usize) -> anyhow::Result<Vec<Valu
     let rows = cache::msgs(app, "WHERE (subject LIKE ?1 OR from_addr LIKE ?1 OR from_name LIKE ?1 OR extra LIKE ?1) AND lower(folder) NOT LIKE '%junk%' AND lower(folder) NOT LIKE '%spam%' ORDER BY ts DESC LIMIT ?2",
         args(&[&format!("%{q}%"), &(limit as i64)])).await?;
     Ok(rows.iter().map(|m| m.view(&names)).collect())
-}
-
-/// INBOX mail older than `days` (the Bulk Archiver); starred mail is kept.
-pub async fn old_mail(app: &App, days: i64, category: &str, account_id: &str) -> anyhow::Result<Vec<Msg>> {
-    let mut sql = "WHERE folder='INBOX' AND ts < ?1 AND flags NOT LIKE '%Flagged%'".to_string();
-    let mut a: Vec<Sql> = vec![(now_ts() - days.max(1) * 86400).into()];
-    if !category.is_empty() { a.push(category.to_string().into()); sql += &format!(" AND category=?{}", a.len()); }
-    if !account_id.is_empty() { a.push(account_id.to_string().into()); sql += &format!(" AND account=?{}", a.len()); }
-    let ok: HashSet<String> = account::accounts(app).await?.into_iter().filter(|a| a.usable()).map(|a| a.id).collect();
-    Ok(cache::msgs(app, &sql, a).await?.into_iter().filter(|m| ok.contains(&m.account)).collect())
 }
 
 #[cfg(test)]
@@ -438,22 +413,5 @@ mod tests {
         testkit::set(&t, "AGENTUM_MAIL_NOTIFY", "");
         assert_eq!(quiet(&t).len(), 9);
         assert!(super::super::routes().has_routes());
-    }
-
-    #[tokio::test]
-    async fn reply_times_and_old_mail() {
-        let t = testkit::app().await;
-        testkit::add_account(&t, "a", 1, 1).await;
-        testkit::add_row(&t, row(1, "ana@gmail.com", "Q1", "personal", 10 * 3600, None)).await;
-        testkit::add_row(&t, row(2, "bo@gmail.com", "Q2", "personal", 50 * 86400, None)).await;
-        testkit::add_row(&t, Msg { flags: "\\Flagged".into(), ..row(3, "cy@gmail.com", "Q3", "newsletter", 50 * 86400, None) }).await;
-        testkit::add_row(&t, Msg { account: "gone".into(), ..row(4, "dd@gmail.com", "Q4", "personal", 50 * 86400, None) }).await;
-        testkit::add_row(&t, Msg { folder: "Sent".into(), in_reply_to: "<1@t>".into(), ..row(9, "me@test.example", "Re: Q1", "personal", 8 * 3600, None) }).await;
-        let a = analytics(&t, 90).await.unwrap();
-        assert_eq!(a["median_reply_hours"], 2.0);
-        assert_eq!(a["top_domains"][0], json!({"dom": "gmail.com", "n": 4}));
-        let old: Vec<i64> = old_mail(&t, 30, "", "").await.unwrap().iter().map(|m| m.uid).collect();
-        assert_eq!(old, vec![2], "starred mail and unknown accounts stay");
-        assert!(old_mail(&t, 30, "newsletter", "a").await.unwrap().is_empty());
     }
 }

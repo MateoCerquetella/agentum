@@ -1,6 +1,6 @@
 //! HTTP routes under /api/mail (agent.py's endpoints, same shapes) plus the
 //! reader/composer routes and /api/summary.
-use super::{account, bulk, cache::{self, args}, changed, imap, message, rules::{self, Action, COLD_MODES}, state, sync, views, writer};
+use super::{account, bulk, cache::{self, args}, changed, folders, imap, message, rules::{self, Action}, state, sync, views, writer};
 use crate::{llm, state::App, util::*};
 use axum::{body::Body, extract::{DefaultBodyLimit, Multipart, Path, Query, State}, http::header, response::{IntoResponse, Response}, routing::{delete, get, post}, Json, Router};
 use serde_json::{json, Value};
@@ -18,14 +18,16 @@ pub fn routes() -> Router<App> {
         .route("/api/mail/inbox", get(inbox))
         .route("/api/mail/tags", get(tags))
         .route("/api/mail/tag", post(tag))
+        .route("/api/mail/side", get(|State(app): State<App>| async move { Json(folders::side(&app).await) }))
+        .route("/api/mail/smart", post(|State(app): State<App>, Json(d): Json<Value>| async move { folders::save_smart(&app, &d).await.map(Json).map_err(bad) }))
+        .route("/api/mail/vip", post(|State(app): State<App>, Json(d): Json<Value>| async move { R::Ok(Json(folders::set_vip(&app, &s(&d, "addr"), d["on"] != false).await?)) }))
+        .route("/api/mail/draft", post(|State(app): State<App>, Json(d): Json<Value>| async move { R::Ok(Json(json!({"ok": true, "id": folders::save_draft(&app, &d).await?}))) }))
+        .route("/api/mail/draft/{id}", delete(|State(app): State<App>, Path(id): Path<String>| async move { folders::delete_draft(&app, &id).await?; R::Ok(Json(json!({"ok": true}))) }))
         .route("/api/mail/counts", get(|State(app): State<App>| async move { R::Ok(Json(views::counts(&app).await?)) }))
         .route("/api/mail/new", get(new))
         .route("/api/mail/reply-zero", get(|State(app): State<App>, Query(p): Q| async move { R::Ok(Json(views::reply_zero(&app, qn(&p, "days", 30)).await?)) }))
-        .route("/api/mail/senders", get(senders))
-        .route("/api/mail/analytics", get(|State(app): State<App>, Query(p): Q| async move { R::Ok(Json(views::analytics(&app, qn(&p, "days", 30)).await?)) }))
         .route("/api/mail/aliases", get(aliases).post(set_aliases))
         .route("/api/mail/rules", get(|State(app): State<App>| async move { Json(rules::rules_json(&state::get(&app).await.rules)) }).post(save_rule))
-        .route("/api/mail/cold", get(cold).post(set_cold))
         .route("/api/mail/log", get(log))
         .route("/api/mail/run", post(|State(app): State<App>| async move { Json(sync::run_once(&app).await) }))
         .route("/api/mail/message", post(message_action))
@@ -36,10 +38,7 @@ pub fn routes() -> Router<App> {
         .route("/api/mail/rules/preview", post(preview_rule))
         .route("/api/mail/rules/apply", post(apply_rule))
         .route("/api/mail/undo", post(|State(app): State<App>, Json(d): Json<Value>| async move { Json(rules::undo(&app, &s(&d, "id")).await) }))
-        .route("/api/mail/bulk/archive", post(|State(app): State<App>, Json(d): Json<Value>| async move { R::Ok(Json(bulk::archive_sender(&app, &s(&d, "account"), &s(&d, "sender")).await?)) }))
-        .route("/api/mail/bulk/archive-old", post(archive_old))
         .route("/api/mail/bulk/unsubscribe", post(|State(app): State<App>, Json(d): Json<Value>| async move { R::Ok(Json(bulk::unsubscribe(&app, &s(&d, "account"), &s(&d, "sender")).await?)) }))
-        .route("/api/mail/bulk/block", post(block))
         .route("/api/mail/write", post(write))
         .route("/api/mail/read", get(read))
         .route("/api/mail/attachment", get(attachment))
@@ -60,6 +59,7 @@ async fn inbox(State(app): State<App>, Query(p): Q) -> R<Json<Value>> {
     let iq = views::InboxQuery {
         category: q(&p, "category").into(), account: q(&p, "account").into(), q: q(&p, "q").into(), tag: q(&p, "tag").into(),
         limit: qn(&p, "limit", 100).clamp(1, 300) as usize, folder: match q(&p, "folder") { "" => "inbox".into(), f => f.into() }, unread: q(&p, "unread") == "1",
+        tab: q(&p, "tab").into(), smart: q(&p, "smart").into(),
     };
     Ok(Json(json!({"messages": views::inbox(&app, &iq).await?})))
 }
@@ -68,6 +68,7 @@ async fn new(State(app): State<App>, Query(p): Q) -> R<Json<Value>> {
     Ok(Json(json!({"messages": views::fresh(&app, qn(&p, "since", 0)).await?, "now": now_ts(), "last_run": sync::LAST_RUN.load(std::sync::atomic::Ordering::SeqCst)})))
 }
 
+/// Every tag with how much mail has it.
 async fn tag_list(app: &App) -> anyhow::Result<Value> {
     let tags: Vec<Value> = cache::all_labels(app).await?.into_iter().map(|(name, count)| json!({"name": name, "count": count})).collect();
     Ok(json!({"tags": tags}))
@@ -131,10 +132,6 @@ async fn sync_tag(app: App, items: Vec<(String, String, i64)>, name: String, on:
     }
 }
 
-async fn senders(State(app): State<App>, Query(p): Q) -> R<Json<Value>> {
-    Ok(Json(json!({"senders": views::senders(&app, q(&p, "account"), qn(&p, "limit", 80).clamp(1, 300)).await?})))
-}
-
 async fn aliases_json(app: &App) -> Value {
     let mut mine: Vec<String> = account::mine(app).await.into_iter().collect();
     mine.sort();
@@ -151,25 +148,6 @@ async fn set_aliases(State(app): State<App>, Json(d): Json<Value>) -> R<Json<Val
     let mut v = aliases_json(&app).await;
     v["ok"] = json!(true);
     Ok(Json(v))
-}
-
-async fn cold(State(app): State<App>) -> R<Json<Value>> {
-    let iq = views::InboxQuery { category: "cold_email".into(), account: String::new(), q: String::new(), tag: String::new(), limit: 100, folder: "inbox".into(), unread: false };
-    Ok(Json(json!({"cold": state::get(&app).await.cold, "messages": views::inbox(&app, &iq).await?})))
-}
-async fn set_cold(State(app): State<App>, Json(d): Json<Value>) -> R<Json<Value>> {
-    let mode = s(&d, "mode");
-    let allow = s(&d, "allow").to_lowercase();
-    let cold = state::update(&app, |st| {
-        if COLD_MODES.contains(&mode.as_str()) { st.cold.mode = mode; }
-        if !allow.is_empty() && !st.cold.allow.contains(&allow) { st.cold.allow.push(allow.clone()); st.cold.allow.sort(); }
-        st.cold.clone()
-    }).await?;
-    if !allow.is_empty() {
-        app.db.call(move |c| c.execute("UPDATE msg SET category='personal' WHERE from_addr=?1", [allow])).await?;
-    }
-    changed(&app);
-    Ok(Json(json!({"ok": true, "cold": cold})))
 }
 
 async fn log(State(app): State<App>, Query(p): Q) -> R<Json<Value>> {
@@ -195,18 +173,7 @@ async fn messages_action(State(app): State<App>, Json(d): Json<Value>) -> R<Json
     Ok(Json(rules::batch_action(&app, &items, &s(&d, "action"), &extra(&d), "Manual").await.map_err(|e| bad(e.to_string()))?))
 }
 
-async fn archive_old(State(app): State<App>, Json(d): Json<Value>) -> R<Json<Value>> {
-    let found = views::old_mail(&app, d["days"].as_i64().unwrap_or(30), &s(&d, "category"), &s(&d, "account")).await?;
-    if d["dry_run"].as_bool().unwrap_or(false) {
-        let mut cats: HashMap<String, usize> = HashMap::new();
-        for m in &found { *cats.entry(m.category.clone()).or_default() += 1; }
-        return Ok(Json(json!({"ok": true, "count": found.len(), "categories": cats})));
-    }
-    let items: Vec<Value> = found.iter().map(|m| json!({"account": m.account, "folder": m.folder, "uid": m.uid})).collect();
-    Ok(Json(rules::batch_action(&app, &items, "archive", &Action::default(), "Bulk archive (old)").await?))
-}
-
-/// Reply Zero "Done": one (msgid) or many (msgids).
+/// "Needs reply" answered another way: one (msgid) or many (msgids).
 async fn dismiss(State(app): State<App>, Json(d): Json<Value>) -> R<Json<Value>> {
     let ids: Vec<String> = match d["msgids"].as_array() { Some(a) => a.iter().filter_map(|x| x.as_str().map(String::from)).collect(), None => vec![s(&d, "msgid")] }
         .into_iter().filter(|x| !x.is_empty()).take(500).collect();
@@ -271,19 +238,6 @@ async fn apply_rule(State(app): State<App>, Json(d): Json<Value>) -> R<Json<Valu
     Ok(Json(json!({"ok": true, "applied": done.iter().filter(|x| x["status"] == "applied").count(), "errors": errors})))
 }
 
-/// A rule: anything from this sender → archive (or delete).
-async fn block(State(app): State<App>, Json(d): Json<Value>) -> R<Json<Value>> {
-    let sender = s(&d, "sender").to_lowercase();
-    if sender.is_empty() { return Err(bad("sender missing")); }
-    let act = if d["delete"].as_bool().unwrap_or(false) { "delete" } else { "archive" };
-    let acct = s(&d, "account");
-    let r = rules::clean_rule(&json!({"name": format!("Block {sender}"), "enabled": true, "conditions": {"from": sender}, "actions": [{"type": act}],
-        "accounts": if acct.is_empty() { json!([]) } else { json!([acct]) }}));
-    let r2 = r.clone();
-    state::update(&app, |st| st.rules.push(r2)).await?;
-    Ok(Json(json!({"ok": true, "rule": r})))
-}
-
 /// Writing tools: NDJSON chunk… done | error.
 async fn write(State(app): State<App>, Json(d): Json<Value>) -> R<Response> {
     if !llm::configured(&app) { return Err(bad("No model is set up yet. Pick one in Settings → Your model.")); }
@@ -297,7 +251,15 @@ fn uid_of(p: &HashMap<String, String>) -> Result<u32, AppError> { p.get("uid").a
 /// The Mail reader: the whole message; marks it read unless peek=1.
 async fn read(State(app): State<App>, Query(p): Q) -> R<Json<Value>> {
     let folder = match q(&p, "folder") { "" => "INBOX", f => f };
-    Ok(Json(message::read(&app, q(&p, "account"), folder, uid_of(&p)?, q(&p, "peek") != "1").await?))
+    let (account, uid) = (q(&p, "account"), uid_of(&p)?);
+    let mut v = message::read(&app, account, folder, uid, q(&p, "peek") != "1").await?;
+    // What the list knows about it, for a link that opens an email without its row.
+    if let Some(m) = cache::msgs(&app, "WHERE account=?1 AND folder=?2 AND uid=?3", vec![account.to_string().into(), folder.to_string().into(), i64::from(uid).into()]).await?.pop() {
+        v["starred"] = json!(m.flags.contains("\\Flagged"));
+        v["unsubscribe"] = json!(!m.list_unsub.is_empty());
+        v["category"] = json!(m.category);
+    }
+    Ok(Json(v))
 }
 
 async fn attachment(State(app): State<App>, Query(p): Q) -> R<Response> {
@@ -377,15 +339,6 @@ mod tests {
         let (_, v) = call(&e.r, "GET", "/api/mail/new?since=0", None).await;
         let subj: Vec<&str> = v["messages"].as_array().unwrap().iter().map(|m| m["subject"].as_str().unwrap()).collect();
         assert_eq!(subj, vec!["Dinner"], "marketing and cold mail don't notify");
-        let (_, v) = call(&e.r, "GET", "/api/mail/senders?limit=2", None).await;
-        assert_eq!(v["senders"].as_array().unwrap().len(), 2);
-        let (_, v) = call(&e.r, "GET", "/api/mail/senders?account=a", None).await;
-        let ana = v["senders"].as_array().unwrap().iter().find(|s| s["from_addr"] == "ana@gmail.com").unwrap().clone();
-        assert_eq!((ana["n"].as_i64(), ana["unread_pct"].as_i64(), ana["blocked"].as_bool()), (Some(1), Some(100), Some(false)));
-        let (_, v) = call(&e.r, "GET", "/api/mail/analytics?days=7", None).await;
-        assert_eq!((v["inbox_total"].as_i64(), v["inbox_unread"].as_i64()), (Some(3), Some(2)));
-        let days: i64 = v["days"].as_array().unwrap().iter().map(|d| d["received"].as_i64().unwrap() + d["junk"].as_i64().unwrap()).sum();
-        assert_eq!(days, 4);
         let (_, v) = call(&e.r, "GET", "/api/mail/accounts", None).await;
         assert_eq!(v["accounts"][0]["id"], "a");
         assert_eq!(v["llm"], false);
@@ -416,7 +369,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rules_cold_mail_aliases_and_dismissals() {
+    async fn rules_aliases_and_dismissals() {
         let e = env().await;
         let shop = mail(&e, "deals@shop.example", "Sale today", "marketing", 60, "").await;
         mail(&e, "bob@acme.example", "Partnership", "cold_email", 60, "").await;
@@ -435,23 +388,6 @@ mod tests {
         let (_, v) = call(&e.r, "POST", "/api/mail/rules/delete", Some(json!({"id": "abcdef12"}))).await;
         assert_eq!(v["ok"], true);
         assert!(state::get(&e.t).await.rules.is_empty());
-        let (_, v) = call(&e.r, "POST", "/api/mail/bulk/block", Some(json!({"sender": "Spam@X.example", "delete": true, "account": "a"}))).await;
-        assert_eq!((v["rule"]["name"].as_str(), v["rule"]["actions"][0]["type"].as_str()), (Some("Block spam@x.example"), Some("delete")));
-        assert_eq!(v["rule"]["accounts"], json!(["a"]));
-        let (st, _) = call(&e.r, "POST", "/api/mail/bulk/block", Some(json!({}))).await;
-        assert_eq!(st, 400);
-        let (_, v) = call(&e.r, "GET", "/api/mail/senders", None).await;
-        assert!(v["senders"].as_array().unwrap().iter().all(|s| s["blocked"] == false));
-
-        let (_, v) = call(&e.r, "GET", "/api/mail/cold", None).await;
-        assert_eq!((v["cold"]["mode"].as_str(), v["messages"][0]["from_addr"].as_str()), (Some("list"), Some("bob@acme.example")));
-        let (_, v) = call(&e.r, "POST", "/api/mail/cold", Some(json!({"mode": "label", "allow": "Bob@acme.example"}))).await;
-        assert_eq!(v["cold"], json!({"mode": "label", "allow": ["bob@acme.example"]}));
-        let (_, v) = call(&e.r, "POST", "/api/mail/cold", Some(json!({"mode": "explode"}))).await;
-        assert_eq!(v["cold"]["mode"], "label");
-        let (_, v) = call(&e.r, "GET", "/api/mail/cold", None).await;
-        assert_eq!(v["messages"], json!([]), "the allowed sender is a person now");
-
         let (_, v) = call(&e.r, "POST", "/api/mail/aliases", Some(json!({"aliases": [" Old@X.example", "old@x.example", "nope"]}))).await;
         assert_eq!(v["aliases"], json!(["old@x.example"]));
         assert_eq!(v["mine"], json!(["me@test.example", "old@x.example"]));
@@ -467,7 +403,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn actions_undo_and_bulk() {
+    async fn actions_and_undo() {
         let e = env().await;
         let m1 = mail(&e, "ana@gmail.com", "One", "personal", 60, "").await;
         let m2 = mail(&e, "news@shop.example", "Two", "newsletter", 40 * 86400, "").await;
@@ -489,20 +425,88 @@ mod tests {
         assert_eq!(v["done"], 1);
         let (_, v) = call(&e.r, "GET", "/api/mail/log", None).await;
         assert_eq!(v["log"].as_array().unwrap().len(), 3);
+    }
 
-        // Bulk archive of old mail: starred mail stays.
-        let (_, v) = call(&e.r, "POST", "/api/mail/bulk/archive-old", Some(json!({"days": 30, "dry_run": true}))).await;
-        assert_eq!(v, json!({"ok": true, "count": 1, "categories": {"newsletter": 1}}));
-        let (_, v) = call(&e.r, "POST", "/api/mail/bulk/archive-old", Some(json!({"days": 30, "category": "newsletter", "account": "a"}))).await;
-        assert_eq!(v["done"], 1, "{v}");
-        // Everything from one sender.
-        mail(&e, "ana@gmail.com", "Four", "personal", 60, "").await;
-        let (_, v) = call(&e.r, "POST", "/api/mail/bulk/archive", Some(json!({"account": "a", "sender": "ANA@gmail.com"}))).await;
-        // "One" came back with the undo, but only to the server: the cache has it again after a sync.
-        assert_eq!(v, json!({"ok": true, "archived": 1, "errors": []}));
-        assert_eq!(cache::count(&e.t, "SELECT count(*) FROM msg WHERE from_addr='ana@gmail.com'", vec![]).await.unwrap(), 0);
-        let (st, _) = call(&e.r, "POST", "/api/mail/bulk/archive", Some(json!({"account": "zz", "sender": "x"}))).await;
-        assert_eq!(st, 500);
+    fn subjects(v: &Value) -> Vec<&str> { v["messages"].as_array().unwrap().iter().map(|m| m["subject"].as_str().unwrap()).collect() }
+
+    /// Primary, Updates, Promotions and Social split the inbox, and the counts agree with the lists.
+    #[tokio::test]
+    async fn the_inbox_has_tabs() {
+        let e = env().await;
+        mail(&e, "ana@gmail.com", "Dinner", "personal", 10, "").await;
+        mail(&e, "no-reply@shop.example", "Your order", "receipt", 20, "\\Seen").await;
+        mail(&e, "weekly@fieldnotes.example", "Issue 9", "newsletter", 30, "").await;
+        mail(&e, "deals@shop.example", "Sale today", "marketing", 40, "").await;
+        mail(&e, "bob@acme.example", "Partnership", "cold_email", 50, "").await;
+        mail(&e, "notify@e.linkedin.com", "Ana mentioned you", "notification", 60, "").await;
+        mail(&e, "security@x.com", "Your code", "otp", 70, "").await;
+        mail(&e, "hi@netflix.com", "New this week", "newsletter", 80, "\\Seen").await;
+        for (tab, want) in [("primary", vec!["Dinner", "Your order", "Your code"]), ("updates", vec!["Issue 9", "New this week"]), ("promotions", vec!["Sale today", "Partnership"]), ("social", vec!["Ana mentioned you"])] {
+            let (_, v) = call(&e.r, "GET", &format!("/api/mail/inbox?tab={tab}"), None).await;
+            assert_eq!(subjects(&v), want, "{tab}");
+        }
+        let (_, v) = call(&e.r, "GET", "/api/mail/counts", None).await;
+        assert_eq!(v["tabs"], json!({"a": {"primary": 2, "updates": 1, "promotions": 2, "social": 1}}));
+    }
+
+    #[tokio::test]
+    async fn starred_vips_and_smart_folders() {
+        let e = env().await;
+        mail(&e, "ana@gmail.com", "Dinner", "personal", 10, "").await;
+        mail(&e, "no-reply@shop.example", "Your order", "receipt", 20, "\\Flagged").await;
+        mail(&e, "bank@bank.example", "Lisbon transfer", "receipt", 30, "").await;
+        for (folder, subject) in [("Sent", "Sent and starred"), ("Junk", "Starred junk")] {
+            testkit::add_row(&e.t, Msg { account: "a".into(), folder: folder.into(), uid: 1, subject: subject.into(), flags: "\\Flagged".into(), ts: now_ts() - 90, ..Default::default() }).await;
+        }
+        let (_, v) = call(&e.r, "GET", "/api/mail/inbox?folder=starred", None).await;
+        assert_eq!(subjects(&v), vec!["Your order", "Sent and starred"]);
+
+        let (_, v) = call(&e.r, "GET", "/api/mail/inbox?folder=vips", None).await;
+        assert_eq!(v["messages"], json!([]), "nobody is a VIP yet");
+        let (_, v) = call(&e.r, "POST", "/api/mail/vip", Some(json!({"addr": " Ana@gmail.com "}))).await;
+        assert_eq!(v["vips"], json!(["ana@gmail.com"]));
+        let (_, v) = call(&e.r, "GET", "/api/mail/inbox?folder=vips", None).await;
+        assert_eq!(subjects(&v), vec!["Dinner"]);
+        let (_, v) = call(&e.r, "GET", "/api/mail/counts", None).await;
+        assert_eq!((v["starred"]["a"].as_i64(), v["vips"].as_i64(), v["drafts"].as_object().map(|d| d.len())), (Some(2), Some(1), Some(0)));
+        let (_, v) = call(&e.r, "POST", "/api/mail/vip", Some(json!({"addr": "ana@gmail.com", "on": false}))).await;
+        assert_eq!(v["vips"], json!([]));
+
+        // A smart folder can look for words, a kind, or both.
+        let (_, v) = call(&e.r, "GET", "/api/mail/side", None).await;
+        assert_eq!(v["smart"], json!([]));
+        let (_, v) = call(&e.r, "POST", "/api/mail/smart", Some(json!({"name": "Trip", "q": "lisbon", "category": "receipt"}))).await;
+        let id = v["smart"][0]["id"].as_str().unwrap().to_string();
+        let (_, v) = call(&e.r, "GET", &format!("/api/mail/inbox?smart={id}"), None).await;
+        assert_eq!(subjects(&v), vec!["Lisbon transfer"]);
+        let (_, v) = call(&e.r, "POST", "/api/mail/smart", Some(json!({"id": id, "name": "Shop", "q": "order"}))).await;
+        assert_eq!((v["smart"].as_array().unwrap().len(), v["smart"][0]["name"].as_str()), (1, Some("Shop")));
+        for bad in [json!({"name": "", "q": "x"}), json!({"name": "Empty"})] {
+            assert_eq!(call(&e.r, "POST", "/api/mail/smart", Some(bad)).await.0, 400);
+        }
+        let (_, v) = call(&e.r, "POST", "/api/mail/smart", Some(json!({"id": id, "delete": true}))).await;
+        assert_eq!(v["smart"], json!([]));
+        let (_, v) = call(&e.r, "GET", &format!("/api/mail/inbox?smart={id}"), None).await;
+        assert_eq!(v["messages"], json!([]), "a folder that's gone is empty, not the whole inbox");
+
+    }
+
+    #[tokio::test]
+    async fn drafts_stay_until_sent() {
+        let e = env().await;
+        let (_, v) = call(&e.r, "POST", "/api/mail/draft", Some(json!({"account": "a", "to": "ana@gmail.com", "subject": "Lunch", "body": "Hi Ana,\n\nfriday?", "reply_to": {"uid": 4}}))).await;
+        let id = v["id"].as_str().unwrap().to_string();
+        call(&e.r, "POST", "/api/mail/draft", Some(json!({"account": "b", "subject": "Other"}))).await;
+        let (_, v) = call(&e.r, "POST", "/api/mail/draft", Some(json!({"id": id, "account": "a", "to": "ana@gmail.com", "subject": "Lunch on Friday", "body": "Hi Ana"}))).await;
+        assert_eq!(v["id"], id.as_str(), "saving again keeps one draft");
+        let (_, v) = call(&e.r, "GET", "/api/mail/inbox?folder=drafts", None).await;
+        assert_eq!(subjects(&v), vec!["Lunch on Friday", "Other"]);
+        assert_eq!((v["messages"][0]["extra"]["snippet"].as_str(), v["messages"][0]["draft"]["body"].as_str(), v["messages"][0]["account_name"].as_str()), (Some("Hi Ana"), Some("Hi Ana"), Some("Acct a")));
+        let (_, v) = call(&e.r, "GET", "/api/mail/inbox?folder=drafts&account=a&q=LUNCH", None).await;
+        assert_eq!(v["messages"].as_array().unwrap().len(), 1);
+        call(&e.r, "DELETE", &format!("/api/mail/draft/{id}"), None).await;
+        let (_, v) = call(&e.r, "GET", "/api/mail/counts", None).await;
+        assert_eq!(v["drafts"], json!({"b": 1}));
     }
 
     #[tokio::test]
@@ -510,9 +514,10 @@ mod tests {
         let e = env().await;
         let raw = b"From: a@x.example\r\nSubject: Doc\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nsee attached\r\n--b\r\nContent-Type: text/plain; name=\"r\xc3\xa9sum\xc3\xa9 \\\"1\\\".txt\"\r\nContent-Disposition: attachment\r\n\r\nhello\r\n--b--\r\n";
         let uid = e.srv.add("INBOX", FakeMsg::new(0, raw.to_vec()));
-        testkit::add_row(&e.t, Msg { account: "a".into(), folder: "INBOX".into(), uid: uid as i64, ..Default::default() }).await;
+        testkit::add_row(&e.t, Msg { account: "a".into(), folder: "INBOX".into(), uid: uid as i64, flags: "\\Flagged".into(), list_unsub: "<https://x.example/u>".into(), ..Default::default() }).await;
         let (st, v) = call(&e.r, "GET", &format!("/api/mail/read?account=a&uid={uid}&peek=1"), None).await;
         assert_eq!(st, 200);
+        assert_eq!((&v["starred"], &v["unsubscribe"]), (&json!(true), &json!(true)));
         assert_eq!(v["body"], "see attached");
         assert!(e.srv.flags("INBOX", uid).is_empty());
         let (st, _) = call(&e.r, "GET", "/api/mail/read?account=a", None).await;

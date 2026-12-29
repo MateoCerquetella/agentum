@@ -331,7 +331,7 @@ fn Editor(r: Value, on_close: Callback<bool>) -> impl IntoView {
                 Some(Err(e)) => view! { <div class="empty err">{e}</div> }.into_any(),
                 Some(Ok((ms, scanned))) => view! {
                     <p class="subdue small">{format!("{} of the last {scanned} emails match. Nothing was changed.", ms.len())}</p>
-                    <ul class="ml-rows">{ms.iter().map(|m| view! { <Row t=single(m) set=noop selectable=false actions=false/> }).collect_view()}</ul>
+                    <ul class="ml-rows">{ms.iter().map(|m| view! { <Row t=single(m) set=noop actions=false/> }).collect_view()}</ul>
                 }.into_any(),
             }}
         </div>
