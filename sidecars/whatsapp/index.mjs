@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import P from 'pino';
 import { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason, downloadMediaMessage } from 'baileys';
 import { parseMessage, chatKind, textOf, preferPn, KEPT_KINDS } from './parse.mjs';
-import { openMedia } from './media.mjs';
+import { fetchFile, openMedia } from './media.mjs';
 import { fileOf, passOn, viewOnce, wordsOn } from './forward.mjs';
 import { toGif, toVoice } from './convert.mjs';
 
@@ -582,10 +582,8 @@ const keyOf = (chat, id, fromMe, participant) => ({ remoteJid: chat, id, fromMe:
 const sendable = (chat) => typeof chat === 'string' && chatKind(chat) !== null && !config.left_out?.includes(chat);
 /** The options of a message that answers another ({id, from_me, sender, text}), or none. */
 const quoting = (chat, q) => (q?.id ? { quoted: { key: keyOf(chat, q.id, q.from_me, q.sender), message: { conversation: String(q.text ?? '') } } } : {});
-/** A file from more than a week ago may be gone from WhatsApp's servers: your phone is asked to put it back. */
+/** A file from more than a week ago may be gone from WhatsApp's servers. */
 const OLD_FILE_SECS = 7 * 86400;
-/** A kept message's file, from WhatsApp (your phone is asked to put it back when it's gone from there). */
-const fetchFile = (msg) => downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
 /** Profile photos (small), kept an hour: the hub caches them longer, this only spares WhatsApp. */
 const avatars = new Map();
 
@@ -634,8 +632,8 @@ const actions = {
 		const msg = words ? null : media().find(b.chat, String(b.id ?? ''));
 		if (!words && !msg) throw new Error("That message isn't kept here any more: forward it from your phone.");
 		if (msg && viewOnce(msg.message)) throw new Error("A view-once message can't be forwarded.");
-		// Fetching an old file makes sure it's still there, and asks your phone for it when it isn't.
-		if (msg && fileOf(msg.message) && Date.now() / 1000 - Number(msg.messageTimestamp ?? 0) > OLD_FILE_SECS) await fetchFile(msg);
+		// An old file is looked for first, and your phone puts it back when it's gone.
+		if (msg && fileOf(msg.message) && Date.now() / 1000 - Number(msg.messageTimestamp ?? 0) > OLD_FILE_SECS) await fetchFile(msg, sock.updateMediaMessage, { first: true });
 		const r = await sock.sendMessage(b.to, words ? wordsOn(b.text, b.times, b.from_me) : passOn(msg, b.fresh), quoting(b.to, b.quoted));
 		const ts = Math.floor(Date.now() / 1000);
 		if (r?.key?.id && msg) media().save(b.to, r.key.id, ts, r);
@@ -658,7 +656,7 @@ const actions = {
 	async media(b) {
 		const msg = typeof b.chat === 'string' && b.id ? media().find(b.chat, String(b.id)) : null;
 		if (!msg) throw new Error('not kept: only media from after this update can be opened');
-		const buf = await fetchFile(msg);
+		const buf = await fetchFile(msg, sock.updateMediaMessage);
 		if (buf.length > 40 * 1024 * 1024) throw new Error('That file is over 40 MB: open it in WhatsApp.');
 		const m = fileOf(msg.message) ?? {};
 		return { mime: m.mimetype ?? 'application/octet-stream', name: m.fileName ?? null, b64: buf.toString('base64') };

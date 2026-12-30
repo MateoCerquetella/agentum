@@ -53,11 +53,12 @@ test('what was sent to be seen once is never passed on', () => {
 test('a GIF is a silent looping video on WhatsApp', { skip: spawnSync('ffmpeg', ['-version']).error ? 'no ffmpeg here' : false }, async () => {
 	const read = parseMessage({ key: { remoteJid: ANA, id: 'G1' }, messageTimestamp: 1, message: { videoMessage: { gifPlayback: true, mimetype: 'video/mp4', width: 200, height: 120 } } });
 	assert.deepEqual([read.kind, read.media.w], ['gif', 200]);
-	// 5 × 3 pixels: H.264 wants even sides.
-	const gif = spawnSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=size=5x3:rate=5:duration=0.4', '-f', 'gif', 'pipe:1']).stdout;
-	assert.equal(gif.subarray(0, 3).toString(), 'GIF');
-	const mp4 = await toGif(gif, 'image/gif');
-	assert.equal(mp4.subarray(4, 8).toString(), 'ftyp');
+	const gif = (size) => spawnSync('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', `testsrc=size=${size}:rate=5:duration=0.4`, '-f', 'gif', 'pipe:1']).stdout;
+	const sides = (input) => spawnSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name,width,height', '-of', 'csv=p=0', 'pipe:0'], { input }).stdout.toString().trim();
+	const mp4 = await toGif(gif('5x3'), 'image/gif');
+	assert.equal(sides(mp4), 'h264,4,2', 'H.264 wants even sides');
+	assert.equal(sides(await toGif(gif('1000x500'), 'image/gif')), 'h264,640,320', 'a big one is made smaller');
+	assert.equal(sides(await toGif(gif('300x800'), 'image/gif')), 'h264,240,640', 'a tall one too');
 	assert.equal(await toGif(mp4, 'video/mp4'), mp4);
 	await assert.rejects(toGif(Buffer.from('not a gif'), 'image/gif'), /couldn't convert the GIF/);
 });

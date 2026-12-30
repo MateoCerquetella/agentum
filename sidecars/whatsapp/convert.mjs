@@ -11,10 +11,13 @@ export async function toVoice(buf, mime) {
 	return convert(buf, 'ogg', ['-vn', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', '32k'], 'recording');
 }
 
-/** A GIF as mp4 (H.264 needs even sides; no sound). An mp4 goes as it is. */
+/** A GIF as mp4 (H.264 needs even sides; no sound). An mp4 goes as it is. No side over 640, and two
+ * threads: a big one took 430 MB, more than the service may use (deploy/agentum-wa.service), and
+ * the link went down with it. This takes about 100. */
 export async function toGif(buf, mime) {
 	if (/mp4/i.test(mime)) return buf;
-	return convert(buf, 'mp4', ['-an', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'], 'GIF');
+	const size = "scale='min(640,iw)':'min(640,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2";
+	return convert(buf, 'mp4', ['-an', '-vf', size, '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'], 'GIF');
 }
 
 // Through files: an mp4 can't be written to a pipe in one piece.
