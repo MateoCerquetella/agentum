@@ -9,8 +9,8 @@ use agentum_ui::prelude::*;
 #[component]
 pub(super) fn Waiting(tick: RwSignal<u32>, filter: RwSignal<&'static str>) -> impl IntoView {
     let list = RwSignal::new(None::<Vec<Value>>);
-    // Reply ideas by chat: 0 not asked, 1 thinking, 2 shown, 3 the model didn't answer. Here, not
-    // in each card, so the page's refreshes (every 20 s, each message) don't lose them.
+    // Reply ideas by chat: 0 not asked, 1 thinking, 2 shown, 3 the model didn't answer, 4 it had
+    // none. Here, not in each card, so the page's refreshes (every 20 s, each message) don't lose them.
     let ideas = RwSignal::new(std::collections::HashMap::<String, (u8, Vec<String>)>::new());
     Effect::new(move |_| {
         tick.track();
@@ -87,8 +87,11 @@ fn Person(w: Value, list: RwSignal<Option<Vec<Value>>>, ideas: RwSignal<std::col
         put(chat.clone(), (1, vec![]));
         spawn_local(async move {
             match api_post::<Value>("/whatsapp/replies", &json!({"chat": chat})).await {
-                Ok(v) if !strs(&v["replies"]).is_empty() => put(chat, (2, strs(&v["replies"]))),
-                _ => put(chat, (3, vec![])),
+                Ok(v) => {
+                    let found = strs(&v["replies"]);
+                    put(chat, (if found.is_empty() { 4 } else { 2 }, found));
+                }
+                Err(_) => put(chat, (3, vec![])),
             }
         });
     };
@@ -141,6 +144,7 @@ fn Person(w: Value, list: RwSignal<Option<Vec<Value>>>, ideas: RwSignal<std::col
                 {move || match st() {
                     1 => view! { <span class="wa-chip wa-chip-wait">"Thinking of replies…"</span> }.into_any(),
                     2 => ().into_any(),
+                    4 => view! { <span class="small muted">"No idea for this one: only you know the answer"</span> }.into_any(),
                     n => view! {
                         <button type="button" class="btn small" title="Reply ideas from your model" on:click=ask>
                             "✨ "{if n == 3 { "Model busy · try again" } else { "Reply ideas" }}

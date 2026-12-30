@@ -1,4 +1,4 @@
-/* WhatsApp: chats | the conversation | Info (recap, to review). Built on the app's own colours, so
+/* WhatsApp: chats | the conversation | Info (who, to review). Built on the app's own colours, so
    every theme works; the bubbles and ticks follow WhatsApp's shapes. */
 .wa-cq { height: 100%; min-height: 0; container-type: inline-size; }
 .wa { display: grid; grid-template-columns: var(--wa-list, minmax(260px, 340px)) minmax(0, 1fr); height: 100%; min-height: 0; }
@@ -23,7 +23,7 @@
 .wa-link-dot.bad { cursor: pointer; color: var(--negative); }
 .wa-link-dot.bad span { background: var(--negative); }
 @keyframes wa-pulse { 50% { opacity: .35; } }
-.wa-search { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-radius: 999px; background: var(--widget); border: 1px solid var(--border); color: var(--subdue); }
+.wa-search { display: flex; align-items: center; gap: 8px; padding: 1px 12px; border-radius: 999px; background: var(--widget); border: 1px solid var(--border); color: var(--subdue); }
 .wa-search:focus-within { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); }
 .wa-search input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); outline: none; font-size: 13px; }
 .wa-filter { display: flex; gap: 6px; padding: 4px 12px 10px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--border); }
@@ -68,7 +68,6 @@ html[data-scheme="light"] .wa-av, html[data-theme="studio"]:not([data-scheme="da
 .wa-head { display: flex; align-items: center; gap: 8px; }
 .wa-head h1 { font-size: 19px; margin: 0; color: var(--hi); font-weight: 600; }
 .wa-card { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
-.wa-say { margin: 0; color: var(--hi); font-size: 14px; line-height: 1.5; }
 .wa-people { display: flex; flex-direction: column; }
 .wa-person { display: flex; align-items: flex-start; gap: 10px; text-align: left; padding: 9px 0; border: 0; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); background: transparent; color: inherit; cursor: pointer; }
 .wa-person:first-child { border-top: 0; }
@@ -109,7 +108,6 @@ button.wa-stat:hover span { color: var(--primary); }
 .wa-hour.later { opacity: .35; }
 .wa-hours-axis { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--subdue); margin-top: -6px; font-variant-numeric: tabular-nums; }
 .wa-h { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--subdue); margin: 6px 0 4px; }
-.wa-ul { margin: 0; padding-left: 18px; font-size: 13px; color: var(--text); display: flex; flex-direction: column; gap: 3px; }
 .wa-quote { font-size: 12px; color: var(--subdue); border-left: 2px solid var(--border-strong); padding-left: 6px; margin-bottom: 2px; overflow-wrap: anywhere; }
 
 /* ---- the Waiting board (the Waiting filter, no chat open) */
@@ -142,20 +140,21 @@ button.wa-stat:hover span { color: var(--primary); }
 .wa-back { display: none; }
 .wa-chat-who { display: flex; align-items: center; gap: 10px; min-width: 0; border: 0; background: none; padding: 2px 4px; border-radius: var(--radius); color: inherit; cursor: pointer; text-align: left; }
 .wa-chat-who:hover { background: var(--hl); }
-.wa-chat-who .col { min-width: 0; display: flex; flex-direction: column; }
+.wa-chat-who .col { min-width: 0; gap: 0; }
 .wa-chat-who b { color: var(--hi); font-size: 15px; font-weight: 600; }
 .wa-chat-who small { color: var(--subdue); font-size: 12px; }
 .wa-chat-head .icon-btn[aria-pressed="true"] { color: var(--primary); }
-.wa-thread { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 10px 6% 16px; display: flex; flex-direction: column;
+.wa-thread { position: relative; flex: 1; min-height: 0; overflow: hidden auto; padding: 10px 6% 16px; display: flex; flex-direction: column;
   background: radial-gradient(color-mix(in srgb, var(--border) 55%, transparent) 1px, transparent 1px) 0 0 / 22px 22px, color-mix(in srgb, var(--bg) 85%, var(--sidebar)); overscroll-behavior: contain; }
 .wa-thread-note { align-self: center; margin: 6px 0 10px; font-size: 11.5px; color: var(--subdue); background: color-mix(in srgb, var(--widget) 80%, transparent); border-radius: 8px; padding: 4px 10px; text-align: center; }
 .wa-day { display: flex; justify-content: center; margin: 10px 0 6px; position: sticky; top: 0; z-index: 2; pointer-events: none; }
-.wa-day span { font-size: 11.5px; color: var(--base); background: var(--widget); box-shadow: 0 1px 1px rgb(0 0 0 / .12); border-radius: 8px; padding: 4px 12px; }
+/* The days before stay stuck behind it: as wide, and an opaque edge, or their shadows add up. */
+.wa-day span { font-size: 11.5px; color: var(--base); background: var(--widget); box-shadow: 0 1px 0 color-mix(in srgb, var(--base) 14%, var(--widget)); border-radius: 8px; padding: 4px 12px; min-width: 88px; text-align: center; }
 .wa-unread-line { display: flex; justify-content: center; margin: 10px -6% 6px; padding: 4px 0; background: color-mix(in srgb, var(--widget) 70%, transparent); }
 .wa-unread-line span { font-size: 12px; color: var(--positive); font-weight: 600; }
 
 /* bubbles: theirs on the left, yours on the right in green; a tail on the first of a run */
-.wa-b-row { display: flex; flex-direction: column; align-items: flex-start; margin-top: 2px; }
+.wa-b-row { position: relative; display: flex; flex-direction: column; align-items: flex-start; margin-top: 2px; }
 .wa-b-row.first { margin-top: 10px; }
 .wa-b-row.mine { align-items: flex-end; }
 .wa-b { position: relative; max-width: min(78%, 620px); padding: 6px 9px 7px; border-radius: 9px; background: var(--widget); color: var(--text); box-shadow: 0 1px .5px rgb(0 0 0 / .13); font-size: 14px; line-height: 1.4; }
@@ -172,6 +171,14 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-b-text { white-space: pre-wrap; overflow-wrap: anywhere; }
 .wa-b-text a { color: var(--primary); text-decoration: underline; text-underline-offset: 2px; }
 .wa-b-text.said { font-style: italic; color: var(--text); }
+.wa-b-text b { font-weight: 650; }
+.wa-b-text code { font-family: var(--mono); font-size: .92em; background: color-mix(in srgb, var(--bg) 45%, transparent); border-radius: 4px; padding: 1px 4px; }
+.wa-b-text .wa-pre { display: block; padding: 6px 8px; margin: 3px 0; border-radius: 6px; }
+.wa-b-text q { display: block; border-left: 3px solid var(--border-strong); padding-left: 8px; color: var(--base); }
+.wa-b-text q::before, .wa-b-text q::after { content: none; }
+/* one to three emojis alone */
+.wa-b.big .wa-b-text { font-size: 36px; line-height: 1.25; }
+.wa-b-fwd { display: flex; align-items: center; gap: 4px; margin-bottom: 2px; font-size: 12px; font-style: italic; color: var(--subdue); }
 /* the time sits in the corner, with room kept for it on the last line (as in WhatsApp) */
 .wa-b-text::after, .wa-b.only-label .wa-b-kind::after { content: ""; display: inline-block; width: var(--meta-w, 48px); height: 1px; }
 .wa-b-meta { position: absolute; right: 8px; bottom: 4px; display: inline-flex; align-items: center; gap: 3px; font-size: 11px; line-height: 1; color: var(--subdue); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -181,22 +188,41 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-b-quote { display: block; width: 100%; text-align: left; margin: 1px 0 5px; padding: 5px 8px; border: 0; border-left: 3px solid var(--primary); border-radius: 6px; background: color-mix(in srgb, var(--bg) 45%, transparent);
   color: var(--base); font: inherit; font-size: 12.5px; cursor: pointer; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .wa-b-row.mine .wa-b-quote { border-left-color: var(--positive); }
-/* hover: reply, react, copy, edit, delete */
-.wa-b-acts { position: absolute; top: -14px; right: 6px; display: none; gap: 1px; padding: 2px; border-radius: 999px; background: var(--widget); border: 1px solid var(--border); box-shadow: 0 2px 8px rgb(0 0 0 / .2); z-index: 3; }
+/* hover: reply, react, forward, more, over the bubble; of a long one, at the top of what's in sight */
+.wa-b-acts { position: absolute; top: -26px; bottom: 0; right: 6px; display: none; z-index: 3; pointer-events: none; }
 .wa-b-row:not(.mine) .wa-b-acts { right: auto; left: 6px; }
-.wa-b:hover .wa-b-acts, .wa-b:focus-within .wa-b-acts { display: inline-flex; }
-.wa-b-acts button, .wa-b-pick button { display: inline-grid; place-items: center; width: 26px; height: 24px; border: 0; border-radius: 999px; background: none; color: var(--base); cursor: pointer; font-size: 14px; padding: 0; }
-.wa-b-acts button:hover, .wa-b-pick button:hover { background: var(--hl); color: var(--hi); }
-.wa-b-pick { position: absolute; bottom: calc(100% + 16px); right: 0; display: inline-flex; gap: 2px; padding: 4px 6px; border-radius: 999px; background: var(--widget); border: 1px solid var(--border); box-shadow: 0 4px 14px rgb(0 0 0 / .25); z-index: 4; }
-.wa-b-row:not(.mine) .wa-b-pick { right: auto; left: 0; }
+.wa-b:hover .wa-b-acts, .wa-b:focus-within .wa-b-acts, .wa-b-acts.picking { display: block; }
+.wa-b-acts.picking { top: -72px; }
+.wa-b-float { position: sticky; top: 4px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.wa-b-row.mine .wa-b-float { align-items: flex-end; }
+.wa-b-bar, .wa-b-pick { display: flex; padding: 2px; gap: 1px; border-radius: 999px; background: var(--widget); border: 1px solid var(--border); box-shadow: 0 2px 8px rgb(0 0 0 / .2); pointer-events: auto; }
+.wa-b-pick { padding: 4px 6px; gap: 2px; }
+.wa-b-bar button, .wa-b-pick button { display: grid; place-items: center; width: 26px; height: 24px; border: 0; border-radius: 999px; background: none; color: var(--base); cursor: pointer; font-size: 14px; padding: 0; }
+.wa-b-bar button:hover { background: var(--hl); color: var(--hi); }
 .wa-b-pick button { width: 32px; height: 32px; font-size: 19px; }
-.wa-b-pick button:hover { transform: scale(1.15); background: none; }
+.wa-b-pick button:hover { transform: scale(1.15); }
+.wa-b-pick .more { background: var(--hl); width: 28px; height: 28px; margin: 2px; }
+@media (hover: none) {
+  .wa-b-acts { top: -36px; }
+  .wa-b-acts.picking { top: -90px; }
+  .wa-b-bar button { width: 42px; height: 36px; }
+  .wa-b-pick button { width: 40px; height: 40px; font-size: 23px; }
+}
+/* choosing several: a round check by each, and a press anywhere on the row */
+.wa-check { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--subdue); color: transparent; }
+[aria-checked="true"] > .wa-check { background: var(--positive); border-color: var(--positive); color: var(--sidebar); }
+.wa-thread.choosing .wa-b-row { padding-left: 34px; }
+.wa-b-check { position: absolute; inset: -1px -10px; z-index: 5; display: flex; align-items: center; padding: 0 0 0 12px; border: 0; border-radius: 8px; background: none; cursor: pointer; }
+.wa-b-check[aria-checked="true"] { background: color-mix(in srgb, var(--positive) 12%, transparent); }
+.wa-compose.wa-choosing { flex-direction: row; align-items: center; min-height: 61px; color: var(--hi); font-size: 14px; }
 .wa-b-reacts { display: flex; gap: 3px; margin: -5px 10px 0; position: relative; z-index: 1; }
 .wa-react { display: inline-flex; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); background: var(--widget); font-size: 13px; cursor: pointer; box-shadow: 0 1px 2px rgb(0 0 0 / .15); }
 .wa-react span { font-size: 11px; color: var(--base); }
 .wa-react.me { border-color: color-mix(in srgb, var(--positive) 55%, var(--border)); }
 .wa-b-fail { display: flex; align-items: center; gap: 6px; margin-top: 3px; font-size: 12px; color: var(--negative); }
-.wa-jump { position: absolute; right: 22px; bottom: 84px; z-index: 5; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); background: var(--widget); color: var(--base); display: grid; place-items: center; box-shadow: 0 3px 10px rgb(0 0 0 / .25); cursor: pointer; }
+/* over the end of the messages, however tall what follows is */
+.wa-jump-at { position: relative; }
+.wa-jump { position: absolute; right: 22px; bottom: 14px; z-index: 5; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--border); background: var(--widget); color: var(--base); display: grid; place-items: center; box-shadow: 0 3px 10px rgb(0 0 0 / .25); cursor: pointer; }
 .wa-jump:hover { color: var(--hi); }
 .wa-jump span { position: absolute; top: -6px; right: -4px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 999px; background: var(--positive); color: var(--sidebar); font-size: 10.5px; font-weight: 700; display: grid; place-items: center; }
 
@@ -204,6 +230,8 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-media { display: block; position: relative; width: min(300px, 62vw); max-height: 380px; margin: -2px -5px 4px; padding: 0; border: 0; border-radius: 7px; overflow: hidden;
   background: color-mix(in srgb, var(--bg) 60%, transparent) center / cover no-repeat; cursor: pointer; }
 .wa-media img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.wa-media.gif { cursor: default; }
+.wa-media.gif video { display: block; width: 100%; height: 100%; object-fit: cover; }
 .wa-media.vid { display: grid; place-items: center; min-height: 120px; }
 .wa-play { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; background: rgb(0 0 0 / .55); color: #fff; padding-left: 3px; }
 .wa-media.vid small { position: absolute; left: 8px; bottom: 6px; color: #fff; font-size: 11.5px; text-shadow: 0 1px 2px rgb(0 0 0 / .7); }
@@ -248,7 +276,7 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-compose-bar.reply .grow { display: flex; flex-direction: column; min-width: 0; }
 .wa-compose-bar b { color: var(--primary); font-weight: 600; }
 .wa-compose-bar.file { border-left-color: var(--positive); }
-.wa-compose-bar.file img { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; }
+.wa-compose-bar.file :is(img, video) { width: 40px; height: 40px; object-fit: cover; border-radius: 6px; }
 .wa-compose-bar.file .grow { display: flex; flex-direction: column; min-width: 0; }
 .wa-compose-bar.file b { color: var(--hi); font-weight: 550; }
 .wa-cal { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 10px; border-radius: 10px; background: var(--widget); border: 1px solid var(--border); max-height: 260px; }
@@ -266,13 +294,59 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-cal-picks { display: flex; flex-wrap: wrap; gap: 4px; }
 .wa-cal-picks .wa-chip { padding: 2px 9px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .wa-cal-picks .wa-chip[aria-pressed="true"] { border-color: var(--positive); background: color-mix(in srgb, var(--positive) 22%, var(--widget)); color: var(--hi); }
-.wa-emoji { display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 2px; padding: 6px; border-radius: 10px; background: var(--widget); border: 1px solid var(--border); max-height: 160px; overflow-y: auto; }
-.wa-emoji button { height: 34px; border: 0; border-radius: 8px; background: none; font-size: 20px; cursor: pointer; }
-.wa-emoji button:hover { background: var(--hl); }
+
+/* over the composer: emojis, GIFs, stickers */
+.wa-picker { display: flex; flex-direction: column; gap: 6px; height: min(340px, 42vh); min-height: 0; }
+.wa-picker-head { flex: none; display: flex; align-items: center; gap: 6px; }
+.wa-tone { flex: none; width: 36px; height: 34px; border: 0; border-radius: 8px; background: none; font-size: 19px; line-height: 1; cursor: pointer; }
+.wa-tone:hover { background: var(--hl); }
+.wa-picker-jump { flex: none; display: flex; }
+.wa-picker-jump button { flex: 1; height: 32px; display: grid; place-items: center; border: 0; border-radius: 8px; background: none; color: var(--base); font-size: 18px; line-height: 1; cursor: pointer; }
+.wa-picker-jump button:hover, .wa-picker-jump button[aria-pressed="true"] { background: var(--hl); }
+.wa-picker-body { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.wa-picker-body h4 { margin: 10px 4px 4px; font-size: 12.5px; font-weight: 500; color: var(--subdue); }
+.wa-picker-body h4:first-child { margin-top: 2px; }
+.wa-picker-note { padding: 14px 6px; font-size: 13px; line-height: 1.5; color: var(--base); }
+.wa-picker-note .wa-link { color: var(--primary); font-size: 13px; }
+.wa-emo { display: grid; grid-template-columns: repeat(auto-fill, minmax(38px, 1fr)); }
+.wa-emo button { height: 38px; padding: 0; border: 0; border-radius: 8px; background: none; font-size: 24px; line-height: 1; cursor: pointer; }
+.wa-emo button:hover, .wa-emo button:focus-visible { background: var(--hl); }
+.wa-emo > .sk-b { height: 24px; margin: 7px; border-radius: 50%; }
+.wa-gifs { display: flex; flex-wrap: wrap; gap: 4px; }
+.wa-gif { flex: var(--r) 1 calc(var(--r) * 92px); max-width: calc(var(--r) * 170px); height: 104px; padding: 0; border: 0; border-radius: 7px; overflow: hidden; background: var(--hl); cursor: pointer; }
+.wa-gif :is(img, video) { display: block; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+.wa-gif:hover { outline: 2px solid var(--primary); outline-offset: -2px; }
+.wa-gif.busy { opacity: .45; }
+.wa-stickers { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 4px; }
+.wa-stickers > * { height: 84px; padding: 4px; border: 0; border-radius: 8px; background: none; cursor: pointer; }
+.wa-stickers > button:hover { background: var(--hl); }
+.wa-stickers img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.wa-stickers .gone { display: none; }
+.wa-picker-tabs { flex: none; display: flex; justify-content: center; gap: 4px; }
+.wa-picker-tabs button { padding: 4px 14px; border: 0; border-radius: 999px; background: none; color: var(--base); font: inherit; font-size: 13px; cursor: pointer; }
+.wa-picker-tabs button[aria-selected="true"] { background: var(--hl); color: var(--hi); }
+
+/* whom to forward to */
+.wa-forward { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.wa-tos { height: min(420px, 50vh); overflow-y: auto; overscroll-behavior: contain; margin: 0 -8px; }
+.wa-to { display: flex; align-items: center; gap: 12px; width: 100%; padding: 7px 8px; border: 0; border-radius: var(--radius); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.wa-to:hover { background: var(--hl); }
+.wa-to-who { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.wa-to-who b { font-size: 14px; font-weight: 500; color: var(--hi); }
+.wa-to-who small { font-size: 12px; color: var(--subdue); }
+.wa-to-send { flex: none; display: flex; align-items: center; gap: 10px; min-width: 0; font-size: 13px; color: var(--base); }
+@media (max-width: 760px) {
+  .dialog-bg:has(.wa-forward) { place-items: end stretch; }
+  .dialog:has(.wa-forward) { width: 100%; height: 88dvh; border-radius: 16px 16px 0 0; padding-bottom: calc(12px + env(safe-area-inset-bottom)); animation: sheet-in .34s cubic-bezier(.32, .72, 0, 1); }
+  .wa-forward { flex: 1; }
+  .wa-tos { flex: 1; height: auto; }
+}
 
 /* ---- Info, beside the chat */
 .wa-info { position: relative; border-left: 1px solid var(--border); min-height: 0; min-width: 0; display: flex; background: var(--sidebar); }
 .wa-info-in { flex: 1; min-width: 0; overflow-y: auto; padding: 18px 16px 40px; display: flex; flex-direction: column; gap: 14px; }
+.wa-info-btn { position: relative; }
+.wa-info-btn span { position: absolute; top: 1px; right: -1px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 999px; background: var(--primary); color: var(--on-primary); font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; }
 .wa-info-close { position: absolute; top: 10px; right: 10px; display: none; z-index: 1; }
 .wa-info-who { display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; padding-bottom: 6px; }
 .wa-info-who b { color: var(--hi); font-size: 16px; }
@@ -281,7 +355,7 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-info-acts { flex-direction: row; flex-wrap: wrap; }
 .wa-info .wa-review { padding: 12px; }
 .wa-info .wa-item { grid-template-columns: 64px minmax(0, 1fr); }
-.wa-info .wa-acts { grid-column: 2; flex-wrap: wrap; }
+.wa-info .wa-acts { grid-column: 1 / -1; justify-content: flex-end; }
 .wa-info .wa-edit { grid-column: 1 / -1; }
 .wa-info .wa-review-head .small { display: none; }
 .wa-info .wa-more { padding-left: 76px; }
@@ -294,14 +368,20 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
   .wa { position: relative; }
 }
 @container (max-width: 760px) {
-  .wa, .wa.with-panel { grid-template-columns: 1fr; }
+  .wa, .wa.with-panel { grid-template-columns: minmax(0, 1fr); }
   .wa-grip { display: none; }
   .wa.has-chat .wa-list { display: none; }
   .wa:not(.has-chat) .wa-list { border-right: 0; }
   .wa:not(.has-chat) .wa-main { display: none; }
   .wa-back { display: inline-grid; }
   .wa-thread { padding: 8px 10px 14px; }
-  .wa-b { max-width: 88%; }
+  .wa-b { max-width: 88%; transition: transform .2s ease; }
+  /* pulled to the right to answer it (pull.rs) */
+  .wa-b[style*="--pull"] { transform: translateX(var(--pull)); transition: none; }
+  .wa-b[style*="--pull"]::after { content: ""; position: absolute; left: -36px; top: calc(50% - 11px); width: 22px; height: 22px; background: var(--base); opacity: .35; transform: scale(.7); transition: transform .12s, opacity .12s;
+    -webkit-mask: var(--reply) center / contain no-repeat; mask: var(--reply) center / contain no-repeat;
+    --reply: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 17 4 12l5-5M20 18v-2a4 4 0 0 0-4-4H4'/%3E%3C/svg%3E"); }
+  .wa-b.answers::after { opacity: 1; transform: none; background: var(--positive); }
 }
 /* To review: grouped suggestions, each with when, who, the message it came from, and its actions. */
 .wa-review { border-color: color-mix(in srgb, var(--primary) 30%, var(--border)); gap: 0; }

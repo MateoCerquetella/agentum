@@ -52,6 +52,13 @@ function quotedOf(m, type) {
 	return { quoted_id: ctx.stanzaId ?? null, quoted: q || (ctx.quotedMessage.audioMessage ? '🎤 voice note' : '…') };
 }
 
+/** How many times a forwarded message was passed on: {forwarded: n}, or nothing. */
+function forwardedOf(m, type) {
+	const ctx = m?.[type]?.contextInfo;
+	const n = num(ctx?.forwardingScore) ?? 0;
+	return ctx?.isForwarded || n > 0 ? { forwarded: Math.max(1, n) } : {};
+}
+
 /** A number from protobuf (a Long, a string or a number), or null. */
 function num(x) {
 	if (x === null || x === undefined) return null;
@@ -72,12 +79,14 @@ function mediaOf(x) {
 	const media = Object.fromEntries(
 		Object.entries({ mime: x.mimetype ?? null, name: x.fileName ?? null, size: num(x.fileLength), w: num(x.width), h: num(x.height), pages: num(x.pageCount), seconds: num(x.seconds) }).filter(([, v]) => v !== null && v !== '')
 	);
+	// The same sticker or GIF sent again has the same file: the page shows it once in its tray.
+	if (x.fileSha256?.length) media.sha = Buffer.from(x.fileSha256).toString('hex').slice(0, 16);
 	const thumb = thumbOf(x.jpegThumbnail);
 	return { media, ...(thumb ? { thumb } : {}) };
 }
 
-/** The kinds whose file can be fetched later (see media.mjs). */
-export const MEDIA_KINDS = ['image', 'video', 'document', 'sticker', 'audio'];
+/** The kinds kept as WhatsApp sent them (media.mjs): their file can be fetched later, and they can be passed on. */
+export const KEPT_KINDS = ['image', 'video', 'gif', 'document', 'sticker', 'audio', 'location', 'contact'];
 
 // albumMessage only announces the photos and videos that follow as their own messages; a call log
 // is a call (the `call` event); an RSVP or a poll vote changes another message.
@@ -101,7 +110,7 @@ function anyText(x, depth = 0) {
 
 /**
  * A Baileys message as Agentum keeps it:
- * {id, chat, chat_kind, ts, from_me, sender, sender_name, kind, text, seconds?, voice?}
+ * {id, chat, chat_kind, ts, from_me, sender, sender_name, kind, text, seconds?, voice?, forwarded?}
  */
 export function parseMessage(msg, lidToPn) {
 	const jid = preferPn(msg?.key?.remoteJid, msg?.key?.remoteJidAlt, lidToPn);
@@ -116,7 +125,7 @@ export function parseMessage(msg, lidToPn) {
 	const from_me = Boolean(msg.key.fromMe);
 	const sender = chat_kind === 'group' ? preferPn(msg.key.participant ?? msg.participant ?? null, msg.key.participantAlt, lidToPn) : from_me ? null : jid;
 	const base = { id: msg.key.id, chat: jid, chat_kind, ts: seconds(msg.messageTimestamp), from_me, sender, sender_name: from_me ? null : (msg.pushName ?? null),
-		...(msg.verifiedBizName ? { business: true } : {}), ...quotedOf(m, type) };
+		...(msg.verifiedBizName ? { business: true } : {}), ...quotedOf(m, type), ...forwardedOf(m, type) };
 	const cap = (t) => (t ?? '').toString().slice(0, 8000);
 	switch (type) {
 		case 'conversation':
@@ -126,7 +135,8 @@ export function parseMessage(msg, lidToPn) {
 		case 'imageMessage':
 			return { ...base, kind: 'image', text: cap(m.imageMessage?.caption), ...mediaOf(m.imageMessage) };
 		case 'videoMessage':
-			return { ...base, kind: 'video', text: cap(m.videoMessage?.caption), ...mediaOf(m.videoMessage) };
+			// WhatsApp's GIFs are silent mp4 videos marked to loop.
+			return { ...base, kind: m.videoMessage?.gifPlayback ? 'gif' : 'video', text: cap(m.videoMessage?.caption), ...mediaOf(m.videoMessage) };
 		case 'documentMessage':
 			return { ...base, kind: 'document', text: cap(m.documentMessage?.caption || m.documentMessage?.fileName), ...mediaOf(m.documentMessage) };
 		case 'audioMessage':

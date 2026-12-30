@@ -5,15 +5,16 @@
 //! (delivered, read), arrive through the hook like everything else.
 use super::{mask_cards, pretty_name, service_url, shown, token};
 use crate::{state::App, util::*};
-use axum::{extract::{DefaultBodyLimit, Query, State}, http::header, response::IntoResponse, routing::{get, post}, Json, Router};
+use axum::{body::Body, extract::{DefaultBodyLimit, Query, Request, State}, http::{header, HeaderValue}, response::{IntoResponse, Response}, routing::{get, post}, Json, Router};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
+use tower::ServiceExt;
 
 pub const SCHEMA: &str = "CREATE INDEX IF NOT EXISTS wa_messages_chat_ts ON wa_messages(chat, ts);
 CREATE TABLE IF NOT EXISTS wa_avatars (chat TEXT PRIMARY KEY, ts INTEGER NOT NULL, mime TEXT, b64 TEXT);";
 
-/// The columns this adds: a message's status, what it quotes (id), why it failed, edited, and its
-/// reactions; a chat's last read here, pin and "mark unread".
+/// The columns this adds: a message's status, what it quotes (id), why it failed, edited, how many
+/// times it was passed on, and its reactions; a chat's last read here, pin and "mark unread".
 pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     for (table, col, ty) in [
         ("wa_messages", "status", "TEXT"),
@@ -23,6 +24,7 @@ pub fn migrate(c: &rusqlite::Connection) -> rusqlite::Result<()> {
         ("wa_messages", "reactions", "TEXT"),
         ("wa_messages", "thumb", "TEXT"),
         ("wa_messages", "media", "TEXT"),
+        ("wa_messages", "forwarded", "INTEGER NOT NULL DEFAULT 0"),
         ("wa_chats", "read_ts", "INTEGER NOT NULL DEFAULT 0"),
         ("wa_chats", "pinned", "INTEGER NOT NULL DEFAULT 0"),
         ("wa_chats", "unread_mark", "INTEGER NOT NULL DEFAULT 0"),
@@ -105,12 +107,12 @@ fn message_json(r: &rusqlite::Row) -> rusqlite::Result<Value> {
         "who": r.get::<_, Option<String>>(4)?.map(|w| pretty_name(&w)), "kind": kind, "text": text, "transcript": tr.trim(),
         "quoted": r.get::<_, Option<String>>(8)?, "quoted_id": r.get::<_, Option<String>>(9)?, "status": r.get::<_, Option<String>>(10)?,
         "error": r.get::<_, Option<String>>(11)?, "edited": r.get::<_, i64>(12)? != 0, "reactions": reactions,
-        "thumb": r.get::<_, Option<String>>(14)?, "media": media}))
+        "thumb": r.get::<_, Option<String>>(14)?, "media": media, "forwarded": r.get::<_, i64>(16)?}))
 }
 /// Who wrote it: the name WhatsApp sent with it (often missing in groups), else your contact's
 /// name for that number, else the number (never a bare @lid id).
 const MSG_COLS: &str = "id, ts, from_me, sender, coalesce(nullif(sender_name,''), (SELECT nullif(ch.name,'') FROM wa_chats ch WHERE ch.id=wa_messages.sender),
-    CASE WHEN sender LIKE '%@s.whatsapp.net' THEN sender END), coalesce(kind,'text'), coalesce(text,''), coalesce(transcript,''), quoted, quoted_id, status, error, edited, reactions, thumb, media";
+    CASE WHEN sender LIKE '%@s.whatsapp.net' THEN sender END), coalesce(kind,'text'), coalesce(text,''), coalesce(transcript,''), quoted, quoted_id, status, error, edited, reactions, thumb, media, forwarded";
 
 /// A chat's messages, oldest first: the latest `limit` (60, at most 200), or those before `before`
 /// (older ones as you scroll up). `more`: there are older ones still.
@@ -164,6 +166,14 @@ fn unanswered(c: &rusqlite::Connection, chat: &str) -> rusqlite::Result<Vec<Valu
     Ok(v)
 }
 
+/// What a reply answers, as WhatsApp needs it: {id, from_me, sender, text}.
+pub(super) fn quoted_in(c: &rusqlite::Connection, chat: &str, id: &str) -> rusqlite::Result<Option<Value>> {
+    c.query_row("SELECT id, from_me, sender, coalesce(nullif(text,''), transcript, '') FROM wa_messages WHERE chat=?1 AND id=?2", params![chat, id], |r| {
+        Ok(json!({"id": r.get::<_, String>(0)?, "from_me": r.get::<_, i64>(1)? != 0, "sender": r.get::<_, Option<String>>(2)?, "text": r.get::<_, String>(3)?}))
+    })
+    .optional()
+}
+
 /// After a send: our row takes WhatsApp's id (or goes, when WhatsApp's echo of it came first).
 pub fn settle(c: &rusqlite::Connection, chat: &str, local: &str, real: &str) -> rusqlite::Result<()> {
     let echoed: bool = c.query_row("SELECT EXISTS (SELECT 1 FROM wa_messages WHERE chat=?1 AND id=?2)", params![chat, real], |r| r.get(0))?;
@@ -192,14 +202,25 @@ async fn send_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>
     }
     kept(&app, &chat).await?;
     let (c1, r2) = (chat.clone(), retry.clone());
-    let row: Option<(String, Option<String>)> = app
+    let row: Option<(String, Option<String>, String, String)> = app
         .db
-        .call(move |c| c.query_row("SELECT coalesce(text,''), quoted_id FROM wa_messages WHERE chat=?1 AND id=?2 AND from_me=1 AND status='failed'", params![c1, r2], |r| Ok((r.get(0)?, r.get(1)?))).optional())
+        .call(move |c| c.query_row("SELECT coalesce(text,''), quoted_id, coalesce(kind,'text'), coalesce(media,'null') FROM wa_messages WHERE chat=?1 AND id=?2 AND from_me=1 AND status='failed'", params![c1, r2], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional())
         .await?;
-    let (text, q) = row.ok_or_else(not_found)?;
+    let (text, q, kind, media) = row.ok_or_else(not_found)?;
+    // A photo, a GIF or a file goes again whole, from what the hub kept of it.
+    let file = match kind.as_str() {
+        "text" => None,
+        _ => Some(cache_get(&app, &chat, &retry).ok_or_else(|| bad("That file isn't here anymore: send it again."))?),
+    };
     let (c2, r3) = (chat.clone(), retry.clone());
     app.db.call(move |c| c.execute("UPDATE wa_messages SET status='pending', error=NULL, ts=?3 WHERE chat=?1 AND id=?2", params![c2, r3, now_ts()])).await?;
-    Ok(Json(deliver(&app, &chat, &retry, &text, q).await?))
+    let Some((bytes, mime, name)) = file else { return Ok(Json(deliver(&app, &chat, &retry, &text, q).await?)) };
+    let media: Value = serde_json::from_str(&media).unwrap_or_default();
+    let name = name.unwrap_or_default();
+    let out = Outgoing { voice: kind == "audio" && media["name"].is_null(), caption: if text == name { String::new() } else { text }, media, kind, mime, name };
+    let c3 = chat.clone();
+    let quoted = app.db.call(move |c| q.map(|q| quoted_in(c, &c3, &q)).transpose()).await?.flatten();
+    Ok(Json(deliver_file(&app, &chat, &retry, out, &bytes, quoted).await?))
 }
 
 /// Send `text` to a chat Agentum keeps (the WhatsApp page, and the Secretary once you approve):
@@ -243,29 +264,57 @@ async fn deliver(app: &App, chat: &str, local: &str, text: &str, quoted_id: Opti
         .db
         .call(move |c| {
             let q = match q3 {
-                Some(q) => c
-                    .query_row("SELECT id, from_me, sender, coalesce(nullif(text,''), transcript, '') FROM wa_messages WHERE chat=?1 AND id=?2", params![c3, q], |r| {
-                        Ok(json!({"id": r.get::<_, String>(0)?, "from_me": r.get::<_, i64>(1)? != 0, "sender": r.get::<_, Option<String>>(2)?, "text": r.get::<_, String>(3)?}))
-                    })
-                    .optional()?,
+                Some(q) => quoted_in(c, &c3, &q)?,
                 None => None,
             };
             Ok((q, unanswered(c, &c3)?))
         })
         .await?;
     let res = ask(app, "send", json!({"chat": chat, "text": text, "quoted": quoted, "read": read}), 25).await;
-    let (c4, l4) = (chat.to_string(), local.to_string());
+    settled(app, chat, local, res).await
+}
+
+/// A file on its way to a chat.
+struct Outgoing {
+    kind: String,
+    /// A voice note recorded on the page: agentum-wa makes it WhatsApp's own (Ogg/Opus, "ptt").
+    voice: bool,
+    mime: String,
+    name: String,
+    caption: String,
+    /// What the hub keeps about it: how long it is, or how wide and tall (see `send_media_api`).
+    media: Value,
+}
+
+/// Hand a kept (pending) file to agentum-wa and settle it. Shown at once from the hub's own copy,
+/// whatever WhatsApp does, which is also what a retry sends.
+async fn deliver_file(app: &App, chat: &str, local: &str, f: Outgoing, bytes: &[u8], quoted: Option<Value>) -> R<Value> {
+    use base64::Engine;
+    cache_put(app, chat, local, &f.mime, Some(&f.name), bytes);
+    app.emit(json!({"kind": "whatsapp"}));
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let res = ask(app, "send_media", json!({"chat": chat, "kind": if f.voice { "voice" } else { f.kind.as_str() }, "mime": f.mime, "name": f.name, "b64": b64, "caption": f.caption, "quoted": quoted,
+        "seconds": f.media["seconds"], "w": f.media["w"], "h": f.media["h"]}), 180).await;
+    if let Some(real) = res.as_ref().ok().and_then(|v| v["id"].as_str()) {
+        cache_copy(app, (chat, local), (chat, real));
+    }
+    settled(app, chat, local, res).await
+}
+
+/// What became of a send: our row takes WhatsApp's id, or keeps why it didn't go → {id, status, error?}.
+async fn settled(app: &App, chat: &str, local: &str, res: Result<Value, String>) -> R<Value> {
+    let (c, l) = (chat.to_string(), local.to_string());
     let out = match res {
         Ok(v) if v["id"].as_str().is_some_and(|i| !i.is_empty()) => {
             let real = s(&v, "id");
-            let r2 = real.clone();
-            app.db.call(move |c| settle(c, &c4, &l4, &r2)).await?;
+            let r = real.clone();
+            app.db.call(move |db| settle(db, &c, &l, &r)).await?;
             json!({"id": real, "status": "sent"})
         }
         other => {
             let err = other.err().unwrap_or_else(|| "WhatsApp didn't say it was sent.".into());
-            let e2 = err.clone();
-            app.db.call(move |c| c.execute("UPDATE wa_messages SET status='failed', error=?3 WHERE chat=?1 AND id=?2", params![c4, l4, e2])).await?;
+            let e = err.clone();
+            app.db.call(move |db| db.execute("UPDATE wa_messages SET status='failed', error=?3 WHERE chat=?1 AND id=?2", params![c, l, e])).await?;
             json!({"id": local, "status": "failed", "error": err})
         }
     };
@@ -311,7 +360,7 @@ async fn message_key(app: &App, chat: &str, id: &str) -> R<(bool, Option<String>
 async fn react_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     let (chat, id, emoji) = (s(&b, "chat"), s(&b, "id"), s(&b, "emoji"));
     kept(&app, &chat).await?;
-    if emoji.chars().count() > 8 {
+    if !emoji.is_empty() && agentum_proto::whatsapp::emojis(&emoji) != Some(1) {
         return Err(bad("One emoji, please."));
     }
     let (from_me, sender) = message_key(&app, &chat, &id).await?;
@@ -485,7 +534,7 @@ struct AvatarQ {
 }
 /// A person's (or a group's) WhatsApp photo, small; kept a week (and "none" a day). 404 when there
 /// isn't one: the page shows their initials.
-async fn avatar_api(State(app): State<App>, Query(q): Query<AvatarQ>) -> R<axum::response::Response> {
+async fn avatar_api(State(app): State<App>, Query(q): Query<AvatarQ>) -> R<Response> {
     let c = q.chat.clone();
     let cached: Option<(i64, Option<String>, Option<String>)> = app.db.call(move |db| db.query_row("SELECT ts, mime, b64 FROM wa_avatars WHERE chat=?1", [c], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).optional()).await?;
     let fresh = |ts: i64, has: bool| now_ts() - ts < if has { 7 * 86400 } else { 86400 };
@@ -523,6 +572,11 @@ fn media_key(chat: &str, id: &str) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(&Sha256::digest(format!("{chat}\n{id}").as_bytes())[..16])
 }
+/// The same file, wherever it was sent: its SHA-256's start, as agentum-wa keeps it (parse.mjs).
+fn file_id(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(&Sha256::digest(bytes)[..8])
+}
 /// Shown in the page (inline) only for what can't run scripts; anything else is a download.
 pub fn inline_ok(mime: &str) -> bool {
     let m = mime.to_ascii_lowercase();
@@ -532,6 +586,7 @@ pub fn inline_ok(mime: &str) -> bool {
 pub fn send_kind(mime: &str) -> &'static str {
     match mime.to_ascii_lowercase().as_str() {
         "image/jpeg" | "image/png" | "image/webp" => "image",
+        "image/gif" => "gif",
         "video/mp4" | "video/3gpp" | "video/quicktime" => "video",
         m if m.starts_with("audio/") => "audio",
         _ => "document",
@@ -574,12 +629,23 @@ fn trim_cache(dir: &std::path::Path, cap: u64) {
         }
     }
 }
-fn cache_get(app: &App, chat: &str, id: &str) -> Option<(Vec<u8>, String, Option<String>)> {
+/// A message passed on has the same file: shown at once from the hub, when it was opened here before.
+pub(super) fn cache_copy(app: &App, from: (&str, &str), to: (&str, &str)) {
     let dir = media_dir(app);
-    let key = media_key(chat, id);
-    let bytes = std::fs::read(dir.join(&key)).ok()?;
-    let meta: Value = std::fs::read_to_string(dir.join(format!("{key}.json"))).ok().and_then(|x| serde_json::from_str(&x).ok()).unwrap_or(Value::Null);
-    Some((bytes, meta["mime"].as_str().unwrap_or("application/octet-stream").to_string(), meta["name"].as_str().map(String::from)))
+    let (a, b) = (media_key(from.0, from.1), media_key(to.0, to.1));
+    if std::fs::copy(dir.join(&a), dir.join(&b)).is_ok() {
+        let _ = std::fs::copy(dir.join(format!("{a}.json")), dir.join(format!("{b}.json")));
+    }
+}
+/// A kept file's (mime, name).
+fn cache_about(app: &App, chat: &str, id: &str) -> Option<(String, Option<String>)> {
+    let path = media_dir(app).join(media_key(chat, id));
+    let about: Value = path.exists().then(|| std::fs::read_to_string(path.with_extension("json")).ok()).flatten().and_then(|x| serde_json::from_str(&x).ok())?;
+    Some((about["mime"].as_str().unwrap_or("application/octet-stream").to_string(), about["name"].as_str().map(String::from)))
+}
+fn cache_get(app: &App, chat: &str, id: &str) -> Option<(Vec<u8>, String, Option<String>)> {
+    let (mime, name) = cache_about(app, chat, id)?;
+    Some((std::fs::read(media_dir(app).join(media_key(chat, id))).ok()?, mime, name))
 }
 
 #[derive(serde::Deserialize)]
@@ -588,25 +654,33 @@ struct MediaQ {
     id: String,
     download: Option<u8>,
 }
-/// A message's photo, video, document, sticker or voice note: from the hub's cache, else fetched
-/// through agentum-wa (WhatsApp keeps the file). Shown inline only when it can't run scripts.
-async fn media_api(State(app): State<App>, Query(q): Query<MediaQ>) -> R<axum::response::Response> {
+/// A message's photo, video, GIF, document, sticker or voice note: from the hub's cache, else fetched
+/// through agentum-wa (WhatsApp keeps the file). Shown inline only when it can't run scripts. In
+/// parts when asked (Range): Safari plays no video without them.
+async fn media_api(State(app): State<App>, Query(q): Query<MediaQ>, req: Request) -> R<Response> {
     kept(&app, &q.chat).await?;
-    let (bytes, mime, name) = media_bytes(&app, &q.chat, &q.id).await.map_err(bad)?;
+    let (mime, name) = match cache_about(&app, &q.chat, &q.id) {
+        Some(x) => x,
+        None => media_bytes(&app, &q.chat, &q.id).await.map(|(_, mime, name)| (mime, name)).map_err(bad)?,
+    };
     let inline = inline_ok(&mime) && q.download.is_none();
     let fname = name.unwrap_or_else(|| format!("whatsapp-{}", q.id)).chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect::<String>();
     let ctype = if inline { mime.split(';').next().unwrap_or("application/octet-stream").to_string() } else { "application/octet-stream".into() };
-    Ok((
-        [
-            (header::CONTENT_TYPE, ctype),
-            (header::CONTENT_DISPOSITION, format!("{}; filename=\"{fname}\"", if inline { "inline" } else { "attachment" })),
-            (header::CACHE_CONTROL, "private, max-age=604800".to_string()),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-            (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'; img-src data:; media-src 'self'".to_string()),
-        ],
-        bytes,
-    )
-        .into_response())
+    let Ok(r) = tower_http::services::ServeFile::new(media_dir(&app).join(media_key(&q.chat, &q.id))).oneshot(req).await;
+    let (mut parts, body) = r.into_parts();
+    for (k, v) in [
+        (header::CONTENT_TYPE, ctype.as_str()),
+        (header::CONTENT_DISPOSITION, &format!("{}; filename=\"{fname}\"", if inline { "inline" } else { "attachment" })),
+        (header::CACHE_CONTROL, "private, max-age=604800"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::CONTENT_SECURITY_POLICY, "sandbox; default-src 'none'; img-src data:; media-src 'self'"),
+    ] {
+        // A type that isn't one stays what the file server says of a file with no name: a download.
+        if let Ok(v) = HeaderValue::from_str(v) {
+            parts.headers.insert(k, v);
+        }
+    }
+    Ok(Response::from_parts(parts, Body::new(body)))
 }
 
 /// A message's file (photo, video, voice note, document): from the hub's cache, else fetched from
@@ -624,8 +698,8 @@ pub async fn media_bytes(app: &App, chat: &str, id: &str) -> Result<(Vec<u8>, St
     Ok((bytes, mime, name))
 }
 
-/// `{chat, name, mime, b64, caption?, quoted_id?}`: a photo, video, voice or any file (30 MB at
-/// most), with your words as its caption. Kept as pending, then sent or failed, like a message.
+/// `{chat, name, mime, b64, caption?, quoted_id?, gif?}`: a photo, video, GIF, voice or any file (30 MB
+/// at most), with your words as its caption. Kept as pending, then sent or failed, like a message.
 async fn send_media_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     let chat = s(&b, "chat");
     kept(&app, &chat).await?;
@@ -638,11 +712,15 @@ async fn send_media_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<
     let mime = if mime.is_empty() { "application/octet-stream".to_string() } else { mime };
     // A voice note recorded on the page: agentum-wa makes it WhatsApp's own (Ogg/Opus, "ptt").
     let voice = b["voice"] == true && mime.starts_with("audio/");
-    let kind = if voice { "audio" } else { send_kind(&mime) };
-    let seconds = b["seconds"].as_f64().map(|x| x.round() as i64);
+    // A GIF found by searching is already an mp4: `gif` says to send it as one.
+    let kind = if voice { "audio" } else if b["gif"] == true && mime == "video/mp4" { "gif" } else { send_kind(&mime) };
     let local = format!("agentum-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
     let q = b["quoted_id"].as_str().filter(|q| !q.is_empty()).map(String::from);
-    let media = if voice { json!({"mime": mime, "seconds": seconds, "size": bytes.len()}) } else { json!({"mime": mime, "name": name, "size": bytes.len()}) };
+    let media = if voice {
+        json!({"mime": mime, "seconds": b["seconds"].as_f64().map(|x| x.round() as i64), "size": bytes.len()})
+    } else {
+        json!({"mime": mime, "name": name, "size": bytes.len(), "sha": file_id(&bytes), "w": b["w"].as_u64(), "h": b["h"].as_u64()})
+    };
     let text = if caption.is_empty() && kind == "document" { name.clone() } else { caption.clone() };
     let (c2, l2, q2, m2, t2) = (chat.clone(), local.clone(), q.clone(), media.to_string(), text.clone());
     let quoted: Option<Value> = app
@@ -650,11 +728,7 @@ async fn send_media_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<
         .call(move |c| {
             let now = now_ts();
             let quoted = match &q2 {
-                Some(q) => c
-                    .query_row("SELECT id, from_me, sender, coalesce(nullif(text,''), transcript, '') FROM wa_messages WHERE chat=?1 AND id=?2", params![c2, q], |r| {
-                        Ok(json!({"id": r.get::<_, String>(0)?, "from_me": r.get::<_, i64>(1)? != 0, "sender": r.get::<_, Option<String>>(2)?, "text": r.get::<_, String>(3)?}))
-                    })
-                    .optional()?,
+                Some(q) => quoted_in(c, &c2, q)?,
                 None => None,
             };
             c.execute(
@@ -665,28 +739,8 @@ async fn send_media_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<
             Ok(quoted)
         })
         .await?;
-    // Ours is shown at once, from the hub, whatever WhatsApp does.
-    cache_put(&app, &chat, &local, &mime, Some(&name), &bytes);
-    app.emit(json!({"kind": "whatsapp"}));
-    let res = ask(&app, "send_media", json!({"chat": chat, "kind": if voice { "voice" } else { kind }, "mime": mime, "name": name, "b64": s(&b, "b64"), "caption": caption, "quoted": quoted, "seconds": seconds}), 180).await;
-    let (c4, l4) = (chat.clone(), local.clone());
-    let out = match res {
-        Ok(v) if v["id"].as_str().is_some_and(|i| !i.is_empty()) => {
-            let real = s(&v, "id");
-            cache_put(&app, &chat, &real, &mime, Some(&name), &bytes);
-            let r2 = real.clone();
-            app.db.call(move |c| settle(c, &c4, &l4, &r2)).await?;
-            json!({"id": real, "status": "sent"})
-        }
-        other => {
-            let err = other.err().unwrap_or_else(|| "WhatsApp didn't say it was sent.".into());
-            let e2 = err.clone();
-            app.db.call(move |c| c.execute("UPDATE wa_messages SET status='failed', error=?3 WHERE chat=?1 AND id=?2", params![c4, l4, e2])).await?;
-            json!({"id": local, "status": "failed", "error": err})
-        }
-    };
-    app.emit(json!({"kind": "whatsapp"}));
-    Ok(Json(out))
+    let out = Outgoing { kind: kind.into(), voice, mime, name, caption, media };
+    Ok(Json(deliver_file(&app, &chat, &local, out, &bytes, quoted).await?))
 }
 
 // ---- one chat per person
@@ -831,6 +885,7 @@ mod tests {
     #[test]
     fn in_a_group_each_message_says_who_wrote_it() {
         let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);").unwrap();
         super::super::migrate(&c).unwrap();
         c.execute_batch(
             "INSERT INTO wa_chats(id, name) VALUES ('549111@s.whatsapp.net','Isma'),('g@g.us','Amigos');
@@ -856,7 +911,7 @@ mod tests {
     fn files_that_could_run_scripts_are_only_downloads() {
         assert!(inline_ok("image/jpeg") && inline_ok("video/mp4") && inline_ok("audio/ogg; codecs=opus") && inline_ok("application/pdf"));
         assert!(!inline_ok("text/html") && !inline_ok("image/svg+xml") && !inline_ok("application/xhtml+xml") && !inline_ok("application/octet-stream"));
-        assert_eq!((send_kind("image/png"), send_kind("video/mp4"), send_kind("audio/mpeg"), send_kind("image/gif"), send_kind("application/pdf")), ("image", "video", "audio", "document", "document"));
+        assert_eq!((send_kind("image/png"), send_kind("video/mp4"), send_kind("audio/mpeg"), send_kind("image/gif"), send_kind("application/pdf")), ("image", "video", "audio", "gif", "document"));
     }
 
     #[test]
@@ -869,6 +924,7 @@ mod tests {
     #[test]
     fn one_persons_two_chats_become_one() {
         let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);").unwrap();
         super::super::migrate(&c).unwrap();
         c.execute_batch(
             "INSERT INTO wa_chats(id, name, phone, is_group, last_ts, last_from_me, last_text, read_ts, pinned) VALUES
@@ -1193,6 +1249,11 @@ mod http_tests {
         let (_, h, body) = media("id=P1&download=1").await;
         assert_eq!((h["content-type"].to_str().unwrap(), h["content-disposition"].to_str().unwrap(), body.as_slice()), ("application/octet-stream", "attachment; filename=\"whatsapp-P1\"", &b"jpeg bytes"[..]));
         assert_eq!(paths(&wa).len(), 1);
+        // In parts, as Safari asks for a video.
+        let part = axum::http::Request::get(format!("/api/whatsapp/media?chat={ANA}&id=P1")).header("range", "bytes=0-3").body(axum::body::Body::empty()).unwrap();
+        let r = tower::ServiceExt::oneshot(routes().with_state(app.clone()), part).await.unwrap();
+        assert_eq!((r.status().as_u16(), r.headers()["content-range"].to_str().unwrap(), r.headers()["content-type"].to_str().unwrap()), (206, "bytes 0-3/10", "image/jpeg"));
+        assert_eq!(&axum::body::to_bytes(r.into_body(), 99).await.unwrap()[..], b"jpeg");
         // An SVG could run scripts: only a download, its name made safe.
         let (_, h, _) = media("id=S1").await;
         assert_eq!((h["content-type"].to_str().unwrap(), h["content-disposition"].to_str().unwrap()), ("application/octet-stream", "attachment; filename=\"dibujo _raro__.svg\""));
@@ -1220,13 +1281,13 @@ mod http_tests {
         assert_eq!(s(&send(json!({"chat": ANA, "b64": ""})).await.1, "error"), "Files up to 30 MB, please.");
         assert_eq!(send(json!({"chat": "nope", "b64": B64.encode(b"x")})).await.0, 404);
         // A photo with a caption, replying to one of hers.
-        let (_, v) = send(json!({"chat": ANA, "name": "foto.jpg", "mime": "image/jpeg", "b64": B64.encode(b"jpeg!"), "caption": " mirá ", "quoted_id": "T0"})).await;
+        let (_, v) = send(json!({"chat": ANA, "name": "foto.jpg", "mime": "image/jpeg", "b64": B64.encode(b"jpeg!"), "caption": " mirá ", "quoted_id": "T0", "w": 640, "h": 480})).await;
         assert_eq!(v, json!({"id": "WA-image", "status": "sent"}));
         let sent = last(&wa, "/send_media");
         assert_eq!((s(&sent, "kind"), s(&sent, "caption"), sent["quoted"]["id"].as_str()), ("image".into(), "mirá".into(), Some("T0")));
         let row = rows(&app, "SELECT kind, text, quoted, status, media FROM wa_messages WHERE id='WA-image'").await.remove(0);
         assert_eq!(row[..4], [json!("image"), json!("mirá"), json!("¿me pasás la factura?"), json!("sent")]);
-        assert_eq!(serde_json::from_str::<Value>(row[4].as_str().unwrap()).unwrap(), json!({"mime": "image/jpeg", "name": "foto.jpg", "size": 5}));
+        assert_eq!(serde_json::from_str::<Value>(row[4].as_str().unwrap()).unwrap(), json!({"mime": "image/jpeg", "name": "foto.jpg", "size": 5, "sha": "b8c3a12e7e2adcad", "w": 640, "h": 480}));
         // Yours shows from the hub, without asking WhatsApp for it.
         let (_, _, body) = raw(&app, Method::GET, &format!("/api/whatsapp/media?chat={ANA}&id=WA-image"), Value::Null, None).await;
         assert_eq!(body, b"jpeg!");
@@ -1238,6 +1299,12 @@ mod http_tests {
         let media: Value = serde_json::from_str(one(&app, "SELECT media FROM wa_messages WHERE id='WA-voice'").await.as_str().unwrap()).unwrap();
         assert_eq!(media, json!({"mime": "audio/webm", "seconds": 4, "size": 4}));
         assert_eq!(one(&app, &format!("SELECT last_text FROM wa_chats WHERE id='{ANA}'")).await, "🎤 voice note");
+        // A GIF, as a file or as the mp4 a search gives, goes as WhatsApp's GIF, with its shape; any other mp4 is a video.
+        for (mime, gif, kind) in [("image/gif", false, "gif"), ("video/mp4", true, "gif"), ("video/mp4", false, "video")] {
+            let (_, v) = send(json!({"chat": ANA, "name": "x", "mime": mime, "gif": gif, "w": 480, "h": 270, "b64": B64.encode(b"loop")})).await;
+            let sent = last(&wa, "/send_media");
+            assert_eq!((s(&v, "id"), s(&sent, "kind"), &sent["w"], &sent["h"]), (format!("WA-{kind}"), kind.to_string(), &json!(480), &json!(270)));
+        }
         // A file with no words is shown by its name; failed, it says why.
         fail.store(true, Ordering::SeqCst);
         let (_, v) = send(json!({"chat": ANA, "name": "contrato.pdf", "b64": B64.encode(b"%PDF")})).await;
@@ -1245,6 +1312,31 @@ mod http_tests {
         assert_eq!(rows(&app, &format!("SELECT kind, text, status, error FROM wa_messages WHERE id='{}'", s(&v, "id"))).await[0],
             vec![json!("document"), json!("contrato.pdf"), json!("failed"), json!("Upload failed.")]);
         assert_eq!(s(&last(&wa, "/send_media"), "mime"), "application/octet-stream");
+        // Tried again, what goes is the file itself, as it was: not its caption or its name as words.
+        let retry = |id: String| post_json(&app, "/api/whatsapp/send", json!({"chat": ANA, "retry": id}));
+        let mut tried = vec![(s(&v, "id"), last(&wa, "/send_media"))];
+        for b in [
+            json!({"name": "foto.jpg", "mime": "image/jpeg", "caption": "mirá", "quoted_id": "T0", "w": 640, "h": 480, "b64": B64.encode(b"jpeg!")}),
+            json!({"mime": "audio/webm", "voice": true, "seconds": 4, "b64": B64.encode(b"opus")}),
+        ] {
+            let mut b = b;
+            b["chat"] = json!(ANA);
+            let (_, v) = send(b).await;
+            tried.push((s(&v, "id"), last(&wa, "/send_media")));
+        }
+        assert_eq!(s(&retry(tried[1].0.clone()).await.1, "status"), "failed");
+        fail.store(false, Ordering::SeqCst);
+        for (id, first) in tried {
+            let (_, v) = retry(id).await;
+            assert_eq!((s(&v, "status"), last(&wa, "/send_media")), ("sent".into(), first));
+        }
+        assert!(!paths(&wa).contains(&"/send".to_string()));
+        // Its file gone from the hub: it says so, and stays failed.
+        fail.store(true, Ordering::SeqCst);
+        let (_, v) = send(json!({"chat": ANA, "name": "otro.pdf", "b64": B64.encode(b"%PDF")})).await;
+        std::fs::remove_dir_all(media_dir(&app)).unwrap();
+        assert_eq!(s(&retry(s(&v, "id")).await.1, "error"), "That file isn't here anymore: send it again.");
+        assert_eq!(one(&app, &format!("SELECT status FROM wa_messages WHERE id='{}'", s(&v, "id"))).await, "failed");
     }
 
     #[tokio::test]

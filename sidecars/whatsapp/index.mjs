@@ -2,7 +2,7 @@
 // same library Bandely uses. Everything it hears goes to the hub's POST /hooks/whatsapp (Bearer
 // token); the hub keeps it, decides what counts (people only, or groups too) and answers with that
 // choice. It sends only what you write on Agentum's WhatsApp page (the hub asks on the control
-// port: /send, /react, /edit, /delete, /read). It never shows you online; the page being open
+// port: /send, /forward, /react, /edit, /delete, /read). It never shows you online; the page being open
 // (/presence) only lets it catch up a link that went quiet.
 //
 // Environment (see deploy/agentum-wa.env.example):
@@ -10,17 +10,18 @@
 //   AGENTUM_WA_TOKEN  shared with the hub (same variable in the hub's env file)
 //   AGENTUM_WA_DIR    where the link's keys live (default ./data; keep it private)
 //   AGENTUM_WA_PORT   this service's control port on 127.0.0.1 (default 7011): /status, /pair, /logout,
-//                     /send, /send_media, /react, /edit, /delete, /read, /avatar, /media, /check, /resolve
+//                     /send, /send_media, /forward, /react, /edit, /delete, /read, /avatar, /media, /check, /resolve
 //   AGENTUM_WA_HISTORY_DAYS  how far back the first link imports (default 30)
 import { createServer } from 'node:http';
-import { spawn } from 'node:child_process';
 import { mkdir, rm, access } from 'node:fs/promises';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import P from 'pino';
 import { makeWASocket, useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason, downloadMediaMessage } from 'baileys';
-import { parseMessage, chatKind, textOf, preferPn, MEDIA_KINDS } from './parse.mjs';
-import { openMedia } from './media.mjs';
+import { parseMessage, chatKind, textOf, preferPn, KEPT_KINDS } from './parse.mjs';
+import { fetchFile, openMedia } from './media.mjs';
+import { fileOf, passOn, viewOnce, wordsOn } from './forward.mjs';
+import { toGif, toVoice } from './convert.mjs';
 
 const HUB = (process.env.AGENTUM_WA_HUB ?? '').replace(/\/$/, '');
 const TOKEN = process.env.AGENTUM_WA_TOKEN ?? '';
@@ -237,7 +238,7 @@ async function forward(messages, { history = false } = {}) {
 			skip('history older than the import window');
 			continue;
 		}
-		if (MEDIA_KINDS.includes(rec.kind)) {
+		if (KEPT_KINDS.includes(rec.kind)) {
 			try {
 				media().save(rec.chat, rec.id, rec.ts, msg);
 			} catch (e) {
@@ -579,6 +580,10 @@ function fail(e) {
 const keyOf = (chat, id, fromMe, participant) => ({ remoteJid: chat, id, fromMe: Boolean(fromMe), ...(chat.endsWith('@g.us') && participant ? { participant } : {}) });
 // A person or a group (not status updates, channels or broadcasts), and not one you left out.
 const sendable = (chat) => typeof chat === 'string' && chatKind(chat) !== null && !config.left_out?.includes(chat);
+/** The options of a message that answers another ({id, from_me, sender, text}), or none. */
+const quoting = (chat, q) => (q?.id ? { quoted: { key: keyOf(chat, q.id, q.from_me, q.sender), message: { conversation: String(q.text ?? '') } } } : {});
+/** A file from more than a week ago may be gone from WhatsApp's servers. */
+const OLD_FILE_SECS = 7 * 86400;
 /** Profile photos (small), kept an hour: the hub caches them longer, this only spares WhatsApp. */
 const avatars = new Map();
 
@@ -592,14 +597,12 @@ const actions = {
 	async send(b) {
 		if (config.left_out?.includes(b.chat)) throw new Error('You left this chat out of Agentum, so nothing is sent there. Let it back in first (WhatsApp settings).');
 		if (!sendable(b.chat) || typeof b.text !== 'string' || !b.text.trim()) throw new Error('chat and text, please');
-		const opts = {};
-		if (b.quoted?.id) opts.quoted = { key: keyOf(b.chat, b.quoted.id, b.quoted.from_me, b.quoted.sender), message: { conversation: String(b.quoted.text ?? '') } };
-		const r = await sock.sendMessage(b.chat, { text: b.text.slice(0, 65000) }, opts);
+		const r = await sock.sendMessage(b.chat, { text: b.text.slice(0, 65000) }, quoting(b.chat, b.quoted));
 		// You answered: what they wrote before is read (blue ticks), as when you reply on the phone.
 		if (Array.isArray(b.read) && b.read.length) await sock.readMessages(b.read.slice(-50).map((k) => keyOf(b.chat, k.id, false, k.sender))).catch(() => {});
 		return { id: r?.key?.id ?? null, ts: Math.floor(Date.now() / 1000) };
 	},
-	/** {chat, kind: image|video|audio|document, mime, name, b64, caption?, quoted?} → {id, ts} */
+	/** {chat, kind: image|video|gif|voice|audio|document, mime, name, b64, caption?, w?, h?, quoted?} → {id, ts} */
 	async send_media(b) {
 		if (!sendable(b.chat) || typeof b.b64 !== 'string' || !b.b64) throw new Error('chat and file, please');
 		const buf = Buffer.from(b.b64, 'base64');
@@ -612,14 +615,29 @@ const actions = {
 			voice ? { audio: voice, mimetype: 'audio/ogg; codecs=opus', ptt: true, ...(b.seconds ? { seconds: Math.round(b.seconds) } : {}) }
 			: b.kind === 'image' ? { image: buf, caption, mimetype }
 			: b.kind === 'video' ? { video: buf, caption, mimetype }
+			: b.kind === 'gif' ? { video: await toGif(buf, mimetype), caption, mimetype: 'video/mp4', gifPlayback: true, ...(b.w && b.h ? { width: b.w, height: b.h } : {}) }
 			: b.kind === 'audio' ? { audio: buf, mimetype }
 			: { document: buf, mimetype, fileName: String(b.name || 'file'), caption };
-		const opts = {};
-		if (b.quoted?.id) opts.quoted = { key: keyOf(b.chat, b.quoted.id, b.quoted.from_me, b.quoted.sender), message: { conversation: String(b.quoted.text ?? '') } };
-		const r = await sock.sendMessage(b.chat, content, opts);
+		const r = await sock.sendMessage(b.chat, content, quoting(b.chat, b.quoted));
 		// Ours too can be opened again later.
 		if (r?.key?.id) media().save(b.chat, r.key.id, Math.floor(Date.now() / 1000), r);
 		return { id: r?.key?.id ?? null, ts: Math.floor(Date.now() / 1000) };
+	},
+	/** Passes a message on, marked "Forwarded" as WhatsApp marks it: {to, text, times, from_me} words, or
+	 * {to, chat, id, fresh?, quoted?} anything kept (media.mjs) as it is, nothing uploaded again; `fresh`
+	 * sends it as yours, unmarked (a sticker or a GIF from your tray). → {id, ts} */
+	async forward(b) {
+		if (!sendable(b.to)) throw new Error('to whom, please');
+		const words = typeof b.text === 'string' && b.text.trim();
+		const msg = words ? null : media().find(b.chat, String(b.id ?? ''));
+		if (!words && !msg) throw new Error("That message isn't kept here any more: forward it from your phone.");
+		if (msg && viewOnce(msg.message)) throw new Error("A view-once message can't be forwarded.");
+		// An old file is looked for first, and your phone puts it back when it's gone.
+		if (msg && fileOf(msg.message) && Date.now() / 1000 - Number(msg.messageTimestamp ?? 0) > OLD_FILE_SECS) await fetchFile(msg, sock.updateMediaMessage, { first: true });
+		const r = await sock.sendMessage(b.to, words ? wordsOn(b.text, b.times, b.from_me) : passOn(msg, b.fresh), quoting(b.to, b.quoted));
+		const ts = Math.floor(Date.now() / 1000);
+		if (r?.key?.id && msg) media().save(b.to, r.key.id, ts, r);
+		return { id: r?.key?.id ?? null, ts };
 	},
 	/** {phone} → {jid} for a number on WhatsApp, or {none: true} */
 	async check(b) {
@@ -638,9 +656,9 @@ const actions = {
 	async media(b) {
 		const msg = typeof b.chat === 'string' && b.id ? media().find(b.chat, String(b.id)) : null;
 		if (!msg) throw new Error('not kept: only media from after this update can be opened');
-		const buf = await downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage });
+		const buf = await fetchFile(msg, sock.updateMediaMessage);
 		if (buf.length > 40 * 1024 * 1024) throw new Error('That file is over 40 MB: open it in WhatsApp.');
-		const m = Object.values(msg.message ?? {}).find((x) => x && typeof x === 'object' && x.mimetype) ?? {};
+		const m = fileOf(msg.message) ?? {};
 		return { mime: m.mimetype ?? 'application/octet-stream', name: m.fileName ?? null, b64: buf.toString('base64') };
 	},
 	/** {chat, id, from_me, sender, emoji} (an empty emoji takes yours back) */
@@ -695,22 +713,6 @@ const actions = {
 		return v;
 	}
 };
-
-/** A recording as WhatsApp's voice notes are: Ogg/Opus, mono (ffmpeg; Ogg/Opus already goes as it is). */
-function toVoice(buf, mime) {
-	if (/ogg/i.test(mime) && /opus/i.test(mime)) return Promise.resolve(buf);
-	return new Promise((ok, no) => {
-		const ff = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-vn', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', '-b:a', '32k', '-f', 'ogg', 'pipe:1']);
-		const out = [];
-		let err = '';
-		ff.stdout.on('data', (d) => out.push(d));
-		ff.stderr.on('data', (d) => (err += d));
-		ff.on('error', (e) => no(new Error(`ffmpeg: ${e.message}`)));
-		ff.on('close', (code) => (code === 0 && out.length ? ok(Buffer.concat(out)) : no(new Error(`ffmpeg couldn't convert the recording: ${err.trim().slice(0, 200)}`))));
-		ff.stdin.on('error', () => {});
-		ff.stdin.end(buf);
-	});
-}
 
 async function bodyOf(req) {
 	let raw = '';

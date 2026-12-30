@@ -437,7 +437,7 @@ html[data-theme="studio"] :is(.code-item, .chat-item, .files-row, .hist-row):not
 /* A search box is one field: the icon sits inside it, the input has no border of its own. */
 html[data-theme="studio"] .td-addbox { border: 1px solid var(--input); border-radius: calc(var(--radius) * 1.4); background: var(--background); padding: 0 10px; color: var(--muted-foreground); }
 html[data-theme="studio"] .td-addbox:focus-within { border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 30%, transparent); }
-html[data-theme="studio"] :is(.td-addbox, .pick-search, .files-filter-box) input { border: 0 !important; box-shadow: none !important; background: transparent; padding-left: 0; }
+html[data-theme="studio"] :is(.td-addbox, .pick-search, .files-filter-box, .wa-search) input { border: 0 !important; box-shadow: none !important; background: transparent; padding-left: 0; }
 html[data-theme="studio"] .td-addbox { border-style: solid; }
 
 /* The sidebar's two sides (App.tsx): Personal (the dashboard and its pages) and Work (the chat and coding). */

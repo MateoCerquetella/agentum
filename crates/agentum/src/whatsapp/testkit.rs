@@ -99,12 +99,13 @@ pub async fn sidecar(app: &App, f: impl Fn(&str, &Value) -> (u16, Value) + Send 
     calls
 }
 
-/// Your model (Ollama's /api/chat), answering `f(system prompt, user message)`; an empty answer is
+/// Your model (Ollama's /api/chat), answering `f(system prompt, last message)`; an empty answer is
 /// "no answer".
 pub async fn model(app: &App, f: impl Fn(&str, &str) -> String + Send + Sync + 'static) -> Calls {
     let (url, calls) = serve(move |_, b| {
-        let msg = |i: usize| b["messages"][i]["content"].as_str().unwrap_or("").to_string();
-        (200, json!({"message": {"content": f(&msg(0), &msg(1))}}))
+        let msgs = b["messages"].as_array().cloned().unwrap_or_default();
+        let text = |m: Option<&Value>| m.and_then(|m| m["content"].as_str()).unwrap_or("").to_string();
+        (200, json!({"message": {"content": f(&text(msgs.first()), &text(msgs.last()))}}))
     })
     .await;
     set(app, "AGENTUM_MAIL_LLM_URL", &format!("{url}/v1"));

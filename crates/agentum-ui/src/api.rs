@@ -116,6 +116,12 @@ pub async fn api_delete<T: DeserializeOwned>(path: &str) -> Result<T, ApiError> 
     api(path, "DELETE", None).await
 }
 
+/// A file the app comes with ("/emoji.json"), or something from another site: the answer as it is.
+/// Another site gets neither your session nor which page asked.
+pub async fn fetch(url: &str) -> Result<gloo_net::http::Response, gloo_net::Error> {
+    RequestBuilder::new(url).referrer_policy(web_sys::ReferrerPolicy::NoReferrer).send().await
+}
+
 /// A file as the request body (an audio file, an image): `POST /api<path>` with its own type.
 pub async fn api_upload<T: DeserializeOwned>(path: &str, content_type: &str, body: wasm_bindgen::JsValue) -> Result<T, ApiError> {
     let url = format!("/api{path}");

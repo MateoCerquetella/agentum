@@ -300,7 +300,7 @@ async fn settings_leave_a_chat_out_let_it_back_in_and_delete_everything() {
     assert_eq!(last(&wa, "/config")["picked"], json!([GROUP]));
     assert!(wa.lock().unwrap().iter().all(|c| c.auth == format!("Bearer {TOKEN}")));
     // Leave Ana out: what was kept of her goes, and nothing of her is kept again.
-    app.db.kv_set(&format!("whatsapp.person.{ANA}"), &json!({"week": "x"})).await.unwrap();
+    exec(&app, &format!("INSERT INTO wa_items(id, chat, msg_id, kind, title, created, source) VALUES ('i1', '{ANA}', 'A1', 'event', 'Cena', {now}, 'cenamos?')")).await;
     assert_eq!(post_json(&app, "/api/whatsapp/leave_out", json!({})).await.0, 400);
     let (st, _) = post_json(&app, "/api/whatsapp/leave_out", json!({"chat": ANA})).await;
     assert_eq!(st, 200);
@@ -310,7 +310,7 @@ async fn settings_leave_a_chat_out_let_it_back_in_and_delete_everything() {
     assert_eq!(last(&wa, "/config")["left_out"], json!([ANA]));
     assert_eq!(one(&app, &format!("SELECT count(*) FROM wa_messages WHERE chat='{ANA}'")).await, 0);
     assert_eq!(one(&app, "SELECT count(*) FROM wa_chats").await, 0);
-    assert_eq!(app.db.kv_get(&format!("whatsapp.person.{ANA}")).await.unwrap(), Some(Value::Null));
+    assert_eq!(one(&app, "SELECT count(*) FROM wa_items").await, 0);
     set(&app, "AGENTUM_WA_TOKEN", TOKEN);
     post_hook(&app, json!({"type": "messages", "messages": [msg(ANA, "A2", now, false, "¿estás?")]})).await;
     assert_eq!(one(&app, "SELECT count(*) FROM wa_messages").await, 0);
@@ -391,47 +391,62 @@ async fn linking_shows_the_qr_and_the_services_own_state() {
 async fn a_draft_is_written_by_your_model_and_comes_with_your_day() {
     let (app, _t) = app().await;
     assert!(s(&post_json(&app, "/api/whatsapp/draft", json!({"chat": ANA})).await.1, "error").contains("Drafts need your model"));
-    let llm = model(&app, |_, _| "\"Dale, mañana a las 19\"".into()).await;
+    let llm = model(&app, |sys, user| match () {
+        _ if sys.starts_with("You read the end") => json!({"a_does": if user.split("They just wrote:").last().unwrap().contains("libre") { "asks YOU for a fact:" } else { "asks YOU to" }, "b_what": "meet"}).to_string(),
+        _ if sys.starts_with("Someone sent YOU this") => json!({"they_want_to_see_or_talk_with_YOU": !user.contains("cierra")}).to_string(),
+        _ => "\"Dale, mañana a las 19\"".into(),
+    }).await;
     assert_eq!(post_json(&app, "/api/whatsapp/draft", json!({"chat": ANA})).await.0, 404);
     let now = now_ts();
     chat_with(&app, ANA, "Ana", &[("A1", now - 120, false, "¿nos vemos?"), ("A2", now - 60, true, "dale")]).await;
+    let ask = |body: Value| { let (app, llm) = (app.clone(), llm.clone()); async move {
+        let (st, v) = post_json(&app, "/api/whatsapp/draft", body).await;
+        assert_eq!(st, 200, "{v}");
+        let sent = last(&llm, "/api/chat");
+        let m = sent["messages"].as_array().unwrap().clone();
+        (v, s(&m[0], "content"), s(m.last().unwrap(), "content"))
+    } };
     // Calendar off: the model may not commit you to a time.
-    let (st, v) = post_json(&app, "/api/whatsapp/draft", json!({"chat": ANA, "hint": "que sí"})).await;
-    assert_eq!(st, 200);
-    assert_eq!((s(&v, "text"), s(&v, "open")), ("Dale, mañana a las 19".to_string(), "https://wa.me/5491100000001?text=Dale%2C+ma%C3%B1ana+a+las+19".to_string()));
+    let (v, sys, note) = ask(json!({"chat": ANA, "hint": "que sí"})).await;
+    // In lowercase, as you wrote "dale".
+    assert_eq!((s(&v, "text"), s(&v, "open")), ("dale, mañana a las 19".to_string(), "https://wa.me/5491100000001?text=dale%2C+ma%C3%B1ana+a+las+19".to_string()));
     assert!(v["day"].is_null());
-    let sent = last(&llm, "/api/chat");
-    let (sys, talk) = (s(&sent["messages"][0], "content"), s(&sent["messages"][1], "content"));
-    assert!(sys.contains("[cuándo]") && sys.ends_with("The user wants to say: que sí"), "{sys}");
-    assert!(talk.contains(" Ana: ¿nos vemos?\n") && talk.ends_with(" You: dale"), "{talk}");
-    // Calendar on: the free times go to the model, and the day comes back to pick another.
+    assert!(sys.starts_with("You are the owner of this phone") && sys.contains("[cuándo]"), "{sys}");
+    assert_eq!(note, "[Say this, your way: que sí]");
+    // Nothing typed: your answer, without the time it made up.
+    let (v, _, note) = ask(json!({"chat": ANA})).await;
+    assert_eq!((s(&v, "text"), note), ("dale".to_string(), "[Ana asks YOU to meet. Say yes.]".to_string()));
+    // Calendar on, with something typed: the times you're free go to the model, and your week comes back to pick another.
     plugin(&app, "calendar", true).await;
-    let tz = app.tz();
-    let today = chrono::Utc::now().with_timezone(&tz).date_naive();
-    let tomorrow = today + chrono::Duration::days(1);
+    let today = chrono::Utc::now().with_timezone(&app.tz()).date_naive();
+    let (tomorrow, in3) = (today + chrono::Duration::days(1), today + chrono::Duration::days(3));
     crate::calendar::create_event(&app, json!({"summary": "Dentista", "dtstart": format!("{tomorrow}T10:00"), "dtend": format!("{tomorrow}T11:00")})).await.unwrap();
-    let (_, v) = post_json(&app, "/api/whatsapp/draft", json!({"chat": ANA})).await;
-    let sys = s(&last(&llm, "/api/chat")["messages"][0], "content");
-    assert!(sys.contains("Times the user is free") && sys.contains(&format!("- {}: 08:00, 09:00, 11:00, 12:00", tomorrow.format("%a %d %b"))), "{sys}");
+    let (v, sys, _) = ask(json!({"chat": ANA, "hint": "que sí"})).await;
+    assert!(sys.contains(&format!("- {}: 08:00, 09:00, 11:00, 12:00", tomorrow.format("%a %d %b"))), "{sys}");
     let days = v["day"]["days"].as_array().unwrap();
-    assert_eq!((days.len(), s(&days[0], "label"), s(&days[1], "label")), (7, "Today".to_string(), "Tomorrow".to_string()));
-    assert_eq!((s(&v["day"], "date"), s(&v["day"], "time")), (tomorrow.to_string(), "19:00".to_string()));
+    assert_eq!((days.len(), s(&days[0], "label"), s(&days[1], "label"), s(&v["day"], "time")), (7, "Today".to_string(), "Tomorrow".to_string(), "19:00".to_string()));
     let rows: Vec<String> = days[1]["rows"].as_array().unwrap().iter().map(|r| format!("{}{}", s(r, "time"), if r["free"] == true { " free" } else { "" })).collect();
     assert_eq!(rows, ["08:00–10:00 free", "10:00–11:00", "11:00–22:00 free"]);
     assert_eq!(days[1]["rows"][0]["picks"], json!(["08:00", "09:00"]));
-    // A time you picked on the card: the model must give exactly that one.
-    let in3 = today + chrono::Duration::days(3);
-    let (_, v) = post_json(&app, "/api/whatsapp/draft", json!({"chat": ANA, "at": format!("{in3}T18:30"), "hint": "llevo vino"})).await;
-    let sys = s(&last(&llm, "/api/chat")["messages"][0], "content");
+    // (what they wrote, your answer, the time to give): one you're free at, never picked by the model.
     use chrono::Datelike;
-    let es = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"][in3.weekday().num_days_from_monday() as usize];
-    assert!(sys.ends_with(&format!("The user wants to say: llevo vino\n\nThe reply must give exactly this time: 18:30 (on {} {d}, el {es} {d}; not today).", in3.format("%A"), d = in3.day())), "{sys}");
-    assert!(!sys.contains("Times the user is free"));
+    let date = |d: chrono::NaiveDate| format!("{}/{}", d.day(), d.month());
+    for (i, (they, says, time)) in [
+        (format!("¿nos vemos el {} a las 10?", date(tomorrow)), ["Ana asks YOU to meet. First say you can't at 10. Then ask: can they \"", " a las 11\"?]"], "11:00"),
+        (format!("¿a qué hora estás libre el {} a la tarde?", date(in3)), ["Ana asks YOU for a fact: meet.\nGive exactly this time: \"", " a las 16\".]"], "16:00"),
+        (format!("¿nos vemos el {} a las 12?", date(tomorrow)), ["Ana asks YOU to meet.", " Say yes.]"], ""),
+        ("¿a qué hora cierra?".into(), ["Ana asks YOU to meet.", " Say yes.]"], ""),
+    ].into_iter().enumerate() {
+        chat_with(&app, ANA, "Ana", &[(&format!("A{}", i + 3), now + 1000 * i as i64, false, &they)]).await;
+        let (v, _, note) = ask(json!({"chat": ANA})).await;
+        assert!(note.contains(says[0]) && note.ends_with(says[1]), "{they}: {note}");
+        assert_eq!(v["day"]["time"].as_str().unwrap_or(""), time, "{they}");
+    }
+    // One you picked in the week: exactly that one.
+    let (v, sys, note) = ask(json!({"chat": ANA, "at": format!("{in3}T18:30"), "hint": "llevo vino"})).await;
+    assert!(note.contains("[Say this, your way: llevo vino\nGive exactly this time: \"el ") && note.ends_with(" a las 18:30\".]"), "{note}");
+    assert!(!sys.contains("Times you're free"));
     assert_eq!((s(&v["day"], "date"), s(&v["day"], "time")), (in3.to_string(), "18:30".to_string()));
-    let (_, _) = post_json(&app, "/api/whatsapp/draft", json!({"chat": ANA, "at": format!("{tomorrow}T09:00")})).await;
-    assert!(s(&last(&llm, "/api/chat")["messages"][0], "content").ends_with("exactly this time: 09:00 (tomorrow, mañana)."));
-    let (_, _) = post_json(&app, "/api/whatsapp/draft", json!({"chat": ANA, "at": format!("{today}T23:00")})).await;
-    assert!(s(&last(&llm, "/api/chat")["messages"][0], "content").ends_with("exactly this time: 23:00 (today, hoy)."));
 }
 
 #[tokio::test]
@@ -441,24 +456,6 @@ async fn a_draft_without_an_answer_from_the_model_says_so() {
     chat_with(&app, ANA, "Ana", &[("A1", now_ts() - 60, false, "¿nos vemos?")]).await;
     let (st, v) = post_json(&app, "/api/whatsapp/draft", json!({"chat": ANA})).await;
     assert_eq!((st.as_u16(), s(&v, "error")), (400, "Your model didn't answer; try again.".into()));
-}
-
-#[test]
-fn the_times_offered_in_a_free_stretch() {
-    use chrono::TimeZone;
-    let t = |h: u32, m: u32| chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap().and_hms_opt(h, m, 0).unwrap();
-    assert_eq!(picks(t(8, 0), t(10, 0)), ["08:00", "09:00"]);
-    assert_eq!(picks(t(8, 30), t(10, 0)), ["08:30", "09:00"]);
-    assert_eq!(picks(t(9, 0), t(9, 40)), ["09:00"]);
-    let now = chrono_tz::UTC.from_utc_datetime(&t(7, 15));
-    let days = vec![Day { date: t(0, 0).date(), on: vec![("all day".into(), "Feriado".into()), ("…–09:00".into(), "Viaje".into())], free: vec![(t(9, 0), t(11, 0))] },
-        Day { date: t(0, 0).date() + chrono::Duration::days(2), on: vec![], free: vec![] }];
-    assert_eq!(week_text(now, &days), "Now: Fri 04 Dec 07:15.\nTimes the user is free (nothing else works):\n- Fri 04 Dec: 09:00, 10:00\n- Sun 06 Dec: busy");
-    let j = week_json(t(0, 0).date(), &days);
-    assert_eq!(j[0]["label"], "Today");
-    assert_eq!(j[1]["label"], "Sun 6");
-    // All-day and carried-over events first, then the day in order.
-    assert_eq!(j[0]["rows"], json!([{"time": "all day", "title": "Feriado"}, {"time": "…–09:00", "title": "Viaje"}, {"free": true, "time": "09:00–11:00", "picks": ["09:00", "10:00"]}]));
 }
 
 #[tokio::test]
@@ -611,40 +608,15 @@ async fn what_is_older_than_you_keep_is_forgotten() {
 }
 
 #[tokio::test]
-async fn one_persons_page_and_its_recap() {
+async fn who_a_chat_is_with() {
     let (app, _t) = app().await;
     assert_eq!(get_json(&app, &format!("/api/whatsapp/chat?id={ANA}")).await.0, 404);
-    let now = now_ts();
-    chat_with(&app, ANA, "Ana", &[("A1", now - 120, false, "¿hacemos asado el sábado?"), ("A2", now - 60, true, "dale"), ("A3", now - 30, false, "traé la factura de luz")]).await;
-    exec(&app, "UPDATE wa_messages SET quoted='dale' WHERE id='A3'").await;
-    // No model: the messages, no recap.
+    chat_with(&app, ANA, "Ana", &[("A1", now_ts(), false, "¿hacemos asado el sábado?")]).await;
+    // Only who: the page has the messages, and your model isn't asked for a recap.
+    let llm = model(&app, |_, _| "{}".into()).await;
     let (_, v) = get_json(&app, &format!("/api/whatsapp/chat?id={ANA}")).await;
-    assert_eq!((v["name"].as_str(), v["writing"].as_bool(), v["recap"].clone(), v["group"].as_bool()), (Some("Ana"), Some(false), Value::Null, Some(false)));
-    assert_eq!(v["messages"].as_array().unwrap().iter().map(|m| s(m, "text")).collect::<Vec<_>>(), ["¿hacemos asado el sábado?", "dale", "traé la factura de luz"]);
-    assert_eq!(v["messages"][2]["quoted"], "dale");
-    let llm = model(&app, |_, _| {
-        "Sure: {\"week\": \"Planning Saturday's asado.\", \"agreed\": [\"Asado on Saturday\", \"You bring the light bill\", \"\"], \"open\": [\"Ana asked for the light bill, still waiting on you\"]}".into()
-    })
-    .await;
-    let (_, v) = get_json(&app, &format!("/api/whatsapp/chat?id={ANA}")).await;
-    assert_eq!(v["writing"], true);
-    let key = format!("whatsapp.person.{ANA}");
-    assert!(eventually(|| async { app.db.kv_get(&key).await.unwrap().is_some() }).await);
-    // Done writing (one recap per chat at a time).
-    assert!(eventually(|| async { !WRITING.lock().unwrap().contains(&key) }).await);
-    let user = s(&last(&llm, "/api/chat")["messages"][1], "content");
-    assert!(user.ends_with("Ana: traé la factura de luz\n(The last message is Ana's and the user hasn't answered it yet.)"), "{user}");
-    let (_, v) = get_json(&app, &format!("/api/whatsapp/chat?id={ANA}")).await;
-    assert_eq!(v["writing"], false);
-    // What's still open isn't also "agreed".
-    assert_eq!(v["recap"]["agreed"], json!(["Asado on Saturday"]));
-    assert_eq!((s(&v["recap"], "week"), v["recap"]["open"].clone()), ("Planning Saturday's asado.".into(), json!(["Ana asked for the light bill, still waiting on you"])));
-    // Another language: written again.
-    set(&app, "AGENTUM_BRIEF_LANG", "Spanish");
-    let (_, v) = get_json(&app, &format!("/api/whatsapp/chat?id={ANA}")).await;
-    assert_eq!((v["writing"].as_bool(), v["recap"].clone()), (Some(true), Value::Null));
-    assert!(eventually(|| async { app.db.kv_get(&key).await.unwrap().is_some_and(|k| k["lang"] == "Spanish (Argentina)") }).await);
-    assert!(s(&last(&llm, "/api/chat")["messages"][0], "content").contains("write in Spanish (Argentina)"));
+    assert_eq!(v, json!({"id": ANA, "name": "Ana", "phone": v["phone"], "business": false, "group": false}));
+    assert!(llm.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -690,6 +662,7 @@ fn an_old_database_gets_the_new_columns_and_loses_album_headers() {
     let c = rusqlite::Connection::open_in_memory().unwrap();
     c.execute_batch(SCHEMA).unwrap();
     c.execute_batch("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT);
+        INSERT INTO kv VALUES ('whatsapp.person.a', '{\"week\": \"x\"}'), ('whatsapp.recap.2026-12-01', '{}');
         INSERT INTO wa_chats(id, last_text) VALUES ('a', 'message');
         INSERT INTO wa_messages(chat, id, ts, from_me, kind, text) VALUES ('a', 'h', 100, 0, 'other', ''), ('a', 'p1', 101, 0, 'image', ''), ('a', 'p2', 102, 0, 'image', ''),
           ('a', 'lone', 500, 0, 'other', '');").unwrap();
@@ -699,6 +672,9 @@ fn an_old_database_gets_the_new_columns_and_loses_album_headers() {
     assert_eq!(ids, ["p1", "p2", "lone"]);
     let last: String = c.query_row("SELECT last_text FROM wa_chats", [], |r| r.get(0)).unwrap();
     assert_eq!(last, "💬 open WhatsApp to see this message");
+    // The recaps kept of each chat go; the days' stay.
+    let kept: Vec<String> = c.prepare("SELECT k FROM kv ORDER BY k").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+    assert_eq!(kept, ["whatsapp.reader", "whatsapp.recap.2026-12-01"]);
     for col in ["archived", "mute_end", "is_business", "quoted", "stt_tries", "analyzed", "status", "pinned", "read_ts"] {
         let n: i64 = c.query_row(&format!("SELECT count(*) FROM pragma_table_info('wa_chats') WHERE name='{col}'"), [], |r| r.get::<_, i64>(0)).unwrap()
             + c.query_row(&format!("SELECT count(*) FROM pragma_table_info('wa_messages') WHERE name='{col}'"), [], |r| r.get::<_, i64>(0)).unwrap();
@@ -714,7 +690,4 @@ fn what_a_message_without_words_shows_and_the_days_line_in_spanish() {
     let p = [json!({"name": "Ana", "waiting": true}), json!({"name": "Leo", "waiting": true})];
     assert_eq!(counted(true, &p), "2 chats · 2 esperan tu respuesta: Ana, Leo");
     assert_eq!(counted(true, &p[..1]), "1 chat · 1 espera tu respuesta: Ana");
-    let fri = chrono::NaiveDate::from_ymd_opt(2026, 12, 4).unwrap();
-    assert_eq!(time_in("pasado mañana a las 10", fri), Some((fri + chrono::Duration::days(2), "10:00".to_string())));
-    assert_eq!(time_in("a las 25", fri), None);
 }

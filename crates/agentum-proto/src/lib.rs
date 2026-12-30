@@ -14,6 +14,7 @@ pub mod dotenv;
 pub mod hn;
 pub mod machine;
 pub mod thread;
+pub mod whatsapp;
 
 pub use thread::*;
 

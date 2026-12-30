@@ -1,8 +1,15 @@
 //! WhatsApp in Agentum. Your chats on the left (unread, pinned, who's waiting on you, what your
-//! model found); open one to read and write as in WhatsApp: reply to a message, react, edit or
-//! delete yours, a draft from your model. Beside it, what your model keeps about the person. With
-//! no chat open, the day's recap (or, with the Waiting filter, who's waiting on you). `?chat=<id>` opens a chat, `?day=YYYY-MM-DD` another day's recap.
+//! model found); open one to read and write as in WhatsApp: reply to a message, react, forward, edit
+//! or delete yours, emojis, GIFs and stickers, a reply from your model. Beside it, who it is and what
+//! your model found to review. With no chat open, the day's recap (or, with the Waiting filter, who's
+//! waiting on you). `?chat=<id>` opens a chat, `?day=YYYY-MM-DD` another day's recap.
+mod forward;
+mod info;
+mod message;
+mod picker;
+mod pull;
 mod review;
+mod text;
 mod thread;
 mod waiting;
 
@@ -11,6 +18,7 @@ use super::Pane;
 use agentum_proto::api::WsOut;
 use agentum_ui::nav::{PaneAction, Where};
 use agentum_ui::prelude::*;
+pub(crate) use picker::search_gifs;
 pub(crate) use review::day_short;
 use review::Review;
 use thread::Conversation;
@@ -254,10 +262,8 @@ fn WhatsAppPage() -> impl IntoView {
     let filter = RwSignal::new("all");
     // What your model found, for the whole page: the To review card, and a count on each chat.
     let review = RwSignal::new(Vec::<Value>::new());
-    // The person beside the chat (recap, to review); open by default when the pane is wide (not
-    // the window: WhatsApp in a narrow pane on a big screen would cover the chat with it).
-    let wide = web_sys::window().and_then(|w| w.inner_width().ok()).and_then(|v| v.as_f64()).unwrap_or(1400.0) >= 1280.0;
-    let panel = RwSignal::new(wide);
+    // The person beside the chat, when you open it.
+    let panel = RwSignal::new(false);
     let root = NodeRef::<leptos::html::Div>::new();
     Effect::new(move |_| {
         if let Some(el) = root.get() {
@@ -265,9 +271,6 @@ fn WhatsAppPage() -> impl IntoView {
                 if let Some(w) = agentum_ui::store::get(key).filter(|w| w.parse::<f64>().is_ok()) {
                     let _ = web_sys::HtmlElement::style(&el).set_property(&format!("--wa-{name}"), &format!("{w}px"));
                 }
-            }
-            if el.offset_width() > 0 && el.offset_width() < 1100 {
-                panel.set(false);
             }
         }
     });
@@ -532,7 +535,7 @@ fn chat_row(c: Value, on: bool, found: usize) -> AnyView {
                     {mine.then(|| tick(c["tick"].as_str().unwrap_or("sent")))}
                     {match (!on).then(|| agentum_ui::store::get(&format!("wa-draft:{id}"))).flatten().filter(|d| !d.trim().is_empty()) {
                         Some(d) => view! { <span class="wa-row-text truncate"><b class="wa-draft">"Draft: "</b>{d}</span> }.into_any(),
-                        None => view! { <span class="wa-row-text truncate">{s("text")}</span> }.into_any(),
+                        None => view! { <span class="wa-row-text truncate">{text::plain(&s("text"))}</span> }.into_any(),
                     }}
                     {waiting.then(|| view! { <span class="wa-dot" title="Waiting on you"></span> })}
                     {(c["muted"] == true).then(|| view! { <span class="wa-ico" title="Muted"><Icon name="volume" size=12/></span> })}
