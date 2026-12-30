@@ -1,11 +1,12 @@
 //! Your model in a WhatsApp chat, only when the page asks: replies to tap, what you missed in a busy
-//! chat, what you typed rewritten. Answers are kept a while (by the chat's
-//! last message) so opening a chat again doesn't ask the model again.
-use super::{pretty_name, shown, when};
+//! chat, what you typed rewritten. Answers are kept a while (by the chat's last message) so opening
+//! a chat again doesn't ask the model again.
+use super::{pretty_name, shown, style::{self, Tone}, when};
 use crate::{state::App, util::*};
 use axum::{extract::State, routing::post, Json, Router};
+use regex::Regex;
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::Mutex};
+use std::{collections::HashMap, sync::{LazyLock, Mutex}};
 
 pub fn routes() -> Router<App> {
     Router::new()
@@ -33,50 +34,82 @@ fn model(app: &App) -> R<()> {
     if crate::llm::configured(app) { Ok(()) } else { Err(bad("This needs your model (Settings → Your model).")) }
 }
 
-struct Line {
-    id: String,
-    ts: i64,
-    me: bool,
-    who: String,
-    text: String,
+#[derive(Clone, Default)]
+pub(super) struct Line {
+    pub id: String,
+    pub ts: i64,
+    pub me: bool,
+    pub who: String,
+    pub text: String,
+    /// Someone else's words, passed on.
+    pub forwarded: bool,
+    /// Nothing was written or said: a sticker, a photo, a voice note not written out yet (`text` says which).
+    pub wordless: bool,
+    /// A photo, a video, a document, a contact or a place, with words or without.
+    pub file: bool,
+}
+
+impl Line {
+    /// Your own words: not a sticker, nor something you passed on.
+    pub fn yours(&self) -> bool {
+        self.me && !self.forwarded && !self.wordless
+    }
+    /// What the model reads.
+    pub fn told(&self) -> String {
+        if self.forwarded { format!("(forwarded) {}", self.text) } else { self.text.clone() }
+    }
 }
 
 /// The chat's name, and its messages oldest first: the last `n`, from `since` on.
-async fn lines(app: &App, chat: &str, n: i64, since: i64) -> R<(String, Vec<Line>)> {
-    let (c1, c2) = (chat.to_string(), chat.to_string());
-    let (name, rows): (String, Vec<(String, i64, bool, String, String, String, String)>) = app
+pub(super) async fn lines(app: &App, chat: &str, n: i64, since: i64) -> R<(String, Vec<Line>)> {
+    let (chat, group) = (chat.to_string(), chat.ends_with("@g.us"));
+    let (name, mut out) = app
         .db
         .call(move |c| {
             use rusqlite::OptionalExtension;
-            let name: String = c.query_row("SELECT coalesce(name, phone, id) FROM wa_chats WHERE id=?1", [&c1], |r| r.get(0)).optional()?.unwrap_or_default();
+            let name: Option<String> = c.query_row("SELECT coalesce(name, phone, id) FROM wa_chats WHERE id=?1", [&chat], |r| r.get(0)).optional()?;
+            let name = pretty_name(&name.unwrap_or_default());
             let mut st = c.prepare(
-                "SELECT id, ts, from_me, coalesce(sender_name, sender, ''), coalesce(kind,'text'), coalesce(text,''), coalesce(transcript,'')
+                "SELECT id, ts, from_me, coalesce(sender_name, sender, ''), coalesce(kind,'text'), coalesce(text,''), coalesce(transcript,''), forwarded>0
                  FROM wa_messages WHERE chat=?1 AND ts>=?2 ORDER BY ts DESC LIMIT ?3",
             )?;
-            let v = st
-                .query_map(rusqlite::params![c2, since, n], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?
-                .filter_map(Result::ok)
-                .collect();
+            let line = |r: &rusqlite::Row| {
+                let (me, sender, kind, text, spoken): (bool, String, String, String, String) = (r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?);
+                Ok(Line {
+                    id: r.get(0)?,
+                    ts: r.get(1)?,
+                    me,
+                    who: if me { "You".into() } else if group && !sender.is_empty() { pretty_name(&sender) } else { name.clone() },
+                    text: shown(&kind, &text, &spoken),
+                    forwarded: r.get(7)?,
+                    wordless: text.trim().is_empty() && spoken.trim().is_empty(),
+                    file: ["image", "video", "document", "contact", "location"].contains(&kind.as_str()),
+                })
+            };
+            let v: Vec<Line> = st.query_map(rusqlite::params![chat, since, n], line)?.filter_map(Result::ok).collect();
             Ok((name, v))
         })
         .await?;
     if name.is_empty() {
         return Err(not_found());
     }
-    let group = chat.ends_with("@g.us");
-    let chat_name = pretty_name(&name);
-    let out = rows
-        .into_iter()
-        .rev()
-        .map(|(id, ts, me, sender, kind, text, tr)| Line {
-            id,
-            ts,
-            me,
-            who: if me { "You".into() } else if group && !sender.is_empty() { pretty_name(&sender) } else { chat_name.clone() },
-            text: shown(&kind, &text, &tr),
-        })
-        .collect();
-    Ok((chat_name, out))
+    out.reverse();
+    Ok((name, out))
+}
+
+/// Someone's messages in a row this close are one thing they said.
+const TOGETHER: i64 = 600;
+
+/// What there is to answer: their last messages with something to say since yours (else their "ok"
+/// or their photo; what came before yours, once you've answered). What they asked an hour before
+/// and nobody answered isn't part of it.
+fn to_answer(v: &[&Line]) -> std::ops::Range<usize> {
+    let since = v.iter().rposition(|l| l.me).map_or(0, |i| i + 1);
+    let says = |i: &usize| !v[*i].me && !v[*i].wordless && !super::is_ack(&v[*i].text);
+    let end = (since..v.len()).rev().find(says).or((since..v.len()).last()).or_else(|| (0..since).rev().find(says)).or(v.len().checked_sub(1));
+    let Some(end) = end else { return 0..0 };
+    let start = (0..end).rev().take_while(|i| !v[*i].me && v[i + 1].ts - v[*i].ts < TOGETHER).last().unwrap_or(end);
+    start..end + 1
 }
 
 /// The messages as turns: one line per person speaking (their messages in a row within 10 minutes
@@ -87,13 +120,13 @@ fn turns(app: &App, v: &[Line]) -> String {
     let mut prev: Option<(&str, i64)> = None;
     for l in v {
         match prev {
-            Some((who, ts)) if who == l.who && l.ts - ts < 600 => {
+            Some((who, ts)) if who == l.who && l.ts - ts < TOGETHER => {
                 if let Some(last) = out.last_mut() {
                     last.push_str(" / ");
-                    last.push_str(&l.text);
+                    last.push_str(&l.told());
                 }
             }
-            _ => out.push(format!("[{}] {}: {}", when(app, l.ts), l.who, l.text)),
+            _ => out.push(format!("[{}] {}: {}", when(app, l.ts), l.who, l.told())),
         }
         prev = Some((&l.who, l.ts));
     }
@@ -108,29 +141,13 @@ fn same_point(a: &str, b: &str) -> bool {
     small > 0 && wa.intersection(&wb).count() * 10 >= small * 7
 }
 
-/// Whether a suggested reply only repeats a message already in the chat (theirs or the user's).
-fn echoes(r: &str, v: &[Line]) -> bool {
-    let fold = |c: char| match c { 'á' | 'Á' => 'a', 'é' | 'É' => 'e', 'í' | 'Í' => 'i', 'ó' | 'Ó' => 'o', 'ú' | 'Ú' | 'ü' => 'u', c => c };
-    let norm = |t: &str| t.chars().map(fold).filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+/// Whether a suggested reply only repeats something already said in the chat. A short one can be:
+/// "hola" answers "hola", and you say "dale" more than once.
+fn echoes(r: &str, v: &[&Line]) -> bool {
+    let norm = |t: &str| style::words(t).join(" ");
     let big = |t: &str| t.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 3).count();
     let nr = norm(r);
-    v.iter().any(|l| {
-        let nl = norm(&l.text);
-        !nl.is_empty() && (nl == nr || (nr.len() >= 12 && nl.contains(&nr)) || (big(r) >= 3 && big(&l.text) >= 3 && same_point(r, &l.text)))
-    })
-}
-
-/// A message the model only knows by its kind ("🎤 voice note", "📷 photo"…), with no words in it.
-fn unreadable(t: &str) -> bool {
-    ["🎤 voice note", "📷 photo", "🎬 video", "sticker", "📄 document", "📍 location", "👤 contact", "💬 open WhatsApp"].iter().any(|p| t.trim().starts_with(p))
-}
-
-/// Whether a suggestion is one of the user's example replies (the model copying them, not answering).
-fn copies(r: &str, pairs: &[(String, String)]) -> bool {
-    let fold = |c: char| match c { 'á' | 'Á' => 'a', 'é' | 'É' => 'e', 'í' | 'Í' => 'i', 'ó' | 'Ó' => 'o', 'ú' | 'Ú' | 'ü' => 'u', c => c };
-    let norm = |t: &str| t.chars().map(fold).filter(|c| c.is_alphanumeric() || c.is_whitespace()).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-    let nr = norm(r);
-    pairs.iter().any(|(them, me)| [them, me].iter().any(|x| { let nx = norm(x); !nx.is_empty() && (nx == nr || (nr.len() >= 10 && nx.contains(&nr)) || (nx.len() >= 10 && nr.contains(&nx))) }))
+    nr.len() >= 12 && v.iter().any(|l| norm(&l.text).contains(&nr) || (big(r) >= 3 && big(&l.text) >= 3 && same_point(r, &l.text)))
 }
 
 /// A reply without the "You:" (or the person's name) small models put in front.
@@ -144,103 +161,9 @@ fn unlabel(t: &str, who: &str) -> String {
     t.to_string()
 }
 
-/// What the model wrote, without the quotes, list marks or labels small models add.
+/// What the model wrote, without the quotes small models put around it.
 fn clean(t: &str) -> String {
-    let t = t.trim();
-    let t = t.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ')' | '-' | '*' | '•')).trim();
-    t.trim_matches(|c| c == '"' || c == '“' || c == '”' || c == '«' || c == '»').trim().to_string()
-}
-
-/// How the user writes on WhatsApp, from their own sent messages: real answers to show the model
-/// (their message → the user's reply; this chat's first), and habits the replies are made to keep.
-struct Voice {
-    pairs: Vec<(String, String)>,
-    /// Average length of the user's messages, in characters.
-    avg: usize,
-    /// Shares of the user's messages (0–100) with ¿ or ¡, with an accent, ending in a period,
-    /// starting with a lowercase letter.
-    inverted: usize,
-    accents: usize,
-    period: usize,
-    lower: usize,
-}
-
-impl Voice {
-    /// A reply with the user's habits: no ¿ ¡, accents or final period when they don't use them,
-    /// a lowercase start when they mostly write so.
-    fn fit(&self, r: &str) -> String {
-        let mut t: String = r.trim().to_string();
-        if self.inverted < 3 {
-            t = t.replace(['¿', '¡'], "");
-        }
-        if self.accents < 20 {
-            t = t.chars().map(|c| match c { 'á' => 'a', 'é' => 'e', 'í' => 'i', 'ó' => 'o', 'ú' => 'u', 'Á' => 'A', 'É' => 'E', 'Í' => 'I', 'Ó' => 'O', 'Ú' => 'U', c => c }).collect();
-        }
-        if self.period < 25 && t.ends_with('.') && !t.ends_with("..") {
-            t.pop();
-        }
-        if self.lower > 50 {
-            let mut cs = t.chars();
-            if let Some(f) = cs.next() {
-                t = f.to_lowercase().chain(cs).collect();
-            }
-        }
-        t.trim().to_string()
-    }
-    /// Longer than the user ever writes is the model talking, not them.
-    fn max_len(&self) -> usize {
-        (self.avg * 3).clamp(60, 140)
-    }
-}
-
-/// Text that's fine to show the model as an example: no links, addresses, codes or anything that
-/// looks like a password (people paste those in chats).
-fn plain(t: &str) -> bool {
-    let t = t.trim();
-    !t.is_empty()
-        && !t.contains("http")
-        && !t.contains("www.")
-        && !t.contains('@')
-        && !t.split_whitespace().any(|w| {
-            let (a, d, o) = (w.chars().any(char::is_alphabetic), w.chars().any(|c| c.is_ascii_digit()), w.chars().any(|c| !c.is_alphanumeric() && !".,!?¿¡:;()'\"-…".contains(c)));
-            (w.chars().count() >= 6 && a && (d || o) && !w.chars().all(|c| c.is_alphabetic() || ".,!?".contains(c))) || w.chars().filter(|c| c.is_ascii_digit()).count() >= 6
-        })
-}
-
-async fn voice(app: &App, chat: &str) -> Voice {
-    let chat = chat.to_string();
-    let (rows, mine): (Vec<(String, String, String)>, Vec<String>) = app
-        .db
-        .call(move |c| {
-            // The user's text messages in chats with one person, each with the message right before it when that was theirs (within an hour).
-            let mut st = c.prepare(
-                "WITH mine AS (SELECT chat, ts, text FROM wa_messages WHERE from_me=1 AND kind='text' AND coalesce(text,'')<>'' AND chat NOT LIKE '%@g.us' ORDER BY ts DESC LIMIT 800)
-                 SELECT mine.chat, coalesce(p.text,''), mine.text FROM mine JOIN wa_messages p ON p.chat=mine.chat
-                   AND p.ts=(SELECT max(ts) FROM wa_messages x WHERE x.chat=mine.chat AND x.ts<mine.ts)
-                 WHERE p.from_me=0 AND coalesce(p.text,'')<>'' AND mine.ts-p.ts<3600",
-            )?;
-            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.filter_map(Result::ok).collect();
-            let mut st = c.prepare("SELECT text FROM wa_messages WHERE from_me=1 AND kind='text' AND coalesce(text,'')<>'' AND text NOT LIKE '%http%' ORDER BY ts DESC LIMIT 600")?;
-            let mine = st.query_map([], |r| r.get(0))?.filter_map(Result::ok).collect();
-            Ok((rows, mine))
-        })
-        .await
-        .unwrap_or_default();
-    let ok = |them: &str, me: &str| plain(them) && plain(me) && them.chars().count() <= 160 && me.chars().count() <= 100;
-    let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut pairs: Vec<(String, String)> = rows.iter().filter(|(c, t, m)| c == &chat && ok(t, m)).take(8).map(|(_, t, m)| (flat(t), flat(m))).collect();
-    let more = 16usize.saturating_sub(pairs.len());
-    pairs.extend(rows.iter().filter(|(c, t, m)| c != &chat && ok(t, m)).take(more).map(|(_, t, m)| (flat(t), flat(m))));
-    let n = mine.len().max(1);
-    let share = |f: &dyn Fn(&str) -> bool| mine.iter().filter(|t| f(t)).count() * 100 / n;
-    Voice {
-        avg: mine.iter().map(|t| t.chars().count()).sum::<usize>() / n,
-        inverted: share(&|t| t.contains(['¿', '¡'])),
-        accents: share(&|t| t.contains(['á', 'é', 'í', 'ó', 'ú'])),
-        period: share(&|t| t.trim_end().ends_with('.') && !t.trim_end().ends_with("..")),
-        lower: share(&|t| t.chars().next().is_some_and(char::is_lowercase)),
-        pairs,
-    }
+    t.trim().trim_matches(['"', '“', '”', '«', '»']).trim().to_string()
 }
 
 /// The user's own name on WhatsApp (so the model sees when they're mentioned).
@@ -248,66 +171,237 @@ async fn me_name(app: &App) -> String {
     app.db.kv_get("whatsapp.me").await.ok().flatten().map(|m| s(&m, "name")).unwrap_or_default()
 }
 
-/// {chat} → {replies: [up to 3]}: what the user might answer to the last message (none when the
-/// last message is theirs).
+/// {chat} → {replies: [up to 2]}: what the user might answer to the last message (none when the
+/// last message is theirs, or needs no answer).
 async fn replies(State(app): State<App>, Json(b): Json<Value>) -> R<Json<Value>> {
     model(&app)?;
     let chat = s(&b, "chat");
     let (who, v) = lines(&app, &chat, 20, 0).await?;
-    let Some(last) = v.last().filter(|l| !l.me) else { return Ok(Json(json!({"replies": []}))) };
-    let key = format!("replies2 {chat} {}", last.id);
+    // Nothing to answer (a 👍, an ok, a laugh), or nothing the model can read (a voice note not
+    // transcribed yet, a photo, a sticker): no ideas rather than made-up ones.
+    let asked = v.iter().rev().take_while(|l| !l.me).any(|l| !l.wordless && !super::is_ack(&l.text));
+    let Some(last) = v.last().filter(|_| asked) else {
+        return Ok(Json(json!({"replies": []})));
+    };
+    let key = format!("replies3 {chat} {}", last.id);
     if let Some(c) = cached(&key) {
         return Ok(Json(c));
     }
-    let to = if chat.ends_with("@g.us") { format!("the group {who}") } else { who.clone() };
-    let voice = voice(&app, &chat).await;
-    let shots = voice.pairs.iter().map(|(them, me)| format!("- \"{them}\" → \"{me}\"")).collect::<Vec<_>>().join("\n");
-    let sys = format!(
-        "You write three WhatsApp replies the user could send next to {to}, in the user's own voice. Examples of how the user writes \
-(someone's message → the user's reply, from other conversations; they show only the STYLE, never reuse their words or topics):\n{shots}\n\nWrite in that style: as short (about {} characters), the same slang \
-and words, the same capitals, laughs (jaja…) and punctuation, the same spelling (accents or not). Never polite, formal or assistant-like, never \
-¿ or ¡ unless the user uses them, no final period. The three must differ: a quick reaction, a real answer, and a question back or a joke. \
-Every reply must answer what {who} just wrote, about that topic. Never invent facts, plans, dates, times or amounts, and never commit the user to a time. Output \
-exactly three lines, one reply per line, nothing else.",
-        voice.avg.clamp(12, 60)
-    );
-    // A small model tends to carry on the chat as them (their last lines, word for word): the
-    // chat as turns, then a plain ask for the user's answer; copies are dropped, and once more if
-    // fewer than two are left.
-    // What they just wrote (their messages since the user's last), quoted, so the replies are about it.
-    let theirs: Vec<&str> = v.iter().rev().take_while(|l| !l.me).map(|l| l.text.as_str()).collect::<Vec<_>>().into_iter().rev().collect();
-    // Nothing to answer (a 👍, an ok, a laugh), or nothing the model can read (a voice note not
-    // transcribed yet, a photo, a sticker): no ideas rather than made-up ones.
-    if theirs.iter().all(|t| super::is_ack(t)) || theirs.iter().all(|t| unreadable(t)) {
-        return Ok(Json(json!({"replies": []})));
-    }
-    let ask = format!(
-        "{}\n\n---\nThat was the chat. {who} just wrote: \"{}\". Write three replies the user (\"You\") could send {who} now, each one answering that, in the user's style from the examples, with new words: never a copy of any line above or of the examples.",
-        turns(&app, &v),
-        theirs.join(" / ")
-    );
-    let mut list: Vec<String> = vec![];
-    for attempt in 0..2 {
-        let note = if attempt == 0 { String::new() } else { "\nYour last answer copied lines from the chat. Write the user's own reply this time.".to_string() };
-        // Opening a chat also asks the model for its recap: wait for it (complete gives up after 15 s).
-        let out = crate::llm::complete_long(&app, vec![json!({"role": "system", "content": sys.clone()}), json!({"role": "user", "content": format!("{ask}{note}")})], 160, crate::llm::Prio::Fg)
-            .await
-            .ok_or_else(|| bad("Your model didn't answer; try again."))?;
-        for l in out.lines().map(clean).map(|l| unlabel(&l, &who)).map(|l| voice.fit(&l)).filter(|l| !l.is_empty() && l.chars().count() <= voice.max_len()) {
-            if !list.iter().any(|x| x.eq_ignore_ascii_case(&l)) && !echoes(&l, &v) && !copies(&l, &voice.pairs) {
-                list.push(l);
-            }
-        }
-        if list.len() >= 2 {
-            break;
-        }
-    }
-    list.truncate(3);
-    let r = json!({"replies": list});
-    if !list.is_empty() {
-        keep(key, &r);
-    }
+    let recent: Vec<&Line> = v.iter().filter(|l| last.ts - l.ts < 3 * 86400).collect();
+    let r = json!({"replies": suggest(&app, &chat, &who, &recent).await.ok_or_else(|| bad("Your model didn't answer; try again."))?});
+    keep(key, &r);
     Ok(Json(r))
+}
+
+/// What someone just wrote wants of the user.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Wants {
+    YesOrNo,
+    /// When the user can meet or talk: their calendar knows.
+    When,
+    /// How much, where, who, or when something else is: the model knows only what the chat says.
+    Fact,
+    Opinion,
+    /// Good (`Glad`), bad (`Sorry`) or neither.
+    News(Option<Tone>),
+    Nothing,
+}
+
+impl Wants {
+    /// What the model is told to do about it, and how the answer sounds when that's known. A
+    /// question is taken as a yes: the user says so when it isn't.
+    pub(super) fn answer(self) -> (&'static str, Option<Tone>) {
+        match self {
+            Wants::YesOrNo => ("Say yes.", Some(Tone::Yes)),
+            Wants::When | Wants::Fact => ("Answer only if the chat says it; otherwise say you'll look and tell them, or ask back.", None),
+            Wants::News(Some(Tone::Sorry)) => ("It's bad news for them. React to that the way you would.", Some(Tone::Sorry)),
+            Wants::News(tone) => ("React to that the way you would.", tone),
+            Wants::Opinion => ("React to that the way you would.", None),
+            Wants::Nothing => ("Answer that in a word or two.", None),
+        }
+    }
+}
+
+/// How the sentence `wanted` asks for can go on after their name.
+const DOES: [(&str, Wants); 6] = [
+    ("asks YOU to", Wants::YesOrNo),
+    ("asks YOU if", Wants::YesOrNo),
+    ("asks YOU what YOU think of", Wants::Opinion),
+    ("asks YOU for a fact:", Wants::Fact),
+    ("tells YOU that", Wants::News(None)),
+    ("closes the chat with", Wants::Nothing),
+];
+
+/// What someone just wrote, retold in a sentence ("Ana asks YOU to lend them money"), and what it
+/// wants. It's read before anything is written: a small model that has to understand and write at
+/// once mixes up who does what. The verb it picks is the kind of answer, so the two can't disagree.
+pub(super) async fn wanted(app: &App, who: &str, group: bool, v: &[&Line]) -> Option<(String, Wants)> {
+    let (to, they) = if group { (format!("the group {who}"), "Someone") } else { (who.to_string(), who) };
+    let sys = format!(
+        "You read the end of a WhatsApp chat between YOU (the owner of the phone) and {to}, to help YOU answer what they just wrote. What comes before is only to understand it: don't answer that.
+Say what they want in one short English sentence that starts with \"{they}\", in two parts:
+- a_does: \"asks YOU to\" (a favour, to send something, an invitation, a change of plans), \"asks YOU if\" (a question yes or no answers), \"asks YOU what YOU think of\" (\"qué decís?\", \"te gusta?\"), \"asks YOU for a fact:\" (when, where, who, which, how much), \"tells YOU that\" (news, good or bad, how they feel), \"closes the chat with\" (thanks, an ok, a goodbye).
+- b_what: the rest of the sentence, retold, never quoted, with who does what: who lends, pays or sends, who goes, who is ill (\"lend them money until Friday\", \"they lost their job\")."
+    );
+    // The names put the fields in the order to think in; the last one's name is all it's told about it.
+    let news = "c_good_or_bad_news_for_them";
+    let schema = json!({"type": "object", "required": ["a_does", "b_what", news], "properties": {
+        "a_does": {"type": "string", "enum": DOES.map(|d| d.0)}, "b_what": {"type": "string"}, news: {"type": "string", "enum": ["good", "bad", "neither"]}}});
+    let ms = vec![json!({"role": "system", "content": sys}), json!({"role": "user", "content": format!("{}\n\nThey just wrote:\n{}", said(v), said(&v[to_answer(v)]))})];
+    let read = crate::llm::complete_schema(app, ms, &schema, 120, crate::llm::Prio::Fg, crate::llm::CTX).await?;
+    let (does, wants) = DOES.into_iter().find(|d| read["a_does"] == d.0)?;
+    let wants = match (wants, read[news].as_str()) {
+        _ if asks_when(app, &told(&v[to_answer(v)])).await => Wants::When,
+        (Wants::News(_), Some("good")) => Wants::News(Some(Tone::Glad)),
+        (Wants::News(_), Some("bad")) => Wants::News(Some(Tone::Sorry)),
+        (wants, _) => wants,
+    };
+    Some((format!("{they} {does} {}.", s(&read, "b_what").trim_end_matches('.')), wants))
+}
+
+/// Whether they ask when the user can see them or talk ("a qué hora cierra?" doesn't). A question
+/// of its own, only about messages that say "when": as one more verb in `DOES` the model picks it
+/// for any invitation.
+async fn asks_when(app: &App, asked: &str) -> bool {
+    static WHEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(cu[aá]ndo|qu[eé] (hora|d[ií]a)|when|what (time|day))\b").unwrap());
+    // Only the sentence that says it: a "cómo estás?" before it sounds like wanting to talk.
+    let Some(when) = asked.split_inclusive(['?', '!', '.', '\n']).find(|t| WHEN.is_match(t)) else { return false };
+    let yes = "they_want_to_see_or_talk_with_YOU";
+    let schema = json!({"type": "object", "required": [yes], "properties": {yes: {"type": "boolean"}}});
+    let ms = vec![json!({"role": "system", "content": "Someone sent YOU this on WhatsApp. Do they want to set a time to see YOU or talk with YOU?"}), json!({"role": "user", "content": when.trim()})];
+    crate::llm::complete_schema(app, ms, &schema, 40, crate::llm::Prio::Fg, crate::llm::CTX).await.is_some_and(|r| r[yes] == true)
+}
+
+/// Messages without who wrote them: someone called Domingo names no day.
+fn told(v: &[&Line]) -> String {
+    v.iter().map(|l| l.told()).collect::<Vec<_>>().join("\n")
+}
+
+/// The chat, a line per message.
+fn said(v: &[&Line]) -> String {
+    v.iter().map(|l| format!("{}: {}", if l.me { "YOU" } else { l.who.as_str() }, l.told())).collect::<Vec<_>>().join("\n")
+}
+
+/// Replies to what they just wrote, written the way the user writes (see `style`): a yes and a no
+/// to what can be answered so, one to the rest, none to a chat that's closed. One that makes
+/// something up isn't suggested: none is better than a wrong one a tap away from being sent.
+async fn suggest(app: &App, chat: &str, who: &str, v: &[&Line]) -> Option<Vec<String>> {
+    let (point, wants) = wanted(app, who, chat.ends_with("@g.us"), v).await?;
+    let notes = match wants {
+        Wants::Nothing => vec![],
+        Wants::YesOrNo => vec![wants.answer(), ("Say no, the way you say no.", Some(Tone::No))],
+        _ => vec![wants.answer()],
+    };
+    let pending = Pending::new(app, chat, v).await;
+    let longest = style::habits(&pending.all, chat).max_len();
+    let mut out: Vec<String> = vec![];
+    for (note, tone) in notes {
+        let r = pending.write(tone, "", &format!("{point} {note}"), 40).await?;
+        let r = pending.honest(&point, wants, r).await?;
+        let holds = match wants {
+            // A fact from the chat says again what was said there.
+            Wants::When | Wants::Fact => !style::says_little(&r),
+            _ => !style::invents(&r, &pending.asked().0) && !echoes(&r, v),
+        };
+        let backwards = tone.is_some_and(|t| style::tone(&r) == Some(t.opposite()));
+        if !r.is_empty() && r.chars().count() <= longest && holds && !backwards && !out.iter().any(|x| x.eq_ignore_ascii_case(&r)) {
+            out.push(r);
+        }
+    }
+    Some(out)
+}
+
+/// A chat with something to answer, and how the user answers everyone.
+pub(super) struct Pending<'a> {
+    app: &'a App,
+    chat: &'a str,
+    v: &'a [&'a Line],
+    all: Vec<style::Answer>,
+}
+
+impl<'a> Pending<'a> {
+    pub async fn new(app: &'a App, chat: &'a str, v: &'a [&'a Line]) -> Self {
+        Self { app, chat, v, all: style::answers(app).await }
+    }
+
+    /// What they just wrote, and when.
+    pub fn asked(&self) -> (String, i64) {
+        let new = &self.v[to_answer(self.v)];
+        (told(new), new.last().map_or(0, |l| l.ts))
+    }
+
+    /// The chat up to that.
+    fn before(&self) -> String {
+        said(&self.v[..to_answer(self.v).start])
+    }
+
+    /// The user's next message, written by the model after their own past answers (with a `tone`,
+    /// ones in it) and in their habits. `rules` add to what it's told; `note` is what to say. None
+    /// when the model didn't answer.
+    pub async fn write(&self, tone: Option<Tone>, rules: &str, note: &str, max: u32) -> Option<String> {
+        let v = self.v;
+        // What they said since your last message and isn't being answered would be answered too.
+        let (new, mine) = (to_answer(v), v.iter().rposition(|l| l.me).map_or(0, |i| i + 1));
+        let talk = [&v[..mine], &v[new.start.max(mine)..new.end.max(mine)]].concat();
+        let ms = conversation(&style::turns(&self.all, self.chat, &v[new].last()?.text, tone), &talk, self.chat.ends_with("@g.us"), rules, note);
+        let r = crate::llm::complete_big(self.app, ms, max, crate::llm::Prio::Fg, crate::llm::CTX).await?;
+        let them = v.iter().rev().find(|l| !l.me).map_or("", |l| l.who.as_str());
+        Some(style::habits(&self.all, self.chat).fit(&unlabel(&clean(r.lines().next().unwrap_or("")), them)))
+    }
+
+    /// `reply` without what a small model makes up: the reasons after a yes or a no, the offers
+    /// after an "uh no". A fact the chat doesn't say becomes that the user will look and tell them.
+    pub async fn honest(&self, point: &str, wants: Wants, reply: String) -> Option<String> {
+        match wants {
+            Wants::YesOrNo => Some(style::without_reasons(&reply, style::CLAUSES, &self.asked().0, &self.all)),
+            Wants::News(Some(Tone::Sorry)) => Some(style::without_reasons(&reply, style::SENTENCES, &self.asked().0, &self.all)),
+            Wants::When | Wants::Fact => {
+                let known = style::known_part(&reply, &self.before());
+                if known == reply.trim_end_matches('.') {
+                    return Some(known);
+                }
+                let r = self.write(None, "", &format!("{point} You don't know that now: say you'll look and tell them."), 40).await?;
+                Some(style::known_part(&r, &self.before()))
+            }
+            _ => Some(reply),
+        }
+    }
+}
+
+/// What the model is shown to write the user's next message: their past answers as its own, the
+/// chat, and a note only it sees about what to say.
+fn conversation(past: &[Value], v: &[&Line], group: bool, rules: &str, note: &str) -> Vec<Value> {
+    let sys = "You are the owner of this phone, answering your chats on WhatsApp. Write only your next message, the way you always write: same words, same length, same spelling and capitals as your messages here. Never make up an hour, a day, a place, an amount, a name or something you did. A note in [brackets] is for you, not part of the chat.";
+    let sys = [sys, rules].join("\n\n");
+    let mut ms = vec![json!({"role": "system", "content": sys.trim_end()})];
+    ms.extend_from_slice(past);
+    // One turn per side: their messages in a row are one.
+    let mut talk: Vec<(bool, String)> = vec![];
+    let mut before_me = true;
+    for l in v {
+        let mut text = l.told();
+        if l.me && !l.yours() {
+            // A sticker or something you passed on isn't how you write: it's told, not shown as yours.
+            text = format!("[You sent: {text}]");
+        } else if !l.me && (group || before_me) {
+            text = format!("{}: {text}", l.who);
+        }
+        before_me = l.me;
+        match talk.last_mut() {
+            Some((yours, t)) if *yours == l.yours() => *t += &format!("\n{text}"),
+            _ => talk.push((l.yours(), text)),
+        }
+    }
+    // After an answer of yours comes something of theirs.
+    if let (Some((true, _)), Some(l)) = (talk.first(), v.iter().find(|l| !l.me)) {
+        talk.insert(0, (false, format!("{}: hola", l.who)));
+    }
+    match talk.last_mut() {
+        Some((false, t)) => *t += &format!("\n[{note}]"),
+        _ => talk.push((false, format!("[{note}]"))),
+    }
+    ms.extend(talk.into_iter().map(|(me, t)| json!({"role": if me { "assistant" } else { "user" }, "content": t})));
+    ms
 }
 
 /// {chat, n} → {summary, messages}: the gist of the chat since the n-th last message from them
@@ -395,7 +489,9 @@ number, date and link exactly. Don't add anything new. Output only the rewritten
 
 #[cfg(test)]
 mod tests {
-    use super::{clean, copies, echoes, plain, unlabel, unreadable, Line, Voice};
+    use super::{clean, conversation, echoes, to_answer, unlabel, Line};
+    use crate::util::s;
+    use serde_json::json;
     #[test]
     fn reworded_bullets_are_one() {
         assert!(super::same_point(
@@ -404,24 +500,59 @@ mod tests {
         ));
         assert!(!super::same_point("Pedro ofreció 3.300.000 para transferencias", "A las 19 del martes pasan a revisar el motor del portón"));
     }
-    #[test]
-    fn clean_strips_marks() {
-        assert_eq!(clean("1. \"Dale, nos vemos\""), "Dale, nos vemos");
-        assert_eq!(clean("- ¿A qué hora?"), "¿A qué hora?");
-        assert_eq!(clean("• «Ahora no puedo»"), "Ahora no puedo");
-        assert_eq!(clean("Ok"), "Ok");
+    fn l(me: bool, text: &str) -> Line {
+        Line { me, who: if me { "You".into() } else { "Ana".into() }, text: text.into(), ..Default::default() }
     }
 
     #[test]
-    fn copies_are_not_replies() {
-        let l = |me: bool, text: &str| Line { id: String::new(), ts: 0, me, who: if me { "You".into() } else { "Ana".into() }, text: text.into() };
-        let v = vec![l(false, "Voy a comprar yo amigo"), l(false, "Alquilar no porque tengo como 2-3 casamientos mas el año que viene"), l(false, "Y asi ya me queda")];
-        assert!(echoes("Voy a comprar yo amigo", &v) && echoes("y así ya me queda", &v));
-        assert!(echoes("Alquilar no, tengo 2-3 casamientos el año que viene", &v));
+    fn what_the_chat_says_is_not_a_reply() {
+        let v = [l(false, "Voy a comprar yo amigo"), l(false, "Alquilar no porque tengo como 2-3 casamientos mas el año que viene"), l(true, "dale"), l(false, "hola!")];
+        let v: Vec<&Line> = v.iter().collect();
+        assert!(echoes("Voy a comprar yo, amigo", &v) && echoes("Alquilar no, tengo 2-3 casamientos el año que viene", &v));
         assert!(!echoes("Buenísimo, ¿cuál vas a comprar?", &v) && !echoes("Dale, me parece bien", &v));
-        assert_eq!(unlabel("You: dale, avisame", "Ana"), "dale, avisame");
+        // Short ones are said again all the time.
+        assert!(!echoes("Dale", &v) && !echoes("Hola!", &v));
+        assert_eq!(clean(" “Dale, nos vemos” "), "Dale, nos vemos");
+        assert_eq!(unlabel("You: \"dale, avisame\"", "Ana"), "dale, avisame");
         assert_eq!(unlabel("Ana: hola", "Ana"), "hola");
         assert_eq!(unlabel("Yoga mañana?", "Ana"), "Yoga mañana?");
+    }
+
+    #[test]
+    fn what_they_just_wrote_is_what_gets_answered() {
+        // Minutes ago, who (true: you), what; and what there is to answer.
+        let of = |lines: &[(i64, bool, &str)]| {
+            let v: Vec<Line> = lines.iter().map(|(ago, me, t)| Line { ts: -ago * 60, wordless: *t == "sticker", ..l(*me, t) }).collect();
+            v[to_answer(&v.iter().collect::<Vec<_>>())].iter().map(|l| l.text.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(of(&[(51, false, "mañana nos juntamos?"), (1, false, "boludo"), (0, false, "corté con flor")]), ["boludo", "corté con flor"]);
+        // A sticker, a thanks or a laugh after it doesn't take its place, nor does your own message.
+        assert_eq!(of(&[(51, false, "mañana nos juntamos?"), (2, false, "sticker"), (1, false, "jajaja")]), ["mañana nos juntamos?"]);
+        assert_eq!(of(&[(9, false, "venís?"), (8, true, "dejame ver")]), ["venís?"]);
+        assert_eq!(of(&[(9, false, "venís?"), (8, true, "ahí te lo mandé"), (7, false, "joya gracias")]), ["joya gracias"]);
+        assert_eq!(of(&[(9, false, "hola"), (8, true, "hola!"), (7, false, "venís?")]), ["venís?"]);
+        assert_eq!((of(&[(3, false, "sticker")]), of(&[])), (vec!["sticker".to_string()], vec![]));
+    }
+
+    #[test]
+    fn the_model_answers_as_you() {
+        let past = [json!({"role": "user", "content": "Leo: venís?"}), json!({"role": "assistant", "content": "dale"})];
+        let v = [l(true, "voy para allá"), l(false, "dale"), l(false, "cuánto te falta?")];
+        let ms = conversation(&past, &v.iter().collect::<Vec<_>>(), false, "", "Ana asks how long. Say so.");
+        let said: Vec<(&str, &str)> = ms[1..].iter().map(|m| (m["role"].as_str().unwrap(), m["content"].as_str().unwrap())).collect();
+        // Never two turns of yours in a row, their messages in a row are one, the note comes last.
+        assert_eq!(said, [("user", "Leo: venís?"), ("assistant", "dale"), ("user", "Ana: hola"), ("assistant", "voy para allá"), ("user", "Ana: dale\ncuánto te falta?\n[Ana asks how long. Say so.]")]);
+        // In a group, who said each line.
+        let ms = conversation(&[], &v[1..].iter().collect::<Vec<_>>(), true, "Be brief.", "x");
+        assert_eq!(ms[1]["content"], "Ana: dale\nAna: cuánto te falta?\n[x]");
+        assert!(s(&ms[0], "content").ends_with("not part of the chat.\n\nBe brief."));
+        // Your message last: the note stands alone.
+        let ms = conversation(&[], &v[..1].iter().collect::<Vec<_>>(), false, "", "x");
+        assert_eq!(ms[1..].iter().map(|m| m["content"].clone()).collect::<Vec<_>>(), [json!("voy para allá"), json!("[x]")]);
+        // A sticker and what you passed on are told: they aren't how you write.
+        let v = [l(true, "mirá"), Line { forwarded: true, ..l(true, "OFERTA: vuelos") }, Line { wordless: true, ..l(true, "sticker") }, Line { forwarded: true, ..l(false, "otra oferta") }, l(false, "vamos?")];
+        let ms = conversation(&[], &v.iter().collect::<Vec<_>>(), false, "", "x");
+        assert_eq!(ms[1..].iter().map(|m| m["content"].as_str().unwrap()).collect::<Vec<_>>(), ["Ana: hola", "mirá", "[You sent: (forwarded) OFERTA: vuelos]\n[You sent: sticker]\nAna: (forwarded) otra oferta\nvamos?\n[x]"]);
     }
 
     #[test]
@@ -429,36 +560,6 @@ mod tests {
         assert_eq!(unlabel("😂 jaja tal cual", "Ana"), "😂 jaja tal cual");
         assert_eq!(unlabel("¡¿en serio?!", "Ana"), "¡¿en serio?!");
         assert_eq!(unlabel("Tú: dale", "Ana"), "dale");
-    }
-
-    #[test]
-    fn replies_keep_the_users_habits() {
-        let v = Voice { pairs: vec![], avg: 29, inverted: 0, accents: 14, period: 1, lower: 30 };
-        assert_eq!(v.fit("¿Y la camisa? ¿Blanca o de otro color?"), "Y la camisa? Blanca o de otro color?");
-        assert_eq!(v.fit("Jajaja, no te preocupes, el moño es detalle."), "Jajaja, no te preocupes, el moño es detalle");
-        assert_eq!(v.fit("Sí, también"), "Si, tambien");
-        let low = Voice { lower: 80, ..v };
-        assert_eq!(low.fit("Dale bro"), "dale bro");
-    }
-
-    #[test]
-    fn media_without_words_is_unreadable() {
-        assert!(unreadable("🎤 voice note") && unreadable("sticker") && unreadable("📷 photo"));
-        assert!(!unreadable("🎤 dale, nos vemos a las 8") && !unreadable("por tu cumple?"));
-    }
-
-    #[test]
-    fn example_replies_are_not_suggestions() {
-        let p = vec![("Que haces?".to_string(), "tano que haces".to_string()), ("Ta dificil".to_string(), "hay".to_string())];
-        assert!(copies("Tano que haces", &p) && copies("hay", &p) && copies("tá difícil", &p));
-        assert!(!copies("jaja tal cual, coordinar es un quilombo", &p) && !copies("haya paz", &p));
-    }
-
-    #[test]
-    fn examples_leave_out_links_and_secrets() {
-        assert!(plain("Dale yo tambien") && !plain("aca 4500usd") && plain("como sabes???") && plain("Buenas bro como andas??"));
-        assert!(!plain("https://finanzasargy.signin.aws.amazon.com/console mati sW'4_NxA"));
-        assert!(!plain("mati sW'4_NxA") && !plain("mi mail es ana@x.com") && !plain("el codigo es 483920"));
     }
 }
 
@@ -490,62 +591,72 @@ mod route_tests {
     }
 
     #[tokio::test]
-    async fn replies_to_tap_sound_like_you_and_never_repeat_the_chat() {
+    async fn replies_to_tap_are_written_like_yours() {
         let (app, _t) = app().await;
         assert!(s(&post_json(&app, "/api/whatsapp/replies", json!({"chat": ANA})).await.1, "error").contains("needs your model"));
         let llm = model(&app, |sys, user| {
-            if sys.contains("to the group") {
-                "yo llevo hielo\njaja si, yo voy".into()
-            } else if user.contains("Your last answer copied") {
-                "nada, tranqui\nmirando una peli".into()
-            } else if user.contains("just wrote: \"¿qué hacés?\"") {
-                "¿qué hacés?".into()
-            } else {
-                format!("1. You: ¡Sí, voy a la cena!\n2. \"¿Venís mañana a la cena?\"\n3. Ana: Llevo algo? Decime qué.\n4. dale de una\n5. {}", "muy largo ".repeat(12))
+            if sys.starts_with("You read the end of a WhatsApp chat") {
+                let new = user.split("They just wrote:\n").last().unwrap();
+                let does = if new.contains('?') { "asks YOU to" } else if new.contains("chau") { "closes the chat with" } else { "tells YOU that" };
+                return json!({"a_does": does, "b_what": "something."}).to_string();
+            }
+            match (user.contains("cena"), user.ends_with("Say yes.]"), user.ends_with("Say no, the way you say no.]")) {
+                (true, true, _) => "You: \"¡Sí, mañana! Llevo algo\"\nAna: dale".into(),
+                (true, _, true) => "uh no puedo".into(),
+                // Backwards, and a day nobody said.
+                (_, true, _) => "no puedo".into(),
+                (_, _, true) => "no, mejor el jueves".into(),
+                _ if user.contains("choqué") => "Muy largo ".repeat(30),
+                _ => "¡Qué grande!".into(),
             }
         })
         .await;
-        assert_eq!(post_json(&app, "/api/whatsapp/replies", json!({"chat": "nope@s.whatsapp.net"})).await.0, 404);
+        let ask = |chat: &str| { let (app, chat) = (app.clone(), chat.to_string()); async move { post_json(&app, "/api/whatsapp/replies", json!({"chat": chat})).await } };
+        assert_eq!(ask("nope@s.whatsapp.net").await.0, 404);
         let now = now_ts();
-        // How you write, from your answers elsewhere: lowercase, no accents, no ¿, short.
+        // How you write, from your answers elsewhere: lowercase, no accents, no ¿.
         chat(&app, BOB, "Bob", &[("ai-b1", 1000, false, "Bob", "text", "¿cómo andás?"), ("ai-b2", 1010, true, "", "text", "bien bien vos"),
             ("ai-b3", 2000, false, "Bob", "text", "¿vamos al cine?"), ("ai-b4", 2010, true, "", "text", "dale de una"),
-            ("ai-b5", 3000, false, "Bob", "text", "pasame el link"), ("ai-b6", 3010, true, "", "text", "mira https://example.com/x")]).await;
-        chat(&app, ANA, "Ana", &[("ai-a1", now - 120, false, "", "text", "¿Venís mañana a la cena?"), ("ai-a2", now - 60, false, "", "text", "avisame")]).await;
-        let (st, v) = post_json(&app, "/api/whatsapp/replies", json!({"chat": ANA})).await;
-        assert_eq!(st, 200);
-        // Labels, quotes and list marks gone; in your style; what repeats the chat or your examples,
-        // or is longer than you ever write, dropped.
-        assert_eq!(v, json!({"replies": ["si, voy a la cena!", "llevo algo? Decime que"]}));
+            ("ai-b5", 3000, false, "Bob", "text", "pasame el link"), ("ai-b6", 3010, true, "", "text", "mira https://example.com/x"),
+            ("ai-b7", 4000, false, "Bob", "text", "cómo se hace la cena?"), ("ai-b8", 4010, true, "", "text", "Batir dos huevos")]).await;
+        exec(&app, "UPDATE wa_messages SET forwarded=1 WHERE id='ai-b8'").await;
+        // And a question nobody answered, two hours before the one to answer.
+        chat(&app, ANA, "Ana", &[("ai-a0", now - 7200, false, "", "text", "¿me prestás la bici?"), ("ai-a1", now - 120, false, "", "text", "¿Venís mañana a la cena?"), ("ai-a2", now - 60, false, "", "text", "avisame")]).await;
+        // A yes and a no, in your style, only the first line, without the name in front or a reason it made up.
+        assert_eq!(ask(ANA).await, (axum::http::StatusCode::OK, json!({"replies": ["si, mañana!", "uh no puedo"]})));
+        // Your answers are shown as the model's own, then the chat, then what to say.
         let sent = last(&llm, "/api/chat");
-        let (sys, user) = (s(&sent["messages"][0], "content"), s(&sent["messages"][1], "content"));
-        assert!(sys.contains("- \"¿cómo andás?\" → \"bien bien vos\"") && sys.contains("- \"¿vamos al cine?\" → \"dale de una\"") && !sys.contains("example.com"), "{sys}");
-        assert!(sys.contains("as short (about 12 characters)"), "{sys}");
-        assert!(user.contains("] Ana: ¿Venís mañana a la cena? / avisame\n") && user.contains("Ana just wrote: \"¿Venís mañana a la cena? / avisame\""), "{user}");
+        let turns: Vec<(String, String)> = sent["messages"].as_array().unwrap()[1..].iter().map(|m| (s(m, "role"), s(m, "content"))).collect();
+        assert!(turns.contains(&("user".into(), "Bob: ¿vamos al cine?".into())) && turns.contains(&("assistant".into(), "dale de una".into())), "{turns:?}");
+        assert_eq!(turns.last().unwrap().1, "Ana: ¿Venís mañana a la cena?\navisame\n[Ana asks YOU to something. Say no, the way you say no.]");
+        // Not the ones with a link, nor what you only passed on.
+        assert!(!sent.to_string().contains("example.com") && !sent.to_string().contains("huevos"));
         // Opening the chat again: the same ideas, without asking the model.
         let n = llm.lock().unwrap().len();
-        assert_eq!(post_json(&app, "/api/whatsapp/replies", json!({"chat": ANA})).await.1["replies"].as_array().unwrap().len(), 2);
+        assert_eq!(ask(ANA).await.1["replies"].as_array().unwrap().len(), 2);
         assert_eq!(llm.lock().unwrap().len(), n);
-        // Nothing to answer: your message last, a voice note not written out yet, an ok.
+        // Nothing to answer: your message last, a voice note not written out yet, an ok, a laugh and a photo.
         exec(&app, &format!("INSERT INTO wa_messages(chat, id, ts, from_me, kind, text) VALUES ('{ANA}', 'ai-a3', {}, 1, 'text', 'voy!')", now - 30)).await;
-        assert_eq!(post_json(&app, "/api/whatsapp/replies", json!({"chat": ANA})).await.1, json!({"replies": []}));
+        assert_eq!(ask(ANA).await.1, json!({"replies": []}));
         exec(&app, &format!("INSERT INTO wa_messages(chat, id, ts, from_me, kind, text) VALUES ('{ANA}', 'ai-a4', {}, 0, 'audio', '')", now - 20)).await;
-        assert_eq!(post_json(&app, "/api/whatsapp/replies", json!({"chat": ANA})).await.1, json!({"replies": []}));
-        let ok = "5491100000026@s.whatsapp.net";
-        chat(&app, ok, "Oki", &[("ai-o1", now - 60, false, "", "text", "ok gracias 👍")]).await;
-        assert_eq!(post_json(&app, "/api/whatsapp/replies", json!({"chat": ok})).await.1, json!({"replies": []}));
+        assert_eq!(ask(ANA).await.1, json!({"replies": []}));
+        chat(&app, "5491100000026@s.whatsapp.net", "Oki", &[("ai-o1", now - 60, false, "", "text", "ok gracias 👍")]).await;
+        assert_eq!(ask("5491100000026@s.whatsapp.net").await.1, json!({"replies": []}));
+        chat(&app, "5491100000027@s.whatsapp.net", "Jaj", &[("ai-j1", now - 60, false, "", "text", "jajaja"), ("ai-j2", now - 50, false, "", "image", "")]).await;
+        assert_eq!(ask("5491100000027@s.whatsapp.net").await.1, json!({"replies": []}));
         assert_eq!(llm.lock().unwrap().len(), n);
-        // A model that only copies the chat is asked once more.
-        let eve = "5491100000023@s.whatsapp.net";
-        chat(&app, eve, "Eve", &[("ai-e1", now - 60, false, "", "text", "¿qué hacés?")]).await;
-        let (_, v) = post_json(&app, "/api/whatsapp/replies", json!({"chat": eve})).await;
-        assert_eq!(v, json!({"replies": ["nada, tranqui", "mirando una peli"]}));
-        assert_eq!(llm.lock().unwrap().len(), n + 2);
-        // In a group, who said each line.
-        chat(&app, GROUP, "Asado", &[("ai-g1", now - 60, false, "Sol", "text", "¿quién trae hielo?")]).await;
-        let (_, v) = post_json(&app, "/api/whatsapp/replies", json!({"chat": GROUP})).await;
-        assert_eq!(v, json!({"replies": ["yo llevo hielo", "jaja si, yo voy"]}));
-        assert!(s(&last(&llm, "/api/chat")["messages"][1], "content").contains("] Sol: ¿quién trae hielo?"));
+        // (what they wrote, what's suggested): news gets one reply; a day it makes up is cut; one
+        // that's backwards or runs on is dropped; a goodbye gets none.
+        for (i, (they, replies)) in [("aprobé el final", json!(["que grande!"])), ("¿jugamos?", json!(["no"])), ("choqué el auto", json!([])), ("chau, nos vemos", json!([]))].into_iter().enumerate() {
+            let c = format!("54911000001{i:02}@s.whatsapp.net");
+            chat(&app, &c, "Eve", &[(&format!("ai-e{i}"), now - 60, false, "", "text", they)]).await;
+            assert_eq!(ask(&c).await.1, json!({"replies": replies}), "{they}");
+        }
+        // In a group, who said each line; from the last days only.
+        chat(&app, GROUP, "Asado", &[("ai-g0", now - 9 * 86400, false, "Leo", "text", "viejo"), ("ai-g1", now - 60, false, "Sol", "text", "¿quién trae hielo para la cena?")]).await;
+        assert_eq!(ask(GROUP).await.1["replies"].as_array().unwrap().len(), 2);
+        let sent = last(&llm, "/api/chat")["messages"].to_string();
+        assert!(sent.contains("Sol: ¿quién trae hielo para la cena?") && !sent.contains("viejo"), "{sent}");
     }
 
     #[tokio::test]

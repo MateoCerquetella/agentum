@@ -52,7 +52,8 @@ Cursor, or the provider you set for OpenCode).
 | `api.anthropic.com`, `api2.cursor.sh` | The agent's own token, to read usage limits | Usage meter |
 | Your git remote / GitHub | Commits, branches, PR requests | When you push, merge or open a PR |
 | `ghcr.io` and the sites an agent browses | The browser image (once); the browsing itself | The project browser (Surf), on demand |
-| WhatsApp (as a linked device) | What WhatsApp Web sends: history sync (30 days by default), messages you send, receipts, media downloads. Never shows you online | When WhatsApp is linked |
+| WhatsApp (as a linked device) | What WhatsApp Web sends: history sync (30 days by default), messages you send or forward, receipts, media downloads. Never shows you online | When WhatsApp is linked |
+| From your browser: `api.klipy.com`, `static.klipy.com` (GIF search) | The words you search, your KLIPY key and your IP address; never a name, a number or a chat | In WhatsApp's GIF picker, only once you added a KLIPY key in *Settings → Integrations* |
 | From your browser: remote images in HTML mail | Your IP address and when you opened it, to the sender | Only when you press *Load them* (or chose *Always from this sender*, kept in that browser) |
 
 Between your own machines (hub ↔ agentd, hub ↔ WhatsApp sidecar, hub ↔ Floatnote) everything goes
@@ -141,7 +142,8 @@ files listed after the tables. "Until you delete it" means nothing removes it on
 
 Photos, videos and documents you open are cached in `wa-media/`, up to 1 GB (oldest go first).
 *Delete all* in *Settings → WhatsApp* removes every one of these, the media cache and the model's
-notes on people and days.
+notes on your days. To write replies the way you do, your model is shown some of your past answers
+from `wa_messages` each time; nothing it learns is stored apart from them.
 
 ### Notes, meetings, settings
 
@@ -157,7 +159,7 @@ notes on people and days.
 | `recall_fts` | The full-text index of those pieces | Same as `recall_chunks` |
 | `users` | Your user name and password hash (bcrypt) | Until you delete it |
 | `auth_sessions` | Signed-in devices: a hash of the session, device (user agent), IP, last use | Ends 30 days after last use, and then goes; or when you sign that device out |
-| `kv` | Settings and small state: your settings (name, places, servers), mail rules and state, passkeys (public keys), push subscriptions, the morning brief, WhatsApp settings and the model's notes on people and days (`whatsapp.person.*`, `whatsapp.recap.*`), dashboard layout, your model's lines on public news stories (`news.gists`, four days). Journal entries written by older versions are deleted on the next start | WhatsApp recaps as messages; the rest replaced as it changes |
+| `kv` | Settings and small state: your settings (name, places, servers), mail rules and state, passkeys (public keys), push subscriptions, the morning brief, WhatsApp settings (with your KLIPY key) and the model's notes on your days (`whatsapp.recap.*`), dashboard layout, your model's lines on public news stories (`news.gists`, four days). Journal entries written by older versions are deleted on the next start | WhatsApp recaps as messages; the rest replaced as it changes |
 
 ### Files in the data folder
 
@@ -196,7 +198,7 @@ and files or diffs the web app asks for. Of `.env` files it sends key names only
 | Where | What | How long |
 |---|---|---|
 | `auth/` | WhatsApp link keys | Until you unlink |
-| `media.db`: `media` | Media messages (caption, thumbnail, the key to download the file) | 90 days (`AGENTUM_WA_MEDIA_DAYS`); all of it when you unlink |
+| `media.db`: `media` | Media messages (caption, thumbnail, the key to download the file), places and contacts | 90 days (`AGENTUM_WA_MEDIA_DAYS`); all of it when you unlink |
 | `late.jsonl` | Delivery timings, no content | Last 1,000 lines |
 
 Chats you leave out are dropped before anything is stored or sent to the hub.
@@ -215,7 +217,7 @@ of it leaves your machines.
 |---|---|---|
 | Cookie `odysseus_session` | Your session (HttpOnly) | Until you sign out; the hub ends it after 30 days unused |
 | Service worker cache | The app itself; never your data (`/api/` isn't cached) | Replaced on update |
-| localStorage | Your user name, unsent drafts (threads, WhatsApp, commit messages), machines and projects you picked, UI preferences | Drafts until sent; the rest until you clear site data (sign-out doesn't) |
+| localStorage | Your user name, unsent drafts (threads, WhatsApp, commit messages), machines and projects you picked, the emojis you used last, UI preferences | Drafts until sent; the rest until you clear site data (sign-out doesn't) |
 
 ### Floatnote (desktop)
 
@@ -239,8 +241,8 @@ database: the encryption doesn't protect a backup.
   **Passkeys**: public keys only. **Machines**: a SHA-256 of their token.
 - **In plain text**: the hub's environment file (`/etc/agentum.env` or `<data>/.env`: OAuth
   client secret, WhatsApp, widget and Floatnote keys, `GITHUB_TOKEN`, the Eardrop sync server's
-  superuser password), the Eardrop token
-  (`kv`), each project's `.env`, Floatnote's `device.json`. Keep those files readable by their
+  superuser password), the Eardrop token and
+  the KLIPY key (`kv`), each project's `.env`, Floatnote's `device.json`. Keep those files readable by their
   owner only.
 
 ## What Agentum doesn't keep
@@ -260,7 +262,7 @@ What this inventory turned up that doesn't match the rest of the page yet:
 - Deleting a finance account leaves its statements and their PDFs.
 - On agentd, deleted threads leave their worktree (and its `.env`) and their row in `agentd.db`;
   project browser profiles are never removed.
-- `wa_avatars` and the model's notes on people (`whatsapp.person.*`) stay until *Delete all*.
+- `wa_avatars` stay until *Delete all*.
 - The chat's web search needs no approval: the query is the model's, so a crafted email could
   still try to put something in it (opening a page now needs your approval).
 - Changing the speech server address doesn't ask for Touch ID, unlike the model server.
