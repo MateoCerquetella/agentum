@@ -712,7 +712,7 @@ async fn send_media_api(State(app): State<App>, Json(b): Json<Value>) -> R<Json<
     let mime = if mime.is_empty() { "application/octet-stream".to_string() } else { mime };
     // A voice note recorded on the page: agentum-wa makes it WhatsApp's own (Ogg/Opus, "ptt").
     let voice = b["voice"] == true && mime.starts_with("audio/");
-    // A GIF found by searching is already an mp4: `gif` says to send it as one.
+    // A GIF from your chats is an mp4 already: `gif` says to send it as one.
     let kind = if voice { "audio" } else if b["gif"] == true && mime == "video/mp4" { "gif" } else { send_kind(&mime) };
     let local = format!("agentum-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]);
     let q = b["quoted_id"].as_str().filter(|q| !q.is_empty()).map(String::from);

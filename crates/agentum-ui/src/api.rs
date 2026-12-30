@@ -116,10 +116,9 @@ pub async fn api_delete<T: DeserializeOwned>(path: &str) -> Result<T, ApiError> 
     api(path, "DELETE", None).await
 }
 
-/// A file the app comes with ("/emoji.json"), or something from another site: the answer as it is.
-/// Another site gets neither your session nor which page asked.
+/// A file from the hub as it is ("/emoji.json", a GIF), not the JSON of an answer.
 pub async fn fetch(url: &str) -> Result<gloo_net::http::Response, gloo_net::Error> {
-    RequestBuilder::new(url).referrer_policy(web_sys::ReferrerPolicy::NoReferrer).send().await
+    RequestBuilder::new(url).send().await
 }
 
 /// A file as the request body (an audio file, an image): `POST /api<path>` with its own type.

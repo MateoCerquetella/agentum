@@ -321,7 +321,7 @@ html[data-scheme="light"] .wa-from { color: hsl(var(--from-h) 55% 38%); }
 .wa-stickers > * { height: 84px; padding: 4px; border: 0; border-radius: 8px; background: none; cursor: pointer; }
 .wa-stickers > button:hover { background: var(--hl); }
 .wa-stickers img { display: block; width: 100%; height: 100%; object-fit: contain; }
-.wa-stickers .gone { display: none; }
+:is(.wa-stickers, .wa-gifs) .gone { display: none; }
 .wa-picker-tabs { flex: none; display: flex; justify-content: center; gap: 4px; }
 .wa-picker-tabs button { padding: 4px 14px; border: 0; border-radius: 999px; background: none; color: var(--base); font: inherit; font-size: 13px; cursor: pointer; }
 .wa-picker-tabs button[aria-selected="true"] { background: var(--hl); color: var(--hi); }

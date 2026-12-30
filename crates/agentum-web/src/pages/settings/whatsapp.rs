@@ -165,78 +165,21 @@ pub fn WhatsApp() -> impl IntoView {
                     </div>
                 })}
             </div>
+            <div class="row" style="gap:8px">
+                <button class="btn ghost small danger" disabled=move || busy.get()
+                    on:click=move |_| act("/whatsapp/logout", Some(("Unlink WhatsApp?", "Agentum stops reading new messages. What it kept stays until you delete it.", "Unlink")))>"Unlink"</button>
+                <button class="btn ghost small danger" disabled=move || busy.get()
+                    on:click=move |_| act("/whatsapp/delete", Some(("Delete what Agentum kept from WhatsApp?", "Every chat and message here goes. WhatsApp itself isn't touched.", "Delete")))>"Delete kept messages"</button>
+            </div>
         }
         .into_any()
     };
-    // Outside `body`, which is drawn again with every message: a key half typed would be lost.
-    let linked = Memo::new(move |_| info.with(|v| v.as_ref().is_some_and(|v| v["token_set"] == true && v["state"] != "pairing" && (v["state"] == "open" || v["me"].is_object()))));
     view! {
         <div class="card col" style="padding:14px;gap:10px">
             <div class="row"><Icon name="send" size=15/><b class="grow">"WhatsApp"</b></div>
             <div class="small muted">"Linked like WhatsApp Web. Agentum keeps your chats on this hub for your own model: who is waiting on you (Today), the Secretary, voice notes as text. On the WhatsApp page you read and write as in WhatsApp; nothing is sent on its own. Opening a chat doesn't mark it read (a reply does, as on your phone), and it never shows you online. It's an unofficial link, so WhatsApp may break it."</div>
             {body}
-            <Show when=move || linked.get()>
-                <GifSearch/>
-                <div class="row" style="gap:8px">
-                    <button class="btn ghost small danger" disabled=move || busy.get()
-                        on:click=move |_| act("/whatsapp/logout", Some(("Unlink WhatsApp?", "Agentum stops reading new messages. What it kept stays until you delete it.", "Unlink")))>"Unlink"</button>
-                    <button class="btn ghost small danger" disabled=move || busy.get()
-                        on:click=move |_| act("/whatsapp/delete", Some(("Delete what Agentum kept from WhatsApp?", "Every chat and message here goes. WhatsApp itself isn't touched.", "Delete")))>"Delete kept messages"</button>
-                </div>
-            </Show>
         </div>
-    }
-}
-
-/// GIF search: your free KLIPY key, tried before it's kept.
-#[component]
-fn GifSearch() -> impl IntoView {
-    let on = RwSignal::new(None::<bool>);
-    let key = RwSignal::new(String::new());
-    let busy = RwSignal::new(false);
-    let error = RwSignal::new(None::<String>);
-    spawn_local(async move {
-        if let Ok(v) = api_get::<Value>("/whatsapp/gif_key").await {
-            let _ = on.try_set(Some(v["key"].is_string()));
-        }
-    });
-    let keep = move |k: String| {
-        busy.set(true);
-        error.set(None);
-        spawn_local(async move {
-            let works = if k.is_empty() { Ok(()) } else { crate::pages::whatsapp::search_gifs(&k, "", 1).await.map(|_| ()).map_err(String::from) };
-            let kept = match works {
-                Ok(()) => api::<Value>("/whatsapp/gif_key", "PUT", Some(&json!({"key": k}))).await.map(|_| ()).map_err(|e| e.message),
-                e => e,
-            };
-            if kept.is_ok() {
-                let _ = on.try_set(Some(!k.is_empty()));
-                let _ = key.try_set(String::new());
-            }
-            let _ = error.try_set(kept.err());
-            let _ = busy.try_set(false);
-        });
-    };
-    move || {
-        on.get().map(|on| view! {
-            <div class="col" style="gap:6px">
-                <div class="small subdue">"GIF search"</div>
-                {if on {
-                    view! {
-                        <div class="row small" style="gap:8px"><span class="grow">"On, with your KLIPY key"</span><button class="btn ghost small" disabled=busy on:click=move |_| keep(String::new())>"Turn off"</button></div>
-                    }.into_any()
-                } else {
-                    view! {
-                        <form class="row" style="gap:6px" on:submit=move |e| { e.prevent_default(); keep(key.get_untracked().trim().to_string()) }>
-                            <input class="grow" type="password" autocomplete="off" placeholder="KLIPY key" aria-label="KLIPY key" prop:value=key on:input=move |e| key.set(event_target_value(&e))/>
-                            <button type="submit" class="btn small" disabled=move || busy.get() || key.with(|k| k.trim().is_empty())>{move || if busy.get() { "Trying it…" } else { "Turn on" }}</button>
-                        </form>
-                        {move || error.get().map(|e| view! { <div class="small err" role="alert">{e}</div> })}
-                        <div class="small muted">"Free at "<a href="https://partner.klipy.com" target="_blank" rel="noopener noreferrer">"partner.klipy.com"</a>". What you search goes from this browser to KLIPY, with no name or number."</div>
-                    }.into_any()
-                }}
-            </div>
-        })
     }
 }
 

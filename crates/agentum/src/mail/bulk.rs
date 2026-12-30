@@ -29,7 +29,7 @@ pub fn is_global(ip: IpAddr) -> bool {
 
 /// A client for one URL on the public internet, pinned to the address checked (no second DNS
 /// lookup); redirects are not followed.
-pub async fn public_client(u: &url::Url) -> anyhow::Result<reqwest::Client> {
+async fn public_client(u: &url::Url) -> anyhow::Result<reqwest::Client> {
     if !matches!(u.scheme(), "http" | "https") { anyhow::bail!("not a public web address"); }
     // (A URL writes an IPv6 host in brackets; the lookup wants it bare.)
     let host = u.host_str().ok_or_else(|| anyhow::anyhow!("no host"))?.trim_matches(['[', ']']).to_string();
@@ -38,6 +38,20 @@ pub async fn public_client(u: &url::Url) -> anyhow::Result<reqwest::Client> {
     addrs.sort();
     Ok(reqwest::Client::builder().tls_backend_preconfigured(crate::rustls_config()).redirect(reqwest::redirect::Policy::none())
         .resolve(&host, addrs[0]).timeout(std::time::Duration::from_secs(20)).build()?)
+}
+
+/// GET an address anyone may have posted: every hop of its redirects must be public too.
+pub async fn public_get(app: &App, url: &str, accept: &str) -> anyhow::Result<reqwest::Response> {
+    // Only in the tests, whose sites are all on this machine.
+    let fake = crate::util::upstream(app, url);
+    if fake != url { return Ok(app.http.get(fake).send().await?.error_for_status()?); }
+    let mut u = url::Url::parse(url)?;
+    for _ in 0..4 {
+        let r = public_client(&u).await?.get(u.clone()).header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) agentum/1.0").header("Accept", accept).send().await?;
+        if !r.status().is_redirection() { return Ok(r.error_for_status()?); }
+        u = u.join(r.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or_default())?;
+    }
+    anyhow::bail!("too many redirects")
 }
 
 /// RFC 8058 POST to a public address only. Returns the HTTP status.

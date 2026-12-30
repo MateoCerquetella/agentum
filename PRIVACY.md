@@ -53,7 +53,7 @@ Cursor, or the provider you set for OpenCode).
 | Your git remote / GitHub | Commits, branches, PR requests | When you push, merge or open a PR |
 | `ghcr.io` and the sites an agent browses | The browser image (once); the browsing itself | The project browser (Surf), on demand |
 | WhatsApp (as a linked device) | What WhatsApp Web sends: history sync (30 days by default), messages you send or forward, receipts, media downloads. Never shows you online | When WhatsApp is linked |
-| From your browser: `api.klipy.com`, `static.klipy.com` (GIF search) | The words you search, your KLIPY key and your IP address; never a name, a number or a chat | In WhatsApp's GIF picker, only once you added a KLIPY key in *Settings → Integrations* |
+| `bing.com`, and the sites that have the GIFs it finds (`tenor.com`, `giphy.com`, others) | The words you search, to Bing; which of its GIFs you were shown, to the site. Nothing about you or your chats, and the hub asks, not your browser | When you search in WhatsApp's GIF picker |
 | From your browser: remote images in HTML mail | Your IP address and when you opened it, to the sender | Only when you press *Load them* (or chose *Always from this sender*, kept in that browser) |
 
 Between your own machines (hub ↔ agentd, hub ↔ WhatsApp sidecar, hub ↔ Floatnote) everything goes
@@ -159,7 +159,7 @@ from `wa_messages` each time; nothing it learns is stored apart from them.
 | `recall_fts` | The full-text index of those pieces | Same as `recall_chunks` |
 | `users` | Your user name and password hash (bcrypt) | Until you delete it |
 | `auth_sessions` | Signed-in devices: a hash of the session, device (user agent), IP, last use | Ends 30 days after last use, and then goes; or when you sign that device out |
-| `kv` | Settings and small state: your settings (name, places, servers), mail rules and state, passkeys (public keys), push subscriptions, the morning brief, WhatsApp settings (with your KLIPY key) and the model's notes on your days (`whatsapp.recap.*`), dashboard layout, your model's lines on public news stories (`news.gists`, four days). Journal entries written by older versions are deleted on the next start | WhatsApp recaps as messages; the rest replaced as it changes |
+| `kv` | Settings and small state: your settings (name, places, servers), mail rules and state, passkeys (public keys), push subscriptions, the morning brief, WhatsApp settings and the model's notes on your days (`whatsapp.recap.*`), dashboard layout, your model's lines on public news stories (`news.gists`, four days). Journal entries written by older versions are deleted on the next start | WhatsApp recaps as messages; the rest replaced as it changes |
 
 ### Files in the data folder
 
@@ -241,8 +241,8 @@ database: the encryption doesn't protect a backup.
   **Passkeys**: public keys only. **Machines**: a SHA-256 of their token.
 - **In plain text**: the hub's environment file (`/etc/agentum.env` or `<data>/.env`: OAuth
   client secret, WhatsApp, widget and Floatnote keys, `GITHUB_TOKEN`, the Eardrop sync server's
-  superuser password), the Eardrop token and
-  the KLIPY key (`kv`), each project's `.env`, Floatnote's `device.json`. Keep those files readable by their
+  superuser password), the Eardrop token
+  (`kv`), each project's `.env`, Floatnote's `device.json`. Keep those files readable by their
   owner only.
 
 ## What Agentum doesn't keep
