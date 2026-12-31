@@ -1,7 +1,7 @@
 //! Mail › the list: what it shows and when it last updated, with refresh, unread only and a new
 //! email beside it (the picked emails' actions take their place), the inbox's tabs, and the rows.
 use super::lib::*;
-use super::{shared, side, use_mail, List, UNREAD_KEY};
+use super::{shared, side, use_mail, List, TAB_KEY, UNREAD_KEY};
 use agentum_ui::prelude::*;
 use agentum_ui::store;
 use std::collections::{BTreeSet, HashSet};
@@ -29,7 +29,7 @@ pub fn Confirm(on_confirm: Callback<()>, #[prop(into)] ask: Signal<String>, #[pr
     }
 }
 
-pub const TABS: [(&str, &str); 4] = [("primary", "Primary"), ("updates", "Updates"), ("promotions", "Promotions"), ("social", "Social")];
+pub const TABS: [(&str, &str); 5] = [("", "All"), ("primary", "Primary"), ("updates", "Updates"), ("promotions", "Promotions"), ("social", "Social")];
 const BULK: [(&str, &str, &str); 5] = [("archive", "archive", "Archive"), ("mark_read", "mailOpen", "Mark read"), ("mark_unread", "mail-dot", "Mark unread"), ("star", "star", "Star"), ("spam", "spam", "Spam")];
 
 #[component]
@@ -151,7 +151,7 @@ pub fn Inbox(msgs: List, loading: RwSignal<bool>, error: RwSignal<String>, searc
                 {TABS.iter().map(|&(k, l)| {
                     let n = move || c.counts.with(|x| x.tab(k, &f.with(|f| f.account.clone())));
                     view! {
-                        <button type="button" role="tab" class:on=move || f.with(|x| x.tab == k) aria-selected=move || f.with(|x| x.tab == k).to_string() on:click=move |_| sh.go(|x| x.tab = k.into())>
+                        <button type="button" role="tab" class:on=move || f.with(|x| x.tab == k) aria-selected=move || f.with(|x| x.tab == k).to_string() on:click=move |_| { store::set(TAB_KEY, k); sh.go(|x| x.tab = k.into()) }>
                             {l}{move || Some(n()).filter(|n| *n > 0).map(|n| view! { <b>{n}</b> })}
                         </button>
                     }
