@@ -79,6 +79,8 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
     let at_bottom = RwSignal::new(true);
     // Keeps the last message in sight when what's under it grows (the picker, a phone's keyboard).
     let follow = agentum_ui::follow::Follow::new();
+    // How tall it was the last time it scrolled.
+    let height = StoredValue::new(0);
     let below = RwSignal::new(0usize);
     let first_unread = RwSignal::new(None::<String>);
     let drafting = RwSignal::new(false);
@@ -129,6 +131,12 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
         }
         let _ = below.try_set(0);
     };
+    // Before a jump to an older message, to stay there. Not left to the scroll event: that comes a
+    // frame or more later, and a message in between took you to the bottom.
+    let away = move || {
+        follow.set(false);
+        let _ = at_bottom.try_set(false);
+    };
     // The newest page: at first (to the unread line, or the bottom), then on every change.
     let load_latest = move |first: bool| {
         let c = chat.get_value();
@@ -160,7 +168,10 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                 request_animation_frame(move || {
                     let target = first_unread.try_get_untracked().flatten().and_then(|id| web_sys::window()?.document()?.get_element_by_id(&format!("wa-m-{id}")));
                     match (target.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok()), cx.scroller.get_untracked()) {
-                        (Some(el), Some(sc)) if el.offset_top() < sc.scroll_height() - sc.client_height() => sc.set_scroll_top(el.offset_top() - 60),
+                        (Some(el), Some(sc)) if el.offset_top() < sc.scroll_height() - sc.client_height() => {
+                            away();
+                            sc.set_scroll_top(el.offset_top() - 60);
+                        }
                         _ => to_bottom(),
                     }
                 });
@@ -220,7 +231,13 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
         let Some(el) = cx.scroller.get_untracked() else { return };
         let bottom = el.scroll_height() - el.scroll_top() - el.client_height() < 80;
         at_bottom.set(bottom);
-        follow.set(bottom);
+        // One just made smaller (the emojis opened) was moved by the browser, not by you: `follow`
+        // takes it back down.
+        let same = height.get_value() == el.client_height();
+        height.set_value(el.client_height());
+        if bottom || same {
+            follow.set(bottom);
+        }
         if bottom {
             below.set(0);
         }
@@ -271,7 +288,10 @@ pub(super) fn Conversation(id: String, row: Value, tick: RwSignal<u32>, review: 
                     let _ = msgs.try_set(v["messages"].as_array().cloned().unwrap_or_default());
                     let _ = more.try_set(v["more"] == true);
                     let _ = windowed.try_set(v["newer"] == true);
-                    request_animation_frame(move || cx.jump(id));
+                    request_animation_frame(move || {
+                        away();
+                        cx.jump(id);
+                    });
                 }
                 Err(e) => toast_bad(e.message),
             }

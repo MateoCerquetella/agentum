@@ -1,7 +1,6 @@
 //! Over the composer, as in WhatsApp: every emoji (by name, in English or Spanish, the ones you
 //! used last first), GIFs and stickers. A GIF goes into the composer first, a sticker is sent at
-//! once. GIF search is KLIPY's (klipy.com), asked from this browser with your own key and nothing
-//! about you; without a key there are the GIFs from your chats.
+//! once. GIFs are the ones from your chats, and any on the web, which the hub looks up.
 use super::message::{looping, media_url, Ctx, Picking};
 use agentum_ui::prelude::*;
 use std::sync::Arc;
@@ -95,40 +94,23 @@ fn used(recent: &str, e: &str) -> String {
     std::iter::once(e).chain(recent.split(' ').filter(|x| !x.is_empty() && *x != e)).take(RECENT_MAX).collect::<Vec<_>>().join(" ")
 }
 
-/// A GIF to pick: what's shown, the video that's sent, and its shape.
-#[derive(Clone, Debug, PartialEq)]
+/// A GIF from the web: the file, a lighter one to show, and its shape.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 struct Gif {
+    src: String,
     show: String,
-    send: String,
     ratio: f64,
 }
 
-/// KLIPY's answer: its GIFs in its order, and whether there are more.
-fn klipy(v: &Value) -> (Vec<Gif>, bool) {
-    let gif = |g: &Value| {
-        let file = |sizes: [&str; 3], kind: &str| sizes.iter().map(|s| &g["file"][s][kind]).find(|f| f["url"].as_str().is_some_and(|u| u.starts_with("https://"))).cloned();
-        let show = file(["sm", "xs", "md"], "webp").or_else(|| file(["sm", "xs", "md"], "gif"))?;
-        let send = file(["md", "hd", "sm"], "mp4")?;
-        let side = |k: &str| show[k].as_f64().filter(|x| *x > 0.0);
-        let ratio = side("width").zip(side("height")).map_or(1.0, |(w, h)| (w / h).clamp(0.5, 3.0));
-        Some(Gif { show: show["url"].as_str()?.into(), send: send["url"].as_str()?.into(), ratio })
-    };
-    (v["data"]["data"].as_array().into_iter().flatten().filter_map(gif).collect(), v["data"]["has_next"] == true)
-}
-
-/// Search KLIPY, or what's going around when `q` is empty. An error never says more than this: the
-/// address, and some of KLIPY's answers, have your key in them.
-pub(crate) async fn search_gifs(key: &str, q: &str, page: u32) -> Result<Value, &'static str> {
-    let lang = web_sys::window().and_then(|w| w.navigator().language()).unwrap_or_default().replace('-', "_");
-    let what = if q.is_empty() { "trending?".to_string() } else { format!("search?q={}&", super::enc(q)) };
-    let url = format!("https://api.klipy.com/api/v1/{}/gifs/{what}page={page}&per_page=24&content_filter=medium&format_filter=webp,gif,mp4{}", super::enc(key), if lang.contains('_') { format!("&locale={lang}") } else { String::new() });
-    let r = agentum_ui::api::fetch(&url).await.map_err(|_| "GIF search didn't answer. Try again.")?;
-    match r.status() {
-        200 => r.json().await.map_err(|_| "GIF search answered something unreadable."),
-        401 | 403 | 404 => Err("KLIPY doesn't know that key."),
-        429 => Err("Too many searches for now (a test key has 100 an hour). Try again later."),
-        _ => Err("GIF search didn't answer. Try again."),
+/// The next page's GIFs, without those already there; whether it brought any.
+fn add(have: &mut Vec<Gif>, more: Vec<Gif>) -> bool {
+    let was = have.len();
+    for g in more {
+        if !have.iter().any(|h| h.src == g.src) {
+            have.push(g);
+        }
     }
+    have.len() > was
 }
 
 fn button(e: &web_sys::MouseEvent) -> Option<String> {
@@ -270,46 +252,60 @@ fn Emojis(cx: Ctx) -> impl IntoView {
 #[component]
 fn Gifs(cx: Ctx) -> impl IntoView {
     let q = RwSignal::new(String::new());
+    let words = Memo::new(move |_| q.with(|q| q.trim().to_string()));
+    let searching = Memo::new(move |_| words.with(|w| !w.is_empty()));
     let mine = RwSignal::new(None::<Vec<Value>>);
-    let key = RwSignal::new(None::<Option<String>>);
-    let found = RwSignal::new(None::<Vec<Gif>>);
-    let error = RwSignal::new(None::<&'static str>);
+    // None: still asking.
+    let found = RwSignal::new(None::<Result<Vec<Gif>, String>>);
+    // Without the GIFs: more of them mustn't draw the first ones again.
+    let answer = Memo::new(move |_| found.with(|f| f.as_ref().map(|r| r.as_ref().map(|_| ()).map_err(String::clone))));
     let next = RwSignal::new(None::<u32>);
     let taking = RwSignal::new(None::<String>);
+    let body = NodeRef::<leptos::html::Div>::new();
     spawn_local(async move {
         let v = api_get::<Vec<Value>>("/whatsapp/tray?kind=gif").await.unwrap_or_default();
         let _ = mine.try_set(Some(v));
     });
-    spawn_local(async move {
-        let v = api_get::<Value>("/whatsapp/gif_key").await.unwrap_or_default();
-        let _ = key.try_set(Some(v["key"].as_str().map(String::from)));
-    });
     let ask = move |page: u32| {
-        let (Some(Some(k)), words) = (key.get_untracked(), q.get_untracked().trim().to_string()) else { return };
+        let asked = words.get_untracked();
         next.set(None);
         spawn_local(async move {
-            let r = search_gifs(&k, &words, page).await;
+            let r = api_get::<Vec<Gif>>(&format!("/whatsapp/gifs?q={}&page={page}", super::enc(&asked))).await;
             // Only if it's still what's asked.
-            if q.try_get_untracked().is_none_or(|now| now.trim() != words) {
+            if words.try_get_untracked().as_ref() != Some(&asked) {
                 return;
             }
-            match r.map(|v| klipy(&v)) {
-                Ok((v, more)) => {
-                    error.set(None);
-                    found.update(|f| if page == 1 { *f = Some(v) } else if let Some(f) = f { f.extend(v) });
+            match r {
+                Ok(v) => {
+                    let mut more = false;
+                    found.update(|f| {
+                        let mut all = match f.take() {
+                            Some(Ok(all)) if page > 1 => all,
+                            _ => vec![],
+                        };
+                        more = add(&mut all, v);
+                        *f = Some(Ok(all));
+                    });
                     next.set(more.then_some(page + 1));
+                    if let Some(b) = body.get_untracked().filter(|_| page == 1) {
+                        b.set_scroll_top(0);
+                    }
                 }
-                Err(e) => error.set(Some(e)),
+                // Those already there stay.
+                Err(_) if page > 1 => {}
+                Err(e) => found.set(Some(Err(e.message))),
             }
         });
     };
     Effect::new(move |_| {
-        let words = q.get();
-        if key.with(|k| matches!(k, Some(Some(_)))) {
-            // Once you stop typing.
-            let wait = std::time::Duration::from_millis(if words.is_empty() { 0 } else { 400 });
-            set_timeout(move || if q.try_get_untracked().as_ref() == Some(&words) { ask(1) }, wait);
+        let w = words.get();
+        next.set(None);
+        if w.is_empty() {
+            found.set(None);
+            return;
         }
+        // Once you stop typing.
+        set_timeout(move || if words.try_get_untracked().as_ref() == Some(&w) { ask(1) }, std::time::Duration::from_millis(400));
     });
     // Into the composer, to see it and add words, as any file.
     let take = move |url: String| {
@@ -335,13 +331,26 @@ fn Gifs(cx: Ctx) -> impl IntoView {
             }
         });
     };
-    let tile = move |g: Gif, picture: bool| {
-        let (url, send) = (g.send.clone(), g.send.clone());
+    // `url`: the file to send; `show`: what's drawn for it, a picture or a silent video.
+    let tile = move |url: String, show: String, picture: bool, ratio: f64| {
+        let this = url.clone();
+        let gone = RwSignal::new(false);
+        // One its site, or WhatsApp, no longer gives isn't offered. (A video that fails is tried as a picture.)
+        let failed = move |e: leptos::ev::ErrorEvent| gone.set(event_target::<web_sys::Element>(&e).tag_name() == "IMG");
         view! {
-            <button type="button" class="wa-gif" title="Add it to your message" style=format!("--r:{:.2}", g.ratio) class:busy=move || taking.with(|t| t.as_ref() == Some(&url)) on:click=move |_| take(send.clone())>
-                {looping(g.show, picture)}
+            <button type="button" class="wa-gif" title="Add it to your message" style=format!("--r:{ratio:.2}") class:gone=gone class:busy=move || taking.with(|t| t.as_ref() == Some(&this)) on:error:capture=failed on:click=move |_| take(url.clone())>
+                {looping(show, picture)}
             </button>
         }
+    };
+    let from_web = move |g: Gif| {
+        let file = |src: &str| format!("/api/whatsapp/gif?src={}", super::enc(src));
+        tile(file(&g.src), file(&g.show), true, g.ratio)
+    };
+    let from_chats = move |g: &Value| {
+        let side = |k: &str| g[k].as_f64().filter(|x| *x > 0.0);
+        let url = media_url(g["chat"].as_str().unwrap_or(""), g["id"].as_str().unwrap_or(""));
+        tile(url.clone(), url, g["mime"] == "image/gif", side("w").zip(side("h")).map_or(1.3, |(w, h)| (w / h).clamp(0.5, 3.0)))
     };
     let on_scroll = move |e: leptos::ev::Event| {
         let b: web_sys::HtmlElement = event_target(&e);
@@ -351,44 +360,24 @@ fn Gifs(cx: Ctx) -> impl IntoView {
             ask(p);
         }
     };
-    let open_settings = || view! { <button type="button" class="wa-link" on:click=|_| navigate("settings", agentum_ui::nav::Where::Replace, &[("tab", "integrations")])>"Open Settings"</button> };
     let blank = || skel::of("wa-gifs", [1.6, 1.0, 1.3, 1.8, 0.9, 1.4].into_iter().map(|r| view! { <span class="wa-gif sk-b" style=format!("--r:{r}")/> }).collect_view());
     view! {
-        {move || key.with(|k| matches!(k, Some(Some(_)))).then(|| view! { <div class="wa-picker-head"><Search q=q hint="Search KLIPY"/></div> })}
-        <div class="wa-picker-body" on:scroll=on_scroll>
+        <div class="wa-picker-head"><Search q=q hint="Search GIFs"/></div>
+        <div class="wa-picker-body" node_ref=body on:scroll=on_scroll>
             {move || {
-                if !q.with(|q| q.trim().is_empty()) {
-                    return ().into_any();
+                if !searching.get() {
+                    return match mine.get() {
+                        None => blank(),
+                        Some(v) if v.is_empty() => view! { <div class="wa-picker-note">"GIFs from your chats show up here, to send again."</div> }.into_any(),
+                        Some(v) => view! { <h4>"From your chats"</h4><div class="wa-gifs">{v.iter().map(from_chats).collect_view()}</div> }.into_any(),
+                    };
                 }
-                let Some(v) = mine.get() else { return blank() };
-                let searches = key.with(|k| matches!(k, Some(Some(_))));
-                let none = v.is_empty();
-                let gifs = v.into_iter().map(|g| {
-                    let side = |k: &str| g[k].as_f64().filter(|x| *x > 0.0);
-                    let url = media_url(g["chat"].as_str().unwrap_or(""), g["id"].as_str().unwrap_or(""));
-                    tile(Gif { show: url.clone(), send: url, ratio: side("w").zip(side("h")).map_or(1.3, |(w, h)| (w / h).clamp(0.5, 3.0)) }, false)
-                }).collect_view();
-                view! {
-                    {(!none).then(|| view! { <h4>"From your chats"</h4><div class="wa-gifs">{gifs}</div> })}
-                    {(!searches && key.with(Option::is_some)).then(|| view! {
-                        <div class="wa-picker-note">
-                            {if none { "GIFs from your chats show up here, to send again. " } else { "" }}"To search for any GIF, add a free KLIPY key."
-                            {open_settings()}
-                        </div>
-                    })}
-                }.into_any()
+                match answer.get() {
+                    None => blank(),
+                    Some(Err(e)) => view! { <div class="wa-picker-note">{e}<button type="button" class="wa-link" on:click=move |_| { found.set(None); ask(1) }>"Try again"</button></div> }.into_any(),
+                    Some(Ok(())) => view! { <div class="wa-gifs"><For each=move || found.get().and_then(Result::ok).unwrap_or_default() key=|g| g.src.clone() let:g>{from_web(g)}</For></div> }.into_any(),
+                }
             }}
-            {move || key.with(|k| matches!(k, Some(Some(_)))).then(|| {
-                if let Some(e) = error.get() {
-                    return view! { <div class="wa-picker-note">{e}<button type="button" class="wa-link" on:click=move |_| ask(1)>"Try again"</button>{open_settings()}</div> }.into_any();
-                }
-                let Some(v) = found.get() else { return blank() };
-                let trending = q.with(|q| q.trim().is_empty());
-                if v.is_empty() {
-                    return view! { <div class="wa-picker-note">"No GIFs for that."</div> }.into_any();
-                }
-                view! { {trending.then(|| view! { <h4>"Trending"</h4> })}<div class="wa-gifs">{v.into_iter().map(|g| tile(g, true)).collect_view()}</div> }.into_any()
-            })}
         </div>
     }
 }
@@ -481,15 +470,13 @@ mod tests {
     }
 
     #[test]
-    fn klipys_answer_is_read_in_its_order() {
-        let f = |u: &str, w: i64| json!({"url": u, "width": w, "height": 100});
-        let v = json!({"result": true, "data": {"has_next": true, "data": [
-            {"type": "gif", "file": {"sm": {"webp": f("https://s/1.webp", 150)}, "md": {"mp4": f("https://s/1.mp4", 300)}}},
-            {"type": "gif", "file": {"xs": {"gif": f("https://s/2.gif", 900)}, "hd": {"mp4": f("https://s/2.mp4", 900)}}},
-            {"type": "gif", "file": {"sm": {"webp": f("javascript:alert(1)", 1)}, "md": {"mp4": f("https://s/3.mp4", 1)}}},
-        ]}});
-        let gif = |show: &str, send: &str, ratio| Gif { show: show.into(), send: send.into(), ratio };
-        assert_eq!(klipy(&v), (vec![gif("https://s/1.webp", "https://s/1.mp4", 1.5), gif("https://s/2.gif", "https://s/2.mp4", 3.0)], true));
-        assert_eq!(klipy(&json!({"result": false})), (vec![], false));
+    fn the_same_gif_on_two_pages_shows_once() {
+        let gif = |src: &str| Gif { src: src.into(), show: src.into(), ratio: 1.0 };
+        let mut have = vec![];
+        assert!(add(&mut have, vec![gif("a"), gif("b"), gif("a")]));
+        assert!(add(&mut have, vec![gif("b"), gif("c")]));
+        // A page with nothing new is the last one.
+        assert!(!add(&mut have, vec![gif("c"), gif("a")]) && !add(&mut have, vec![]));
+        assert_eq!(have, [gif("a"), gif("b"), gif("c")]);
     }
 }

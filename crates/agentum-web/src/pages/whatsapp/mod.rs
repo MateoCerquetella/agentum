@@ -18,7 +18,6 @@ use super::Pane;
 use agentum_proto::api::WsOut;
 use agentum_ui::nav::{PaneAction, Where};
 use agentum_ui::prelude::*;
-pub(crate) use picker::search_gifs;
 pub(crate) use review::day_short;
 use review::Review;
 use thread::Conversation;

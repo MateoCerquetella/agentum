@@ -1,6 +1,6 @@
 //! One Hacker News story for the Dashboard's reader: the post, its article's picture and summary,
 //! and the discussion in Hacker News's own order. The list itself is a widget (widgets.rs).
-use crate::{mail::bulk::public_client, state::App, util::*, widgets::{get_json, strip_tags}};
+use crate::{mail::bulk::public_get, state::App, util::*, widgets::{get_json, strip_tags}};
 use agentum_proto::hn::{Comment, Story};
 use axum::{extract::{Path, State}, Json};
 use futures::StreamExt;
@@ -102,31 +102,17 @@ pub async fn article(app: &App, id: i64, url: Option<&str>) -> Value {
     }).await.unwrap_or_default()
 }
 
-/// An article's HTML; a slow site is left out rather than waited for.
+/// The start of an article's HTML; a slow site is left out rather than waited for.
 pub async fn page(app: &App, url: &str) -> anyhow::Result<String> {
-    // Only in the tests, whose sites are all on this machine.
-    let fake = upstream(app, url);
-    if fake != url { return Ok(app.http.get(fake).send().await?.error_for_status()?.text().await?); }
-    tokio::time::timeout(Duration::from_secs(4), public_page(url)).await?
-}
-
-/// The start of a page. Anyone can post a link, so every hop must be a public address.
-async fn public_page(url: &str) -> anyhow::Result<String> {
-    let mut u = url::Url::parse(url)?;
-    for _ in 0..4 {
-        let r = public_client(&u).await?.get(u.clone()).header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) agentum/1.0").header("Accept", "text/html").send().await?;
-        if r.status().is_redirection() {
-            u = u.join(r.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or_default())?;
-            continue;
-        }
-        let (mut body, mut parts) = (vec![], r.error_for_status()?.bytes_stream());
+    let start = async {
+        let (mut body, mut parts) = (vec![], public_get(app, url, "text/html").await?.bytes_stream());
         while let Some(b) = parts.next().await {
             body.extend_from_slice(&b?);
             if body.len() > 400_000 { break; }
         }
-        return Ok(String::from_utf8_lossy(&body).into_owned());
-    }
-    anyhow::bail!("too many redirects")
+        Ok(String::from_utf8_lossy(&body).into_owned())
+    };
+    tokio::time::timeout(Duration::from_secs(4), start).await?
 }
 
 /// `<meta property="og:image" content="…">`'s content, its attributes in any order.
@@ -206,8 +192,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_article_on_the_home_network_is_never_fetched() {
+        let k = crate::tests::kit::Kit::new().await;
         for u in ["http://127.0.0.1:1/", "http://192.168.1.1/", "http://[::1]/", "file:///etc/passwd", "ftp://a.example/"] {
-            let e = public_page(u).await.unwrap_err().to_string();
+            let e = page(&k.app, u).await.unwrap_err().to_string();
             assert!(e.contains("public"), "{u}: {e}");
         }
     }
