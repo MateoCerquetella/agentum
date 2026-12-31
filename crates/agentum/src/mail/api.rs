@@ -429,7 +429,8 @@ mod tests {
 
     fn subjects(v: &Value) -> Vec<&str> { v["messages"].as_array().unwrap().iter().map(|m| m["subject"].as_str().unwrap()).collect() }
 
-    /// Primary, Updates, Promotions and Social split the inbox, and the counts agree with the lists.
+    /// Primary, Updates, Promotions and Social split the inbox (All, no tab, has every email), and the
+    /// counts agree with the lists.
     #[tokio::test]
     async fn the_inbox_has_tabs() {
         let e = env().await;
@@ -441,7 +442,8 @@ mod tests {
         mail(&e, "notify@e.linkedin.com", "Ana mentioned you", "notification", 60, "").await;
         mail(&e, "security@x.com", "Your code", "otp", 70, "").await;
         mail(&e, "hi@netflix.com", "New this week", "newsletter", 80, "\\Seen").await;
-        for (tab, want) in [("primary", vec!["Dinner", "Your order", "Your code"]), ("updates", vec!["Issue 9", "New this week"]), ("promotions", vec!["Sale today", "Partnership"]), ("social", vec!["Ana mentioned you"])] {
+        let all = vec!["Dinner", "Your order", "Issue 9", "Sale today", "Partnership", "Ana mentioned you", "Your code", "New this week"];
+        for (tab, want) in [("", all), ("primary", vec!["Dinner", "Your order", "Your code"]), ("updates", vec!["Issue 9", "New this week"]), ("promotions", vec!["Sale today", "Partnership"]), ("social", vec!["Ana mentioned you"])] {
             let (_, v) = call(&e.r, "GET", &format!("/api/mail/inbox?tab={tab}"), None).await;
             assert_eq!(subjects(&v), want, "{tab}");
         }

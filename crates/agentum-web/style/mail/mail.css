@@ -113,10 +113,11 @@ html[data-scheme="dark"] .ms-go > svg.hued { color: oklch(from hsl(var(--h) 75% 
 .ml-searchbox:focus-within { border-color: var(--primary); }
 html[data-theme] .ml-search { flex: 1; min-width: 0; height: 100%; color: var(--hi); font: inherit; font-size: 13.5px; }
 .ml-tabs { flex: none; display: flex; gap: 0; margin: 10px 12px; padding: 2px; border-radius: 10px; background: color-mix(in srgb, var(--hi) 5.5%, transparent); overflow-x: auto; scrollbar-width: none; }
-.ml-tabs button { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 28px; padding: 0 7px; border: 0; border-radius: 8px; background: transparent; box-shadow: none; color: var(--base); font-size: 12px; font-weight: 500; white-space: nowrap; }
+.ml-tabs button { flex: 1 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 28px; padding: 0 3px; border: 0; border-radius: 8px; background: transparent; box-shadow: none; color: var(--base); font-size: 12px; font-weight: 500; white-space: nowrap; }
 .ml-tabs button:hover { color: var(--hi); }
 .ml-tabs button.on { background: var(--widget); color: var(--hi); box-shadow: 0 0 0 1px var(--line), 0 1px 3px rgb(0 0 0 / .1); }
 .ml-tabs b { color: var(--acc); font-weight: 600; font-variant-numeric: tabular-nums; }
+@container mlist (max-width: 330px) { .ml-tabs button { font-size: 11px; } }
 .ml-rows { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; border-top: 1px solid var(--line); transition: opacity .15s; -webkit-mask: linear-gradient(#000 calc(100% - 44px), #0000); mask: linear-gradient(#000 calc(100% - 44px), #0000); }
 .ml-top + .ml-rows { border-top: 0; }
 .ml-searchbox + .ml-rows { margin-top: 10px; }

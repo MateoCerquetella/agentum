@@ -47,7 +47,7 @@ pub struct Meta {
 pub struct Filter {
     pub folder: String,
     pub account: String,
-    /// The inbox's tab: primary, updates, promotions or social.
+    /// The inbox's tab: primary, updates, promotions, social, or all of them (`""`).
     pub tab: String,
     /// An AI label: the category behind it.
     pub label: String,
@@ -118,9 +118,11 @@ pub struct Shared {
 }
 /// Mail opens on Unread or All, whichever was last picked in the list's bar (this device).
 pub const UNREAD_KEY: &str = "agentum.mail.unread";
+/// The inbox opens on the tab last picked (this device).
+pub const TAB_KEY: &str = "agentum.mail.tab";
 thread_local! {
     static SHARED: Shared = Shared {
-        filter: agentum_ui::global(Filter { folder: "inbox".into(), tab: "primary".into(), unread: agentum_ui::store::flag(UNREAD_KEY), ..Default::default() }),
+        filter: agentum_ui::global(Filter { folder: "inbox".into(), tab: agentum_ui::store::get(TAB_KEY).unwrap_or_else(|| "primary".into()), unread: agentum_ui::store::flag(UNREAD_KEY), ..Default::default() }),
         meta: agentum_ui::global(None),
         counts: agentum_ui::global(Counts::default()),
         side: agentum_ui::global(SideData::default()),
@@ -622,7 +624,7 @@ fn Mail(side: Pane) -> impl IntoView {
         }
         if let Some(b) = p.get("box") {
             if side::BOXES.iter().any(|x| x.0 == b) {
-                sh.go(|f| *f = Filter { folder: b.clone(), tab: "primary".into(), unread: f.unread, ..Default::default() });
+                sh.go(|f| *f = Filter { folder: b.clone(), tab: f.tab.clone(), unread: f.unread, ..Default::default() });
             }
             set_param("box", None);
         }
