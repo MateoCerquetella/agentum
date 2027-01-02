@@ -5,6 +5,7 @@ use axum::http::Method;
 use serde_json::{json, Value};
 
 mod flow;
+mod harness;
 mod tools;
 
 /// POST /api/chat (or another streaming route): every SSE event, once the turn is over.
@@ -21,7 +22,16 @@ fn of<'a>(ev: &'a [Value], ty: &str) -> Vec<&'a Value> {
 
 /// The reply's text, as the page puts the deltas together.
 fn text(ev: &[Value]) -> String {
-    of(ev, "delta").iter().map(|e| e["text"].as_str().unwrap_or("")).collect()
+    let (mut out, mut round) = (String::new(), 0);
+    for e in ev {
+        match e["type"].as_str().unwrap_or("") {
+            "round" => round = out.len(),
+            "redo" | "tool" | "approval" => out.truncate(round),
+            "delta" => out.push_str(e["text"].as_str().unwrap_or("")),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// A tool call, with its arguments as a JSON string (as some models send them) or an object.

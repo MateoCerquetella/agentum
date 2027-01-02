@@ -92,13 +92,18 @@ async fn tools_run_and_their_results_go_back_to_the_model() {
     assert_eq!((msgs[n - 1]["role"].clone(), msgs[n - 1]["tool_name"].clone()), (json!("tool"), json!("todo_add")));
     // Asked to act: the model thinks first.
     assert_eq!(m.got()[0].json()["think"], true);
-    // The saved message keeps the receipts; the next turn tells the model which tools ran.
+    // The saved message keeps the receipts.
     let meta: Value = serde_json::from_str(&k.text("SELECT meta FROM chat_messages WHERE role='assistant'").await.unwrap()).unwrap();
     assert_eq!(meta["tools"][0]["name"], "todo_add");
     let sid = k.text("SELECT id FROM chat_sessions").await.unwrap();
     stream(&k, "/api/chat", json!({"message": "thanks", "session": sid})).await;
     let third = m.got()[2].json();
-    assert!(third["messages"].as_array().unwrap().iter().any(|x| x["content"] == "Added it.\n[tools: todo_add completed]"));
+    // The next turn tells the model what ran and what came of it.
+    let msgs = third["messages"].as_array().unwrap();
+    let at = msgs.iter().position(|x| x["tool_calls"].is_array()).unwrap();
+    assert_eq!(msgs[at]["tool_calls"], json!([{"function": {"name": "todo_add", "arguments": {"title": "Buy milk", "due": "2026-12-10"}}}]));
+    assert!(msgs[at + 1]["role"] == "tool" && msgs[at + 1]["content"].as_str().unwrap().starts_with("Added to-do id="));
+    assert_eq!(msgs[at + 2], json!({"role": "assistant", "content": "Added it."}));
 }
 
 #[tokio::test]
@@ -117,7 +122,7 @@ async fn a_change_waits_for_approval_then_runs_or_is_declined() {
     let m = model(&k, |b| {
         let last = b["messages"].as_array().unwrap().last().unwrap().clone();
         Some(if last["role"] == "tool" {
-            vec![says(if last["content"].as_str().unwrap().starts_with("Created") { "Booked." } else { "OK, I won't." })]
+            vec![says(if last["content"].as_str().unwrap().starts_with("Created") { "I've scheduled it." } else { "OK, I won't." })]
         } else if last_user(b).contains("dentist") {
             vec![call("calendar_create", json!({"title": "Dentist", "start": "2026-12-11T10:00", "end": "2026-12-11T11:00", "location": "Clinic"}))]
         } else {
@@ -139,7 +144,8 @@ async fn a_change_waits_for_approval_then_runs_or_is_declined() {
     let ev = stream(&k, "/api/chat/approve", json!({"approval_id": a["id"], "approve": true})).await;
     let t = of(&ev, "tool");
     assert_eq!((t[0]["status"].clone(), t[1]["status"].clone()), (json!("running"), json!("completed")));
-    assert_eq!(text(&ev), "Booked.");
+    // (It says so because it was: no note that nothing was confirmed.)
+    assert_eq!(text(&ev), "I've scheduled it.");
     assert_eq!(k.text("SELECT summary FROM calendar_events").await.as_deref(), Some("Dentist"));
     // The card in the saved message says it happened.
     let meta: Value = serde_json::from_str(&k.text("SELECT meta FROM chat_messages WHERE role='assistant' ORDER BY id LIMIT 1").await.unwrap()).unwrap();
@@ -254,7 +260,7 @@ async fn model_trouble_is_said_and_saved() {
     let ev = stream(&k, "/api/chat", json!({"message": "hi"})).await;
     assert_eq!(of(&ev, "error")[0]["error"], "No model is set up. Pick one in Settings → Your model.");
     // A model that's down.
-    model(&k, |b| {
+    let m = model(&k, |b| {
         let u = last_user(b);
         if u == "down" {
             None
@@ -262,6 +268,8 @@ async fn model_trouble_is_said_and_saved() {
             Some(vec![json!({"role": "assistant", "content": "", "thinking": "hmm", "done_reason": "length"})])
         } else if u == "broken" {
             Some(vec![json!({"error": "model crashed"})])
+        } else if u == "half" {
+            Some(vec![says("My plan is "), says("secret.</think>The answer.")])
         } else {
             Some(vec![says("<think>secret plan</think>Visible"), says(" answer <think>more"), says("hidden</think> end")])
         }
@@ -269,14 +277,18 @@ async fn model_trouble_is_said_and_saved() {
     .await;
     let ev = stream(&k, "/api/chat", json!({"message": "down"})).await;
     assert!(of(&ev, "error")[0]["error"].as_str().unwrap().starts_with("Your model answered 500"));
+    let asked = m.got().len();
     let ev = stream(&k, "/api/chat", json!({"message": "budget"})).await;
-    assert_eq!(of(&ev, "status").iter().filter(|s| s["label"] == "Thinking…").count(), 1);
+    assert_eq!(of(&ev, "status").iter().filter(|s| s["label"] == "Thinking…").count(), 2, "a second try, with more room");
+    let (a, b) = (m.got()[asked].json(), m.got()[asked + 1].json());
+    assert_eq!((a["options"]["num_predict"].clone(), b["options"]["num_predict"].clone(), b["think"].clone()), (json!(2048), json!(4096), json!(false)));
     assert_eq!(of(&ev, "error")[0]["error"], "Your model used its whole answer budget thinking and didn't reply. Try again or ask more simply.");
     let ev = stream(&k, "/api/chat", json!({"message": "broken"})).await;
     assert_eq!(of(&ev, "error")[0]["error"], "model crashed");
     // <think> blocks stay out of the reply.
     let ev = stream(&k, "/api/chat", json!({"message": "think aloud"})).await;
     assert_eq!(text(&ev), "Visible answer  end");
+    assert_eq!(text(&stream(&k, "/api/chat", json!({"message": "half"})).await), "The answer.");
     assert_eq!(k.int("SELECT count(*) FROM chat_messages WHERE role='assistant' AND json_extract(meta,'$.error') IS NOT NULL").await, 4);
 }
 
@@ -292,14 +304,136 @@ async fn a_model_repeating_itself_is_stopped() {
     assert_eq!(saved.matches("I am looking for the chat now.").count(), 1, "{saved}");
 }
 
+/// How many tool answers the request carries.
+fn answers(b: &Value) -> usize {
+    b["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "tool").count()
+}
+fn last(b: &Value) -> String {
+    b["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap_or("").to_string()
+}
+
 #[tokio::test]
-async fn a_tool_loop_stops_after_eight_rounds() {
+async fn after_eight_rounds_it_answers_with_what_it_has() {
     let k = Kit::new().await;
-    let m = model(&k, |_| Some(vec![call("todo_list", json!({}))])).await;
+    let m = model(&k, |b| Some(if b["tools"] == json!([]) { vec![says("Here is what I found.")] } else { vec![call("file_read", json!({"id": "f1", "part": answers(b) + 1}))] })).await;
+    let ev = stream(&k, "/api/chat", json!({"message": "find it"})).await;
+    assert_eq!(m.got().len(), 9);
+    assert_eq!(text(&ev), "Here is what I found.");
+    assert!(last(&m.got()[8].json()).starts_with("You have no more tools in this reply."));
+    assert!(of(&ev, "error").is_empty());
+}
+
+#[tokio::test]
+async fn the_same_call_again_is_not_made_and_then_it_has_to_answer() {
+    let k = Kit::new().await;
+    // It never does anything else, not even when it has no tools left.
+    let m = model(&k, |_| Some(vec![says("Checking. "), call("todo_list", json!({}))])).await;
     let ev = stream(&k, "/api/chat", json!({"message": "what's on my list"})).await;
-    assert_eq!(m.got().len(), 8);
-    assert!(text(&ev).ends_with("(Stopped after several tool steps.)"));
-    assert_eq!(of(&ev, "tool").iter().filter(|t| t["status"] == "completed" && t["result"] == "No open to-dos.").count(), 8);
+    assert_eq!(of(&ev, "tool").iter().filter(|t| t["status"] == "completed").count(), 1);
+    assert_eq!(m.got().len(), 4);
+    assert!(last(&m.got()[2].json()).contains("You already made this exact call"));
+    assert_eq!(m.got()[3].json()["tools"], json!([]));
+    assert_eq!(text(&ev), "Checking. ");
+}
+
+#[tokio::test]
+async fn a_silent_model_is_asked_for_the_answer_once() {
+    let k = Kit::new().await;
+    let m = model(&k, |b| {
+        Some(match (answers(b), last_user(b).as_str()) {
+            (0, "list") => vec![call("todo_list", json!({}))],
+            (_, "list") if b["tools"] == json!([]) => vec![says("Your list is empty.")],
+            _ => vec![says("")],
+        })
+    })
+    .await;
+    let ev = stream(&k, "/api/chat", json!({"message": "list"})).await;
+    assert_eq!((text(&ev).as_str(), m.got().len()), ("Your list is empty.", 3));
+    // With nothing to answer from, it's said that it didn't.
+    let ev = stream(&k, "/api/chat", json!({"message": "hello"})).await;
+    assert_eq!(of(&ev, "error")[0]["error"], "Your model ended without an answer. Try again or ask more simply.");
+}
+
+#[tokio::test]
+async fn a_call_with_wrong_arguments_is_put_right_without_running() {
+    let k = Kit::new().await;
+    let m = model(&k, |b| {
+        Some(match answers(b) {
+            0 => vec![call("todo_add", json!({"name": "Buy milk"})), call("teleport", json!({}))],
+            2 => vec![call("todo_add", json!({"title": "Buy milk"}))],
+            _ => vec![says("Added it.")],
+        })
+    })
+    .await;
+    let ev = stream(&k, "/api/chat", json!({"message": "add a to-do: buy milk"})).await;
+    let second = m.got()[1].json();
+    let heard: Vec<String> = second["messages"].as_array().unwrap().iter().filter(|x| x["role"] == "tool").map(|x| x["content"].as_str().unwrap().to_string()).collect();
+    assert_eq!(heard, ["todo_add wasn't run: `title` is missing (text). Call it again with that put right.", "There is no tool called “teleport” here. Use one of the tools you have, or answer without it."]);
+    // The person sees the one that ran.
+    assert_eq!(of(&ev, "tool").iter().map(|t| t["status"].as_str().unwrap()).collect::<Vec<_>>(), ["running", "completed"]);
+    assert_eq!(text(&ev), "Added it.");
+    assert_eq!(k.int("SELECT count(*) FROM notes WHERE note_type='todo'").await, 1);
+}
+
+#[tokio::test]
+async fn a_promise_without_a_call_is_asked_to_act_once() {
+    let k = Kit::new().await;
+    let m = model(&k, |b| {
+        let (u, told) = (last_user(b), last(b).starts_with("No tool was called"));
+        Some(match (u.as_str(), told, answers(b)) {
+            ("add milk to my list", false, 0) => vec![says("Sure, I'll add it now.")],
+            ("add milk to my list", true, 0) => vec![call("todo_add", json!({"title": "Milk"}))],
+            ("add milk to my list", ..) => vec![says("Milk is on your list.")],
+            ("as text", false, 0) => vec![says("<tool_call>{\"name\": \"todo_add\", "), says("\"arguments\": {\"title\": \"Bread\"}}</tool_call>")],
+            ("as text", ..) => vec![says("Bread too.")],
+            (_, true, _) => vec![says("")],
+            _ => vec![says("Let me check that.")],
+        })
+    })
+    .await;
+    let ev = stream(&k, "/api/chat", json!({"message": "add milk to my list"})).await;
+    assert_eq!((text(&ev).as_str(), m.got().len()), ("Milk is on your list.", 3));
+    let ev = stream(&k, "/api/chat", json!({"message": "as text"})).await;
+    assert_eq!(text(&ev), "Bread too.");
+    assert_eq!(k.int("SELECT count(*) FROM notes WHERE note_type='todo'").await, 2);
+    // Nothing better to say: what it said stands.
+    let before = m.got().len();
+    let ev = stream(&k, "/api/chat", json!({"message": "and the weather?"})).await;
+    assert_eq!((text(&ev).as_str(), m.got().len() - before), ("Let me check that.", 2));
+    assert_eq!(k.text("SELECT content FROM chat_messages WHERE role='assistant' ORDER BY id DESC LIMIT 1").await.as_deref(), Some("Let me check that."));
+}
+
+#[tokio::test]
+async fn what_was_declined_is_not_asked_for_again() {
+    let k = Kit::new().await;
+    let m = model(&k, |b| Some(if b["tools"] == json!([]) { vec![says("OK, it stays.")] } else { vec![call("calendar_delete", json!({"id": "e1"}))] })).await;
+    k.turn("calendar", true).await;
+    let ev = stream(&k, "/api/chat", json!({"message": "delete that event"})).await;
+    let id = of(&ev, "approval")[0]["id"].clone();
+    let ev = stream(&k, "/api/chat/approve", json!({"approval_id": id, "approve": false})).await;
+    assert!(of(&ev, "approval").is_empty());
+    assert_eq!(text(&ev), "OK, it stays.");
+    assert!(last(&m.got()[2].json()).starts_with("The user declined this."));
+}
+
+#[tokio::test]
+async fn a_long_chat_fits_a_small_model() {
+    let k = Kit::new().await;
+    let m = model(&k, |_| Some(vec![says("Fine.")])).await;
+    k.sql("INSERT INTO chat_sessions(id,name,created_at,updated_at) VALUES('s1','Long','2027-01-01','2027-01-01')").await;
+    for i in 0..6 {
+        let role = if i % 2 == 0 { "user" } else { "assistant" };
+        k.sql(&format!("INSERT INTO chat_messages(session_id,role,content,meta,ts) VALUES('s1','{role}','part {i} {}','{{}}','2027-01-01')", "word ".repeat(600))).await;
+    }
+    let big = "detail ".repeat(2_500);
+    let ev = stream(&k, "/api/chat", json!({"message": format!("{big} and now?"), "session": "s1", "rag": false})).await;
+    assert_eq!(text(&ev), "Fine.");
+    let got = m.got();
+    assert_eq!(got.iter().map(|g| g.path.as_str()).collect::<Vec<_>>(), ["/api/ps", "/api/chat"], "it asks how much the model holds");
+    let req = got[1].json();
+    assert!(last_user(&req).ends_with("and now?"));
+    assert!(!req.to_string().contains("part 0 word"), "the oldest turn went");
+    assert!(system(&req).starts_with("You are Agentum"));
 }
 
 #[tokio::test]

@@ -283,6 +283,10 @@ pub async fn model(kit: &Kit, answer: impl Fn(&Value) -> Option<Vec<Value>> + Se
         if g.path == "/api/tags" {
             return reply(200, json!({"models": [{"name": "fake-model:latest"}, {"name": "nomic-embed-text"}]}));
         }
+        // A small one: 8k tokens.
+        if g.path == "/api/ps" {
+            return reply(200, json!({"models": [{"name": "fake-model:latest", "context_length": 8192}]}));
+        }
         let body = g.json();
         let Some(msgs) = answer(&body) else { return reply(500, json!({"error": "down"})) };
         if body["stream"] == true {

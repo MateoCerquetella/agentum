@@ -90,6 +90,9 @@ pub fn defs(access: Access, finance: bool, off: &[&str]) -> Vec<Value> {
 
 pub fn needs_approval(name: &str) -> bool { matches!(name, "calendar_create" | "calendar_update" | "calendar_delete" | "mail_send" | "code_task" | "code_reply" | "code_answer" | "whatsapp_send" | "whatsapp_review_act" | "web_fetch") }
 
+/// Tools that change something (the page only opens).
+pub fn changes(name: &str) -> bool { needs_approval(name) && name != "web_fetch" || matches!(name, "todo_add" | "todo_done" | "note_add" | "memory_add" | "memory_forget") }
+
 /// Tools whose answer can hold the user's money.
 pub const MONEY: &[&str] = &["finance", "needs_me"];
 /// What could carry those numbers out of this chat: once they were read, the user approves these too
