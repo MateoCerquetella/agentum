@@ -59,7 +59,9 @@ body { container: notesapp / inline-size; }
 .nd-trash-note { margin: 0 16px 6px; color: var(--base); font-size: 12px; }
 .nd-rows { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 14px; }
 .nd-sec { margin: 14px 8px 4px; color: var(--hi); font-size: 12.5px; font-weight: 700; }
-.nd-row { width: 100%; display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; position: relative; cursor: default; }
+/* align-items: WebKit gives buttons flex-start, which sized a row to its whole preview line
+   (the list then scrolled sideways) instead of ending it in "…". */
+.nd-row { width: 100%; display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 8px 10px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; position: relative; cursor: default; }
 .nd-row + .nd-row::before { content: ""; position: absolute; left: 10px; right: 10px; top: 0; border-top: 1px solid var(--border); }
 .nd-row:hover { background: var(--hl); }
 .nd-row[aria-selected="true"] { background: color-mix(in srgb, var(--primary) 24%, transparent); }

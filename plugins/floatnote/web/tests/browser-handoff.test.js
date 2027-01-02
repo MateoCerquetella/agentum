@@ -46,12 +46,12 @@ test("desktop launch passes the ticket and leaves the editor unmounted after ack
 
   const url = new URL(link.href);
   const ticket = url.searchParams.get("ticket");
-  expect(url.protocol).toBe("agentum-floatnote:");
+  expect(url.protocol).toBe("agentum-notes:");
   expect(url.host).toBe("open");
   expect(url.searchParams.get("origin")).toBe(origin);
   expect(ticket).toMatch(/^[0-9a-f]{32}$/);
   expect(panel.querySelector("agentum-floatnote")).toBeNull();
-  await expectStatus(panel, "Opened Floatnote on this machine.");
+  await expectStatus(panel, "Opened Agentum Notes on this machine.");
   expect(requests).toEqual([["GET", `${launchPath}/${ticket}`]]);
   expect(panel.querySelector("agentum-floatnote")).toBeNull();
 });
@@ -72,6 +72,6 @@ test("each click gets a fresh ticket without waiting for a hub request", async (
   expect(second).toMatch(/^[0-9a-f]{32}$/);
   expect(second).not.toBe(first);
   expect(requests).toEqual([]);
-  await expectStatus(panel, "Opened Floatnote on this machine.");
+  await expectStatus(panel, "Opened Agentum Notes on this machine.");
   expect(requests).toEqual([["GET", `${launchPath}/${second}`]]);
 });
