@@ -1,0 +1,76 @@
+name: Eardrop on a Mac
+
+# The meetings recorder on a real Mac: links Core Audio, runs its tests, asks Core Audio which
+# apps use the microphone, then records a few seconds through the daemon. The runner has no
+# microphone and grants no permissions, so that recording only reports what it got.
+# Only when something the recorder is built from changes. In ci.yml it ran for every change and
+# waited for an arm64 Mac; GitHub gave up after 15 minutes and the whole run turned red (42 of 80 in
+# late December 2026, none for the code). The Intel pool starts promptly (apple-notes-mac.yml).
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'crates/eardrop/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'scripts/ci-toolchain.sh'
+      - '.github/workflows/eardrop.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'crates/eardrop/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'scripts/ci-toolchain.sh'
+      - '.github/workflows/eardrop.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  eardrop-macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: eardrop-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/eardrop.yml') }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('eardrop-{0}-', runner.os) || '' }}
+      - run: scripts/ci-toolchain.sh -c clippy
+      - run: brew install --quiet ffmpeg
+      - run: cargo clippy -p eardrop --all-targets --locked -- -D warnings
+      - run: cargo test -p eardrop --locked
+      - run: ./target/debug/eardrop apps
+      # The daemon as the LaunchAgent runs it: the app on the main thread, with its menu bar. It
+      # has to start, draw it, and answer on its socket.
+      - run: |
+          EARDROP_HUB=http://127.0.0.1:9 EARDROP_TOKEN=ear_ci ./target/debug/eardrop daemon > daemon.log 2>&1 &
+          for i in $(seq 1 30); do ./target/debug/eardrop status && break; sleep 1; done
+          sleep 2
+          kill %1
+          cat daemon.log
+          grep -q "menu bar: on" daemon.log
+      - run: cargo test -p eardrop --locked -- --ignored --nocapture
+        continue-on-error: true
+      - if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: eardrop-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/eardrop.yml') }}
