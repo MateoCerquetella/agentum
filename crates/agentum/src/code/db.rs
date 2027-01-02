@@ -45,7 +45,7 @@ pub fn migrate_more(c: &Connection) -> rusqlite::Result<()> {
             c.execute_batch(&format!("ALTER TABLE code_threads ADD COLUMN {name} {ty}"))?;
         }
     }
-    Ok(())
+    super::pack::migrate(c)
 }
 
 pub fn thread_of(r: &Row) -> rusqlite::Result<ThreadSummary> {
@@ -144,6 +144,7 @@ pub fn kind_name(e: &Event) -> String {
 
 /// Store events (skipping ones already stored); returns the ones that were new.
 pub fn insert_events(c: &mut Connection, thread: &str, events: &[Event]) -> rusqlite::Result<Vec<Event>> {
+    super::pack::unpack(c, thread)?;
     let tx = c.transaction()?;
     let mut fresh = vec![];
     {
@@ -170,6 +171,7 @@ pub fn insert_events(c: &mut Connection, thread: &str, events: &[Event]) -> rusq
 
 /// Events after `after` (all when 0), or the last `limit` before `before`.
 pub fn events(c: &Connection, thread: &str, before: Option<u64>, limit: u32) -> rusqlite::Result<(Vec<Event>, bool)> {
+    super::pack::unpack(c, thread)?;
     let before = before.unwrap_or(u64::MAX >> 1) as i64;
     let mut st = c.prepare_cached("SELECT data FROM code_events WHERE thread=?1 AND seq<?2 ORDER BY seq DESC LIMIT ?3")?;
     let mut v: Vec<Event> = st.query_map(params![thread, before, limit as i64 + 1], |r| r.get::<_, String>(0))?.filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok())).collect();
@@ -182,6 +184,7 @@ pub fn events(c: &Connection, thread: &str, before: Option<u64>, limit: u32) -> 
 /// The person's first message and their latest (one if they are the same; not one that a stop
 /// dropped from the queue), and when the latest turn started.
 pub fn asked(c: &Connection, thread: &str) -> rusqlite::Result<(Vec<Event>, Option<i64>)> {
+    super::pack::unpack(c, thread)?;
     let one = |sql: &str| -> rusqlite::Result<Option<Event>> {
         Ok(c.prepare_cached(sql)?.query_row([thread], |r| r.get::<_, String>(0)).optional()?.and_then(|s| serde_json::from_str(&s).ok()))
     };
@@ -210,6 +213,7 @@ pub fn turns(c: &Connection, settled_after: i64) -> rusqlite::Result<Vec<(String
 
 /// Every message of the person and the agent's last one (what a thread's title is written from).
 pub fn said(c: &Connection, thread: &str) -> rusqlite::Result<Vec<Event>> {
+    super::pack::unpack(c, thread)?;
     let mut st = c.prepare_cached(
         "SELECT data FROM code_events WHERE thread=?1 AND (kind='user' OR seq=(SELECT max(seq) FROM code_events WHERE thread=?1 AND kind='message')) ORDER BY seq",
     )?;
@@ -218,6 +222,7 @@ pub fn said(c: &Connection, thread: &str) -> rusqlite::Result<Vec<Event>> {
 }
 
 pub fn events_after(c: &Connection, thread: &str, after: u64) -> rusqlite::Result<Vec<Event>> {
+    super::pack::unpack(c, thread)?;
     let mut st = c.prepare_cached("SELECT data FROM code_events WHERE thread=?1 AND seq>?2 ORDER BY seq")?;
     let v = st.query_map(params![thread, after as i64], |r| r.get::<_, String>(0))?.filter_map(|s| s.ok().and_then(|s| serde_json::from_str(&s).ok())).collect();
     Ok(v)
@@ -236,6 +241,7 @@ pub fn search(c: &Connection, q: &str, limit: u32) -> rusqlite::Result<Vec<(Stri
 
 pub fn delete_thread(c: &Connection, id: &str) -> rusqlite::Result<()> {
     c.execute("DELETE FROM code_events WHERE thread=?1", [id])?;
+    c.execute("DELETE FROM code_packs WHERE thread=?1", [id])?;
     c.execute("DELETE FROM code_fts WHERE thread=?1", [id])?;
     c.execute("DELETE FROM code_threads WHERE id=?1", [id])?;
     Ok(())

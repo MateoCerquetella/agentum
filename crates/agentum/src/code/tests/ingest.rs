@@ -242,3 +242,36 @@ async fn the_same_limits_again_are_told_once_a_minute() {
     let l = k.app.code.limits.read().unwrap()[0].clone();
     assert_eq!((l.at, l.limits[0].used_percent), (112_000, 13.0));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rename_wins_over_the_name_the_agent_sends_at_that_moment() {
+    let k = kit().await;
+    let m = k.machine("jupiter", &[]).await;
+    k.put(&thread("t_renamed001", "jupiter"), true).await;
+    // The database is held, so the agent's name waits to be stored.
+    let (held, holding) = tokio::sync::oneshot::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let app = k.app.clone();
+    let hold = tokio::spawn(async move {
+        app.db.call(move |_| {
+            let _ = held.send(());
+            let _ = wait.recv();
+            Ok(())
+        })
+        .await
+    });
+    holding.await.unwrap();
+    let calls = k.app.db.calls();
+    m.events("t_renamed001", vec![ev(1, EventKind::Title { title: "Hello".into() })]);
+    eventually("the events are being stored", || k.app.db.calls() > calls).await;
+    let mut mine = k.summary("t_renamed001");
+    (mine.title, mine.title_set) = ("Weekly update".into(), true);
+    k.app.code.set_summary(mine);
+    go.send(()).unwrap();
+    hold.await.unwrap().unwrap();
+    eventually("the events are in", || k.summary("t_renamed001").last_seq == 1).await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let (now, stored) = (k.summary("t_renamed001"), k.stored("t_renamed001").await.unwrap());
+    assert_eq!((now.title.as_str(), now.title_set), ("Weekly update", true));
+    assert_eq!((stored.title.as_str(), stored.title_set), ("Weekly update", true));
+}

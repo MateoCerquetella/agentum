@@ -141,6 +141,7 @@ pub fn Machines() -> impl IntoView {
                     }
                 }).collect_view().into_any(),
             }}
+            {move || crate::plugins::is_on("worktrees").then(|| crate::plugins::settings_view("worktrees"))}
         </div>
     }
 }

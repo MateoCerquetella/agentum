@@ -3,10 +3,13 @@
 //! - `get {thread, refresh?}` → `{pr, at}` (the cached one if younger than 5 minutes)
 //! - `badges` → `{thread: badge}` for every thread with a PR
 //! - `merge {thread, method?}` → `{output, pr, at}`
+//! - `fix {thread, on?}` → `{on, tries, max, gave_up}`: whether its agent is told of failed checks
+//!   (`on` sets it, and starts the count again)
 use super::badge;
+use super::fix::{failed_at, next, passed, Fix, Next, NEWS_MS};
 use agentum_plugin::hub::{Ctx, HubPlugin};
 use agentum_plugin::Manifest;
-use agentum_proto::api::ThreadSummary;
+use agentum_proto::api::{SendBody, ThreadSummary};
 use agentum_proto::machine::{GitReq, Req};
 use agentum_proto::{Event, EventKind};
 use serde_json::{json, Value};
@@ -27,7 +30,38 @@ fn now_ms() -> i64 {
 
 /// Threads whose checks are still running or queued: the ones worth asking GitHub about again.
 fn pending(badges: &Value) -> Vec<String> {
-    badges.as_object().into_iter().flatten().filter(|(_, b)| b["checks"] == "pending").map(|(id, _)| id.clone()).collect()
+    badges.as_object().into_iter().flatten().filter(|(_, b)| b["checks"] == "pending" || b["running"] == true).map(|(id, _)| id.clone()).collect()
+}
+/// Threads with a failed check on an open pull request, and nothing running.
+fn failed(badges: &Value) -> Vec<String> {
+    badges.as_object().into_iter().flatten().filter(|(_, b)| b["checks"] == "fail" && b["running"] != true && b["state"] == "OPEN").map(|(id, _)| id.clone()).collect()
+}
+
+async fn load(cx: &Ctx, id: &str) -> Fix {
+    cx.kv_get(&format!("fix:{id}")).await.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+}
+async fn save(cx: &Ctx, id: &str, st: &Fix) {
+    cx.kv_set(&format!("fix:{id}"), serde_json::to_value(st).unwrap_or(Value::Null)).await;
+}
+async fn max_tries(cx: &Ctx) -> u32 {
+    cx.setting("tries").await.as_f64().unwrap_or(3.0).clamp(1.0, 10.0) as u32
+}
+async fn is_on(cx: &Ctx, st: &Fix) -> bool {
+    match st.on {
+        Some(on) => on,
+        None => cx.setting("fix").await.as_bool().unwrap_or(true),
+    }
+}
+async fn fix_status(cx: &Ctx, id: &str) -> Value {
+    let st = load(cx, id).await;
+    json!({"on": is_on(cx, &st).await, "tries": st.tries, "max": max_tries(cx).await, "gave_up": st.gave_up})
+}
+
+/// Is this the thread to tell? Idle, not a side chat, and the last one used of those in its folder
+/// (they share the branch, so the pull request too).
+async fn free(cx: &Ctx, t: &ThreadSummary) -> bool {
+    let busy = t.archived || t.parent.is_some() || t.state.busy() || t.asking.is_some() || !t.jobs.is_empty() || t.queued > 0;
+    !busy && !cx.threads().await.iter().any(|o| o.id != t.id && o.machine == t.machine && o.cwd == t.cwd && !o.archived && o.parent.is_none() && o.updated_at > t.updated_at)
 }
 
 impl Plugin {
@@ -53,7 +87,44 @@ impl Plugin {
             }
         }
         cx.publish(json!({"thread": t.id, "badge": b, "pr": pr, "at": at}));
+        if passed(&pr) {
+            let st = load(cx, &t.id).await;
+            if st.tries > 0 {
+                save(cx, &t.id, &Fix { on: st.on, ..Default::default() }).await;
+            }
+        }
         Ok(out)
+    }
+
+    /// Checks failed and nothing runs: tell the thread's agent, if that's on and it hasn't heard.
+    async fn hand_over(&self, cx: &Ctx, id: &str) {
+        let Some(t) = cx.thread(id).await else { return };
+        let (st, max) = (load(cx, id).await, max_tries(cx).await);
+        if !is_on(cx, &st).await || !free(cx, &t).await {
+            return;
+        }
+        let known = cx.kv_get(&format!("t:{id}")).await.unwrap_or(Value::Null);
+        let old = failed_at(&known["pr"]).is_some_and(|at| now_ms() - at > NEWS_MS);
+        if old || next(&known["pr"], &st, max) == Next::Nothing {
+            return;
+        }
+        // Someone may have pushed since: look again before saying anything.
+        let Ok(now) = self.fetch(cx, &t).await else { return };
+        let url = format!("/code?thread={id}");
+        match next(&now["pr"], &st, max) {
+            Next::Nothing => return,
+            Next::Send(text, st) => match cx.send(id, SendBody { text, ..Default::default() }).await {
+                Ok(()) => save(cx, id, &st).await,
+                // Offline, or refused by a limit: the next round tries again.
+                Err(_) => return,
+            },
+            Next::GiveUp(st) => {
+                save(cx, id, &st).await;
+                let title = if t.title.is_empty() { "A thread".to_string() } else { t.title.clone() };
+                cx.notify_as("failed", "Checks failed", &title, &format!("Pull request #{} still fails after {max} tries.", now["pr"]["number"]), &url).await;
+            }
+        }
+        cx.publish(json!({"thread": id, "badge": badge(&now["pr"]), "fix": fix_status(cx, id).await}));
     }
 }
 
@@ -89,6 +160,13 @@ impl HubPlugin for Plugin {
                 out["output"] = r["output"].clone();
                 Ok(out)
             }
+            "fix" => {
+                let t = thread().await?;
+                if let Some(on) = input["on"].as_bool() {
+                    save(cx, &t.id, &Fix { on: Some(on), ..Default::default() }).await;
+                }
+                Ok(fix_status(cx, &t.id).await)
+            }
             _ => Err(format!("no method {method}")),
         }
     }
@@ -117,6 +195,10 @@ impl HubPlugin for Plugin {
                     }
                     let _ = PLUGIN.fetch(&cx, &t).await;
                 }
+                let Some(all) = cx.kv_get("badges").await else { continue };
+                for id in failed(&all) {
+                    PLUGIN.hand_over(&cx, &id).await;
+                }
             }
         });
     }
@@ -132,9 +214,12 @@ mod tests {
             "t_1": {"number": 1, "checks": "pending"},
             "t_2": {"number": 2, "checks": "pass"},
             "t_3": {"number": 3, "checks": "fail"},
-            "t_4": null
+            "t_4": null,
+            "t_5": {"number": 5, "checks": "fail", "running": true, "state": "OPEN"},
+            "t_6": {"number": 6, "checks": "fail", "running": false, "state": "OPEN"}
         });
-        assert_eq!(pending(&badges), ["t_1"]);
+        assert_eq!(pending(&badges), ["t_1", "t_5"]);
+        assert_eq!(failed(&badges), ["t_6"]);
     }
 
     use agentum_plugin::testing::{event, thread, FakeCtx};
@@ -181,7 +266,7 @@ mod tests {
         assert_eq!(got["pr"]["number"], 7);
         assert_eq!(fake.kv("t:t_1"), Some(got.clone()));
         let badges = P.rpc(&cx, "badges", json!({})).await.unwrap();
-        assert_eq!(badges["t_1"], json!({"number": 7, "state": "OPEN", "draft": false, "checks": "pending", "review": null}));
+        assert_eq!(badges["t_1"], json!({"number": 7, "state": "OPEN", "draft": false, "checks": "pending", "running": true, "review": null}));
         let p = fake.published();
         assert_eq!((p[0]["thread"].clone(), p[0]["badge"]["checks"].clone()), (json!("t_1"), json!("pending")));
         // Fresh: from the cache. refresh: asked again.
@@ -252,5 +337,80 @@ mod tests {
         cx.kv_delete("badges").await;
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(asked.load(Ordering::Relaxed), 2);
+    }
+
+    /// A pull request whose one check ended `ago` ms ago with `conclusion`, as job `job`.
+    fn red(conclusion: &str, job: u32, ago: i64) -> Value {
+        let at = chrono::DateTime::from_timestamp_millis(now_ms() - ago).unwrap().to_rfc3339();
+        json!({"number": 7, "state": "OPEN", "isDraft": false, "statusCheckRollup": [{"name": "rust", "status": "COMPLETED", "conclusion": conclusion, "completedAt": at, "detailsUrl": format!("https://github.com/a/b/actions/runs/1/job/{job}")}]})
+    }
+
+    #[tokio::test]
+    async fn a_failed_check_goes_to_the_agent_until_the_tries_are_spent() {
+        static P: Plugin = Plugin { badges: tokio::sync::Mutex::const_new(()) };
+        let fake = FakeCtx::new(&crate::MANIFEST);
+        let t = thread("t_1", "m", "/w/1");
+        fake.add_thread(t.clone());
+        fake.set_setting("tries", json!(2));
+        let cx = fake.ctx();
+        let show = |pr: Value| {
+            fake.put("t:t_1", json!({"pr": pr, "at": now_ms()}));
+            fake.on_machine(move |_, _| Ok(pr.clone()));
+        };
+        let sent = || fake.sent().len();
+
+        show(red("FAILURE", 1, 60_000));
+        // Not while it works, asks or is a side chat, nor if it's off here.
+        let changes: [fn(&mut ThreadSummary); 4] = [|t| t.state = agentum_proto::ThreadState::Running, |t| t.asking = Some("?".into()), |t| t.parent = Some("t_0".into()), |t| t.archived = true];
+        for change in changes {
+            let mut x = t.clone();
+            change(&mut x);
+            fake.add_thread(x);
+            P.hand_over(&cx, "t_1").await;
+        }
+        fake.add_thread(t.clone());
+        assert_eq!(P.rpc(&cx, "fix", json!({"thread": "t_1", "on": false})).await, Ok(json!({"on": false, "tries": 0, "max": 2, "gave_up": false})));
+        P.hand_over(&cx, "t_1").await;
+        P.hand_over(&cx, "t_none").await;
+        // Nor the older of two threads in the same folder.
+        cx.kv_delete("fix:t_1").await;
+        let mut newer = thread("t_2", "m", "/w/1");
+        newer.updated_at = t.updated_at + 1;
+        fake.add_thread(newer.clone());
+        P.hand_over(&cx, "t_1").await;
+        newer.archived = true;
+        fake.add_thread(newer);
+        // Nor for old news.
+        show(red("FAILURE", 1, NEWS_MS + 60_000));
+        P.hand_over(&cx, "t_1").await;
+        assert_eq!(sent(), 0);
+
+        show(red("FAILURE", 1, 60_000));
+        // A send that fails is tried again.
+        fake.fail_sends(Some("offline"));
+        P.hand_over(&cx, "t_1").await;
+        fake.fail_sends(None);
+        P.hand_over(&cx, "t_1").await;
+        P.hand_over(&cx, "t_1").await;
+        assert_eq!(sent(), 1, "the same failure once");
+        assert!(fake.sent()[0].1.text.contains("gh run view --job 1 --log-failed"));
+        assert_eq!(fake.published().last().unwrap()["fix"], json!({"on": true, "tries": 1, "max": 2, "gave_up": false}));
+        // Pushed meanwhile: what is known is old, and GitHub says it runs.
+        fake.put("t:t_1", json!({"pr": red("FAILURE", 2, 60_000), "at": now_ms()}));
+        fake.on_machine(|_, _| Ok(pr(7, "IN_PROGRESS")));
+        P.hand_over(&cx, "t_1").await;
+        assert_eq!(sent(), 1);
+        for job in [2, 3] {
+            show(red("FAILURE", job, 60_000));
+            P.hand_over(&cx, "t_1").await;
+        }
+        assert_eq!(sent(), 2);
+        let n = fake.notices();
+        assert_eq!((n.len(), n[0].body.as_str(), n[0].url.as_str()), (1, "Pull request #7 still fails after 2 tries.", "/code?thread=t_1"));
+
+        // Green: the next failure starts the count again.
+        show(red("SUCCESS", 4, 60_000));
+        P.rpc(&cx, "get", json!({"thread": "t_1", "refresh": true})).await.unwrap();
+        assert_eq!(P.rpc(&cx, "fix", json!({"thread": "t_1"})).await, Ok(json!({"on": true, "tries": 0, "max": 2, "gave_up": false})));
     }
 }

@@ -38,6 +38,8 @@ pub struct FakeCtx {
     threads: Mutex<Vec<ThreadSummary>>,
     events: Mutex<HashMap<String, Vec<Event>>>,
     send_error: Mutex<Option<String>>,
+    start_error: Mutex<Option<String>>,
+    started: Mutex<Vec<NewThread>>,
     sent: Mutex<Vec<(String, SendBody)>>,
     patched: Mutex<Vec<(String, PatchThread)>>,
     published: Mutex<Vec<Value>>,
@@ -57,6 +59,8 @@ impl FakeCtx {
             threads: Default::default(),
             events: Default::default(),
             send_error: Default::default(),
+            start_error: Mutex::new(Some("FakeCtx doesn't start threads".into())),
+            started: Default::default(),
             sent: Default::default(),
             patched: Default::default(),
             published: Default::default(),
@@ -81,6 +85,13 @@ impl FakeCtx {
     /// Sends fail with this error from now on (None: they succeed).
     pub fn fail_sends(&self, error: Option<&str>) {
         *self.send_error.lock().unwrap() = error.map(str::to_string);
+    }
+    /// New threads fail with this error from now on, as they do at first (None: they start, idle).
+    pub fn fail_starts(&self, error: Option<&str>) {
+        *self.start_error.lock().unwrap() = error.map(str::to_string);
+    }
+    pub fn started(&self) -> Vec<NewThread> {
+        self.started.lock().unwrap().clone()
     }
     pub fn add_thread(&self, t: ThreadSummary) {
         let mut ts = self.threads.lock().unwrap();
@@ -142,14 +153,24 @@ impl HubCtx for FakeCtx {
         self.sent.lock().unwrap().push((id.into(), body));
         Ok(())
     }
-    async fn new_thread(&self, _body: NewThread) -> Result<ThreadSummary, String> {
-        Err("FakeCtx doesn't start threads".into())
+    async fn new_thread(&self, body: NewThread) -> Result<ThreadSummary, String> {
+        if let Some(e) = self.start_error.lock().unwrap().clone() {
+            return Err(e);
+        }
+        let mut started = self.started.lock().unwrap();
+        started.push(body.clone());
+        let t = thread(&format!("t_new{}", started.len()), &body.machine, &body.project);
+        self.add_thread(t.clone());
+        Ok(t)
     }
     async fn patch_thread(&self, id: &str, patch: PatchThread) -> Result<ThreadSummary, String> {
         let mut ts = self.threads.lock().unwrap();
         let t = ts.iter_mut().find(|t| t.id == id).ok_or("no such thread")?;
         if let Some(a) = patch.archived {
             t.archived = a;
+        }
+        if let Some(title) = &patch.title {
+            t.title = title.clone();
         }
         self.patched.lock().unwrap().push((id.into(), patch));
         Ok(t.clone())

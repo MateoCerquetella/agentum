@@ -924,6 +924,7 @@ pub fn Dockside(collapsed: RwSignal<bool>) -> impl IntoView {
         // (New thread and Go to…: the sidebar's top row, app.rs.)
         <Show when=move || !collapsed.get()>
             <div class="dk">
+                {crate::plugins::agents_side()}
                 <div class="dk-head"><span>{move || if dock_on() { "Projects" } else { "Threads" }}</span>
                     <span class="dk-count">{move || ov.with(|o| o.as_ref().map(|o| group(o, now.get(), "").projects.len()))}</span>
                     <span class="grow"/>

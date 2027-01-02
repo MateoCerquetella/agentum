@@ -103,9 +103,10 @@ files listed after the tables. "Until you delete it" means nothing removes it on
 | `code_machines` | Your machines: name, a hash of their token, what they reported | Until you remove the machine |
 | `code_threads` | Each thread: project, folder, branch, title, model, cost | Until you delete the thread (archived ones stay) |
 | `code_events` | Whole thread transcripts: prompts, tool calls, output | With the thread |
+| `code_packs` | The same, compressed, once a thread has been archived for three days | With the thread |
 | `code_fts` | Search index of those transcripts | With the thread |
 | `code_scheduled` | Messages waiting to be sent to a thread | Until sent |
-| `plugin_kv` | Plugin data: draft text, ideas board, usage, settings | Drafts until emptied; the rest no cleanup |
+| `plugin_kv` | Plugin data: draft text, ideas board, routines (their tasks and last runs), usage, settings | Drafts until emptied; the rest no cleanup |
 
 ### Finance
 

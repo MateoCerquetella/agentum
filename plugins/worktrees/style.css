@@ -1,0 +1,12 @@
+/* Worktrees: what finished threads left on each machine (its settings, and Settings → Machines). */
+.wts { display: flex; flex-direction: column; gap: 6px; }
+.wts-machine { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; border-top: 1px solid var(--border); }
+.wts-row { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.wts-row > .grow { min-width: 0; }
+.wts details > summary { padding: 4px 0; color: var(--base); cursor: pointer; }
+.wts-one { display: flex; align-items: baseline; gap: 10px; padding: 5px 0 5px 14px; }
+.wts-one > .grow { min-width: 0; gap: 1px; }
+.wts-title { align-self: flex-start; max-width: 100%; padding: 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; }
+.wts-title:hover { text-decoration: underline; }
+.wts-why { overflow-wrap: anywhere; }
+.wts-n { flex: none; min-width: 44px; text-align: right; font-variant-numeric: tabular-nums; }

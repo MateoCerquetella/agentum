@@ -8,6 +8,7 @@ pub mod bridge;
 pub mod browser;
 pub mod db;
 pub mod image;
+pub mod pack;
 pub mod render;
 pub mod surf;
 pub mod titles;
@@ -647,11 +648,18 @@ pub async fn ingest(app: &App, conn: &Conn, thread: &str, events: Vec<Event>) {
     match stored {
         Ok(fresh) => {
             conn.ack(thread, max_seq);
-            // Renamed while this was being stored: that name stays.
-            if let Some(now) = app.code.summary(thread).filter(|_| t.title == title) {
+            // Renamed while this was being stored: that name stays, also over the agent's own in here.
+            let (stored_title, stored_set) = (t.title.clone(), t.title_set);
+            if let Some(now) = app.code.summary(thread).filter(|now| t.title == title || now.title_set) {
                 (t.title, t.title_set) = (now.title, now.title_set);
             }
             app.code.set_summary(t.clone());
+            if (&stored_title, stored_set) != (&t.title, t.title_set) {
+                let t = t.clone();
+                if let Err(e) = app.db.call(move |c| c.execute("UPDATE code_threads SET title=?2, title_set=?3 WHERE id=?1", (t.id, t.title, t.title_set))).await {
+                    tracing::warn!("storing the name of {thread}: {e:#}");
+                }
+            }
             if fresh.iter().any(|e| matches!(e.kind, EventKind::TurnDone { .. })) {
                 titles::wake(app);
             }
@@ -726,6 +734,7 @@ pub async fn machine_call(app: &App, machine: &str, req: Req) -> Result<Value, S
         Req::Queued { .. } => Some(("queued", "steering a queued message")),
         Req::Ready { .. } => Some(("ready", "getting an agent ready")),
         Req::Fs(FsReq::Image { .. }) => Some(("image", "showing images")),
+        Req::Git(GitReq::Worktrees | GitReq::WorktreeSize { .. } | GitReq::WorktreeRemove { finished: true, .. }) => Some(("worktrees", "cleaning up worktrees")),
         _ => None,
     };
     if let Some((f, what)) = needs
@@ -735,7 +744,10 @@ pub async fn machine_call(app: &App, machine: &str, req: Req) -> Result<Value, S
     }
     let wait = match &req {
         Req::Git(GitReq::Push { .. }) | Req::Git(GitReq::PrMerge { .. }) | Req::Git(GitReq::WorktreeAdd { .. }) => Duration::from_secs(120),
-        Req::Start { .. } | Req::Models { .. } => Duration::from_secs(60),
+        // (Gigabytes of builds take a while to delete.)
+        Req::Git(GitReq::WorktreeRemove { .. }) => Duration::from_secs(300),
+        Req::Git(GitReq::Worktrees) => Duration::from_secs(120),
+        Req::Start { .. } | Req::Models { .. } | Req::Git(GitReq::WorktreeSize { .. }) => Duration::from_secs(60),
         // The first start on a machine downloads the browser's image.
         Req::Surf(SurfReq::Ensure { .. }) => Duration::from_secs(600),
         _ => Duration::from_secs(30),
@@ -783,37 +795,21 @@ pub async fn create_thread(app: &App, b: NewThread) -> R<ThreadSummary> {
     if project.is_empty() {
         return Err(bad("pick a project"));
     }
-    let (mut cwd, mut branch) = (parent.as_ref().map(|p| p.cwd.clone()).unwrap_or(project.clone()), parent.as_ref().and_then(|p| p.branch.clone()));
-    let existing = b.cwd.as_ref().map(|c| c.trim().trim_end_matches('/')).filter(|c| !c.is_empty() && parent.is_none());
-    if let Some(br) = b.worktree.as_ref().filter(|s| !s.trim().is_empty() && parent.is_none()) {
-        let base = b.base.clone().filter(|s| !s.trim().is_empty());
-        let r = machine_call(app, &machine, Req::Git(GitReq::WorktreeAdd { repo: project.clone(), branch: br.trim().to_string(), base })).await.map_err(bad)?;
-        cwd = r["path"].as_str().unwrap_or(&cwd).to_string();
-        branch = r["branch"].as_str().map(str::to_string).or(Some(br.clone()));
-    } else if let Some(wt) = existing {
-        // One of this project's worktrees (agentd lists them; anything else is refused).
-        let sp = machine_call(app, &machine, Req::Git(GitReq::StartPoints { repo: project.clone() })).await.map_err(bad)?;
-        let w = sp["worktrees"].as_array().into_iter().flatten().find(|w| w["path"].as_str().map(|p| p.trim_end_matches('/')) == Some(wt)).ok_or_else(|| bad(format!("{wt} is not a worktree of {project}")))?;
-        cwd = wt.to_string();
-        branch = w["branch"].as_str().map(str::to_string);
-    } else if branch.is_none() {
-        branch = app.code.conn(&machine).and_then(|c| c.hello.read().unwrap().projects.iter().find(|p| p.path == project).and_then(|p| p.branch.clone()));
-    }
     let t = now();
     let title = match &parent {
         Some(p) => format!("Side chat · {}", if p.title.is_empty() { "thread" } else { &p.title }),
         None => title_of(&b.text),
     };
-    let s = ThreadSummary {
+    let mut s = ThreadSummary {
         id: new_id(),
         machine: machine.clone(),
         agent,
         model: b.model.clone().filter(|m| !m.is_empty()),
         effort: b.effort.clone().filter(|m| !m.is_empty()),
         permission: b.permission,
-        project,
-        cwd: cwd.clone(),
-        branch,
+        project: project.clone(),
+        cwd: parent.as_ref().map(|p| p.cwd.clone()).unwrap_or(project.clone()),
+        branch: parent.as_ref().and_then(|p| p.branch.clone()),
         title,
         state: if b.text.trim().is_empty() || goal.is_some() { ThreadState::Idle } else { ThreadState::Starting },
         attention: agentum_proto::Attention::Working,
@@ -837,11 +833,26 @@ pub async fn create_thread(app: &App, b: NewThread) -> R<ThreadSummary> {
         archived_at: None,
         title_set: false,
     };
-    let mut s = s;
     s.attention = db::attention_of(&s);
-    // A plugin may refuse the turn (a concurrency limit): then the thread isn't made at all.
+    // A plugin may refuse the turn (a concurrency limit): then neither the thread nor
+    // its worktree is made.
     if !b.text.trim().is_empty() {
         crate::plugins::before_turn(app, &s, &b.text).await.map_err(|e| AppError(StatusCode::CONFLICT, e))?;
+    }
+    let existing = b.cwd.as_ref().map(|c| c.trim().trim_end_matches('/')).filter(|c| !c.is_empty() && parent.is_none());
+    if let Some(br) = b.worktree.as_ref().filter(|s| !s.trim().is_empty() && parent.is_none()) {
+        let base = b.base.clone().filter(|s| !s.trim().is_empty());
+        let r = machine_call(app, &machine, Req::Git(GitReq::WorktreeAdd { repo: project.clone(), branch: br.trim().to_string(), base })).await.map_err(bad)?;
+        s.cwd = r["path"].as_str().unwrap_or(&project).to_string();
+        s.branch = r["branch"].as_str().map(str::to_string).or(Some(br.clone()));
+    } else if let Some(wt) = existing {
+        // One of this project's worktrees (agentd lists them; anything else is refused).
+        let sp = machine_call(app, &machine, Req::Git(GitReq::StartPoints { repo: project.clone() })).await.map_err(bad)?;
+        let w = sp["worktrees"].as_array().into_iter().flatten().find(|w| w["path"].as_str().map(|p| p.trim_end_matches('/')) == Some(wt)).ok_or_else(|| bad(format!("{wt} is not a worktree of {project}")))?;
+        s.cwd = wt.to_string();
+        s.branch = w["branch"].as_str().map(str::to_string);
+    } else if s.branch.is_none() {
+        s.branch = app.code.conn(&machine).and_then(|c| c.hello.read().unwrap().projects.iter().find(|p| p.path == project).and_then(|p| p.branch.clone()));
     }
     let s2 = s.clone();
     app.db.call(move |c| db::save_thread(c, &s2)).await?;

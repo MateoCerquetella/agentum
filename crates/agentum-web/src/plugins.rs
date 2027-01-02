@@ -31,6 +31,8 @@ static ALL: &[&dyn WebPlugin] = &[
     &agentum_plugin_floatnote::WEB,
     &agentum_plugin_secrets::WEB,
     &agentum_plugin_board::WEB,
+    &agentum_plugin_worktrees::WEB,
+    &agentum_plugin_routines::WEB,
 ];
 
 pub fn all() -> &'static [&'static dyn WebPlugin] {
@@ -105,6 +107,11 @@ pub fn rail_tabs() -> Vec<RailTab> {
 }
 pub fn thread_header(cx: ThreadCx) -> impl IntoView {
     move || on().into_iter().filter_map(|p| p.thread_header(cx.clone())).collect_view()
+}
+pub fn agents_side() -> impl IntoView {
+    // Drawn anew only when one is turned on or off (not each time the hub says which are).
+    let ids = Memo::new(|_| on().iter().map(|p| p.manifest().id).collect::<Vec<_>>());
+    move || ids.with(|ids| all().iter().filter(|p| ids.contains(&p.manifest().id)).filter_map(|p| p.agents_side()).collect_view())
 }
 pub fn thread_row(t: &ThreadSummary) -> impl IntoView + use<> {
     on().into_iter().filter_map(|p| p.thread_row(t)).collect_view()

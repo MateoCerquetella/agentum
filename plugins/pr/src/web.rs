@@ -68,6 +68,8 @@ thread_local! {
     static BADGES: RwSignal<HashMap<String, Value>> = global(HashMap::new());
     /// The latest PR seen per thread ({pr, at}), for open tabs.
     static PRS: RwSignal<HashMap<String, Value>> = global(HashMap::new());
+    /// Whether each open tab's agent is told of failed checks ({on, tries, max, gave_up}).
+    static FIXES: RwSignal<HashMap<String, Value>> = global(HashMap::new());
     static LISTENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 fn badges() -> RwSignal<HashMap<String, Value>> {
@@ -75,6 +77,21 @@ fn badges() -> RwSignal<HashMap<String, Value>> {
 }
 fn prs() -> RwSignal<HashMap<String, Value>> {
     PRS.with(|b| *b)
+}
+fn fixes() -> RwSignal<HashMap<String, Value>> {
+    FIXES.with(|b| *b)
+}
+/// Ask how a thread's fixing stands, or turn it on or off.
+fn fix(thread: String, on: Option<bool>) {
+    spawn_local(async move {
+        match rpc::<Value>("pr", "fix", &json!({"thread": thread, "on": on})).await {
+            Ok(v) => fixes().update(|f| {
+                f.insert(thread, v);
+            }),
+            Err(e) if on.is_some() => toast_bad(e.message),
+            Err(_) => {}
+        }
+    });
 }
 
 /// Load the badges once, then follow `plugin:pr`, for the page's whole life.
@@ -94,6 +111,11 @@ fn listen() {
             badges().update(|b| {
                 b.insert(t.to_string(), payload["badge"].clone());
             });
+            if payload.get("fix").is_some() {
+                fixes().update(|f| {
+                    f.insert(t.to_string(), payload["fix"].clone());
+                });
+            }
             if payload.get("pr").is_some() {
                 prs().update(|p| {
                     p.insert(t.to_string(), json!({"pr": payload["pr"], "at": payload["at"]}));
@@ -158,6 +180,12 @@ fn PrTab(cx: ThreadCx) -> impl IntoView {
         })
     };
     load.run(false);
+    fix(id.clone(), None);
+    let fixing = {
+        let id = id.clone();
+        Memo::new(move |_| fixes().with(|f| f.get(&id).cloned()))
+    };
+    let fixed = StoredValue::new(id.clone());
     let data = {
         let id = id.clone();
         Memo::new(move |_| prs().with(|p| p.get(&id).cloned()))
@@ -227,6 +255,20 @@ fn PrTab(cx: ThreadCx) -> impl IntoView {
                     }.into_any()),
                     (Some(_), Some(p)) => Some(pr_view(p).into_any()),
                 }}
+                {move || pr().filter(|p| p["state"] == "OPEN").and_then(|_| fixing.get()).map(|f| {
+                    let set = move |on: bool| fix(fixed.get_value(), Some(on));
+                    let (on, tries, gave_up) = (f["on"] == true, f["tries"].as_u64().unwrap_or(0), f["gave_up"] == true);
+                    view! {
+                        <div class="prx-fix">
+                            <label><input type="checkbox" prop:checked=on on:change=move |e| set(event_target_checked(&e))/>"If a check fails, the agent fixes it"</label>
+                            {(on && tries > 0).then(|| if gave_up {
+                                view! { <span class="small subdue">{format!("It stopped after {tries} tries. ")}<button type="button" class="prx-again" on:click=move |_| set(true)>"Try again"</button></span> }.into_any()
+                            } else {
+                                view! { <span class="small subdue">{format!("The agent was told: try {tries} of {}.", f["max"])}</span> }.into_any()
+                            })}
+                        </div>
+                    }
+                })}
                 {move || pr().filter(|p| p["state"] == "OPEN").map(|p| {
                     let conflicting = p["mergeable"] == "CONFLICTING";
                     view! {

@@ -42,7 +42,7 @@ async fn machine_requests() {
     assert!(c.req(Req::Git(GitReq::Pr { cwd: r.clone() })).await.unwrap_err().starts_with("gh pr view: HTTP 502"));
     assert!(c.req(Req::Git(GitReq::PrMerge { cwd: r.clone(), method: Some("merge".into()) })).await.unwrap_err().starts_with("gh pr merge: HTTP 502"));
     // Git stays inside the allowed directories.
-    for g in [GitReq::Status { cwd: "/etc".into() }, GitReq::StartPoints { repo: "/etc".into() }, GitReq::WorktreeRemove { path: "/etc".into() }] {
+    for g in [GitReq::Status { cwd: "/etc".into() }, GitReq::StartPoints { repo: "/etc".into() }, GitReq::WorktreeRemove { path: "/etc".into(), finished: true }, GitReq::WorktreeSize { path: "/etc".into() }] {
         assert!(c.req(Req::Git(g)).await.unwrap_err().contains("outside"));
     }
     let sp = c.ok(Req::Git(GitReq::StartPoints { repo: r.clone() })).await;

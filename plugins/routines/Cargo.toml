@@ -1,0 +1,27 @@
+[package]
+name = "agentum-plugin-routines"
+description = "Agent tasks that start by themselves, on the days and time you pick."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+hub = ["agentum-plugin/hub", "dep:async-trait", "dep:tokio", "dep:chrono", "dep:chrono-tz"]
+web = ["agentum-plugin/web", "dep:leptos", "dep:agentum-ui", "dep:js-sys"]
+
+[dependencies]
+agentum-plugin.workspace = true
+agentum-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+async-trait = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+chrono-tz = { workspace = true, optional = true }
+leptos = { workspace = true, optional = true }
+agentum-ui = { workspace = true, optional = true }
+js-sys = { workspace = true, optional = true }
+
+[dev-dependencies]
+agentum-plugin = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["test-util"] }

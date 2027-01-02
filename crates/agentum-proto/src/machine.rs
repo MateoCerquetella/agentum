@@ -293,7 +293,15 @@ pub enum GitReq {
     PrMerge { cwd: String, #[serde(default)] method: Option<String> },
     /// A new worktree for a thread: returns {path, branch}.
     WorktreeAdd { repo: String, branch: String, #[serde(default)] base: Option<String> },
-    WorktreeRemove { path: String },
+    /// `finished`: only if nothing would be lost and nobody is in it (see `Worktrees`).
+    WorktreeRemove { path: String, #[serde(default, skip_serializing_if = "std::ops::Not::not")] finished: bool },
+    /// The worktrees made for threads on this machine: [{path, repo, branch, head, changes, saved,
+    /// keys, used, locked, at}]: files not committed, whether every commit is on a remote or
+    /// merged, `.env` keys the project's doesn't have, whether a program runs in it, when it was
+    /// last used. Only to an agentd whose [`Hello::features`] has "worktrees", as the next one.
+    Worktrees,
+    /// A thread's worktree on the disk: `{bytes}` (null: too long to count).
+    WorktreeSize { path: String },
     /// What a new thread can start from: `{default, current, dirty, branches: [..], remote: [..],
     /// worktrees: [{path, branch, locked, prunable}]}` (the repo's own checkout left out).
     StartPoints { repo: String },
