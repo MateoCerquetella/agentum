@@ -9,14 +9,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 
-async fn git(cwd: &Path, args: &[&str], timeout: u64) -> anyhow::Result<Out> {
+pub(crate) async fn git(cwd: &Path, args: &[&str], timeout: u64) -> anyhow::Result<Out> {
     let mut c = Command::new("git");
     c.arg("-C").arg(cwd).args(args).env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").env("GIT_OPTIONAL_LOCKS", "0");
     run(&mut c, Duration::from_secs(timeout)).await
 }
 
 /// stdout of a git command that must succeed.
-async fn git_ok(cwd: &Path, args: &[&str], timeout: u64) -> anyhow::Result<String> {
+pub(crate) async fn git_ok(cwd: &Path, args: &[&str], timeout: u64) -> anyhow::Result<String> {
     let o = git(cwd, args, timeout).await?;
     if !o.ok {
         bail!("git {}: {}", args.first().unwrap_or(&""), first_lines(&o.stderr, &o.stdout));
@@ -362,7 +362,14 @@ pub async fn handle(req: GitReq, worktrees: &Path) -> anyhow::Result<Value> {
             let worktrees = parse_worktrees(&wt.unwrap_or_default(), &repo);
             Ok(json!({"default": default, "current": current, "dirty": dirty, "branches": local.into_iter().take(100).collect::<Vec<_>>(), "remote": remote.into_iter().take(100).collect::<Vec<_>>(), "worktrees": worktrees}))
         }
-        GitReq::WorktreeRemove { path } => {
+        GitReq::Worktrees => crate::worktrees::list(worktrees).await,
+        GitReq::WorktreeSize { path } => {
+            let dir = worktrees.to_path_buf();
+            let n = tokio::task::spawn_blocking(move || crate::worktrees::size(&path, &dir, Duration::from_secs(50))).await??;
+            Ok(json!({"bytes": n}))
+        }
+        GitReq::WorktreeRemove { path, finished: true } => crate::worktrees::remove_finished(&path, worktrees).await,
+        GitReq::WorktreeRemove { path, .. } => {
             let path = PathBuf::from(path);
             // Run it from the main repo (a worktree can't remove itself).
             let common = git_ok(&path, &["rev-parse", "--path-format=absolute", "--git-common-dir"], 10).await?;
@@ -571,7 +578,7 @@ mod tests {
         for (branch, base) in [("-x", None), ("a..b", None), (" ", None), ("ok", Some("--orphan"))] {
             assert!(handle(GitReq::WorktreeAdd { repo: cwd(&repo), branch: branch.into(), base: base.map(str::to_string) }, &wt).await.is_err(), "{branch} {base:?}");
         }
-        let r = handle(GitReq::WorktreeRemove { path: w2["path"].as_str().unwrap().into() }, &wt).await.unwrap();
+        let r = handle(GitReq::WorktreeRemove { path: w2["path"].as_str().unwrap().into(), finished: false }, &wt).await.unwrap();
         assert_eq!(r["removed"], w2["path"]);
         assert!(!Path::new(w2["path"].as_str().unwrap()).exists());
         let _ = std::fs::remove_dir_all(&d);

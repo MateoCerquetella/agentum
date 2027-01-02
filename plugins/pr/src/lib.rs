@@ -4,17 +4,20 @@
 //! The hub part keeps each thread's PR in its storage (`t:<thread>`) and every thread's badge in
 //! one key (`badges`), refreshed when a turn ends, so the sidebar reads one cached map instead of
 //! asking `gh` per row. Changes go out on `plugin:pr` as `{thread, badge}`.
-use agentum_plugin::{Group, Manifest};
+use agentum_plugin::{Group, Manifest, SettingDef, SettingKind};
 use serde_json::{json, Value};
 
 pub static MANIFEST: Manifest = Manifest {
     id: "pr",
     name: "Pull request",
-    description: "The branch's GitHub pull request: checks, review, merge.",
+    description: "The branch's GitHub pull request: checks, review, merge. Failed checks go back to the agent.",
     icon: "github",
     group: Group::Code,
     default_on: true,
-    settings: &[],
+    settings: &[
+        SettingDef { key: "fix", label: "Agents fix failed checks", help: "When a check fails on a thread's pull request, its agent is told which one and tries to fix it. Each thread's Pull request tab can turn it on or off. Cancelled checks don't count.", kind: SettingKind::Bool, default: "true" },
+        SettingDef { key: "tries", label: "Tries", help: "After this many you get a notification instead. It counts again once the checks pass.", kind: SettingKind::Number { min: 1.0, max: 10.0 }, default: "3" },
+    ],
 };
 
 /// How one check of `statusCheckRollup` stands: "pass", "fail", "pending" or "skip".
@@ -53,7 +56,8 @@ pub fn check_counts(pr: &Value) -> (u32, u32, u32) {
 }
 
 /// What a thread's sidebar row shows: `{number, state, draft, checks}` (checks: "fail" if any
-/// failed, else "pending" if any runs, else "pass", or "none" without checks).
+/// failed, else "pending" if any runs, else "pass", or "none" without checks) and `running` (some
+/// still do).
 pub fn badge(pr: &Value) -> Value {
     let (pass, fail, pending) = check_counts(pr);
     let checks = if fail > 0 {
@@ -65,9 +69,11 @@ pub fn badge(pr: &Value) -> Value {
     } else {
         "none"
     };
-    json!({"number": pr["number"], "state": pr["state"], "draft": pr["isDraft"].as_bool().unwrap_or(false), "checks": checks, "review": pr["reviewDecision"]})
+    json!({"number": pr["number"], "state": pr["state"], "draft": pr["isDraft"].as_bool().unwrap_or(false), "checks": checks, "running": pending > 0, "review": pr["reviewDecision"]})
 }
 
+#[cfg(feature = "hub")]
+mod fix;
 #[cfg(feature = "hub")]
 mod hub;
 #[cfg(feature = "hub")]

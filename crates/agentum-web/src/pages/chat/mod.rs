@@ -202,6 +202,15 @@ impl St {
                 let n = self.last().map(|m| m.with_untracked(|m| m.content.len())).unwrap_or(0);
                 self.round_at.set_value(n);
             }
+            // What was said since the round began isn't the answer after all.
+            "redo" => {
+                let at = self.round_at.get_value();
+                self.patch_last(|m| {
+                    if m.content.is_char_boundary(at) {
+                        m.content.truncate(at);
+                    }
+                });
+            }
             "delta" => self.patch_last(|m| m.content.push_str(e["text"].as_str().unwrap_or(""))),
             "status" => self.patch_last(|m| m.status = Some(s("label"))),
             "sources" => self.patch_last(|m| m.sources = e["sources"].as_array().cloned().unwrap_or_default()),

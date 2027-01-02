@@ -33,6 +33,10 @@ It is all Rust: the server, the agent daemon, and the web app (Leptos compiled t
   them live, answer their questions and permissions, queue or steer messages, and stop a turn.
 - Each thread has diffs, git, pull requests, files, an editor, terminals, side chats, scheduled
   messages, a per-project browser (Surf) and a Secrets tab for `.env` keys.
+- When a check fails on a thread's pull request, its agent is told which one and **fixes it**, up to
+  three tries (the number, and whether it happens at all, are yours to set).
+- **Routines**: agent tasks that start by themselves, on the days and time you pick, or with a click in the sidebar.
+- Finished threads' **worktrees** are found and removed when nothing in them would be lost.
 - A **Board** of every agent's work, kanban style (Ideas, Needs you, Working, Review, Done).
 - New threads in the project checkout or a fresh worktree, a sidebar that sorts what needs you,
   each agent's subscription usage, and ⌘K to search everything that was said.
@@ -43,7 +47,7 @@ beside the mail and to-dos that do, and the Secretary can read a thread, answer 
 or tell it something (you approve what goes to an agent).
 
 **Plugins**: every tool around a thread is a plugin, a manifest plus a server part and a web part
-mounted in slots. 23 ship in [`plugins/`](plugins). Apps and plugins are all on/off switches on the
+mounted in slots. 25 ship in [`plugins/`](plugins). Apps and plugins are all on/off switches on the
 Plugins page: a new install starts with the Dashboard, and Notes, Meetings and the rest wait there
 to be installed.
 
@@ -162,8 +166,8 @@ Agentum stands on other people's work, and borrows ideas from projects it is gla
 - [Glance](https://github.com/glanceapp/glance): the dashboard this started as. Its look lives on
   as the Glance theme, and the Dashboard's widgets follow its lead.
 - [Odysseus](https://github.com/odysseus-dev/odysseus): the self-hosted AI workspace the first
-  version was built on. Its chat, calendar and notes shaped the Personal side, and Agentum still
-  accepts its sign-in sessions.
+  version was built on. Its chat, calendar and notes shaped the Personal side, its agent loop gave
+  the Secretary's its ideas, and Agentum still accepts its sign-in sessions.
 - [Steel](https://github.com/steel-dev/steel-browser): each project's browser (Surf).
 - [Orca](https://github.com/stablyai/orca): the notification sounds, from when Agentum's desktop app
   was built on it.

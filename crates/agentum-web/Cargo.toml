@@ -30,6 +30,8 @@ agentum-plugin-dockside = { path = "../../plugins/dockside", features = ["web"] 
 agentum-plugin-themes = { path = "../../plugins/themes", features = ["web"] }
 agentum-plugin-secrets = { path = "../../plugins/secrets", features = ["web"] }
 agentum-plugin-board = { path = "../../plugins/board", features = ["web"] }
+agentum-plugin-worktrees = { path = "../../plugins/worktrees", features = ["web"] }
+agentum-plugin-routines = { path = "../../plugins/routines", features = ["web"] }
 agentum-proto.workspace = true
 agentum-plugin = { workspace = true, features = ["web"] }
 agentum-ui.workspace = true

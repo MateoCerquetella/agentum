@@ -6,5 +6,6 @@ mod bench;
 mod bridge;
 mod handlers;
 mod ingest;
+mod pack;
 mod sockets;
 mod store;

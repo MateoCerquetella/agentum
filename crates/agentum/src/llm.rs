@@ -229,6 +229,14 @@ pub async fn list_models(app: &App, url: &str) -> anyhow::Result<Vec<String>> {
     Ok(v["models"].as_array().cloned().unwrap_or_default().iter().filter_map(|m| m["name"].as_str().map(String::from)).filter(|n| !n.contains("embed")).collect())
 }
 
+/// How many tokens the model was loaded with, if Ollama has it loaded and says.
+pub async fn window(app: &App) -> Option<u64> {
+    let v: Value = app.http.get(format!("{}/api/ps", base(app))).timeout(Duration::from_secs(3)).send().await.ok()?.json().await.ok()?;
+    let m = model(app);
+    let all = v["models"].as_array()?;
+    all.iter().find(|x| x["name"].as_str().is_some_and(|n| n == m || n.strip_suffix(":latest") == Some(&m)))?["context_length"].as_u64().filter(|n| *n >= 2048)
+}
+
 pub fn status(app: &App) -> Value {
     let g = &app.gate;
     let (ok, err) = (g.last_ok.load(Ordering::SeqCst), g.last_err.load(Ordering::SeqCst));

@@ -1,0 +1,58 @@
+/* Routines: /p/routines. Lines on the page, not boxes; a click opens one in place. */
+.rt { max-width: 760px; margin: 0 auto; padding: 22px 20px 60px; }
+.rt-head { display: flex; align-items: center; gap: 10px; padding-bottom: 12px; }
+.rt-head h1 { margin: 0; font-size: 20px; font-weight: 600; color: var(--hi); }
+.rt-none { max-width: 56ch; margin: 8px 0; line-height: 1.6; color: var(--base); }
+.rt-one { border-top: 1px solid var(--border); }
+.rt-row { display: flex; align-items: center; gap: 14px; padding: 10px 0; }
+.rt-open { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; }
+.rt-open:focus-visible { outline: 2px solid var(--primary); outline-offset: 4px; }
+.rt-name { color: var(--hi); font-weight: 500; overflow-wrap: anywhere; }
+.rt-sub { font-size: 12.5px; color: var(--subdue); overflow-wrap: anywhere; }
+.rt-state { flex: none; font-size: 12.5px; color: var(--subdue); font-variant-numeric: tabular-nums; }
+.rt-state.ask { color: var(--warm); }
+.rt-state.bad { color: var(--negative); }
+.rt-more { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 2px 0 16px; }
+.rt-prompt { margin: 0 0 8px; max-width: 68ch; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.rt-run { display: flex; gap: 12px; padding: 3px 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 12.5px; text-align: left; }
+button.rt-run:hover span:last-child { text-decoration: underline; }
+.rt-at { flex: none; min-width: 92px; color: var(--subdue); font-variant-numeric: tabular-nums; }
+.rt-acts { display: flex; flex-wrap: wrap; gap: 8px; padding-top: 8px; }
+.rt-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; padding: 12px 0 20px; border-top: 1px solid var(--border); }
+.rt-form label, .rt-form > div { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.rt-form label > span, .rt-form > div > span { font-size: 12.5px; color: var(--base); }
+.rt-form input:not([type="checkbox"]), .rt-form select, .rt-form textarea { width: 100%; }
+.rt-form textarea { resize: vertical; line-height: 1.5; }
+.rt-form .rt-wide { grid-column: 1 / -1; }
+.rt-form .rt-check { flex-direction: row; align-items: center; gap: 8px; }
+.rt-form .rt-check > span { color: var(--text); }
+.rt-form .rt-acts { flex-direction: row; }
+.rt-days { display: flex; flex-wrap: wrap; gap: 6px; }
+.rt-days button { min-width: 46px; padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--radius); background: none; color: var(--base); font: inherit; font-size: 12.5px; }
+.rt-days button.on { border-color: var(--primary); color: var(--hi); background: color-mix(in srgb, var(--primary) 14%, transparent); }
+/* In the Agents sidebar: a click runs one. */
+.rts { flex: none; }
+.rts-head { padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; }
+.rts-head:hover { color: var(--hi); }
+.rts-list { max-height: 30vh; overflow-y: auto; padding: 0 6px; }
+.rts-row { display: flex; align-items: center; gap: 9px; width: 100%; height: 30px; padding: 0 8px; border: 0; border-radius: 7px; background: none; color: var(--base); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.rts-row svg { flex: none; color: var(--subdue); }
+.rts-row:hover { background: var(--hl); color: var(--hi); }
+.rts-row:hover svg { color: var(--primary); }
+.rts-row:focus-visible, .rts-head:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.rts-row.off { color: var(--subdue); }
+.rts-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html[data-theme="studio"] .rts-list { padding: 0; }
+html[data-theme="studio"] .rts-row { height: 34px; padding: 0 10px; border-radius: 12px; font-size: 14px; }
+@media (max-width: 760px) {
+  html[data-theme] .rts-list { max-height: none; padding: 0; }
+  html[data-theme] .rts-row { height: 48px; padding: 0 8px; border-radius: 0; font-size: 16px; }
+  .rts-row:active { background: var(--hl); }
+  .rts-head { min-height: 32px; }
+  .rt { padding: 14px 16px 90px; }
+  .rt-form { grid-template-columns: 1fr; }
+  .rt-row { gap: 10px; padding: 12px 0; }
+  .rt-days { gap: 4px; }
+  .rt-days button { flex: 1; min-width: 0; min-height: 40px; padding: 5px 0; }
+  .rt-run { min-height: 32px; align-items: center; }
+}

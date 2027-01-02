@@ -22,6 +22,7 @@ pub mod surf;
 pub mod term;
 pub mod threads;
 pub mod util;
+pub mod worktrees;
 
 use agentum_proto::machine::{AgentInfo, FromAgentd, Hello, Project, Req};
 use config::Config;
@@ -264,7 +265,7 @@ impl App {
             projects: self.projects.lock().unwrap().clone(),
             threads: self.threads.live(),
             stats: machine::stats(),
-            features: vec!["secrets".into(), "usage".into(), "commands".into(), "queued".into(), "codex-goals".into(), "switch-agent".into(), "image".into(), "ready".into()],
+            features: vec!["secrets".into(), "usage".into(), "commands".into(), "queued".into(), "codex-goals".into(), "switch-agent".into(), "image".into(), "ready".into(), "worktrees".into()],
         }
     }
 
@@ -464,7 +465,9 @@ fn check_git_paths(g: &agentum_proto::machine::GitReq, allowed: &fs::Allowed) ->
     let p = match g {
         Status { cwd } | Diff { cwd, .. } | Commit { cwd, .. } | Push { cwd } | Log { cwd, .. } | Show { cwd, .. } | Branches { cwd } | Pr { cwd } | PrMerge { cwd, .. } => cwd,
         WorktreeAdd { repo, .. } | StartPoints { repo } => repo,
-        WorktreeRemove { path } => path,
+        WorktreeRemove { path, .. } | WorktreeSize { path } => path,
+        // Its own folder only.
+        Worktrees => return Ok(()),
     };
     allowed.check(p).map(|_| ())
 }

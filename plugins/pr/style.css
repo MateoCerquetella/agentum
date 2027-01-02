@@ -23,6 +23,10 @@
 .prx-check { display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-size: 12px; color: var(--text); text-decoration: none; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
 .prx-check:hover { background: var(--hl); }
 .prx-mark { width: 12px; text-align: center; font-weight: 700; flex: none; }
+.prx-fix { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 12.5px; }
+.prx-fix label { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.prx-again { padding: 0; border: 0; background: none; color: var(--link, var(--primary)); font: inherit; }
+.prx-again:hover { text-decoration: underline; }
 .prx-merge { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .prx-pick { background: var(--widget); border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 6px; color: var(--text); font-size: 12px; }
 .btn.prx-sm { height: 28px; padding: 0 12px; font-size: 12.5px; }

@@ -120,7 +120,8 @@ async fn run(env_file: std::path::PathBuf, env: std::io::Result<Vec<String>>) ->
             gists::start(a.clone());
             wait(30).await; chat::start_prune(a.clone());
             recall::start(a.clone());
-            wait(30).await; retention::start(a);
+            wait(30).await; retention::start(a.clone());
+            code::pack::start(a);
         });
     }
 

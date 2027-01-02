@@ -154,7 +154,7 @@ async fn agentd_against_a_fake_hub() {
     assert!(wt_path.ends_with(".local/share/agentum/worktrees/demo-feat-x"), "{wt_path}");
     assert!(Path::new(&wt_path).join("README.md").is_file());
     assert_eq!(wt["branch"], "feat/x");
-    c.ok(Req::Git(GitReq::WorktreeRemove { path: wt_path.clone() })).await;
+    c.ok(Req::Git(GitReq::WorktreeRemove { path: wt_path.clone(), finished: false })).await;
     assert!(!Path::new(&wt_path).exists());
 
     // Terminals.

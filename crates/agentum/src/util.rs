@@ -28,7 +28,9 @@ pub struct Db(Arc<Mutex<rusqlite::Connection>>, #[cfg(test)] Arc<std::sync::atom
 impl Db {
     pub fn open(path: &str) -> anyhow::Result<Db> {
         let c = rusqlite::Connection::open(path)?;
-        c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;")?;
+        // The log shrinks back to 64 MB once its pages are in the database: it kept the size of the
+        // biggest write it ever had (1 GB, next to a 1 GB database).
+        c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA journal_size_limit=67108864;")?;
         Ok(Db(Arc::new(Mutex::new(c)), #[cfg(test)] Arc::default()))
     }
     /// How many calls this database has had: what a hot path must not grow.

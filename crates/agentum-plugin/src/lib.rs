@@ -234,6 +234,10 @@ pub mod web {
         fn thread_header(&self, _cx: ThreadCx) -> Option<AnyView> {
             None
         }
+        /// Over the projects in the Agents sidebar.
+        fn agents_side(&self) -> Option<AnyView> {
+            None
+        }
         /// Small badges on a thread's row in the sidebar.
         fn thread_row(&self, _thread: &ThreadSummary) -> Option<AnyView> {
             None
