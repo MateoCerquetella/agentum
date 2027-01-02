@@ -50,7 +50,16 @@ jobs:
           key: eardrop-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/eardrop.yml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('eardrop-{0}-', runner.os) || '' }}
       - run: scripts/ci-toolchain.sh -c clippy
-      - run: brew install --quiet ffmpeg
+      # Homebrew has no ready-made ffmpeg for Intel Macs any more: it compiled one for over ten
+      # minutes. This is the one in PyPI's imageio-ffmpeg, checked by its hash.
+      - run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfL -o ffmpeg.zip https://files.pythonhosted.org/packages/9a/ba/3fec33193ac1ac28eb1a096d753955fa1db6cb09affc9eb935f3f6abbb2f/imageio_ffmpeg-0.8.2-py3-none-macosx_10_13_x86_64.whl
+          echo "f9cbd6416cf0238f0e94167d91b3326b22d4588eeae1fd788c2e7cac9fc0c7c5  ffmpeg.zip" | shasum -a 256 -c
+          unzip -q ffmpeg.zip 'imageio_ffmpeg/binaries/ffmpeg-*'
+          mkdir bin && mv imageio_ffmpeg/binaries/ffmpeg-* bin/ffmpeg && chmod +x bin/ffmpeg
+          bin/ffmpeg -hide_banner -encoders | grep libopus
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: cargo clippy -p eardrop --all-targets --locked -- -D warnings
       - run: cargo test -p eardrop --locked
       - run: ./target/debug/eardrop apps
